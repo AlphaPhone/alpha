@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
 import re
+import stat
 from struct import Struct, error as StructError, unpack_from
 import sys
 from tempfile import TemporaryFile
@@ -178,6 +179,34 @@ def core_libraries(apk, abi):
     return result
 
 
+def verify_boot_animation(archive, expected):
+    """Each product animation must be the staged ZIP and no higher-priority source may supersede it."""
+    names = {"bootanimation.zip", "bootanimation-dark.zip"}
+    wanted = {"PRODUCT/media/" + name for name in names}
+    seen = set()
+    with ZipFile(archive) as target:
+        for entry in target.infolist():
+            name = entry.filename
+            if name in wanted:
+                if name in seen or stat.S_ISLNK(entry.external_attr >> 16) or not 0 < entry.file_size <= 32 << 20:
+                    raise ValueError(f"Duplicate or invalid boot animation: {name}")
+                with target.open(entry) as stream:
+                    if digest_stream(stream) != expected:
+                        raise ValueError(f"Boot animation digest mismatch: {name}")
+                seen.add(name)
+            if re.search(r"(?:^|/)apex/com\.android\.bootanimation(?:@[^/]*)?(?:\.capex|\.apex|/etc/bootanimation\.zip)$", name):
+                raise ValueError(f"Unverified boot animation APEX: {name}")
+            if name.endswith(("/build.prop", "/default.prop", "/prop.default")):
+                if entry.file_size > 4 << 20:
+                    raise ValueError(f"Oversized Android property file: {name}")
+                for line in target.read(entry).splitlines():
+                    match = re.fullmatch(rb"\s*ro\.product\.bootanim\.file\s*\??=\s*(.*?)\s*", line)
+                    if match and match.group(1).decode("ascii") not in names:
+                        raise ValueError(f"Unexpected boot animation override in {name}")
+    if seen != wanted:
+        raise ValueError(f"Missing boot animation: {sorted(wanted - seen)}")
+
+
 def verify(archive, expected):
     """Require one copy in the assigned partition for every approved module."""
     by_name = {PurePosixPath(path).name: path for path in expected}
@@ -223,7 +252,9 @@ def verify(archive, expected):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--launcher-only":
+    if len(sys.argv) == 4 and sys.argv[1] == "--boot-animation":
+        verify_boot_animation(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--launcher-only":
         verify_launcher(sys.argv[2])
     elif len(sys.argv) == 4 and sys.argv[1] == "--core-only":
         core_libraries(sys.argv[2], sys.argv[3])

@@ -194,6 +194,10 @@ public final class AlphaHeadlessBridgeTest {
     // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
     @Test
     public void completingAReminderRetiresBothTitlesAndRejectsAlreadyStartedReads() {
+        var day = LocalDate.of(2026, 12, 8);
+        var zone = ZoneId.systemDefault();
+        long now = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli();
+        String feed = AlphaHeadlessWidgetSync.calendarFeed(day, zone);
         long epoch = AgentService.channel().policy().servingEpoch();
         var reminders = new AtomicReference<>("""
             {"items":[{"title":"Pick up parcel","completed":false}]}
@@ -202,14 +206,14 @@ public final class AlphaHeadlessBridgeTest {
         var requests = new ArrayList<String>();
         var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
             requests.add(path);
-            if (path.equals("/api/lifeops/calendar/feed")) return ok("{\"events\":[]}");
+            if (path.equals(feed)) return ok("{\"events\":[]}");
             if (path.equals("/api/notes/state")) return ok("{\"success\":true,\"data\":{\"notes\":[]}}");
             if (!path.equals("/api/alpha/reminders")) throw new AssertionError(path);
             String snapshot = reminders.get();
             var change = duringRead.getAndSet(null);
             if (change != null) change.run();
             return ok(snapshot);
-        }, () -> true, () -> { throw new AssertionError(); }, System::currentTimeMillis);
+        }, () -> true, () -> { throw new AssertionError(); }, () -> now);
         var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         AlphaClockWidgetProvider.updateSummary(app, "Time's up", "Tea");
         sync.syncOnce(Agenda.BOTH::includes);
@@ -233,7 +237,7 @@ public final class AlphaHeadlessBridgeTest {
         var fresh = sync.syncOnce(Agenda.BOTH::includes);
         assertTrue(fresh.dayUpdated());
         assertTrue(fresh.briefUpdated());
-        assertEquals(List.of("/api/lifeops/calendar/feed", "/api/alpha/reminders", "/api/notes/state"), requests);
+        assertEquals(List.of(feed, "/api/alpha/reminders", "/api/notes/state"), requests);
         assertEquals("Clear schedule today", prefs.getString("day_summary_title", null));
         assertEquals("All caught up on notes and reminders", prefs.getString("brief_summary_detail", null));
     }
@@ -241,6 +245,10 @@ public final class AlphaHeadlessBridgeTest {
     // spec/agent/index.md, "Day, Brief and Comms show only current results and distinguish incomplete reads from an empty list"
     @Test
     public void noteAndEventEditsRetireOnlyTheirOwnSummaryAndDoNotReadOtherSources() {
+        var day = LocalDate.of(2026, 12, 8);
+        var zone = ZoneId.systemDefault();
+        long now = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli();
+        String feed = AlphaHeadlessWidgetSync.calendarFeed(day, zone);
         long epoch = AgentService.channel().policy().servingEpoch();
         var duringRead = new AtomicReference<Runnable>();
         var requests = new ArrayList<String>();
@@ -249,14 +257,14 @@ public final class AlphaHeadlessBridgeTest {
             """);
         var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
             requests.add(path);
-            if (path.equals("/api/lifeops/calendar/feed")) return ok("{\"events\":[]}");
+            if (path.equals(feed)) return ok("{\"events\":[]}");
             if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
             if (!path.equals("/api/notes/state")) throw new AssertionError(path);
             String snapshot = notes.get();
             var change = duringRead.getAndSet(null);
             if (change != null) change.run();
             return ok(snapshot);
-        }, () -> true, () -> null, System::currentTimeMillis);
+        }, () -> true, () -> null, () -> now);
         var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         sync.syncOnce(Agenda.BRIEF::includes);
         assertEquals(List.of("/api/alpha/reminders", "/api/notes/state"), requests);
@@ -278,7 +286,7 @@ public final class AlphaHeadlessBridgeTest {
         assertFalse(prefs.contains("day_summary_title"));
         requests.clear();
         sync.syncOnce(Agenda.DAY::includes);
-        assertEquals(List.of("/api/lifeops/calendar/feed", "/api/alpha/reminders"), requests);
+        assertEquals(List.of(feed, "/api/alpha/reminders"), requests);
     }
 
     // spec/app/home/cards.md, "Story: Open my day from a card"
@@ -286,7 +294,8 @@ public final class AlphaHeadlessBridgeTest {
     public void localTimeChangeRetiresBothOldReadsWithoutClearingOtherSummaries() {
         var duringRead = new AtomicReference<Runnable>();
         var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
-            if (path.equals("/api/lifeops/calendar/feed")) return ok("{\"events\":[]}");
+            if (path.startsWith("/api/lifeops/calendar/feed?timeMin=") && path.contains("&timeMax=")
+                && path.contains("&timeZone=")) return ok("{\"state\":\"complete\",\"events\":[]}");
             if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
             if (!path.equals("/api/alpha/clock")) throw new AssertionError(path);
             var change = duringRead.getAndSet(null);
@@ -348,7 +357,7 @@ public final class AlphaHeadlessBridgeTest {
         AlphaHeadlessWidgetSync sync = new AlphaHeadlessWidgetSync(
             app,
             (method, path, body, headers) -> {
-                if (path.equals("/api/lifeops/calendar/feed")) return ok(calBody);
+                if (path.startsWith("/api/lifeops/calendar/feed?timeMin=")) return ok(calBody);
                 if (path.equals("/api/alpha/reminders")) return ok(remBody);
                 if (path.equals("/api/notes/state")) return ok(notesBody);
                 if (path.equals("/api/alpha/clock")) return ok(clockBody);
@@ -420,6 +429,115 @@ public final class AlphaHeadlessBridgeTest {
 
     // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
+    public void dayRequestsTwoLocalDatesAcrossDstAndSelectsAnOngoingOccurrence() {
+        var zone = ZoneId.of("America/Los_Angeles");
+        assertEquals("/api/lifeops/calendar/feed?timeMin=2026-03-08T08%3A00%3A00Z"
+            + "&timeMax=2026-03-10T07%3A00%3A00Z&timeZone=America%2FLos_Angeles",
+            AlphaHeadlessWidgetSync.calendarFeed(LocalDate.of(2026, 3, 8), zone));
+        long now = Instant.parse("2026-03-08T19:30:00Z").toEpochMilli();
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
+            if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
+            assertEquals(AlphaHeadlessWidgetSync.calendarFeed(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
+                .toLocalDate(), ZoneId.systemDefault()), path);
+            return ok("""
+                {"state":"complete","events":[
+                  {"title":"Later","startAt":"2026-03-08T20:30:00Z","endAt":"2026-03-08T21:00:00Z"},
+                  {"summary":"Weekly review","recurringEventId":"series","startAt":"2026-03-08T19:00:00Z","endAt":"2026-03-08T20:00:00Z"},
+                  {"title":"Ended","startAt":"2026-03-08T18:00:00Z","endAt":"2026-03-08T19:30:00Z"}]}
+                """);
+        }, () -> true, () -> new MessageCount(0, 0), () -> now);
+        assertTrue(sync.syncOnce(p -> p == AlphaDayWidgetProvider.class).dayUpdated());
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertEquals("Weekly review", prefs.getString("day_summary_title", ""));
+        assertEquals("In progress", prefs.getString("day_summary_subtitle", ""));
+    }
+
+    @Test
+    public void revokedMailLeaseCannotSearchOrPublishPrivateWordsAndTheNextRefreshCanRecover() {
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        var expiredAt = new AtomicReference<>("accounts");
+        var calls = new ArrayList<String>();
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
+            throw new AssertionError("Mail must not touch the agent");
+        }, new AlphaHeadlessWidgetSync.CloudRequester() {
+            @Override public boolean current() { return !calls.contains(expiredAt.get()); }
+            @Override public AlphaHeadlessWidgetSync.HttpReply get(String path) {
+                if (path.endsWith("/accounts?side=owner")) {
+                    calls.add("accounts");
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, """
+                        [{"connected":true,"connectionId":"mail","grantedCapabilities":["google.gmail.triage"]}]
+                        """);
+                }
+                calls.add("search");
+                return new AlphaHeadlessWidgetSync.HttpReply(200, """
+                    {"messages":[{"id":"one","isUnread":true,"subject":"Weekly review","from":"Team <a@example.invalid>"}]}
+                    """);
+            }
+        }, () -> true, () -> new MessageCount(0, 0), System::currentTimeMillis);
+        for (String stage : List.of("accounts", "search", "current")) {
+            expiredAt.set(stage);
+            calls.clear();
+            assertTrue(sync.syncOnce(p -> p == AlphaMailWidgetProvider.class).mailUpdated());
+            assertEquals(stage.equals("accounts") ? List.of("accounts") : List.of("accounts", "search"), calls);
+            if (stage.equals("current")) {
+                assertEquals("Weekly review", prefs.getString("mail_summary_subject", ""));
+                assertEquals("Team", prefs.getString("mail_summary_sender", ""));
+                assertEquals("Synced", prefs.getString("mail_summary_status", ""));
+            } else {
+                assertFalse(prefs.contains("mail_summary_subject"));
+                assertFalse(prefs.contains("mail_summary_sender"));
+                assertEquals("Mail unavailable", prefs.getString("mail_summary_status", ""));
+            }
+        }
+    }
+
+    @Test
+    public void clockDoesNotKeepExpiredOrUnreachableTimersAsLive() {
+        var response = new AtomicReference<>("""
+            {"timers":[{"state":"running","endAtMs":1000,"remainingMs":90000,"label":"Expired"},
+                {"state":"running","endAtMs":61000,"remainingMs":90000,"label":"Current"}]}
+            """);
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> ok(response.get()),
+            () -> true, () -> new MessageCount(0, 0), () -> 1000L);
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("1m 00s left", prefs.getString("clock_active_summary", ""));
+        assertEquals("Current", prefs.getString("clock_active_detail", ""));
+        response.set("""
+            {"timers":[{"status":"running","label":"Tea","endAtMs":1000,"remainingMs":2000}]}
+            """);
+        assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Time's up", prefs.getString("clock_active_summary", ""));
+        assertEquals("Tea", prefs.getString("clock_active_detail", ""));
+        response.set("{\"error\":\"unavailable\"}");
+        assertTrue(sync.syncOnce(p -> p == AlphaClockWidgetProvider.class).clockUpdated());
+        assertEquals("Timers unavailable", prefs.getString("clock_active_summary", null));
+        assertFalse(prefs.contains("clock_active_detail"));
+    }
+
+    @Test
+    public void crossingMidnightDuringADayReadRetiresThePreviousFeedWithoutAClockBroadcast() {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate tomorrow = LocalDate.of(2026, 12, 9);
+        long midnight = tomorrow.atStartOfDay(zone).toInstant().toEpochMilli();
+        var now = new java.util.concurrent.atomic.AtomicLong(midnight - 1);
+        var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
+            if (path.equals("/api/alpha/reminders")) return ok("{\"items\":[]}");
+            LocalDate expected = now.get() < midnight ? tomorrow.minusDays(1) : tomorrow;
+            assertEquals(AlphaHeadlessWidgetSync.calendarFeed(expected, zone), path);
+            now.set(midnight);
+            return ok("{\"state\":\"complete\",\"events\":[]}");
+        }, () -> true, () -> new MessageCount(0, 0), now::get);
+        var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        AlphaDayWidgetProvider.updateSummary(app, "Yesterday", "Old calendar");
+        assertFalse(sync.syncOnce(p -> p == AlphaDayWidgetProvider.class).dayUpdated());
+        assertFalse(prefs.contains("day_summary_title"));
+        assertFalse(prefs.contains("day_summary_subtitle"));
+        assertTrue(sync.syncOnce(p -> p == AlphaDayWidgetProvider.class).dayUpdated());
+        assertEquals("Clear schedule today", prefs.getString("day_summary_title", null));
+    }
+
+    @Test
     public void dayAndBriefRequireCompleteReadsBeforeDeclaringNothingIsDue() {
         var zone = ZoneId.systemDefault();
         long now = LocalDate.of(2026, 12, 8).atTime(12, 0).atZone(zone).toInstant().toEpochMilli();
@@ -427,8 +545,8 @@ public final class AlphaHeadlessBridgeTest {
         var notes = new AtomicReference<>("{\"success\":true,\"data\":{\"notes\":[]}}");
         var reminders = new AtomicReference<>("{\"items\":[]}");
         var sync = new AlphaHeadlessWidgetSync(app, (method, path, body, headers) -> {
-            String response = switch (path) {
-                case "/api/lifeops/calendar/feed" -> calendar.get();
+            String response = path.equals(AlphaHeadlessWidgetSync.calendarFeed(LocalDate.of(2026, 12, 8), zone))
+                ? calendar.get() : switch (path) {
                 case "/api/alpha/reminders" -> reminders.get();
                 case "/api/notes/state" -> notes.get();
                 default -> throw new AssertionError(path);
@@ -467,8 +585,10 @@ public final class AlphaHeadlessBridgeTest {
         refresh.run();
         assertEquals("Launch", prefs.getString("day_summary_title", ""));
         assertEquals("Tomorrow - All day - Schedule incomplete", prefs.getString("day_summary_subtitle", ""));
+        assertEquals("Tomorrow - All day", prefs.getString("day_visible_meta", ""));
         assertEquals("Planning", prefs.getString("brief_summary_headline", ""));
         assertEquals("1 note - Reminders unavailable", prefs.getString("brief_summary_detail", ""));
+        assertEquals("1 note", prefs.getString("brief_visible_detail", ""));
         assertEquals("Partial", prefs.getString("brief_summary_status", ""));
     }
 
@@ -561,6 +681,8 @@ public final class AlphaHeadlessBridgeTest {
         Runnable refresh = () -> sync.syncOnce(p -> p == AlphaCommsWidgetProvider.class);
         refresh.run();
         assertEquals(2, prefs.getInt("comms_unread_count", -1));
+        assertEquals("Messages", prefs.getString("comms_summary_headline", ""));
+        assertFalse(prefs.contains("comms_unread_source"));
         messages.set(new MessageCount(0, 0));
         refresh.run();
         assertEquals(0, prefs.getInt("comms_unread_count", -1));
@@ -583,12 +705,23 @@ public final class AlphaHeadlessBridgeTest {
         refresh.run();
         assertFalse(prefs.contains("comms_unread_source"));
         messages.set(new MessageCount(0, 0));
-        signal.set("{\"chats\":[{\"unread\":2}]}");
-        refresh.run();
-        assertFalse(prefs.contains("comms_unread_source"));
+        for (int count : List.of(1, 2)) {
+            signal.set("{\"chats\":[{\"unread\":" + count + "}]}");
+            refresh.run();
+            assertEquals(count, prefs.getInt("comms_unread_count", -1));
+            assertEquals("Messages", prefs.getString("comms_summary_headline", ""));
+            assertFalse(prefs.contains("comms_unread_source"));
+        }
         signal.set("{\"chats\":[{\"title\":\"Telegram: Team\",\"unread\":2}]}");
         refresh.run();
         assertEquals("SIGNAL", prefs.getString("comms_unread_source", null));
+        otherChannels.set("{\"chats\":[{\"title\":\"Team\",\"unread\":1}],\"conversations\":[]}");
+        refresh.run();
+        assertEquals(3, prefs.getInt("comms_unread_count", -1));
+        assertFalse(prefs.contains("comms_unread_source"));
+        signal.set("{\"chats\":[]}");
+        refresh.run();
+        assertEquals("TELEGRAM", prefs.getString("comms_unread_source", null));
         signal.set(null);
         otherChannels.set(null);
         messages.set(MessageCount.UNAVAILABLE);
@@ -617,11 +750,16 @@ public final class AlphaHeadlessBridgeTest {
         var prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         Runnable refresh = () -> sync.syncOnce(p -> p == AlphaCommsWidgetProvider.class);
         refresh.run();
-        assertEquals("999 unread messages", prefs.getString("comms_summary_headline", null));
+        assertEquals(999, prefs.getInt("comms_unread_count", -1));
+        assertEquals("Messages", prefs.getString("comms_summary_headline", null));
+        assertTrue(prefs.getString("comms_summary_detail", "").contains("Messages (999)"));
+        assertFalse(prefs.contains("comms_unread_source"));
         assertEquals("Live", prefs.getString("comms_summary_status", null));
         messages.set(new MessageCount(999, 1));
         refresh.run();
-        assertEquals("999+ unread messages", prefs.getString("comms_summary_headline", null));
+        assertEquals(999, prefs.getInt("comms_unread_count", -1));
+        assertEquals("Messages", prefs.getString("comms_summary_headline", null));
+        assertFalse(prefs.contains("comms_unread_source"));
         assertTrue(prefs.getString("comms_summary_detail", "").contains("Messages (999+)"));
         assertEquals("Partial", prefs.getString("comms_summary_status", null));
         messages.set(new MessageCount(1, 0));
@@ -884,10 +1022,11 @@ public final class AlphaHeadlessBridgeTest {
     // spec/app/inbox/access.md, "Story: Do only what the grant allows"
     // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     @Test
-    public void mailWidgetRequiresReadAccessAndDistinguishesPartialMailFromAnEmptyInbox() {
+    public void mailWidgetRequiresReadAccessAndDistinguishesPartialMailFromAnEmptyInbox() throws Exception {
         var accounts = new AtomicReference<>("""
             [{"connectionId":"mail","connected":true,"grantedCapabilities":["google.gmail.triage"]}]
             """);
+        var searches = new ArrayList<String>();
         var search = new AtomicReference<>(new AlphaHeadlessWidgetSync.HttpReply(200, """
             {"messages":[{"id":"m1","subject":"Private mail","from":"Sue","isUnread":true}],"nextPageToken":"later"}
             """));
@@ -896,9 +1035,13 @@ public final class AlphaHeadlessBridgeTest {
             (method, path, body, headers) -> {
                 throw new AssertionError("Mail must not read unrelated agent data");
             },
-            path -> path.equals("/api/v1/eliza/google/accounts?side=owner")
-                ? new AlphaHeadlessWidgetSync.HttpReply(200, accounts.get())
-                : search.get(),
+            path -> {
+                if (path.equals("/api/v1/eliza/google/accounts?side=owner")) {
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, accounts.get());
+                }
+                searches.add(path);
+                return search.get();
+            },
             () -> true, () -> new MessageCount(0, 0), System::currentTimeMillis
         );
         SharedPreferences prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
@@ -934,6 +1077,8 @@ public final class AlphaHeadlessBridgeTest {
         for (String body : List.of(
             "{\"messages\":[],\"nextPageToken\":\"later\"}",
             "{\"messages\":[],\"state\":\"failed\"}",
+            "{\"messages\":[],\"success\":false}",
+            "{\"messages\":[],\"error\":\"unavailable\"}",
             "{\"messages\":[],\"truncated\":\"false\"}",
             "{\"messages\":[],\"cursor\":4}",
             "{\"messages\":[{\"id\":\"m2\",\"labels\":[null]}]}",
@@ -953,6 +1098,25 @@ public final class AlphaHeadlessBridgeTest {
             """));
         assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
         assertEquals("Mailbox restored", prefs.getString("mail_summary_subject", ""));
+        String owner = """
+            {"connected":true,"configured":true,"provider":"google","side":"owner","connectionId":"mail",
+             "grantedCapabilities":["google.gmail.triage"]}
+            """;
+        for (var denied : List.of(new JSONObject(owner).put("configured", false),
+                new JSONObject(owner).put("provider", "other"), new JSONObject(owner).put("side", "agent"))) {
+            searches.clear();
+            accounts.set("[" + denied + "]");
+            assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+            assertTrue(searches.isEmpty());
+            assertFalse(prefs.contains("mail_summary_subject"));
+            assertFalse(prefs.contains("mail_summary_sender"));
+            assertEquals(0, prefs.getInt("mail_unread_count", -1));
+            accounts.set("[" + denied.put("connectionId", "other") + "," + owner + "]");
+            assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());
+            assertEquals(1, searches.size());
+            assertTrue(searches.get(0).contains("grantId=mail&"));
+            assertEquals("Mailbox restored", prefs.getString("mail_summary_subject", ""));
+        }
         accounts.set("""
             [{"connectionId":"mail","connected":true,"grantedCapabilities":["google.gmail.send"]}]
             """);

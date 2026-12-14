@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
-import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
+import { launcherReport, osReportForDevice } from "../src/commands/ota/device.ts";
+import { generateLocalTlsCerts, installedApkVariant, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed, patternFlags, patternOf } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
 import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
@@ -2481,6 +2482,67 @@ sys.exit(2)
     expect(payload.ok).toBe(true);
     expect(payload.data.mode).toBe("dry-run");
     expect(payload.data.executed).toBe(false);
+  });
+
+  test('ota device fails the OS check when the updater cannot read a channel (spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
+    const os = { fingerprint: "fixture", product: "app", device: "test", buildTimestamp: 100,
+      verifiedBootState: "green", manifestUrl: null };
+    const url = "https://updates.example.test/os";
+    const disabled = await osReportForDevice({ ...os, updater: "disabled" }, url);
+    expect(disabled).toMatchObject({ standing: "fail", verdict: { kind: "updater-disabled" } });
+    expect(disabled.summary).not.toMatch(/flash/i);
+    expect(await osReportForDevice({ ...os, updater: "absent" }, url)).toMatchObject({
+      standing: "fail", verdict: { kind: "no-updater" },
+    });
+  });
+
+  test('ota device checks the installed APK variant (spec/app/update/index.md, "Each installed flavor selects only the well-formed release matching its own flavor and signing root")', async () => {
+    using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "alpha-device-variant-"));
+    const aapt2 = resolveAapt2Path();
+    if (!aapt2) throw new Error("Android build tools are required to compile the APK manifests");
+    const tools = path.dirname(aapt2);
+    const platforms = path.resolve(tools, "../../platforms");
+    const platform = fs.readdirSync(platforms).find(name => /^android-\d+$/.test(name));
+    if (!platform) throw new Error("An Android platform is required to link the APK manifests");
+    const manifest = path.join(directory.path, "AndroidManifest.xml");
+    const apk = path.join(directory.path, "base.apk");
+    const aapt = path.join(tools, "aapt");
+    const pkg = "ai.alphacompute.alphaphone";
+    const autofill = '<service android:name=".Autofill" android:exported="true" android:permission="android.permission.BIND_AUTOFILL_SERVICE"/>';
+    const overlay = '<service android:name=".overlay.AlphaFloatingOverlayService" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC"/>';
+    const read = (exported: boolean, services: string, name = ".MainActivity") => {
+      fs.writeFileSync(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">
+        <application><activity android:name="${name}" android:exported="${exported}"/>${services}</application></manifest>`);
+      execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(platforms, platform, "android.jar"), "-o", apk]);
+      return installedApkVariant(apk, aapt);
+    };
+    const legacy = await read(true, autofill);
+    const core = await read(false, overlay + autofill, pkg + ".MainActivity");
+    const mixed = await read(true, overlay + autofill);
+    expect([legacy, core, mixed, await read(false, overlay), await read(false, overlay.replace("AGENT_IPC", "OTHER") + autofill),
+      await read(true, autofill, ".OtherActivity")]).toEqual(["launcher", "core", "unknown", "unknown", "unknown", "unknown"]);
+
+    expect(await installedApkVariant(manifest, aapt)).toBe("unknown");
+    const installed = { versionCode: 1552, signerSha256: "1".repeat(64), sha256: "2".repeat(64), preinstalledVersionCode: null,
+      installer: "android", selfUpdatePermission: false, debuggable: false };
+    const launcher = { schema: "alpha-update/v1", versionCode: 1563, variant: "launcher", signerSha256: installed.signerSha256,
+      apkUrl: "https://example.test/alpha.apk", sha256: "3".repeat(64), sizeBytes: 123 };
+    const next = { ...launcher, variant: "core", versionCode: 1564 };
+    const check = (variant: typeof core, parsed: unknown) => launcherReport({ ...installed, variant }, { parsed });
+    expect(check(core, launcher)).toMatchObject({ standing: "fail", verdict: { kind: "no-compatible-variant" } });
+    expect(check(legacy, launcher)).toMatchObject({ standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1563 } });
+    const index = { schema: "alpha-update/index-v1", releases: [launcher, next] };
+    expect(check(core, index)).toMatchObject({ standing: "warn", verdict: { kind: "update-offered", channelVersionCode: 1564 } });
+    expect(check(core, index).summary).toContain("Core cannot display");
+    expect(launcherReport({ ...installed, variant: core, selfUpdatePermission: true }, { parsed: index })).toMatchObject({
+      standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1564 },
+    });
+    expect(check(legacy, next).verdict.kind).toBe("no-compatible-variant");
+    expect(check(legacy, index).verdict).toEqual({ kind: "update-offered", channelVersionCode: 1563 });
+    expect(check(mixed, { ...next, variant: "unknown" })).toMatchObject({ standing: "fail", verdict: { kind: "unknown-variant" } });
+    expect(check(core, { ...index, releases: [launcher, { ...next, signerSha256: "4".repeat(64) }] }).verdict.kind).toBe("other-signer");
+    expect(check(core, { ...next, versionCode: 1552, sha256: installed.sha256 }).verdict).toEqual({ kind: "current", channelVersionCode: 1552, sameArtifact: true });
+    expect(check(core, { ...index, releases: [next, next] }).verdict.kind).toBe("channel-unreadable");
   });
 
   test("ota doctor verifies aligned monorepo OTA invariants with JSON output", async () => {

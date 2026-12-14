@@ -1235,10 +1235,14 @@ current header, open panels and composer after the request clears. It reports
 the See screen setting. The owner changes that preference in Settings.
 On Android 17 the elected Assistant can also need Android’s permission
 to read screen context. With See screen on and a current owner, the
-attachment panel offers **Screen**. If Android needs a decision, tapping
-**Screen** reveals **Take screenshot** and **Let Alpha read the screen**.
-Only the latter with an idle composer opens the Android consent dialog.
-A screenshot is a separate one-time attachment. It never grants ongoing access.
+attachment panel offers **Screen**. Tapping **Screen** attaches one screenshot
+of the current eligible window to the draft. It never sends the draft or
+grants ongoing access. If Android needs a decision, holding **Screen** or
+using its **Screen access options** accessibility action reveals **Take
+screenshot** and **Let Alpha read the screen**. Only the latter with an idle
+composer opens the Android consent dialog. If Android blocks the request,
+the options show that restriction. A long press alone never captures or
+asks for permission.
 On Android 14 and later, the bubble stays visible while the selected app
 window is captured. The draft keeps its text. The owner can remove the
 thumbnail or send it. A retired window, chat or turn cannot add an image.
@@ -1258,6 +1262,17 @@ reopen the previous chat after a successful reset. An explicit choice from
 History or a conversation handed over by another Alpha app takes precedence.
 The reset applies to the first conversation only. Later restarts again
 follow the most recently updated conversation.
+
+When Android removes the bubble window, reopening an empty sheet can
+show the last completed typed question and reply again. The same owner,
+session, chat, room and turn must still be current. The unlocked sheet
+must be visible and idle, with no draft, attachment or review in progress.
+Only the two matching final rows from that chat can return, even when
+older pages exist. Only a plain streamed turn with both final message
+identifiers qualifies. Quotes, attachments, extra screen text and
+incomplete turns stay out.
+The bubble keeps no recovery copy of the text and never resends it.
+
 Appending **on the Ask
 Alpha sheet** to a named press distinguishes it from the same label in the
 app behind the sheet. **Fill Search messages on the Ask Alpha sheet with**
@@ -1480,6 +1495,12 @@ draft revision and permission to send must still be current. The draft
 must have a valid recipient, no unfinished address or unsaved edit, and
 no prior or uncertain send. Only the owner can confirm in Inbox. Neither
 the request nor a repeat can press a Send control or approve that review.
+
+In the launcher, a request to discard the current email draft can only
+open Inbox’s existing Keep or Discard question. The same saved revision
+and account must still be in front, without another review or uncertain
+send. The question itself keeps the draft intact. Back sets a draft
+aside and is never a substitute for Discard.
 
 On the launcher's Privacy page in Settings, typing a request to turn
 **Ask before Alpha acts** on or off opens a local owner review only
@@ -1722,6 +1743,14 @@ pure def lawOnlyTheChoosingDraftKeepsAPermittedPicture(chosenVisit: CaptureVisit
 ```
 
 ### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front
+
+On a new Android Core installation, the native phone negotiates its
+supported capabilities before handing the first eligible turn to the
+screen worker. Registration includes screen control only when offered.
+The worker checks the existing owner and installation and sends only
+`screen.control.v1` for its turn. It cannot register, revoke or replace
+the phone. If it cannot verify the enrollment, it returns before sending
+the message so the ordinary guarded path can handle it once.
 
 The phone declares `screen.control.v1`, and the agent proposes a
 `screen_press` or a `screen_fill` that names a control by the label the
@@ -1967,6 +1996,18 @@ The agent offers capabilities when the phone enrolls; each area says what
 it runs on this build. Every turn, proposal and view request, and every
 voice turn, carries the selection, read again for each request; a name the
 agent did not offer is never sent, and an empty selection sends nothing.
+
+On an updated phone, Phone use offers to restore controls only when Core
+can verify an existing registration lacks one the phone and agent support.
+Only the signed owner can confirm, during the same unlocked visit, for
+new private chat and voice requests to create Notes folders or adjust
+appearance, text size and volume. The review
+lists only missing groups the current phone session can use. Restoring
+a permission does not replace an active session or cancel another read.
+Core alone checks the registration, consumes the review once within a
+minute and verifies the result by reading it back. A changed registration,
+busy phone or expired visit requires a fresh review. No request is replayed.
+Keys, workflow capabilities and approval settings stay unchanged.
 
 ```quint
 pure def sentNames(offered: Set[str], runs: Set[str]): Set[str] = offered.intersect(runs)

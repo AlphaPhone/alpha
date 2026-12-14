@@ -4302,6 +4302,21 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(contacts, access.replace("[]",
                 "[{\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"}]".formatted(label, handle))));
         }
+        for (String layer : List.of("contacts-new", "contacts-edit")) {
+            String cancel = """
+                [{"role":"button","label":"Cancel","id":"%s","consequence":"destructive"}]
+                """.formatted(handle);
+            String offered = description.formatted(layer).replace("[]", cancel);
+            var draft = ThinNotesObservation.offer(contacts, offered);
+            assertNotNull(draft);
+            assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", "Cancel", "destructive", false)), draft.controls());
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace(",\"consequence\":\"destructive\"", "")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace("destructive", "outward")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(contacts, offered.replace(layer, "contacts-detail")));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(legacy, layer, "button", "Cancel"));
+            assertNull(ThinNotesObservation.ownerReviewConsequence(files, layer, "button", "Cancel"));
+        }
         record ContactScreen(String layer, String title, String role, String control) {}
         var screens = List.of(
             new ContactScreen("contacts-list", "Contacts", "button", "Clear filter"),
@@ -4550,6 +4565,8 @@ public final class AlphaSuitePolicyTest {
             assertTrue("Expected native package in policy: " + pkg, policy.isKnownPackage(pkg));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/health"));
             assertTrue(policy.isAgentRouteAllowed(pkg, "/api/status"));
+            assertFalse(policy.isAgentRouteAllowed(pkg, AlphaIpcContract.CONTROL_UPGRADE_ROUTE));
+            assertFalse(policy.isAgentRouteAllowed(pkg, AlphaIpcContract.CONTROL_UPGRADE_ROUTE + "?from=settings"));
             assertFalse(policy.isAgentRouteAllowed(pkg, "/api/alpha-control/interrupt"));
             if (!"ai.alphacompute.native.wallet".equals(pkg)) {
                 assertFalse(policy.isAgentRouteAllowed(pkg, "/api/wallet"));
@@ -4957,6 +4974,22 @@ public final class AlphaSuitePolicyTest {
             assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", chosen));
             assertTrue(AlphaIpcContract.isReadablePreferenceKey(chosen));
         }
+    }
+
+    @Test public void googleSettingsCanManageConnectionsWithoutAccessToDriveFiles() {
+        var policy = AlphaSuitePolicy.defaults();
+        String google = "/api/v1/eliza/google/";
+        for (String pkg : new String[]{"ai.alphacompute.settings", "ai.alphacompute.os.settings"}) {
+            for (String path : new String[]{"accounts", "status", "connect/initiate", "disconnect"}) {
+                assertTrue(path, policy.isCloudRouteAllowed(pkg, google + path));
+            }
+            for (String path : new String[]{"drive/files", "drive/files/one", "drive/files/id/content",
+                "drive/files?side=owner", "drive/about", "drive/drives", "drive/files/id/export"}) {
+                assertFalse(path, policy.isCloudRouteAllowed(pkg, google + path));
+                assertTrue(path, policy.isCloudRouteAllowed("ai.alphacompute.native.files", google + path));
+            }
+        }
+        assertFalse(policy.isCloudRouteAllowed("ai.alphacompute.native.files", google + "disconnect"));
     }
 
     @Test public void parsesCompiledSuitePolicyMatchingDefaults() throws Exception {

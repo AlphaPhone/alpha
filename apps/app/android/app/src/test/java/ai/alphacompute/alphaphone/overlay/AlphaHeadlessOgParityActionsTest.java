@@ -127,14 +127,14 @@ public final class AlphaHeadlessOgParityActionsTest {
         }
 
         @Override public AlphaHeadlessDeviceActionClient.SystemAppearanceResult applySystemAppearance(
-            AlphaHeadlessDeviceActionClient.SystemAppearanceOperation op
+            AlphaHeadlessDeviceActionClient.SystemAppearanceOperation op, long epoch, java.util.function.BooleanSupplier current
         ) {
             calls.add("system_appearance:" + op.theme());
             return new AlphaHeadlessDeviceActionClient.SystemAppearanceResult(true, op.theme());
         }
 
         @Override public AlphaHeadlessDeviceActionClient.SystemTextSizeResult applySystemTextSize(
-            AlphaHeadlessDeviceActionClient.SystemTextSizeOperation op
+            AlphaHeadlessDeviceActionClient.SystemTextSizeOperation op, long epoch, java.util.function.BooleanSupplier current
         ) {
             calls.add("system_text_size:" + op.change() + ":" + op.percent());
             int pct = op.percent() != null ? op.percent() : ("larger".equals(op.change()) ? 115 : 85);
@@ -449,6 +449,55 @@ public final class AlphaHeadlessOgParityActionsTest {
         JSONObject textSizeReceipt = findReceiptBody(recorded, "prop-s-text");
         assertNotNull(textSizeReceipt);
         assertEquals(115, textSizeReceipt.getJSONObject("result").getInt("percent"));
+    }
+
+    // spec/app/settings/preferences.md, "The owner changes a preference, the agent only the appearance and the text size, and the phone none"
+    // spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"
+    @Test public void onlyTheCurrentDirectSystemControlProposalMaySkipOwnerReview() throws Exception {
+        for (var operation : List.of(new JSONObject().put("type", "system_appearance").put("theme", "light"),
+            new JSONObject().put("type", "system_text_size").put("change", "larger"),
+            new JSONObject().put("type", "system_volume").put("stream", "media").put("change", "down"))) {
+            String controlId = operation.getString("type");
+            for (String scenario : List.of("direct", "unary-direct", "ask-first", "review", "review-with-message",
+                "unbound", "earlier", "other-proposal", "multiple", "no-message", "no-installation", "malformed", "workflow")) {
+                var exec = new ParityExecutor();
+                boolean askFirst = scenario.equals("ask-first");
+                var client = newClient(exec, askFirst);
+                var recorded = new ArrayList<RecordedRpc>();
+                var request = proposal(controlId, operation);
+                var payload = request.getJSONObject("payload");
+                var actions = new JSONArray().put(terminalAction(controlId, !scenario.startsWith("review")));
+                switch (scenario) {
+                    case "earlier" -> payload.put("requestMessageId", "previous-message");
+                    case "other-proposal" -> actions = new JSONArray().put(terminalAction("other", true));
+                    case "multiple" -> actions.put(terminalAction("other", true));
+                    case "no-message", "review" -> payload.remove("requestMessageId");
+                    case "no-installation" -> payload.remove("installationId");
+                    case "malformed" -> payload.put("version", "1");
+                    case "workflow" -> payload.put("workflow", new JSONObject());
+                }
+                var reply = AlphaFilesReply.from(scenario.equals("unary-direct")
+                    ? new JSONObject().put("userMessageId", "current-user-message").put("actionResults", actions)
+                    : terminal("current-user-message", actions));
+                var turn = scenario.equals("unbound") ? null : new AlphaHeadlessDeviceActionClient.FilesTurn(
+                    reply, AlphaFilesReply.Mode.REVIEW, () -> true, () -> false, null, ignored -> {});
+                var reviews = new ArrayList<String>();
+                var outcome = client.pollAndReviewPendingProposals(createRpc(recorded, new JSONArray().put(request)), 1L,
+                    (id, kind, title, detail, approve, cancel, choose) -> {
+                        assertTrue(exec.calls.isEmpty());
+                        reviews.add(id);
+                        choose.accept(askFirst);
+                    }, turn).get(0).get(5, TimeUnit.SECONDS);
+                boolean direct = scenario.equals("direct") || scenario.equals("unary-direct");
+                boolean applied = askFirst || direct;
+                assertEquals(controlId + " " + scenario, direct ? 0 : 1, reviews.size());
+                assertEquals(scenario, applied ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED
+                    : AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, outcome);
+                assertEquals(scenario, applied ? 1 : 0, exec.calls.size());
+                assertEquals(scenario, applied, recorded.stream().anyMatch(call -> call.path().endsWith("/claim")));
+                assertEquals(scenario, applied, findReceiptBody(recorded, controlId) != null);
+            }
+        }
     }
 
     @Test public void aReviewedPathMustBeResolvedBeforeApprovalAndADirectPositionRequiresTheOriginalListing() {

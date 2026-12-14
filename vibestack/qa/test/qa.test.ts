@@ -1,4 +1,5 @@
 import { readSpecs } from "../../parse.ts";
+import { citationLookup } from "../../review.ts";
 import { danglingCitations, fileCitationSpans } from "../../util.ts";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -193,7 +194,7 @@ describe("qa stories discovery", () => {
     expect(findStories(stories, createStory.slug).map((s) => s.id)).toEqual([createStory.id]);
   });
 
-  it("supports monorepo owner packages under apps/<area>", () => {
+  it("supports monorepo owner packages under apps/<area>", async () => {
     const root = makeProject({
       "package.json": JSON.stringify({ name: "mono-root", private: true }, null, 2),
       "spec/app/index.md": [
@@ -206,15 +207,35 @@ describe("qa stories discovery", () => {
       ].join("\n"),
       "apps/app/package.json": JSON.stringify({ name: "@repo/app", type: "module" }, null, 2),
       "apps/app/src/greet.ts": `// ${cite("spec/app/index.md", "Story: Greet visitor")}\n` + 'export const greet = (n: string) => `Hi ${n}`;\n',
-      "apps/app/test/greet.test.ts": `// ${cite("spec/app/index.md", "Story: Greet visitor")}\nimport { expect, it } from "vitest";\nimport { greet } from "../src/greet.ts";\nit("greets Ada", () => expect(greet("Ada")).toBe("Hi Ada"));\n`,
+      "apps/app/test/greet.test.ts": [
+        "// " + cite("spec/app/index.md", "Story: Greet visitor"),
+        'import { execFileSync } from "node:child_process";',
+        'import { expect, it } from "vitest";',
+        'import { greet } from "../src/greet.ts";',
+        'it("greets Ada", () => expect(greet(execFileSync("qa-owner-node", ["-p", "process.argv[1]", "Ada"], { encoding: "utf8" }).trim())).toBe("Hi Ada"));',
+      ].join("\n"),
     });
 
+    const executable = path.join(root, "apps/app/node_modules/.bin/qa-owner-node");
+    fs.mkdirSync(path.dirname(executable), { recursive: true });
+    if (process.platform === "win32") fs.copyFileSync(process.execPath, executable + ".exe");
+    else fs.symlinkSync(process.execPath, executable);
     const stories = discoverStories(root);
     expect(stories).toHaveLength(1);
     expect(stories[0].owner).toBe("apps/app");
     expect(stories[0].srcFiles).toEqual(["apps/app/src/greet.ts"]);
     expect(stories[0].testFiles).toEqual(["apps/app/test/greet.test.ts"]);
     expect(stories[0].coverage).toBe("covered");
+    const inherited = (process.env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute).join(path.delimiter);
+    vi.stubEnv("PATH", inherited);
+    try {
+      const run = await invoke(["run", "--story", "Greet visitor", "--json"], root);
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+      expect(JSON.parse(run.stdout).recorded[0].status).toBe("pass");
+      expect(process.env.PATH).toBe(inherited);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -700,6 +721,59 @@ describe("qa CLI commands", () => {
     recordQaReceipt(root, { ...input, branch, fingerprint: uncovered.fingerprint });
     expect((await trace()).stories[0].qa.status).toBe("uncovered");
     expect(planQa(root, { story: story.id, branch }).selectedStories).toHaveLength(1);
+  });
+
+  it("invalidates only QA receipts affected by the declared Turbo test environment without exposing values", async () => {
+    const root = makeProject({
+      "package.json": '{"private":true}',
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "turbo.json": JSON.stringify({ tasks: { test: {}, "@sample/widget#test": { env: ["DEVICE_TARGET"] } } }),
+    });
+    for (const name of ["widget", "sibling"]) {
+      const spec = "spec/" + name + "/index.md";
+      const citation = cite(spec, "Story: Select device");
+      writeFile(root, spec, [
+        "# Devices", "", "## Story: Select device", "", "Pick a test device.", "",
+        "### The default device is a phone", "", "Use a phone when no device was selected.", "",
+        "```quint", 'pure val defaultDevice = "phone"', "```", "",
+      ].join("\n"));
+      writeFile(root, `apps/${name}/package.json`, JSON.stringify({ name: "@sample/" + name, scripts: { test: "vitest run" } }));
+      const target = name === "widget" ? 'process.env.DEVICE_TARGET ?? "phone"' : '"phone"';
+      writeFile(root, `apps/${name}/src/device.ts`, `// ${citation}\nexport const device = () => ${target};`);
+      writeFile(root, `apps/${name}/test/device.test.ts`, [
+        'import { expect, it } from "vitest";',
+        'import { device } from "../src/device.ts";',
+        `it('selects a device (${citation})', () => expect(device()).toBe("phone"));`,
+      ].join("\n"));
+    }
+    const branch = "main";
+    const plan = () => planQa(root, { branch, changed: true });
+    try {
+      vi.stubEnv("DEVICE_TARGET", undefined);
+      const entries = plan().stories;
+      expect(entries).toHaveLength(2);
+      for (const { story, fingerprint } of entries) recordQaReceipt(root, { storyId: story.id, fingerprint, status: "pass", branch });
+      vi.stubEnv("UNRELATED_TARGET", "untracked");
+      expect(plan().selectedStories).toEqual([]);
+      const widget = entries.find(({ story }) => story.owner === "apps/widget")!;
+      const keys = new Set([widget.fingerprint]);
+      for (const target of ["", "private-device-alpha", "private-device-beta"]) {
+        vi.stubEnv("DEVICE_TARGET", target);
+        const current = plan();
+        expect(current.selectedStories.map(({ story, status }) => [story.id, status])).toEqual([[widget.story.id, "stale"]]);
+        keys.add(current.selectedStories[0].fingerprint);
+      }
+      expect(keys.size).toBe(4);
+      const report = await invoke(["trace", "--branch", branch, "--story", widget.story.id, "--json"], root);
+      expect(report.code, report.stderr || report.stdout).toBe(0);
+      expect(JSON.parse(report.stdout).stories[0].qa.status).toBe("stale");
+      expect(report.stdout + report.stderr).not.toContain("private-device-");
+      vi.stubEnv("DEVICE_TARGET", undefined);
+      expect(plan().selectedStories).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("rejects damaged or misfiled receipts without losing other results or silently falling back", () => {
@@ -1862,6 +1936,51 @@ describe("qa audit hardening regressions", () => {
     ]) {
       writeFile(root, "test/dynamic.test.ts", `import { expect, it } from "vitest";\n${dynamicBody}`);
       expect(resolveSurgicalTestFilter(path.join(root, "test/dynamic.test.ts"), [loginStory])).toBeUndefined();
+    }
+  });
+
+  it("decodes quoted headings once per citation and preserves the exact source span", () => {
+    const heading = 'Story: "Use my location" in C:\\Docs and "Go"';
+    const citation = 'spec/index.md, ' + JSON.stringify(heading);
+    const next = cite("spec/index.md", "Story: Continue");
+    for (const file of ["src/app.ts", "src/app.vibe", "src/app.rs", "src/app.py", "src/App.java", "src/App.kt", "test/app.test.ts"]) {
+      const title = file.startsWith("test/");
+      const prefix = file.endsWith(".py") ? "#" : "//";
+      const source = title ? "it(" + JSON.stringify(citation + "; " + next) + ", () => {});" : prefix + " " + citation + "; " + next;
+      const spans = fileCitationSpans(file, source, "spec");
+      expect(spans.map(({ citation }) => citation.heading), file).toEqual([heading, "Story: Continue"]);
+      expect(spans.map(({ start, end }) => source.slice(start, end)), file)
+        .toEqual([citation, next].map((text) => title ? JSON.stringify(text).slice(1, -1) : text));
+    }
+  });
+
+  it("keeps literal paths distinct from escaped headings when matching adjacent citations and selecting tests", () => {
+    const spec = "spec/index.md";
+    const headings = ["Story: C:\\", "Story: \\\\server\\share", "Story: \\server\\share", 'Story: "Go" in C:\\Docs'];
+    const links = headings.map((heading, i) => i === 3 ? spec + ", " + JSON.stringify(heading) : cite(spec, heading));
+    const source = "// " + links.join("; ");
+    const spans = fileCitationSpans("src/paths.ts", source, "spec");
+    expect(spans.map(({ start, end }) => source.slice(start, end))).toEqual(links);
+    const test = "test/paths.test.ts";
+    const root = makeProject({
+      "package.json": '{"name":"paths","type":"module"}',
+      [spec]: "# Paths\n\n" + headings.map((heading) => "## " + heading + "\n\nOpen the path.\n").join("\n"),
+      "src/paths.ts": source + "\nexport const open = () => true;\n",
+      [test]: [
+        'import { it, expect } from "vitest";',
+        'import { open } from "../src/paths.ts";',
+        ...links.map((link, i) => 'it("case ' + i + '", () => { /* ' + link + ' */ expect(open()).toBe(true); });'),
+      ].join("\n"),
+    });
+    expect(danglingCitations(root, readSpecs(root))).toEqual([]);
+    const stories = discoverStories(root);
+    expect(stories.map((story) => story.title)).toEqual(headings);
+    const citedAt = citationLookup(root);
+    for (const [i, story] of stories.entries()) {
+      expect(citedAt(spec, story.title).sort()).toEqual(["src/paths.ts:1", test + ":" + (i + 3)]);
+      expect(story.srcFiles).toEqual(["src/paths.ts"]);
+      expect(story.journeyFiles).toEqual([test]);
+      expect(resolveSurgicalTestFilter(path.join(root, test), [story])?.pattern).toBe("^case " + i + "$");
     }
   });
 

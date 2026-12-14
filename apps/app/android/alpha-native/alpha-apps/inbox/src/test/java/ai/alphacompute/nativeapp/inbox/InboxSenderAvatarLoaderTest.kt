@@ -22,6 +22,63 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InboxSenderAvatarLoaderTest {
+    @Test
+    fun contactPicturesRequireOneExactEmailOwner() {
+        val target = "river@example.invalid"
+        val match = SenderPhotoRow(2L, "River@Example.Invalid", "picture")
+        val partial = SenderPhotoRow(1L, "river@example.invalid.example", "different")
+        assertNull(senderPhotoMatch(target, listOf(partial)))
+        assertEquals(match, senderPhotoMatch(target, listOf(partial, match)))
+        assertEquals(match, senderPhotoMatch(target, listOf(match.copy(thumbnail = null), match)))
+        assertNull(senderPhotoMatch(target, listOf(match, match.copy(id = 3L))))
+        assertNull(senderPhotoMatch(target, listOf(match.copy(id = 0L))))
+    }
+
+    @Test
+    fun refreshingRechecksContactMissesAndRevokedAccessHidesCachedPictures() = runTest {
+        var allowed = false
+        var picture: String? = null
+        val local = mutableListOf<String>()
+        val resolver = InboxSenderAvatarResolver<String>(
+            contactFetcher = { local += it; picture },
+            brandFetcher = brandHits { error("No remote request expected") },
+            canReadContacts = { allowed },
+        )
+        val sender = "River <river@example.invalid>"
+        assertNull(resolver.resolve(sender, false))
+        assertTrue(local.isEmpty())
+        allowed = true
+        assertNull(resolver.resolve(sender, false))
+        picture = "first"
+        resolver.refreshContacts()
+        assertEquals("first", resolver.resolve(sender, false)?.image)
+        allowed = false
+        assertNull(resolver.peek(sender, false))
+        assertNull(resolver.resolve(sender, false))
+        allowed = true
+        picture = "replacement"
+        resolver.refreshContacts()
+        assertEquals("replacement", resolver.resolve(sender, false)?.image)
+        assertNull(resolver.resolve("$sender, Other <other@example.invalid>", true))
+        assertEquals(List(3) { "river@example.invalid" }, local)
+    }
+
+    @Test
+    fun revokingContactsDuringLookupCannotDisplayItsResult() = runTest {
+        var allowed = true
+        val resolver = InboxSenderAvatarResolver<String>(
+            contactFetcher = { allowed = false; "retired" },
+            brandFetcher = brandHits { error("No remote request expected") },
+            canReadContacts = { allowed },
+        )
+        val sender = "sora@example.invalid"
+        assertNull(resolver.resolve(sender, false))
+        assertNull(resolver.peek(sender, false))
+        resolver.refreshContacts()
+        allowed = true
+        assertNull(resolver.peek(sender, false))
+    }
+
 
     @Test
     fun corporateBrandDomainAndCandidateUrlsSkipPersonalDomainsAndPrivateHosts() {

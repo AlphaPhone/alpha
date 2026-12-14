@@ -8,6 +8,8 @@ import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync.Agenda;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
+import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -49,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
@@ -167,7 +170,17 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
-    private enum Kind { CALL, FEED, STATUS }
+    private enum Kind { CALL, FEED, STATUS, READ_REPLY }
+
+    private static final String ASSISTANT = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE;
+    private static final String READ_UUID = "[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
+    private static final Pattern READ_SUB = Pattern.compile("assistant-read-" + READ_UUID);
+    private static final Pattern READ_CALL = Pattern.compile("msg-" + READ_UUID);
+
+    static boolean admitsReadSubscription(String pkg, String sub, String call) {
+        return ASSISTANT.equals(pkg) && sub != null && READ_SUB.matcher(sub).matches()
+            && call != null && READ_CALL.matcher(call).matches();
+    }
 
     private final class ActiveHandle implements IBinder.DeathRecipient {
         final String owner;
@@ -180,6 +193,8 @@ public final class AlphaAgentBrokerService extends Service {
         final AlphaAgentService.Session session;
         final Runnable canceled;
         private volatile boolean ended;
+        private IAlphaEventCallback readCallback;
+        private String readCall;
         private AutoCloseable cleanup;
         private AlphaBrokerTurnBridge.ChatTurn chatTurn;
 
@@ -261,7 +276,7 @@ public final class AlphaAgentBrokerService extends Service {
             unlink();
             closeQuietly(bodyFd);
             closeResource(cleanup);
-            if (abort && kind != Kind.STATUS) channel.abort(owner, id);
+            if (abort && (kind == Kind.CALL || kind == Kind.FEED)) channel.abort(owner, id);
             active.remove(key, this);
             return true;
         }
@@ -514,6 +529,26 @@ public final class AlphaAgentBrokerService extends Service {
                 subscribeStatus(owner, subId, cb, callingPkg);
                 return;
             }
+            // One private response to the same signed Assistant process. No agent feed is opened.
+            if ("assistant-read".equals(topic)) {
+                if (!admitsReadSubscription(callingPkg, subId, clientId)) {
+                    notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_ROUTE_REFUSED);
+                    return;
+                }
+                var sub = new ActiveHandle(owner, subId, Kind.READ_REPLY, cb.asBinder(), null,
+                    () -> notifyEventEnd(cb, subId, "aborted", ""));
+                sub.readCallback = cb;
+                sub.readCall = clientId;
+                if (!sub.current() || sub.register() != null) {
+                    notifyEventEnd(cb, subId, "failed", AlphaIpcContract.FAIL_NOT_READY);
+                    return;
+                }
+                var timer = new android.os.Handler(android.os.Looper.getMainLooper());
+                Runnable retire = () -> { if (sub.finish(false)) sub.canceled.run(); };
+                timer.postDelayed(retire, 15 * 60_000L);
+                sub.attach(() -> timer.removeCallbacks(retire));
+                return;
+            }
             Topic channelTopic = switch (topic) {
                 case "view" -> Topic.VIEW;
                 case "voice" -> Topic.VOICE;
@@ -700,6 +735,35 @@ public final class AlphaAgentBrokerService extends Service {
         return AlphaMapsNavigationRelay.open(this, policy, origin, convId, headers);
     }
 
+    private void bindReadReply(ActiveHandle handle, AlphaBrokerTurnBridge.PreparedTurn turn, String chat, byte[] body) {
+        if (body == null) return;
+        String request;
+        try {
+            var value = new JSONObject(new String(body, java.nio.charset.StandardCharsets.UTF_8)).opt("clientMessageId");
+            if (!(value instanceof String id)) return;
+            request = id;
+        } catch (JSONException invalid) {
+            return;
+        }
+        String subscription = "assistant-read-" + request;
+        if (!READ_SUB.matcher(subscription).matches()) return;
+        var sub = active.get(scopedKey(handle.owner, subscription));
+        BooleanSupplier current = () -> sub != null && sub.kind == Kind.READ_REPLY && !sub.ended
+            && sub.current() && sub.session.equals(handle.session) && sub.channel == handle.channel
+            && handle.id.equals(sub.readCall) && sub.binder.isBinderAlive()
+            && ASSISTANT.equals(AlphaContextRegistryService.currentForegroundRegisteredPackage())
+            && AlphaIpcContract.isInteractiveAndUnlocked(this);
+        turn.bindReadReply(request, chat, handle.session.epoch(), current, text -> {
+            if (!current.getAsBoolean() || !sub.finish(false) || !sub.current()) return;
+            try {
+                sub.readCallback.onEvent(subscription, 1L, new JSONObject().put("conversationId", chat)
+                    .put("text", text).toString());
+            } catch (RemoteException | JSONException lost) {
+                notifyEventEnd(sub.readCallback, subscription, "failed", AlphaIpcContract.FAIL_BROKEN);
+            }
+        });
+    }
+
     private boolean cancel(String owner, String id, boolean call) {
         ActiveHandle handle = active.get(scopedKey(owner, id));
         if (handle == null || call != (handle.kind == Kind.CALL) || !handle.finish(true)) return false;
@@ -803,6 +867,12 @@ public final class AlphaAgentBrokerService extends Service {
         }
     }
 
+    static boolean nativeSignalList(String caller, String method, String path) {
+        String list = "/api/signal/account/chats";
+        return SIGNAL_PACKAGE.equals(caller) && "GET".equals(method) && path != null &&
+            (path.equals(list) || path.startsWith(list + "?"));
+    }
+
     private FailCode dispatch(
         ActiveHandle handle, String callingPkg, String method, String path, byte[] inlineBody, String headersJson,
         IAlphaRequestCallback unary, IAlphaStreamCallback stream,
@@ -844,6 +914,10 @@ public final class AlphaAgentBrokerService extends Service {
         byte[] outgoingBody = brokerTurn != null ? brokerTurn.body() : turn.body();
         Map<String, Object> outgoingHeaders = brokerTurn != null ? brokerTurn.headers() : requestHeaders;
         if (brokerTurn != null && !handle.attach(brokerTurn)) return FailCode.BROKEN;
+        if (brokerTurn != null && unary != null && handle.owner.startsWith("ipc-" + ASSISTANT + "-")) {
+            String chat = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
+            if (chat != null && !chat.isBlank()) bindReadReply(handle, brokerTurn, chat, outgoingBody);
+        }
         if (!handle.attach(openMapsNavigationRelay(handle, method, path, outgoingHeaders))) return FailCode.BROKEN;
         String turnPrompt = brokerTurn != null && brokerTurn.turnPrompt() != null
             ? brokerTurn.turnPrompt()
@@ -852,8 +926,10 @@ public final class AlphaAgentBrokerService extends Service {
         boolean localPii = ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS && AlphaSuitePolicy.LOCAL_PII_PATH.equals(path);
         var privacy = localPii ? AlphaLocalPiiChoice.begin(this, handle.session, method, body) : null;
         if (localPii && privacy == null) return FailCode.NOT_READY;
+        UnaryOperator<byte[]> nativeList = unary != null && nativeSignalList(callingPkg, method, path)
+            ? AlphaAgentService.prepareSignalChatList(handle.session) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy,
+            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList,
                 widgetRefresh(method, path))
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
@@ -979,7 +1055,8 @@ public final class AlphaAgentBrokerService extends Service {
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
                                                   String turnPrompt, BooleanSupplier signalWipe,
                                                   AlphaBrokerTurnBridge.PreparedTurn brokerTurn, boolean recordRooms,
-                                                  AlphaLocalPiiChoice.Receipt privacy, LongConsumer refreshWidgets) {
+                                                  AlphaLocalPiiChoice.Receipt privacy,
+                                                  UnaryOperator<byte[]> nativeList, LongConsumer refreshWidgets) {
         return new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -999,7 +1076,9 @@ public final class AlphaAgentBrokerService extends Service {
                             if (handle.finish(false)) notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Privacy choice changed");
                             return;
                         }
-                        try (PfdStreams.Payload packed = PfdStreams.pack(delivered, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
+                        byte[] appBody = privacy == null && nativeList != null && outcome.status() == 200 && handle.current()
+                            ? nativeList.apply(replyBody) : delivered;
+                        try (PfdStreams.Payload packed = PfdStreams.pack(appBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
                             if (!handle.finish(false)) return;
                             if (!handle.current()) {
                                 notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Resident changed");
@@ -1249,6 +1328,7 @@ public final class AlphaAgentBrokerService extends Service {
                     calendar = true;
                     continue;
                 }
+                if (AlphaControlUpgrade.DETAIL.equals(normalizedKey)) return null;
                 if (session != null && "x-alpha-owner-scope".equals(normalizedKey)) {
                     if (scope || !session.ownerScope().equals(rawValue)) return null;
                     scope = true;

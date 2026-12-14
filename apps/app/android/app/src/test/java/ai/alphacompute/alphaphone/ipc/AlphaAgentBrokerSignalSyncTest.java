@@ -29,6 +29,15 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaAgentBrokerSignalSyncTest {
+    @Test public void nativeImagesAreScopedToTheSignalListOnly() {
+        String app = "ai.alphacompute.native.signal";
+        String path = "/api/signal/account/chats";
+        assertTrue(AlphaAgentBrokerService.nativeSignalList(app, "GET", path + "?limit=50"));
+        assertTrue(!AlphaAgentBrokerService.nativeSignalList(app, "GET", path + "/messages"));
+        assertTrue(!AlphaAgentBrokerService.nativeSignalList(app, "POST", path));
+        assertTrue(!AlphaAgentBrokerService.nativeSignalList("ai.alphacompute.native.telegram", "GET", path));
+    }
+
     private static AgentChannel newClosedChannel() {
         AgentSocketClient socket = new AgentSocketClient(
             path -> {

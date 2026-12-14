@@ -264,21 +264,21 @@ class WorkflowsAgentClient(
                 bodyJson = "{}",
             ),
         )
-        return resp?.isSuccess == true && WorkflowsJsonCodec.taskFired(resp.bodyJson)
+        return resp?.isSuccess == true && WorkflowsJsonCodec.taskFired(resp.bodyJson, taskId)
     }
 
-    suspend fun applyScheduledTaskVerb(taskId: String, verb: String): Boolean {
-        if (!probe.isConnected) return false
+    internal suspend fun applyScheduledTaskVerb(taskId: String, change: TaskChange): TaskChangeResult {
+        if (!probe.isConnected) return TaskChangeResult.UNCONFIRMED
         val key = "key-${UUID.randomUUID().toString().take(8)}"
         val resp = probe.request(
             BrokerRequestFrame(
                 callId = nextId("st-verb"),
                 method = "POST",
-                path = WorkflowsApiRoutes.taskVerb(taskId, verb),
+                path = WorkflowsApiRoutes.taskVerb(taskId, change.verb),
                 bodyJson = """{"idempotencyKey":"$key"}""",
             ),
         )
-        return resp?.isSuccess == true && WorkflowsJsonCodec.confirmsTaskChange(resp.bodyJson, taskId, verb)
+        return WorkflowsJsonCodec.taskChangeResult(resp, taskId, change)
     }
 
     suspend fun decideApproval(

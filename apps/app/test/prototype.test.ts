@@ -1,11 +1,16 @@
 import { pathToFileURL } from "node:url";
-import { type Browser, chromium } from "playwright";
+import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
 import { touch } from "./capture/flows/shell.ts";
 
 let browser: Browser;
 beforeAll(async () => { browser = await chromium.launch(); });
 afterAll(async () => { await browser?.close(); });
+
+async function selectNativeBuild(page: Page) {
+  await page.locator('[data-proto-id="proto-build"]').click();
+  await page.locator("main[data-native-suite]").waitFor({ state: "visible" });
+}
 
 async function preview(file: string) {
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
@@ -41,7 +46,7 @@ async function billingPreview(build: (typeof accountBuilds)[number]) {
   const account = await preview("account");
   const { page } = account;
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  if (build === "native") await selectNativeBuild(page);
   else await page.reload();
   await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
   return account;
@@ -146,7 +151,7 @@ it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms 
 
 it('Separates reported device settings from unconfirmed choices (spec/app/settings/preferences.md, "Story: Check which device settings took effect")', async () => {
   const { phone, page, scenario } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
   await phone.locator('[data-page="DevicePrivacy"]').click();
   const smooth = phone.getByRole("switch", { name: "Smooth display" });
@@ -176,7 +181,7 @@ it('Separates reported device settings from unconfirmed choices (spec/app/settin
 
 it('Keeps offline native redaction choices with their owner (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
   const { phone, page, scenario, action } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   const settings = async (state: string) => {
     await scenario(state);
     await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
@@ -206,7 +211,7 @@ it('Keeps offline native redaction choices with their owner (spec/app/settings/l
 
 it('Offers retry without claiming protection after a failed load (spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model")', async () => {
   const { phone, page, scenario } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await scenario("pii-retry");
   const ready = phone.getByText("Hides personal details on this phone before cloud requests.");
   expect(await ready.count()).toBe(0);
@@ -219,7 +224,7 @@ it('Offers retry without claiming protection after a failed load (spec/app/setti
 
 it('Keeps See screen with the owner and withholds native Ask Alpha reads and presses while off (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
   const { ask, phone, page, scenario } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
   await phone.locator('[data-page="PhoneUse"]').click();
   const sharing = phone.getByRole("switch", { name: "See screen" });
@@ -241,7 +246,7 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
 
 it('Reviews an ordinal on the native List page and changes the unsaved reminder without reporting list names (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { ask, phone, page, submit } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Reminders");
   await phone.getByRole("button", { name: "New reminder", exact: true }).click();
   const list = phone.locator('[data-proto-id="rem-ed-opt-list"]');
@@ -273,7 +278,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
   await phone.getByRole("button", { name: "Add alarm", exact: true }).waitFor();
 
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
   const receipt = async (control: string) => {
@@ -345,7 +350,7 @@ it('Opens and fills a launcher alarm chooser through Ask Alpha and controls visi
 
 it('Reviews the draft name and cancels without renaming the selected folder (spec/app/files/index.md, "Story: Change my files")', async () => {
   const { phone, page, submit, ask } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
   await phone.locator('[data-proto-id="fl-storage-internal"]').click();
   await phone.getByRole("button", { name: "Files options" }).click();
@@ -367,7 +372,7 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
 
 it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app/files/index.md, "Story: Browse my storage")', async () => {
   const { phone, page, submit } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Files");
   const storage = phone.locator('[data-proto-id="fl-storage-internal"]');
   const options = phone.getByRole("button", { name: "Files options" });
@@ -385,9 +390,12 @@ it('Lets Ask Alpha return from a nested native Files folder to storage (spec/app
   expect(await phone.locator("[data-screen-reply]").last().innerText()).toContain("Pressed “Browse storage”");
 });
 
-it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library")', async () => {
+it('Distinguishes limited, denied and locked Photos from an empty library (spec/app/photos/index.md, "Story: Give Photos access"; spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/trash.md, "Story: See what I deleted")', async () => {
   const { action, phone, scenario, page } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
+  const access = 'spec/app/photos/index.md, "Story: Give Photos access"';
+  const control = (name: string, quint: string, story = access) =>
+    phone.getByRole("button", { name, exact: true }).and(action(quint)).and(phone.locator(`[data-story='${story}']`));
   await scenario("photos-locked");
   await phone.getByText("Unlock to continue", { exact: true }).waitFor();
   expect(await action("askAccess").count()).toBe(0);
@@ -396,19 +404,25 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Photos access needed").waitFor();
   expect(await phone.getByText("No photos", { exact: true }).count()).toBe(0);
   expect(await action("askAccess").count()).toBe(0);
-  await action("openSettings").click();
+  await control("Open settings", "openSettings").click();
   await phone.locator('[data-proto-id="view-settings-top"]').waitFor();
   await scenario("photos-limited");
   await phone.getByText("Only selected items are visible").waitFor();
-  await action("pickItems").click();
+  await control("Choose items or allow all", "pickItems").click();
   await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
   expect(await action("pickItems").count()).toBe(1);
   expect(await action("openSettings").count()).toBe(1);
+  await control("Allow all photos", "openSettings").click();
+  await phone.locator('[data-proto-id="view-settings-top"]').waitFor();
   await scenario("photos-error");
-  await action("retry").click();
+  await control("Try again", "retry", 'spec/app/photos/index.md, "Story: Browse the library"').click();
   await phone.getByText("No photos", { exact: true }).waitFor();
+  await scenario("photos-trash-error");
+  await control("Try again", "retry", 'spec/app/photos/trash.md, "Story: See what I deleted"').click();
+  await phone.getByText("Trash empty", { exact: true }).waitFor();
+  expect(await action("retry").count()).toBe(0);
   await scenario("photos-ask");
-  await action("askAccess").click();
+  await control("Allow access", "askAccess").click();
   await phone.locator('[data-act="ph-open-viewer"]').first().waitFor();
   expect(await action("askAccess").count()).toBe(0);
   await phone.locator('[data-act="ph-set-tab"][data-tab="Albums"]').click();
@@ -423,7 +437,7 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
 
 it('Maps opens a place number on the keypad for review (spec/app/maps/index.md, "Story: Search for a place")', async () => {
   const { phone, page } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await phone.getByRole("button", { name: "Maps", exact: true }).click();
   await phone.locator('[data-proto-id="maps-saved-chip-pl-coffee"]').click();
   await phone.locator('[data-proto-id="maps-place-call-btn"]').click();
@@ -433,7 +447,7 @@ it('Maps opens a place number on the keypad for review (spec/app/maps/index.md, 
 
 it('Phone accepts forty dial characters and reopens the keys after deletion (spec/app/phone/index.md, "The keypad holds at most forty dial characters, and is blank exactly when it holds none")', async () => {
   const { phone, page, scenario } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await scenario("phone-no-voicemail");
   await phone.getByRole("tab", { name: "Keypad" }).click();
   const number = phone.getByRole("textbox", { name: "Phone number" });
@@ -458,7 +472,7 @@ it('Phone accepts forty dial characters and reopens the keys after deletion (spe
 
 it('Phone asks once, keeps denied history hidden, retries failed reads and respects carrier readiness (spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: See my recent calls")', async () => {
   const { action, phone, scenario, page } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   const history = phone.locator('[data-proto-id="phone-recents-list"]');
   const prompt = phone.getByRole("dialog", { name: "Allow Phone to access your phone call logs?" });
   await scenario("phone-log");
@@ -500,7 +514,7 @@ it('Preserves the original due time through snooze, completion and a reviewed no
   const { page, phone } = await preview("index");
   await page.clock.install({ time: new Date("2026-12-09T17:00:00Z") });
   await page.clock.pauseAt(new Date("2026-12-09T17:01:00Z"));
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
   await control("cal-block-r-1").click();
@@ -535,7 +549,7 @@ it('Preserves the original due time through snooze, completion and a reviewed no
 
 it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
   const { page, phone, ask, submit, scenario } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   await jump.selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
@@ -570,7 +584,7 @@ it('Retains the launcher Calendar reminder and its owner controls (spec/app/cale
 
 it('Opens only a matching unsaved Calendar draft in the native prototype (spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async () => {
   const { page, phone, submit } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   const form = phone.locator('[data-proto-id="view-calendar-form"]');
   const event = phone.locator('.cal-event-block[data-id="ev-dentist"]');
   await submit("Move Dentist Checkup to 6pm");
@@ -588,7 +602,7 @@ it('Opens only a matching unsaved Calendar draft in the native prototype (spec/a
 
 it('Keeps an unmatched Calendar answer in chat without unrelated approval cards (spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit")', async () => {
   const { page, phone, submit } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await submit("Change the 5pm calendar event today to be at 6pm");
   await phone.getByText("I couldn’t find a matching event today.", { exact: true }).waitFor({ timeout: 3000 });
   expect(await phone.locator('[data-proto-id="view-calendar-form"],[data-proto-id="asst-cal-proposal"],[data-proto-id="asst-avail-card"]').count()).toBe(0);
@@ -612,7 +626,7 @@ it('Offers a Calendar review only for the active request in the classic prototyp
 
 it.each(accountBuilds)('Shares exactly the clipped phone interval after an empty selection in %s (spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared")', async build => {
   const { page, phone, scenario } = await preview("index");
-  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  if (build === "native") await selectNativeBuild(page);
   await scenario("availability");
   const sheet = phone.locator('[data-proto-id="cal-avail-overlay"]');
   const check = sheet.locator('[data-quint="check"]');
@@ -634,7 +648,7 @@ it.each(accountBuilds)('Shares exactly the clipped phone interval after an empty
 
 it('Refuses synced availability and retires stale choices on a new request, Back or navigation (spec/app/calendar/sharing.md, "Story: Choose the calendars and see the answer before it is shared")', async () => {
   const { page, phone, submit } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   const review = phone.locator('[data-proto-id="asst-avail-card"]');
   const local = review.getByRole("checkbox", { name: /Phone calendar/ });
@@ -745,7 +759,7 @@ it('Keeps my draft when declining, answering and hanging up (spec/app/phone/comm
 
 it('Restores a contact draft between native calls from the same number (spec/app/phone/index.md, "Story: Know when a call is live"; spec/app/phone/comms.md, "Story: Answer or decline a call while I talk to Alpha")', async () => {
   const { phone, page, scenario } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
   await scenario("phone-log");
   await phone.getByRole("tab", { name: "Contacts" }).click();
@@ -772,7 +786,7 @@ it('Restores a contact draft between native calls from the same number (spec/app
 
 it('Returns to the active native call after taking notes (spec/app/phone/index.md, "Story: Know when a call is live")', async () => {
   const { phone, page, scenario } = await preview("index");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
   await scenario("incoming-call");
   await button("Answer call").click();
@@ -854,7 +868,7 @@ it.each(["index", "workflows"])('Reviews the newest missed morning digest and re
 it('Discards muted speech and finishes one reply in the native Talk pill across apps (spec/app/voice/index.md, "Story: Mute, interrupt and stop"; spec/app/voice/index.md, "Story: Go where the conversation takes me")', async () => {
   const { action, phone, scenario, page } = await preview("assistant");
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
   await scenario("voice");
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
@@ -905,7 +919,7 @@ it('Keeps Read aloud out of Talk and dictation (spec/app/voice/output.md, "Story
 
 it.each(accountBuilds)(`Answers a named question once in %s without sending the draft (spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal")`, async (build) => {
   const { action, phone, page } = await preview("assistant");
-  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  if (build === "native") await selectNativeBuild(page);
   const button = (name: string) => phone.getByRole("button", { name, exact: true });
   const answers = action("answerQuestion");
   const jump = async (title: RegExp) => {
@@ -1092,7 +1106,7 @@ it('Keeps the session when signing out is cancelled (spec/app/account/session.md
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { action, ask, phone, scenario, page } = await preview("inbox");
-  await page.locator('[data-proto-id="proto-build"]').click();
+  await selectNativeBuild(page);
   await scenario("signed-out");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
   expect(await action("compose").count()).toBe(0);
@@ -1139,7 +1153,7 @@ it('Opens Drive navigation and searches the suggested files (spec/app/drive/inde
 
 it.each(accountBuilds)('Limits Signal read marks to the filtered %s list (spec/app/signal/index.md, "Marking through the displayed message leaves later arrivals unread")', async (build) => {
   const { action, page } = await preview("signal");
-  if (build === "native") await page.locator('[data-proto-id="proto-build"]').click();
+  if (build === "native") await selectNativeBuild(page);
   const chats = action("signalShowsChats");
   if (build === "launcher") await chats.getByRole("button", { name: "Search Signal" }).click();
   const search = chats.getByRole("searchbox", { name: "Search Signal" });

@@ -276,6 +276,12 @@ another form or draft is in the way; or that Calendar may read no
 calendar. Only then, with nothing opened, does Ask Alpha show the agent's
 answer under the owner's message; a form that opened speaks for itself.
 
+A timed draft needs one possible instant for each local time shown in the
+editor. If a clock change skips a time or repeats it, Calendar leaves the
+event alone. When the form appears, the events Calendar now shows must
+still identify that same single event. If another match has arrived,
+Calendar withdraws its untouched draft. An edit the owner made stays open.
+
 ```quint
 type EditForm = FormOpened | NoEventMatches | SeveralEventsMatch | EventReadOnly | DraftInTheWay | CalendarNeedsAccess
 

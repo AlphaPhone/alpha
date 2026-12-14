@@ -1606,4 +1606,44 @@ class NotesLogicTest {
             resolveNotesHomeBackAction(isSelecting = false, searchExpanded = false, searchQuery = ""),
         )
     }
+
+    @Test
+    fun contextPublishesCanonicalNoteSelectedObjectAndRedactsOwnerOnlyOrUnpublishedVisits() {
+        val ordinary = NoteEntry(
+            id = "note-7",
+            title = "Packing",
+            body = "Passport",
+            updatedEpochSec = 1_700_000_007L,
+            editedLabel = "Now",
+        )
+        val ownerOnly = ordinary.copy(id = "note-secret", sourceKind = NoteSourceKind.LINK)
+        val visibleCtx = NotesContextBuilder.fromState(
+            NotesUiState(
+                notes = listOf(ordinary, ownerOnly),
+                editor = NotesEditor(noteId = ordinary.id, visit = NotesEditorVisit(publishesDetails = true)),
+            ),
+        )
+        assertEquals("canonical-note", visibleCtx.selectedObject?.kind)
+        assertEquals("note-7", visibleCtx.selectedObject?.id)
+        assertEquals("1700000007", visibleCtx.selectedObject?.revision)
+        assertFalse(visibleCtx.sensitive)
+
+        val ownerOnlyCtx = NotesContextBuilder.fromState(
+            NotesUiState(
+                notes = listOf(ordinary, ownerOnly),
+                editor = NotesEditor(noteId = ownerOnly.id, visit = NotesEditorVisit(publishesDetails = true)),
+            ),
+        )
+        assertTrue(ownerOnlyCtx.sensitive)
+        assertNull(ownerOnlyCtx.selectedObject)
+        assertFalse(ownerOnlyCtx.toBoundedSnapshotJson().contains("selectedObject"))
+
+        val hiddenVisitCtx = NotesContextBuilder.fromState(
+            NotesUiState(
+                notes = listOf(ordinary),
+                editor = NotesEditor(noteId = ordinary.id, visit = NotesEditorVisit(publishesDetails = false)),
+            ),
+        )
+        assertNull(hiddenVisitCtx.selectedObject)
+    }
 }

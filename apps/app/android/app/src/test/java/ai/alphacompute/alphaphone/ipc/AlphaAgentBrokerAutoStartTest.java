@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
@@ -35,6 +36,19 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaAgentBrokerAutoStartTest {
+    @Test public void onlyTheSignedAssistantCanBindOneScopedReadReply() {
+        String sub = "assistant-read-11111111-1111-4111-8111-111111111111";
+        String app = "ai.alphacompute.native.assistant";
+        String ticket = java.util.UUID.randomUUID().toString();
+        String call = "msg-" + ticket;
+        assertTrue(AlphaAgentBrokerService.admitsReadSubscription(app, sub, call));
+        assertFalse(AlphaAgentBrokerService.admitsReadSubscription(app + ".other", sub, call));
+        assertFalse(AlphaAgentBrokerService.admitsReadSubscription(app, sub, "chat-" + ticket));
+        assertFalse(AlphaAgentBrokerService.admitsReadSubscription(app, sub, "msg-123456ab"));
+        assertFalse(AlphaAgentBrokerService.admitsReadSubscription(app, sub, call + "-stale"));
+        assertFalse(AlphaAgentBrokerService.admitsReadSubscription(app, sub + "-stale", call));
+    }
+
     private static AgentChannel newClosedChannel() {
         AgentSocketClient socket = new AgentSocketClient(
             path -> {

@@ -253,7 +253,6 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                             },
                             onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
                             onDismissSendError = store::dismissSendError,
-                            onDismissDigest = store::dismissDigest,
                             onNewChatDialogChange = { open ->
                                 if (current()) {
                                     if (open) store.setNewChatDialogOpen(true)

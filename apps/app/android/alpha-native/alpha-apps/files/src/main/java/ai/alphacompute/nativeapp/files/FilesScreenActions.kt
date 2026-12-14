@@ -23,6 +23,9 @@ internal const val FILES_RENAME_LABEL = "Rename"
 internal const val FILES_DELETE_LABEL = "Delete"
 internal const val FILES_TOOLS_LABEL = "Files tools"
 internal const val FILES_OPTIONS_LABEL = "Files options"
+internal const val FILES_SELECT_LABEL = "Select"
+internal const val FILES_SELECT_ALL_LABEL = "Select all"
+internal const val FILES_CANCEL_SELECTION_LABEL = "Cancel selection"
 internal const val FILES_FILTER_LABEL = "Filter files"
 internal const val FILES_CLEAR_FILTER_LABEL = "Clear filter"
 internal const val FILES_CLOSE_FILTER_LABEL = "Close filter"
@@ -49,6 +52,7 @@ internal class FilesControlGroup {
     companion object {
         val MAIN = FilesControlGroup()
         val LIBRARY_MENU = FilesControlGroup()
+        val SELECTION = FilesControlGroup()
         val PREVIEW_MENU = FilesControlGroup()
         val INFO = FilesControlGroup()
         val OWNER = FilesControlGroup()
@@ -62,6 +66,7 @@ internal val FilesUiState.controlGroup: FilesControlGroup
         selectedInfoEntry != null -> FilesControlGroup.INFO
         menu == FilesMenu.PREVIEW -> FilesControlGroup.PREVIEW_MENU
         menu == FilesMenu.LIBRARY -> FilesControlGroup.LIBRARY_MENU
+        selection != null -> FilesControlGroup.SELECTION
         else -> FilesControlGroup.MAIN
     }
 
@@ -108,13 +113,21 @@ internal class FilesScreenHandlers(
     val newFolder: () -> Unit,
 )
 
+private fun FilesUiState.selectionFolder(): Boolean =
+    hasAllFilesAccess && !isOpenDocumentMode && !isHomeScreen && section == FilesSection.BROWSE &&
+        listing == FilesListing.READY && !showsFilter && kindFilter == null && !hasOwnerDialog &&
+        selectedInfoEntry == null && previewState == null && entries.isNotEmpty() &&
+        FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null &&
+        currentDirectoryPath.split('/').none { it == "." || it == ".." }
+
 internal fun FilesStore.filesScreenSurface(
     frame: FilesScreenFrame,
     handlers: FilesScreenHandlers,
     confirm: suspend ((FilesScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.resolvingDocument || state.deleteTarget != null || state.reviewingErase) return null
+    if (!state.hasAllFilesAccess || state.isOpenDocumentMode || state.resolvingDocument ||
+        state.deleteTarget != null || state.selectionOperation != null || state.reviewingErase) return null
     if (state.isLoading && state.previewState == null && state.selectedInfoEntry == null) return null
 
     val controls = mutableListOf<ScreenControl>()
@@ -147,8 +160,30 @@ internal fun FilesStore.filesScreenSurface(
         }
     }
 
+    fun selectionChange(label: String, select: () -> Boolean, marked: () -> Set<FileEntry>?) {
+        button(label) {
+            if (uiState.value !== state || !select()) return@button false
+            val expected = uiState.value
+            val selected = marked()
+            val target = if (selected == null) FILES_OPTIONS_LABEL else FILES_CANCEL_SELECTION_LABEL
+            confirm { drawn ->
+                drawn.visit === frame.visit && drawn.state === expected && expected.selectionFolder() &&
+                    expected.currentDirectoryPath == state.currentDirectoryPath && expected.rootPath == state.rootPath &&
+                    expected.entries === state.entries && expected.sortField == state.sortField &&
+                    expected.sortDirection == state.sortDirection && expected.layoutMode == state.layoutMode &&
+                    expected.menu == null && expected.selection == selected && target in drawn.visible
+            }
+        }
+    }
+
     val draft = state.nameDraft
     val layer = when {
+        state.selection != null -> {
+            if (!state.selectionFolder() || state.menu != null || FILES_CANCEL_SELECTION_LABEL !in frame.visible) return null
+            selectionChange(FILES_CANCEL_SELECTION_LABEL, ::cancelSelection) { null }
+            if (state.canSelectAll) selectionChange(FILES_SELECT_ALL_LABEL, ::selectAll) { state.entries.toSet() }
+            "files-selection"
+        }
         draft != null -> {
             if (preview != null || info != null || state.menu != null || draft.title !in frame.visible) return null
             val dialog = when (draft) {
@@ -235,6 +270,9 @@ internal fun FilesStore.filesScreenSurface(
             "files-preview"
         }
         state.menu == FilesMenu.LIBRARY -> {
+            if (state.canStartSelection && state.selectionFolder()) {
+                selectionChange(FILES_SELECT_LABEL, ::beginSelection) { emptySet() }
+            }
             if (state.canBrowseStorage) {
                 button(FILES_BROWSE_STORAGE_LABEL) {
                     if (!handlers.browseStorage(state)) false else confirm {
@@ -304,9 +342,7 @@ internal fun FilesStore.filesScreenSurface(
             }
             if (state.atHome) {
                 menu(FILES_TOOLS_LABEL, FilesMenu.LIBRARY)
-                for (label in listOf(FILES_ALL_LABEL, FILES_INTERNAL_LABEL)) {
-                    change(label, { handlers.openDirectory(state.rootPath) }) { listingMatches(it.state, FilesSection.BROWSE, state.rootPath) }
-                }
+                change(FILES_ALL_LABEL, { handlers.openDirectory(state.rootPath) }) { listingMatches(it.state, FilesSection.BROWSE, state.rootPath) }
                 for (section in FilesSection.entries) {
                     change(section.label, { handlers.selectSection(section) }) {
                         listingMatches(it.state, section, state.currentDirectoryPath)

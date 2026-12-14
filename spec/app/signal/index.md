@@ -350,10 +350,37 @@ conversation's history loads or shows a verification thread, no controls are off
 Syncing from the phone, sending, approving a proposal, unlinking, choosing
 attachments and AI reply generation use Signal's own owner controls.
 
+Reply quotes keep the quoted text and hide raw Signal service IDs.
+For an incoming group message without a name, the signed app can use a
+direct chat title already in its current list when the linked phone
+confirms that exactly one direct chat has that sender ID and title.
+A stale list, changed identity or ambiguous match keeps the fallback.
+Names stay local to this presentation. Stored messages do not change.
+
+When a new link loses its connection before the initial sync request,
+an empty account can retry on reconnect. The retry belongs to the same
+link, respects the 15-second limit and stops after confirmed dispatch
+or unlinking.
+
 **Sync from phone** is a manual request on a linked device. The broker
 requires the same active owner, session and connection. It limits requests
-to one attempt every 15 seconds. An accepted request confirms dispatch,
-not arrival of the contacts, groups, configuration or blocked list.
+to one attempt every 15 seconds. Acceptance confirms dispatch of requests
+for contacts, configuration and the blocked list. Signal reserves the old
+groups request type. Older incoming group records remain readable. Phone
+sync does not transfer conversation history.
+
+Within one bounded contact sync, complementary rows for one unambiguous
+Signal account ID may supply the inbox position, name and photo. A phone
+number alone cannot supply fields for that ID. Conflicting bindings and
+conflicting labels or pictures must not choose a winner by row order.
+Service IDs are never names. A later sync can remove a contact photo.
+
+A missing group context means a direct message. An invalid or repeated
+group context must be rejected before routing received messages, edits
+or linked-device copies. A read mirrored from a linked device may mark
+only the thread containing the unique incoming message for that sender
+and timestamp. Missing or ambiguous targets leave every thread alone.
+
 On a primary device or when the host lacks this route, Signal refreshes
 local chats and explains that phone sync is unavailable. A response from
 a retired account or chat visit cannot change the current view.

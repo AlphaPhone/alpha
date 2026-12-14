@@ -483,6 +483,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private fun leaveScreen() {
         transport.retireChatTurn()
         store.retireWaitingDraft()
+        store.retireReadReply()
         opening?.cancel()
         window.decorView.keepScreenOn = false
         navigation.retire()

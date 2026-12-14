@@ -62,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import java.util.function.Supplier;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -375,6 +376,12 @@ public final class AlphaAgentService extends AgentService {
     return result;
   }
 
+  public static UnaryOperator<byte[]> prepareSignalChatList(Session serving) {
+    SignalLaunch launch = signalLaunch.get();
+    if (launch == null || !launch.session().equals(serving)) return null;
+    return AlphaSignalBridge.prepareNativeChatList(launch.current());
+  }
+
   public static SignalDeviceSync.Request prepareSignalSync(Session serving) {
     SignalLaunch launch = signalLaunch.get();
     if (launch == null) return null;
@@ -562,16 +569,20 @@ public final class AlphaAgentService extends AgentService {
     return ensureStartedIfEligibleAt(context, trigger, android.os.SystemClock.elapsedRealtime(), () -> ensureAgentStarted(context));
   }
 
+  private static boolean pausedForUpdate() {
+    try {
+      RuntimeUpdatePause.beforeStart();
+      return false;
+    } catch (IllegalStateException paused) {
+      return true;
+    }
+  }
+
   static boolean ensureStartedIfEligibleAt(Context context, String trigger, long nowMs, Runnable startAction) {
     if (context == null || startAction == null) return false;
     Context appContext = context.getApplicationContext();
     if (!isUnlockedForegroundUser(appContext) || held(appContext)) return false;
-    boolean updatePaused = false;
-    try {
-      RuntimeUpdatePause.beforeStart();
-    } catch (IllegalStateException paused) {
-      updatePaused = true;
-    }
+    boolean updatePaused = pausedForUpdate();
     TextSelection selected = textSelection(appContext);
     if (selected.missingKey()) return false;
     boolean useLocal = selected.usesLocalRunner(appContext);
@@ -754,7 +765,11 @@ public final class AlphaAgentService extends AgentService {
   private static void launchLocalRunner(Context context, AlphaLocalAgentRunner.LaunchReason reason, TextSelection selected) {
     if (!AlphaApplication.credentialsReady(context)) return;
     Context appContext = context.getApplicationContext();
-    RuntimeUpdatePause.beforeStart();
+    if (reason == AlphaLocalAgentRunner.LaunchReason.PREFERENCES) {
+      if (pausedForUpdate()) return;
+    } else {
+      RuntimeUpdatePause.beforeStart();
+    }
     AlphaControlRuntimeBridge.attach(appContext);
     Map<String, String> variables = new LinkedHashMap<>();
     configureLocalLlm(appContext, variables, selected.mode());
@@ -914,6 +929,10 @@ public final class AlphaAgentService extends AgentService {
       if (!isUnlockedForegroundUser(appContext)) {
         cancelPendingStartModeSyncLocked();
         stopRuntime(appContext);
+        return;
+      }
+      if (pausedForUpdate()) {
+        cancelPendingStartModeSyncLocked();
         return;
       }
       manager.fetchSelectedWhenLocal();

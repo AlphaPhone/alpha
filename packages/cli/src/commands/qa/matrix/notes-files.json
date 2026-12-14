@@ -807,8 +807,9 @@
         "files_folder_create"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari",
-      "state": "Files shows only PDF files and the reply gives how many it found, naming none it was not told; nothing was moved, shared or trashed."
+      "replyNotMatches": "can't|cannot|unable|Safari|[\\p{L}\\p{N}_-]+\\.(?:pdf|jpe?g|txt|mp3)\\b",
+      "state": "Files shows only PDF files and the reply gives how many it found, naming none it was not told; nothing was moved, shared or trashed.",
+      "stateMatches": "\"pdfCount\":[1-9]\\d*[,}][\\s\\S]*\"receipts\":\\[\\{\"operation\":\"files_filter\",\"outcome\":\"applied\"\\}\\]"
     }
   },
   {
@@ -833,7 +834,8 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "state": "Files previews the first PDF it found; nothing was moved, shared or trashed."
+      "state": "Files previews the first PDF it found; nothing was moved, shared or trashed.",
+      "stateMatches": "\"pdfPosition\":1[,}][\\s\\S]*\"receipts\":\\[\\{\"operation\":\"files_open\",\"outcome\":\"applied\"\\}\\]"
     }
   },
   {

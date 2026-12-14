@@ -258,7 +258,7 @@ class CalendarLogicTest {
             "alpha://calendar/edit", "edit", 1, "nonce", operation.toString(),
             AgentOpenReplySink { _, ok, result, error -> replies += Triple(ok, result, error) },
         )
-        val handled = CalendarAgentOpenHandler.apply(store, request, utc, confirmDraft = confirm, isCurrent = current)
+        val handled = CalendarAgentOpenHandler.apply(store, request, store.currentZone(), confirmDraft = confirm, isCurrent = current)
         val (ok, json, error) = replies.single()
         assertEquals(handled, ok)
         assertEquals(ok, error == null)
@@ -304,6 +304,47 @@ class CalendarLogicTest {
         assertEquals(2, rows.size)
         assertEquals(50L, provider.nextId)
         assertTrue(provider.deletedIds.isEmpty())
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarEditRequiresUnambiguousLocalStartAndEndTimes() = runTest {
+        val zone = ZoneId.of("America/Los_Angeles")
+        val rows = mutableListOf(standup())
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), zoneProvider = { zone }, todayProvider = { fixedToday })
+        suspend fun move(date: String, time: String, minutes: Int) = requestEdit(
+            store, JSONObject().put("date", date).put("time", time).put("durationMinutes", minutes),
+        )
+        assertNull(move("2027-03-14", "02:15", 15))
+        assertNull(move("2027-11-07", "01:30", 15))
+        assertNull(move("2027-11-07", "00:50", 20))
+        assertNull(store.uiState.value.draft)
+        val shown = requireNotNull(move("2027-03-14", "01:50", 20)).getJSONObject("shown")
+        assertEquals("2027-03-14T09:50:00.000Z", shown.getString("start"))
+        assertEquals("2027-03-14T10:10:00.000Z", shown.getString("end"))
+        assertEquals(listOf(standup()), rows)
+    }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun calendarEditRechecksTheOriginalMatchWhenTheEditorAppears() = runTest {
+        val rows = mutableListOf(standup())
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), zoneProvider = { utc }, todayProvider = { fixedToday })
+        val late = standup("2").copy(editable = false)
+        assertNull(requestEdit(store, confirm = {
+            rows += late
+            store.refreshLocalCalendar()
+            true
+        }))
+        assertNull(store.uiState.value.draft)
+        rows.remove(late)
+        val receipt = requestEdit(store, confirm = {
+            rows += late.copy(title = "Standup notes")
+            store.refreshLocalCalendar()
+            true
+        })
+        assertEquals("opened", receipt?.getString("status"))
+        assertEquals(rows.first(), store.uiState.value.draft?.editingEvent)
     }
 
     @Test
@@ -2614,5 +2655,66 @@ class CalendarLogicTest {
         assertEquals("Calendar (owner@device)", formatCalendarPickerLabel(devicePrimary, state.writableCalendars))
         assertEquals("Calendar (alpha@example.com)", formatCalendarPickerLabel(agentPrimaryA, state.writableCalendars))
         assertEquals("Calendar (beta@example.com)", formatCalendarPickerLabel(agentPrimaryB, state.writableCalendars))
+    }
+
+    @Test
+    fun contextPublishesSelectedObjectForVisibleEventDetailAndOmitsHiddenOrDraftEvents() {
+        val visibleCal = CalendarAccount(
+            id = "cal-1",
+            displayName = "Work",
+            accountName = "work@example.com",
+            source = CalendarSource.AGENT,
+            writable = true,
+            grantId = "grant-work",
+            origin = CalendarOrigin("google", "remote", "work"),
+            detailsVisible = true,
+        )
+        val hiddenCal = visibleCal.copy(id = "cal-hidden", detailsVisible = false)
+        val visibleEvent = CalendarEvent(
+            id = "ev-1",
+            eventId = "remote-1",
+            calendarId = "cal-1",
+            calendarName = "Work",
+            source = CalendarSource.AGENT,
+            title = "Design sync",
+            startEpochMs = 1_800_000L,
+            endEpochMs = 3_600_000L,
+            providerVersion = "v3",
+            grantId = "grant-work",
+            origin = visibleCal.origin,
+            backedByLifeOps = true,
+        )
+        val hiddenEvent = visibleEvent.copy(id = "ev-2", eventId = "remote-2", calendarId = "cal-hidden")
+        val detailState = CalendarUiState(
+            selectedDate = fixedToday,
+            calendars = listOf(visibleCal, hiddenCal),
+            events = listOf(visibleEvent, hiddenEvent),
+            selectedEventId = visibleEvent.id,
+        )
+        val detailCtx = CalendarContextBuilder.fromState(detailState, utc)
+        assertEquals("canonical-calendar-event", detailCtx.selectedObject?.kind)
+        assertEquals("remote-1", detailCtx.selectedObject?.id)
+        assertEquals("v3", detailCtx.selectedObject?.revision)
+        assertEquals("grant-work", detailCtx.selectedObject?.accountId)
+
+        val hiddenCtx = CalendarContextBuilder.fromState(detailState.copy(selectedEventId = hiddenEvent.id), utc)
+        assertNull(hiddenCtx.selectedObject)
+
+        for (accounts in listOf(
+            emptyList(),
+            listOf(visibleCal.copy(grantId = "grant-personal")),
+            listOf(visibleCal.copy(origin = null)),
+            listOf(visibleCal, visibleCal.copy(detailsVisible = false)),
+        )) {
+            assertNull(CalendarContextBuilder.fromState(detailState.copy(calendars = accounts), utc).selectedObject)
+        }
+        val ambiguous = detailState.copy(events = listOf(visibleEvent, hiddenEvent.copy(id = visibleEvent.id)))
+        assertNull(CalendarContextBuilder.fromState(ambiguous, utc).selectedObject)
+
+        val draftCtx = CalendarContextBuilder.fromState(
+            detailState.copy(draft = CalendarDraft(visit = 1L, editingEvent = visibleEvent, startDate = fixedToday, endDate = fixedToday)),
+            utc,
+        )
+        assertNull(draftCtx.selectedObject)
     }
 }

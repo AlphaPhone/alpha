@@ -18,6 +18,32 @@ enum class AutomationKind(val label: String) {
     SCHEDULED_TASK("Scheduled Task"),
 }
 
+internal enum class TaskChange(val label: String, val verb: String, val resultStatus: String) {
+    SKIP("Skip", "skip", "skipped"),
+    REOPEN("Reopen", "reopen", "scheduled"),
+}
+
+internal enum class TaskChangeResult { APPLIED, NOT_APPLICABLE, UNCONFIRMED }
+
+// spec/app/workflows/automations.md, "Story: Act on an automation"
+internal enum class TaskState(val label: String, val change: TaskChange?) {
+    SCHEDULED("Scheduled", TaskChange.SKIP),
+    FIRED("Sent", TaskChange.SKIP),
+    ACKNOWLEDGED("Acknowledged", TaskChange.SKIP),
+    COMPLETED("Completed", TaskChange.REOPEN),
+    SKIPPED("Skipped", TaskChange.REOPEN),
+    FAILED("Failed", TaskChange.REOPEN),
+    DISMISSED("Dismissed", null),
+    UNAVAILABLE("Unavailable", null);
+
+    val open: Boolean get() = change == TaskChange.SKIP
+    val canRun: Boolean get() = this != DISMISSED && this != UNAVAILABLE
+
+    companion object {
+        fun from(status: String): TaskState = entries.firstOrNull { it.name.equals(status, ignoreCase = true) } ?: UNAVAILABLE
+    }
+}
+
 data class WorkflowStepSummary(
     val label: String,
 )
@@ -42,7 +68,10 @@ data class RoutineItem(
     val deliveryConversationId: String? = null,
     val hasProgram: Boolean = false,
     val steps: List<WorkflowStepSummary> = emptyList(),
-)
+) {
+    internal val taskState: TaskState? = if (kind == AutomationKind.SCHEDULED_TASK) TaskState.from(status) else null
+    internal val canRunNow: Boolean get() = taskState?.canRun ?: true
+}
 
 data class WorkflowRunEvent(
     val type: String,
@@ -119,6 +148,7 @@ class RoutineReview internal constructor(
     }
 
     val timing: String get() {
+        if (action == RoutineAction.RUN && routine?.taskState != null) return "This run won’t change the schedule."
         val prepared = draft ?: return routine?.scheduleSummary.orEmpty()
         val (hour, minute) = prepared.time ?: return "Invalid time"
         val whenText = if (prepared.preset == SchedulePreset.ONCE) prepared.onceDate else prepared.preset.label

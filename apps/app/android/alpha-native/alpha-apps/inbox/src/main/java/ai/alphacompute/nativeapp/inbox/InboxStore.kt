@@ -226,6 +226,7 @@ class InboxStore(
 
     suspend fun selectAccount(connectionId: String) {
         val state = _uiState.value
+        if (state.discarding) return
         val chosen = state.accounts.singleOrNull { it.connectionId == connectionId && it.canRead } ?: return
         val bind = state.composeDraft != null && state.composeSender == null && !state.isSending
         if (state.activeAccountId == connectionId) {
@@ -441,7 +442,9 @@ class InboxStore(
                 if (summary.isUnread && account.canModify && openedMessage?.isUnread == true && message(messageId) == summary) {
                     markReadState(messageId, unread = false, silent = true)
                 }
-                return true
+                val after = _uiState.value
+                return request == threadRead && after.activeAccountId == account.connectionId &&
+                    after.selectedMessageId == messageId && after.threadMessages.any { it.summary.id == messageId }
             }
             is CloudCallResult.ReauthRequired -> return revokeAccess()
             is CloudCallResult.Offline -> {
@@ -982,6 +985,7 @@ class InboxStore(
 
     internal fun acceptsExternalNavigation(): Boolean {
         val state = _uiState.value
+        if (state.discarding) return false
         if (!state.isSending && state.unconfirmedSend == null &&
             (state.composeDraft == null || state.composeDraft == ComposeDraft())
         ) return true
@@ -991,12 +995,12 @@ class InboxStore(
 
     fun openCompose(initial: ComposeDraft = ComposeDraft()): Boolean {
         val before = _uiState.value
-        if (before.isSending || before.pendingComposeDraft != null || before.composeSender != null && before.composeAccount == null) return false
+        if (before.isSending || before.discarding || before.pendingComposeDraft != null || before.composeSender != null && before.composeAccount == null) return false
         invalidateListRead()
         var opened = false
         _uiState.update { state ->
             val current = state.composeDraft
-            if (state.isSending || state.pendingComposeDraft != null) return@update state
+            if (state.isSending || state.discarding || state.pendingComposeDraft != null) return@update state
             if (current == null || !current.hasUnsavedContent && state.unconfirmedSend == null) {
                 opened = true
                 state.copy(composeDraft = initial, composeSender = state.activeAccount, pendingComposeDraft = null, menuOpen = false)
@@ -1121,15 +1125,35 @@ class InboxStore(
     fun updateComposeDraft(transform: (ComposeDraft) -> ComposeDraft) {
         _uiState.update { state ->
             val current = state.composeDraft ?: return@update state
-            if (state.pendingComposeDraft != null || state.isSending) return@update state
+            if (state.pendingComposeDraft != null || state.discarding || state.isSending) return@update state
             state.copy(composeDraft = transform(current))
         }
     }
 
-    fun closeCompose() {
-        if (_uiState.value.isSending) return
-        sendAttempt++
-        _uiState.update { it.copy(composeDraft = null, composeSender = null, pendingComposeDraft = null, unconfirmedSend = null) }
+    // spec/app/inbox/drafts.md, "Discarding asks the owner first, and then forgets the draft on the phone"
+    fun closeCompose(shown: InboxUiState = _uiState.value) {
+        val draft = shown.composeDraft ?: return
+        if (shown !== _uiState.value || shown.isSending || shown.discarding || shown.pendingComposeDraft != null) return
+        if (draft == ComposeDraft() && shown.unconfirmedSend == null) {
+            finishCompose(shown)
+        } else {
+            _uiState.compareAndSet(shown, shown.copy(discarding = true))
+        }
+    }
+
+    internal fun answerDiscard(shown: InboxUiState, discard: Boolean): Boolean {
+        if (shown !== _uiState.value || !shown.discarding || shown.composeDraft == null ||
+            shown.isSending || shown.pendingComposeDraft != null) return false
+        return if (discard) finishCompose(shown)
+        else _uiState.compareAndSet(shown, shown.copy(discarding = false))
+    }
+
+    private fun finishCompose(shown: InboxUiState): Boolean {
+        val closed = _uiState.compareAndSet(shown, shown.copy(
+            composeDraft = null, composeSender = null, discarding = false, unconfirmedSend = null,
+        ))
+        if (closed) sendAttempt++
+        return closed
     }
 
     // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
@@ -1137,7 +1161,7 @@ class InboxStore(
         val state = _uiState.value
         if (reviewed !== state || againAfter != state.unconfirmedSend) return false
         val draft = state.composeDraft ?: return false
-        if (state.isSending || state.pendingComposeDraft != null) return false
+        if (state.isSending || state.discarding || state.pendingComposeDraft != null) return false
         val account = state.composeAccount
         if (account?.canSend != true || state.connectionStatus != InboxConnectionStatus.CONNECTED) {
             _uiState.update { it.copy(statusNotice = "Connect a Google account to send mail") }

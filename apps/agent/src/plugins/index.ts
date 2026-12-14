@@ -2,7 +2,7 @@
 import { type AgentPlugin, type ModuleContext, type ModuleFactory, turnNotes } from "@elizaos/agent-host";
 import { Effect } from "effect";
 import {
-  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_CORE_TOOLS, ALPHA_LAYER0_DOMAIN_TOOLS, ALPHA_LAYER0_META_TOOLS,
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS, type AlphaAppGuideSection, type AlphaPlannerProfile,
   registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
@@ -11,6 +11,7 @@ import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
 import { type ContactsBackend, contactsActions, selectContactsBackend } from "./contacts.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
+import { createDecisionModelFromEnv, type DecisionModelClient, pickDecisionModelEnv, registerAlphaDecisionModels } from "./decision-models.ts";
 import { driveReviewRoute } from "./drive-review.vibe";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
@@ -36,6 +37,8 @@ export function createAlphaAppsPlugin(options: {
   readonly localLlm?: AlphaLocalLlmController;
   readonly localPii?: AlphaLocalPiiController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
+  readonly decisionClient?: DecisionModelClient;
+  readonly enableMemoryGraph?: boolean;
   readonly contacts?: ContactsBackend;
   readonly weather?: WeatherBackend;
   readonly launchBackend?: string;
@@ -59,6 +62,7 @@ export function createAlphaAppsPlugin(options: {
 } {
   const store = options.store ?? new AlphaAppsStore({ stateDirectory: options.stateDirectory });
   const control = options.control ?? new AlphaControlCoordinator();
+  const memoryGraphEnabled = options.enableMemoryGraph ?? (options.memoryGraph !== undefined || process.platform !== "android");
   const memoryGraph = options.memoryGraph ?? new AlphaMemoryGraphCoordinator();
   const localLlm = options.localLlm ?? new AlphaLocalLlmController({
     stateDirectory: options.stateDirectory,
@@ -86,6 +90,10 @@ export function createAlphaAppsPlugin(options: {
     init: async (_config, runtime) => {
       void localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);
+      registerAlphaDecisionModels(runtime, {
+        environment: options.environment,
+        client: options.decisionClient,
+      });
       registerAlphaHybridConfig(runtime, {
         hostApi: options.configurePlannerProfile === undefined ? undefined : { configurePlannerProfile: options.configurePlannerProfile },
         liveContextScopes: [
@@ -152,7 +160,7 @@ export function createAlphaAppsPlugin(options: {
       ...clockActions(store, timeZone, askFirst),
       reminders,
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
-      ...memoryGraphActions(memoryGraph),
+      ...(memoryGraphEnabled ? memoryGraphActions(memoryGraph) : []),
       decidePendingReviewAction(),
       ...contactsActions(contacts),
       ...weatherActions(weather),
@@ -161,7 +169,7 @@ export function createAlphaAppsPlugin(options: {
       clockProvider(store, timeZone),
       remindersProvider(store, timeZone),
       controlProvider(control),
-      memoryGraphProvider(memoryGraph),
+      ...(memoryGraphEnabled ? [memoryGraphProvider(memoryGraph)] : []),
       pendingReviewsProvider(),
       recentVoiceTurnsProvider(),
     ],
@@ -172,7 +180,7 @@ export function createAlphaAppsPlugin(options: {
       ...controlRoutes(control),
       ...localLlmRoutes(localLlm),
       ...localPiiRoutes(localPii),
-      ...memoryGraphRoutes(memoryGraph),
+      ...(memoryGraphEnabled ? memoryGraphRoutes(memoryGraph) : []),
     ],
   };
   return { plugin, store, control, localLlm, localPii, memoryGraph };
@@ -190,6 +198,9 @@ export function alphaAppsModuleWith(options: {
 } = {}): ModuleFactory<never> {
   return (context: ModuleContext) => {
     const environment = context.launch.environment;
+    const decisionClient = Object.keys(pickDecisionModelEnv(environment ?? {})).length === 0
+      ? createDecisionModelFromEnv()
+      : undefined;
     const launch = context.launch as { readonly model?: { readonly backend?: string } } | undefined;
     const { plugin } = createAlphaAppsPlugin({
       stateDirectory: context.stateDirectory,
@@ -197,6 +208,7 @@ export function alphaAppsModuleWith(options: {
       runtime: context.runtime,
       launchBackend: launch?.model?.backend,
       environment,
+      decisionClient,
       configurePlannerProfile: options.configurePlannerProfile,
       earlierImport: {
         legacyStoreDir: environment?.ALPHA_LEGACY_STORE_DIR,
@@ -277,7 +289,6 @@ export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./a
 /** @public Path E Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
 export {
   ALPHA_APP_GUIDE_SECTIONS,
-  ALPHA_DEFERRED_PROVIDER_NAMES,
   ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_CORE_TOOLS,
   ALPHA_LAYER0_DOMAIN_TOOLS,

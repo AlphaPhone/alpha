@@ -468,7 +468,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 fun resumed() = isActivityResumed && task.visits.accepts(visit)
                 fun active() = resumed() && screenFrames.editor == null
                 val uiState by key(visit) { store.uiState.collectAsState() }
-                val contextSnapshot = remember(uiState) { MapsContextBuilder.fromState(uiState) }
+                val contextBuilder = remember(visit) { MapsContextBuilder() }
+                val contextSnapshot = remember(contextBuilder, uiState) { contextBuilder.fromState(uiState) }
 
                 LaunchedEffect(visit, disclosure) {
                     if (disclosure?.visit !== visit) disclosure = null

@@ -145,7 +145,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             val observed = agentTransport.ownerSession.collectAsState().value
             if (session == null || session !== observed) {
                 AlphaAppTheme {
-                    AlphaCoreWaitingScreen(onRetry = agentTransport::connect)
+                    AlphaCoreWaitingScreen(agentTransport)
                 }
                 return@setContent
             }
@@ -179,11 +179,17 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                 }
             }
 
+            fun currentComposer() = isActivityResumed && !covered && activeSession === session &&
+                session === agentTransport.ownerSession.value && store.uiState.value === uiState &&
+                AlphaCrossAppIntents.isUnlocked(this)
+
             BackHandler(enabled = uiState.composeDraft != null || uiState.selectedMessageId != null) {
                 when {
+                    uiState.composeDraft != null && !currentComposer() -> Unit
                     uiState.pendingComposeDraft != null -> store.dismissPendingComposeDraft()
                     uiState.isSending -> Unit
-                    uiState.composeDraft != null -> store.closeCompose()
+                    uiState.discarding -> store.answerDiscard(uiState, discard = false)
+                    uiState.composeDraft != null -> store.closeCompose(uiState)
                     else -> store.closeMessage()
                 }
             }
@@ -212,7 +218,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                             session === agentTransport.ownerSession.value && uiState === store.uiState.value
                         ) store.showImages(id)
                     },
-                    onRefresh = { sessionScope.launch { store.refreshAll() } },
+                    onRefresh = {
+                        avatarLoader.refreshContacts()
+                        sessionScope.launch { store.refreshAll() }
+                    },
                     onLoadMore = { sessionScope.launch { store.refreshFolderList(loadMore = true) } },
                     onOpenMessage = { id -> sessionScope.launch { store.openMessage(id) } },
                     onCloseMessage = store::closeMessage,
@@ -243,7 +252,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                             ) store.sendCurrentDraft(uiState, againAfter)
                         }
                     },
-                    onCloseCompose = store::closeCompose,
+                    onCloseCompose = { if (currentComposer()) store.closeCompose(uiState) },
+                    onAnswerDiscard = { discard -> if (currentComposer()) store.answerDiscard(uiState, discard) },
                     onConfirmReplaceDraft = {
                         if (isActivityResumed && session === agentTransport.ownerSession.value) {
                             uiState.pendingComposeDraft?.let { store.confirmReplaceComposeDraft(it) }
@@ -340,6 +350,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     override fun onResume() {
         super.onResume()
+        avatarLoader.refreshContacts()
         isActivityResumed = true
         refreshSession()
     }
@@ -383,6 +394,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onPause() {
+        if (activeSession != null) store.answerDiscard(store.uiState.value, discard = false)
         suspendImages()
         avatarLoader.clearRemoteCache()
         remoteImageLoader.retireRequests()
@@ -468,7 +480,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     override fun describeScreen(state: InboxScreenFrame): ai.alphacompute.nativeapp.common.screen.ScreenSurface? {
         if (!state.visit.active || visit.value !== state.visit || activeSession !== agentTransport.ownerSession.value) return null
         val mailbox = store
-        return mailbox.inboxScreenSurface(state, sessionScope) { expected, matches ->
+        return mailbox.inboxScreenSurface(state, sessionScope, avatarLoader::refreshContacts) { expected, matches ->
             fun confirmed(frame: InboxScreenFrame?) =
                 frame != null && frame.visit === state.visit && frame.state === expected && matches(frame)
             val result = combine(visit, mailbox.uiState, mounted) { active, live, rendered ->

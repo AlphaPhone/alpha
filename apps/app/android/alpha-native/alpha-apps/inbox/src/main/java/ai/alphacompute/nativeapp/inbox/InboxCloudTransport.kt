@@ -64,14 +64,32 @@ data class CloudResponseFrame(
     val isSuccess: Boolean
         get() = errorCode == null && status in 200..299
 
+    private fun envelopeField(field: String): String? {
+        val envelope = MailJsonParser.parse(bodyJson) as? MailJson.Obj ?: return null
+        return (envelope.map[field] as? MailJson.Str)?.value
+    }
+
     val isReauthError: Boolean
         get() {
-            if (status == 401 || status == 403 || errorCode?.contains("reauth", ignoreCase = true) == true) return true
+            if (status == 401 || status == 403 ||
+                errorCode == "sign-in-required" || errorCode == "mail-lease-upgrade-required" ||
+                errorCode?.contains("reauth", ignoreCase = true) == true
+            ) return true
+            // An error envelope can have a successful transport status. A quoted error in an email is just text.
             val denied = "google_reauth_required"
-            if (!bodyJson.contains(denied, ignoreCase = true)) return false
-            return !isSuccess || runCatching { JSONObject(bodyJson).optString("error").equals(denied, ignoreCase = true) }
-                .getOrDefault(false)
+            return bodyJson.contains(denied, ignoreCase = true) &&
+                envelopeField("error").equals(denied, ignoreCase = true)
         }
+
+    internal fun labelFailure(): CloudCallResult<Nothing>? = when {
+        status == 0 && errorCode == "reauth-required" && bodyJson.isBlank() ->
+            CloudCallResult.Failed("Sign in to Alpha to change mail.")
+        status == 403 && errorCode == null && envelopeField("error") == "access_denied" &&
+            envelopeField("reason") == "capability_missing" ->
+            CloudCallResult.Failed("This account cannot change mail.")
+        isReauthError -> CloudCallResult.ReauthRequired
+        else -> null
+    }
 }
 
 interface InboxCloudProbe {
@@ -425,7 +443,7 @@ class InboxCloudClient(
                 bodyJson = InboxJsonCodec.encodeRelabelPrepareBody(grantId, requestId, kind, messageId, expectedHistoryId),
             ),
         ) ?: return CloudCallResult.Offline("Offline")
-        if (prepResp.isReauthError) return CloudCallResult.ReauthRequired
+        prepResp.labelFailure()?.let { return it }
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Prepare failed (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid prepare receipt")
@@ -453,7 +471,7 @@ class InboxCloudClient(
                 ),
             ),
         ) ?: return CloudCallResult.Failed("Offline during dispatch", unconfirmed = true)
-        if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
+        dispResp.labelFailure()?.let { return it }
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})", unconfirmed = true)
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
         if (ended == null || ended.requestId != requestId || ended.kind != kind || ended.reviewDigest != prepared.reviewDigest) {

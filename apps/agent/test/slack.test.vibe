@@ -1,5 +1,5 @@
 // spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
-import { AgentRuntime, canActionRun } from "@elizaos/core"
+import { AgentRuntime, canActionRun, OWNER_EXCLUSIVE_DISCLOSURE_GATE } from "@elizaos/core"
 import { describe, expect, it } from "@effect/vitest"
 import { vi } from "vitest"
 import { entrySource } from "../src/main.vibe"
@@ -124,6 +124,58 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       { channel: "@nobody", text: "hello" },
       { channel: "", person: "@nobody", text: "hello" },
     ])
+  })
+
+  it("makes Slackbot history discoverable without changing ownership, rewriting a destination or retrying a refusal", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const turn = {
+      entityId: runtime.agentId,
+      roomId: runtime.agentId,
+      content: { text: "Summarize the latest message from Slackbot in one sentence without quoting it" },
+    }
+    const refused = { success: false, data: { refusal: "unknown-person" } }
+    const read = vi.fn(async () => refused)
+    const send = vi.fn(async () => ({ success: true }))
+    const module = withSlackActions(withSlackActions({
+      name: "@elizaos/plugin-slack",
+      plugin: {
+        name: "@elizaos/plugin-slack",
+        description: "Slack connector",
+        contexts: ["slack"],
+        actions: [
+          {
+            name: "SLACK_READ_MESSAGES",
+            description: "Read Slack messages.",
+            disclosureGate: OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+            tags: ["capability:read"],
+            similes: ["SLACK_HISTORY"],
+            validate: async () => true,
+            handler: read,
+          },
+          {
+            name: "SLACK_SEND_MESSAGE",
+            description: "Prepare Slack draft.",
+            tags: ["capability:write"],
+            validate: async () => true,
+            handler: send,
+          },
+        ],
+      },
+    }))
+    const action = module.plugin.actions?.find(({ name }) => name === "SLACK_READ_MESSAGES")
+    if (action === undefined) throw new Error("SLACK_READ_MESSAGES was not registered")
+    expect(action.disclosureGate).toBe(OWNER_EXCLUSIVE_DISCLOSURE_GATE)
+    expect(action.contexts).toContain("general")
+    expect(action.tags).toEqual(["capability:read", "slackbot"])
+    expect(action.similes).toEqual(["SLACK_HISTORY"])
+    expect(action.description).toContain("Check sender and timestamp")
+    expect(action.description).toContain("Never substitute another service")
+    expect(module.plugin.actions?.find(({ name }) => name === "SLACK_SEND_MESSAGE")?.tags).toEqual(["capability:write"])
+    const options = { parameters: { workspace: "Fixture", person: "Slackbot", limit: 8 } }
+    expect(await action.handler(runtime, turn, undefined, options)).toBe(refused)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledWith(runtime, turn, undefined, options)
+    expect(send).not.toHaveBeenCalled()
   })
 
   it("keeps an unknown system person distinct from a similarly named channel and preserves the reviewed words", async () => {

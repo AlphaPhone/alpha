@@ -186,12 +186,13 @@ data class InboxUiState(
     /** Proposed replacement stays with the same sender until explicitly accepted or dismissed. */
     val composeSender: GoogleMailAccount? = null,
     val unconfirmedSend: String? = null,
+    val discarding: Boolean = false,
 ) {
     fun canLoadMessageImages(message: MailFullMessage): Boolean =
         message.bodyHtml != null && !isLoadingThread && (loadRemoteImages || message.summary.id in shownImageMessageIds)
 
     internal val hasPrivatePrompt: Boolean
-        get() = pendingComposeDraft != null || pendingAuthUrl != null || pendingConnects != 0 || unconfirmedSend != null
+        get() = discarding || pendingComposeDraft != null || pendingAuthUrl != null || pendingConnects != 0 || unconfirmedSend != null
 
     val showsSearch: Boolean get() = searchOpen || searchQuery.isNotBlank()
     val disconnected: Boolean get() = (connectionStatus == InboxConnectionStatus.UNLINKED ||

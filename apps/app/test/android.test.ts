@@ -444,6 +444,38 @@ describe("Reach the phone's native capabilities", () => {
     expect(capacitorConfig.android?.webContentsDebuggingEnabled).toBe(false);
   });
 
+  // spec/cloud/index.md, "The table lists every route Alpha's screens and eliza's managed mail client send, each with the query keys they send"
+  it("packages the scoped Drive list, search and preview requests in the phone's Cloud table", () => {
+    const base = "/api/v1/eliza/google/drive/";
+    const scope = ["side", "grantId", "expectedAccountId"];
+    const page = [...scope, "pageSize", "pageToken"];
+    const read = (path: string, keys: string[]) => ({
+      method: "GET", path: base + path, query: keys.map((key) => ({ key, accepts: { kind: "any" } })),
+    });
+    const groups = elizaCloudRoutes.filter((group) => group.prefixes.includes(base.slice(0, -1)));
+    expect(groups).toHaveLength(1);
+    const [drive] = groups;
+    const matches = new RegExp(`^(?:${drive?.id})$`);
+    for (const id of ["-file", "_file", "X".repeat(256)]) expect(matches.test(id)).toBe(true);
+    for (const id of ["", ".", "..", "foo/bar", "file+id", "X".repeat(257)]) expect(matches.test(id)).toBe(false);
+    const shipped = elizaCloudRoutes.flatMap((group) => group.routes).filter((route) => route.path.startsWith(base));
+    expect(shipped).toEqual(drive?.routes);
+    expect(shipped).toHaveLength(6);
+    expect(capacitorConfig.plugins?.AlphaDriveBroker?.changes).toEqual([
+      { method: "POST", path: base + "files" },
+      { method: "PATCH", path: base + "files/{fileId}" },
+    ]);
+    expect(shipped).toEqual(expect.arrayContaining([
+      read("about", scope),
+      read("drives", page),
+      read("files", [...page, "parentId", "corpora", "driveId", "orderBy", "trashed", "excludeFolders",
+        "starred", "sharedWithMe", "fullTextContains", "mimeType", "ownerEmail", "modifiedAfter", "modifiedBefore"]),
+      read("files/{fileId}", scope),
+      read("files/{fileId}/content", [...scope, "previewKind"]),
+      read("files/{fileId}/export", [...scope, "mimeType", "sourceMimeType"]),
+    ]));
+  });
+
   it.skipIf(!jdk)("asks the network location service only for fixed, opted-in networks, falls back to the address-only answer, and reads only a usable position", () => {
     const answers = ["{\"location\": {\"lat\": 37.7764, \"lng\": -122.4258}, \"accuracy\": 42.5}", "{\"accuracy\":25000,\"fallback\":\"ipf\",\"location\":{\"lat\":37.77,\"lng\":-122.42}}",
       "{\"error\":{\"code\":404,\"message\":\"Not found\"}}", "{\"location\":{\"lat\":91,\"lng\":0},\"accuracy\":5}", "{\"location\":{\"lat\":1,\"lng\":2},\"accuracy\":0}"];

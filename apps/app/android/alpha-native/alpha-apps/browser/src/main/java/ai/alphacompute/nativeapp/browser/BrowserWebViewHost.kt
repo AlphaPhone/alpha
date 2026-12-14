@@ -8,6 +8,9 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Bundle
+import android.os.Parcel
+import android.util.LruCache
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -156,6 +159,7 @@ internal object LegacyBrowserIcons {
 
 class BrowserWebViewPool(
     private val context: Context,
+    private val releaseBackgroundPage: (String) -> BrowserTab?,
     private val onPageStarted: (tabId: String, url: String, commandSeq: Long?) -> BrowserLoad?,
     private val onProgressChanged: (tabId: String, progress: Int, load: BrowserLoad?) -> Unit,
     private val onTitleChanged: (tabId: String, title: String, load: BrowserLoad?) -> Unit,
@@ -179,6 +183,11 @@ class BrowserWebViewPool(
         var load: BrowserLoad? = null,
     )
 
+    private data class Navigation(val command: Long, val data: Bundle, val bytes: Int)
+
+    private val navigation = object : LruCache<String, Navigation>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Navigation) = value.bytes
+    }
     private val entries = LinkedHashMap<String, ManagedWebView>()
     private var privateProfile: String? = null
 
@@ -204,13 +213,14 @@ class BrowserWebViewPool(
 
     fun attachTabToContainer(container: FrameLayout, tab: BrowserTab, find: FindInPageState) {
         entries.forEach { (id, previous) -> if (id != tab.id) previous.pendingSearch = false }
-        val managed = entries.getOrPut(tab.id) {
-            createManagedWebView(tab) ?: run {
-                container.removeAllViews()
-                onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.", null)
-                return
-            }
+        val existing = entries.remove(tab.id)
+        if (existing == null) trimBackgroundPages(tab.id, LIVE_PAGES - 1)
+        val managed = existing ?: createManagedWebView(tab) ?: run {
+            container.removeAllViews()
+            onNavigationError(tab.id, "Private browsing unavailable. Update Android System WebView and try again.", null)
+            return
         }
+        entries[tab.id] = managed
         applyDesktopMode(managed, tab.isDesktopMode)
 
         if (managed.webView.parent !== container) {
@@ -229,20 +239,60 @@ class BrowserWebViewPool(
         val cmd = tab.lastCommand
         if (cmd != null && cmd.seq > managed.lastExecutedCommandSeq) {
             managed.lastExecutedCommandSeq = cmd.seq
-            executeCommand(tab, managed, cmd, find)
+            val history = navigation.remove(tab.id)
+            if (history == null || tab.isPrivate || history.command != cmd.seq ||
+                runCatching { managed.webView.restoreState(history.data) }.getOrNull() == null
+            ) executeCommand(tab, managed, cmd, find)
         }
     }
 
-    fun pruneClosedTabs(liveTabIds: Set<String>) {
+    private fun rememberNavigation(managed: ManagedWebView, next: BrowserTab) {
+        val command = next.lastCommand ?: return
+        if (managed.isPrivate || command.action !is BrowserNavAction.LoadUrl || managed.pendingSearch) return
+        val page = managed.webView
+        if (!page.canGoBack() && !page.canGoForward()) return
+        runCatching {
+            val state = Bundle()
+            val history = page.saveState(state) ?: return
+            if (BrowserUrlEngine.sanitizeWebUrl(history.currentItem?.url) != next.url) return
+            if ((0 until history.size).any { BrowserUrlEngine.isSensitivePageUrl(history.getItemAtIndex(it)?.url) }) return
+            val parcel = Parcel.obtain()
+            val size = try {
+                parcel.writeBundle(state)
+                parcel.dataSize()
+            } finally {
+                parcel.recycle()
+            }
+            if (size in 1..512 * 1024) navigation.put(next.id, Navigation(command.seq, state, size))
+        }
+    }
+
+    private fun trimBackgroundPages(activeId: String, keep: Int) {
+        while (entries.size > keep) {
+            val id = entries.keys.firstOrNull { it != activeId } ?: break
+            val managed = entries.remove(id) ?: continue
+            val next = releaseBackgroundPage(id)
+            if (next != null && keep > 1) rememberNavigation(managed, next)
+            destroyManaged(managed)
+        }
+    }
+
+    internal fun trimMemory(activeId: String) {
+        navigation.evictAll()
+        trimBackgroundPages(activeId, 1)
+    }
+
+    fun pruneClosedTabs(liveTabIds: Set<String>, hasPrivateTabs: Boolean) {
+        navigation.snapshot().keys.filterNot(liveTabIds::contains).forEach { navigation.remove(it) }
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val (tabId, managed) = iterator.next()
             if (tabId !in liveTabIds) {
-                destroyManaged(managed)
                 iterator.remove()
+                destroyManaged(managed)
             }
         }
-        if (entries.values.none { it.isPrivate }) releasePrivateProfile()
+        if (!hasPrivateTabs) releasePrivateProfile()
     }
 
     private fun releasePrivateProfile(): Boolean {
@@ -256,6 +306,7 @@ class BrowserWebViewPool(
     }
 
     fun clearAllBrowsingData(onComplete: (Boolean) -> Unit) {
+        navigation.evictAll()
         val cacheCleared = runCatching {
             entries.values.filterNot { it.isPrivate }.forEach {
                 it.webView.stopLoading()
@@ -299,8 +350,10 @@ class BrowserWebViewPool(
     }
 
     fun destroyAll() {
-        entries.values.forEach(::destroyManaged)
+        navigation.evictAll()
+        val retired = entries.values.toList()
         entries.clear()
+        retired.forEach(::destroyManaged)
         releasePrivateProfile()
     }
 
@@ -308,6 +361,7 @@ class BrowserWebViewPool(
     private fun createManagedWebView(tab: BrowserTab): ManagedWebView? {
         val webView = WebView(context).apply {
             if (tab.isPrivate) {
+                val first = privateProfile == null
                 val name = privateProfile ?: (PRIVATE_PREFIX + UUID.randomUUID()).also {
                     privateProfile = it
                     activeProfiles.add(it)
@@ -319,7 +373,7 @@ class BrowserWebViewPool(
                 }.getOrDefault(false)
                 if (!attached) {
                     destroy()
-                    if (entries.values.none { it.isPrivate }) releasePrivateProfile()
+                    if (first) releasePrivateProfile()
                     return null
                 }
             }
@@ -607,6 +661,7 @@ class BrowserWebViewPool(
     }
 
     companion object {
+        private const val LIVE_PAGES = 8
         private const val PRIVATE_PREFIX = "alpha_private_"
         private val activeProfiles = mutableSetOf<String>()
 

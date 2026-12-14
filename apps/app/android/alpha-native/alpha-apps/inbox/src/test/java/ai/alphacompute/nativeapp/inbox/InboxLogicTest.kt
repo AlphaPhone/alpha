@@ -58,6 +58,112 @@ class InboxLogicTest {
         }
     }
 
+    private fun readWithLabelRefusal(
+        refusal: CloudResponseFrame,
+        onDispatch: Boolean = false,
+    ): FakeCloudProbe = FakeCloudProbe { frame ->
+        val card = """{"id":"m1","threadId":"t1","subject":"google_reauth_required",
+            "labels":["INBOX","UNREAD"],"metadata":{"historyId":"123"}}"""
+        val body = when {
+            frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                """[{"connected":true,"connectionId":"fixture","grantedCapabilities":["google.gmail.manage"]}]"""
+            frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[$card]}"""
+            frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
+                """{"messages":[{"message":$card,"bodyText":"A sample with google_reauth_required"}]}"""
+            onDispatch && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS ->
+                mailReceipt(frame.mailOperationId(), "mark-read", "prepared")
+            else -> return@FakeCloudProbe refusal.copy(callId = frame.callId)
+        }
+        CloudResponseFrame(frame.callId, 200, body)
+    }
+
+    // spec/app/inbox/access.md, "Story: Do only what the grant allows"
+    @Test
+    fun onlyAnOwnerGoogleLinkCanReachMailEvenWithAReadCapability() = runTest {
+        val legacy = """{"connected":true,"connectionId":"mail","grantedCapabilities":["google.gmail.triage"]}"""
+        val owner = org.json.JSONObject(legacy).put("configured", true).put("side", "owner").put("provider", "google")
+        var roster = "[$legacy]"
+        val search = mutableListOf<String?>()
+        val probe = FakeCloudProbe { frame ->
+            val body = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> roster
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> {
+                    search += frame.queryParams["grantId"]
+                    """{"messages":[{"id":"m1","subject":"Fixture"}]}"""
+                }
+                else -> error("Unexpected request")
+            }
+            CloudResponseFrame(frame.callId, 200, body)
+        }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        assertTrue(store.refreshAll())
+        assertEquals(listOf("mail"), search)
+        for ((field, value) in listOf("configured" to false, "provider" to "other", "side" to "agent")) {
+            val refused = org.json.JSONObject(owner.toString()).put(field, value)
+            roster = "[$refused]"
+            search.clear()
+            assertTrue(store.refreshAll())
+            assertTrue(search.isEmpty())
+            assertNull(store.uiState.value.activeAccount)
+            assertTrue(store.uiState.value.messages.isEmpty())
+            assertTrue(InboxJsonCodec.parseAccounts("[$refused,$legacy]").isEmpty())
+            roster = """[${refused.put("connectionId", "other")},$owner]"""
+            assertTrue(store.refreshAll())
+            assertEquals(listOf("mail"), search)
+        }
+    }
+
+    @Test
+    fun readingDoesNotDependOnALabelWriteSessionAndMailCannotImpersonateAnAuthError() = runTest {
+        for (refusal in listOf(
+            CloudResponseFrame("fixture", 0, "", "reauth-required"),
+            CloudResponseFrame("fixture", 403, """{"error":"access_denied","reason":"capability_missing"}"""),
+        )) for (dispatch in listOf(false, true)) {
+            val probe = readWithLabelRefusal(refusal, dispatch)
+            val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+            assertTrue(store.refreshAll())
+            assertTrue(store.openMessage("m1"))
+            val shown = store.uiState.value
+            assertEquals("fixture", shown.activeAccountId)
+            assertEquals("m1", shown.selectedMessageId)
+            assertEquals("A sample with google_reauth_required", shown.threadMessages.single().bodyText)
+            assertTrue(shown.messages.single().isUnread)
+            assertEquals(InboxConnectionStatus.CONNECTED, shown.connectionStatus)
+            val writes = probe.requests.filter { it.method == "POST" }
+            assertEquals(if (dispatch) 2 else 1, writes.size)
+            assertEquals(AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS, writes.first().path)
+            if (dispatch) {
+                assertEquals(AlphaCloudBrokerContract.dispatchOperationPath(writes.first().mailOperationId()), writes.last().path)
+            }
+        }
+    }
+
+    @Test
+    fun actualRevocationOrChangedOwnerStillRetiresTheReadWithoutRetryOrCacheFallback() = runTest {
+        for (refusal in listOf(
+            CloudResponseFrame("fixture", 409, """{"error":"google_reauth_required"}"""),
+            CloudResponseFrame("fixture", 403, """{"error":"access_denied","reason":"google_account_changed"}"""),
+            CloudResponseFrame("fixture", 403, "{}"),
+            CloudResponseFrame("fixture", 401, "{}"),
+            CloudResponseFrame("fixture", 0, "", "sign-in-required"),
+            CloudResponseFrame("fixture", 0, "", "mail-lease-upgrade-required"),
+        )) {
+            val cache = InMemoryInboxCachePersistence()
+            val probe = readWithLabelRefusal(refusal)
+            val store = InboxStore(InboxCloudClient(probe), cache)
+            assertTrue(store.refreshAll())
+            assertFalse(store.openMessage("m1"))
+            assertEquals(InboxConnectionStatus.REAUTH_REQUIRED, store.uiState.value.connectionStatus)
+            assertTrue(store.uiState.value.threadMessages.isEmpty())
+            assertTrue(cache.loadAccounts().isEmpty())
+            assertNull(cache.loadMessageBody("fixture", "m1"))
+            assertEquals(1, probe.requests.count { it.method == "POST" })
+            val get = FakeCloudProbe { refusal.copy(callId = it.callId) }
+            assertEquals(CloudCallResult.ReauthRequired, InboxCloudClient(get).readThreadOrMessage("fixture", "m1", "t1"))
+            assertEquals(listOf(AlphaCloudBrokerContract.PATH_GMAIL_THREAD), get.requests.map { it.path })
+        }
+    }
+
     @Test
     fun mailtoIntentParserDecodesRecipientsSubjectCcAndBody() {
         val draft = MailtoIntentParser.parse(
@@ -241,7 +347,11 @@ class InboxLogicTest {
     fun aMessageQuotingAGoogleErrorIsNotARevokedGrant() {
         val message = CloudResponseFrame("read", 200, """{"bodyText":"google_reauth_required"}""")
         assertFalse(message.isReauthError)
-        assertTrue(message.copy(bodyJson = """{"error":"google_reauth_required"}""").isReauthError)
+        assertFalse(message.copy(bodyJson = """{"messages":[{"error":"google_reauth_required"}]}""").isReauthError)
+        assertFalse(message.copy(status = 503).isReauthError)
+        val denied = message.copy(bodyJson = """{"error":"google_reauth_required"}""")
+        assertTrue(denied.isReauthError)
+        assertEquals(CloudCallResult.ReauthRequired, denied.labelFailure())
         assertTrue(message.copy(status = 403).isReauthError)
     }
 
@@ -1015,6 +1125,12 @@ class InboxLogicTest {
         assertEquals(true, act(compose, "To", ScreenInput.Fill("owner@example.org")))
         assertEquals(false, actions.perform(assistant, frame(compose), field.id, ScreenInput.Fill("stale")))
         assertEquals(true, act(compose, "Cc", ScreenInput.Fill("team@example.org")))
+        val addressed = requireNotNull(store.uiState.value.composeDraft)
+        assertEquals(true, act(compose, "Subject", ScreenInput.Fill("test input")))
+        assertEquals(addressed.copy(subject = "test input"), store.uiState.value.composeDraft)
+        assertEquals(true, act(compose, "Message", ScreenInput.Fill("Hey this is a test email")))
+        assertEquals(addressed.copy(subject = "test input", bodyText = "Hey this is a test email"), store.uiState.value.composeDraft)
+        assertNull(store.uiState.value.pendingComposeDraft)
         assertEquals(true, act(compose, "Subject", ScreenInput.Fill("Invoice")))
         assertEquals(true, act(compose, INBOX_BODY, ScreenInput.Fill("Hello\nTeam")))
         assertEquals(
@@ -1055,6 +1171,7 @@ class InboxLogicTest {
         assertNull(openedMsg)
         assertEquals("Awaiting redraw", store.uiState.value.composeDraft?.subject)
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         assertTrue(InboxAgentOpenHandler.apply(store, verified(2)) { openedMsg = it })
         assertTrue(replied)
         assertEquals("g99", openedMsg)
@@ -1185,7 +1302,7 @@ class InboxLogicTest {
 
     @Test
     fun googleConnectInitiateRequestsAllGmailAndCalendarCapabilitiesWithReturnRedirect() {
-        val body = InboxJsonCodec.encodeConnectInitiateBody("state-42")
+        val body = InboxJsonCodec.encodeConnectInitiateBody()
         for (capability in listOf(
             "google.basic_identity",
             "google.calendar.read",
@@ -1198,7 +1315,12 @@ class InboxLogicTest {
         )) {
             assertTrue(body.contains("\"$capability\""))
         }
-        assertTrue(body.contains("\"redirectUrl\":\"https://cloud.alphaphone.dev/alphaphone/connect/return?state=state-42\""))
+        val base = "https://cloud.alphaphone.dev/alphaphone/connect/return?state="
+        val redirect = Regex(Regex.escape(base) + "[A-Za-z0-9_-]{43}" + '"')
+        assertTrue(redirect.containsMatchIn(body))
+        val next = InboxJsonCodec.encodeConnectInitiateBody()
+        assertTrue(redirect.containsMatchIn(next))
+        assertFalse(body == next)
         assertEquals("ai.alphacompute.os.settings", InboxActivity.OS_SETTINGS_PACKAGE)
         assertEquals("ai.alphacompute.os.settings.OPEN", InboxActivity.ACTION_OS_SETTINGS_OPEN)
         assertEquals("account", InboxActivity.OS_SETTINGS_ROUTE_ACCOUNT)
@@ -1302,6 +1424,7 @@ class InboxLogicTest {
         assertEquals("reply@example.test", store.uiState.value.composeDraft?.toText)
         assertEquals("Re: Read", store.uiState.value.composeDraft?.subject)
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         store.selectAccount("b")
         assertTrue(store.openMessage("m"))
         val now = requireNotNull(store.uiState.value.activeSummary)
@@ -1350,6 +1473,47 @@ class InboxLogicTest {
         assertNull(InboxJsonCodec.parseOperationReceipt(success.replace("\"providerResult\":{}", "\"providerResult\":null")))
     }
 
+    // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
+    @Test
+    fun backAsksOnceAndOnlyTheCurrentOwnerDialogCanDiscard() = runTest {
+        val probe = FakeCloudProbe { error("A local discard must not contact Gmail") }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
+        assertTrue(store.openCompose())
+        val empty = store.uiState.value
+        store.closeCompose(empty)
+        assertNull(store.uiState.value.composeDraft)
+
+        val draft = ComposeDraft(bodyText = "Keep this draft")
+        assertTrue(store.openCompose(draft))
+        store.closeCompose(empty)
+        assertFalse(store.uiState.value.discarding)
+        store.closeCompose()
+        val first = store.uiState.value
+        assertTrue(first.discarding)
+        assertTrue(first.composeDraft === draft)
+        assertTrue(InboxContextBuilder.fromState(first).sensitive)
+        val frame = InboxScreenFrame(first, setOf("Discard", "Keep", INBOX_BODY, INBOX_CLOSE_COMPOSE))
+        assertNull(store.inboxScreenSurface(frame, this) { _, _ -> null })
+        store.closeCompose()
+        assertFalse(store.acceptsExternalNavigation())
+        assertFalse(store.openCompose(ComposeDraft(subject = "Another draft")))
+        store.updateComposeDraft { it.copy(bodyText = "Changed") }
+        assertTrue(store.uiState.value === first)
+        assertTrue(store.answerDiscard(first, discard = false))
+        assertTrue(store.uiState.value.composeDraft === draft)
+
+        store.closeCompose()
+        assertFalse(store.answerDiscard(first, discard = true))
+        val second = store.uiState.value
+        assertFalse(store.answerDiscard(second.copy(), discard = true))
+        assertTrue(store.answerDiscard(second, discard = true))
+        assertNull(store.uiState.value.composeDraft)
+        assertTrue(store.openCompose(draft.copy()))
+        assertFalse(store.answerDiscard(second, discard = true))
+        assertEquals(draft, store.uiState.value.composeDraft)
+        assertTrue(probe.requests.isEmpty())
+    }
+
     // spec/app/inbox/drafts.md, "Story: Find out whether a send went"
     @Test
     fun unknownSendChecksItsOwnReceiptOnceAndRequiresAnExplicitNewReview() = runTest {
@@ -1388,6 +1552,12 @@ class InboxLogicTest {
         store.clearStatusNotice()
         assertFalse(store.sendCurrentDraft())
         assertFalse(store.sendCurrentDraft(first, first.unconfirmedSend))
+        store.closeCompose()
+        val question = store.uiState.value
+        assertEquals(first.unconfirmedSend, question.unconfirmedSend)
+        assertFalse(store.sendCurrentDraft(question, first.unconfirmedSend))
+        assertTrue(store.answerDiscard(question, discard = false))
+        assertEquals(first.unconfirmedSend, store.uiState.value.unconfirmedSend)
         assertEquals(1, attempts.size)
         val second = async(start = CoroutineStart.UNDISPATCHED) { store.sendCurrentDraft(againAfter = first.unconfirmedSend) }
         assertTrue(store.uiState.value.isSending)
@@ -1495,10 +1665,17 @@ class InboxLogicTest {
         assertEquals(original, store.uiState.value.composeDraft)
         assertEquals(false, store.uiState.value.composeAccount?.canSend)
         assertFalse(store.sendCurrentDraft())
+        store.closeCompose()
+        val beforeSwitch = store.uiState.value
+        assertTrue(beforeSwitch.discarding)
         accounts = "[$b]"
         assertTrue(store.refreshAll())
+        assertFalse(store.uiState.value.discarding)
+        assertFalse(store.answerDiscard(beforeSwitch, discard = true))
+        assertEquals(original, store.uiState.value.composeDraft)
         assertTrue(probe.requests.none { it.method == "POST" })
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         assertTrue(store.openCompose(next))
         assertEquals("b", store.uiState.value.composeAccount?.connectionId)
         accounts = """[{"connected":true,"connectionId":"b","identity":{"email":"b@example.test"},"linkedAt":"2026-12-01T00:00:00Z","grantedCapabilities":["google.gmail.triage","google.gmail.send"]}]"""
@@ -1609,6 +1786,8 @@ class InboxLogicTest {
         assertFalse(store.openCompose(pending.copy(subject = "Do not replace the pending choice")))
         assertFalse(store.confirmReplaceComposeDraft(pending.copy()))
         store.updateComposeDraft { it.copy(bodyText = "Hidden mutation") }
+        store.closeCompose()
+        assertFalse(store.uiState.value.discarding)
         assertTrue(store.uiState.value.pendingComposeDraft === pending)
         assertTrue(store.uiState.value.composeDraft === preserved)
 
@@ -1628,6 +1807,7 @@ class InboxLogicTest {
         assertNull(store.uiState.value.pendingComposeDraft)
 
         store.closeCompose()
+        assertTrue(store.answerDiscard(store.uiState.value, discard = true))
         assertTrue(store.openCompose())
         assertTrue(
             store.openCompose(

@@ -1626,6 +1626,76 @@ class AssistantStateTest {
     }
 
     @Test
+    fun reviewedReadAppendsOnceOnlyInTheOriginalVisibleChatAndPreservesTheNextDraft() = runTest {
+        for (case in listOf("current", "voice-first", "answer-first", "leave", "switch-back", "fork", "owner", "disconnect")) {
+            val first = session('a', 1)
+            val result = CompletableDeferred<String?>()
+            val owners = MutableStateFlow<ResidentSession?>(first)
+            val transport = object : AlphaAgentTransport by ResilientAlphaAgentTransport(probe = CalendarBroker()) {
+                override val ownerSession = owners
+                override suspend fun sendAssistantPromptFor(
+                    session: ResidentSession?, prompt: String, threadId: String?,
+                    images: List<ai.alphacompute.nativeapp.common.ipc.ChatImageAttachment>,
+                    attachments: List<String>, route: ConversationRoute,
+                    calendarRequest: (String) -> ai.alphacompute.nativeapp.common.ipc.CalendarSubmission?,
+                    admitDestination: (String?) -> Boolean,
+                ): AssistantAgentReply {
+                    val chat = "550e8400-e29b-41d4-a716-446655440000"
+                    check(admitDestination(chat))
+                    return AssistantAgentReply("Checking", conversationId = chat, reviewedRead = result)
+                }
+            }
+            val db = InMemoryAssistantPersistence()
+            val spoken = mutableListOf<String>()
+            var finishSpeech: (() -> Unit)? = null
+            val speaker = object : AssistantSpeechOutput {
+                override fun speak(utteranceId: String, text: String, onDone: () -> Unit, onError: () -> Unit) {
+                    spoken += text
+                    finishSpeech = onDone
+                }
+                override fun stop() = true
+                override fun release() = Unit
+            }
+            val voice = case == "voice-first" || case == "answer-first"
+            val store = AssistantStore(transport, db, FakeVoiceBridge(), speechOutput = speaker)
+            if (voice) store.openVoiceSheet { _, _ -> }
+            val send = async { store.submitPrompt(explicitPrompt = "Read tomorrow", fromVoice = voice) }
+            runCurrent()
+            val original = requireNotNull(store.uiState.value.activeThread)
+            assertEquals("Checking", original.turns.last().text)
+            assertFalse(store.uiState.value.isSending)
+            when (case) {
+                "voice-first" -> requireNotNull(finishSpeech).invoke()
+                "answer-first" -> assertEquals(VoiceUiPhase.SPEAKING, store.uiState.value.voicePhase)
+                "current" -> store.updateComposer("Keep this text")
+                "leave" -> store.retireReadReply()
+                "switch-back" -> {
+                    store.startNewThread()
+                    store.selectThread(original.id)
+                }
+                "fork" -> store.forkConversationFromTurn(original.turns.last().id)
+                "owner" -> owners.value = session('b', 2)
+                "disconnect" -> store.replaceOwner(InMemoryAssistantPersistence(), null)
+            }
+            result.complete("Fixture answer")
+            assertFalse(result.complete("Duplicate"))
+            send.await()
+            val replies = db.loadThreads().flatMap { it.turns }.filter { it.text == "Fixture answer" }
+            assertEquals(case, if (case == "current" || voice) 1 else 0, replies.size)
+            if (voice) {
+                if (case == "answer-first") requireNotNull(finishSpeech).invoke()
+                assertEquals(listOf("Checking"), spoken)
+                assertTrue(store.uiState.value.voicePhase in setOf(VoiceUiPhase.STARTING, VoiceUiPhase.LISTENING))
+                store.closeVoiceSheet()
+            }
+            if (case == "current") {
+                assertEquals("Keep this text", store.uiState.value.composerText)
+                assertEquals("Fixture answer", store.uiState.value.activeThread?.turns?.last()?.text)
+            }
+        }
+    }
+
+    @Test
     fun localThreadChangesAndOwnerReplacementRetireExactlyTheOriginatingCall() = runTest {
         val probe = CalendarBroker()
         val store = createStore(probe = probe)

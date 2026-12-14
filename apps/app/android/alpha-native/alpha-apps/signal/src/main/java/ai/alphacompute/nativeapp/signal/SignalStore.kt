@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val RECENT_SYNC = "Sync already requested."
+private const val SYNC_REQUESTED = "Sync requested from your phone."
 
 enum class SignalOverlay { NEW_CHAT, LIST_OPTIONS, CHAT_OPTIONS, DISAPPEARING }
 
@@ -914,7 +915,7 @@ class SignalStore(
                 return false
             }
             val notice = if (result is SignalApiResult.Ok) {
-                "Sync requested from your phone."
+                SYNC_REQUESTED
             } else {
                 "Phone sync is unavailable. Refreshed chats on this device."
             }
@@ -958,6 +959,7 @@ class SignalStore(
                         chatsById = mergedById,
                         activeChatSnapshot = refreshedSnapshot,
                         requestCount = res.value.requestCount,
+                        statusMessage = current.statusMessage.takeUnless { it == SYNC_REQUESTED && isBackgroundPoll && sorted.isNotEmpty() },
                         loadingChats = false,
                         unreachable = false,
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
@@ -1083,7 +1085,7 @@ class SignalStore(
             ?: SignalChat(
                 id = chatId,
                 type = if (chatId.startsWith("group:") || chatId.startsWith("grp:")) "group" else "direct",
-                title = fallbackTitle?.takeIf { it.isNotBlank() } ?: chatId,
+                title = signalTitle(chatId, fallbackTitle),
             )
         val visit = ++chatVisit
         pendingExport = null
@@ -2087,7 +2089,8 @@ class SignalStore(
                 compareByDescending<SignalChat> { it.pinned }
                     .thenByDescending { it.lastMessageAt ?: 0L }
                     .thenByDescending { it.unreadCount > 0 }
-                    .thenBy { it.title.lowercase(Locale.ROOT) },
+                    // The linked phone supplied inbox order for rows without local message history.
+                    .thenBy { if ((it.lastMessageAt ?: 0L) == 0L) "" else it.title.lowercase(Locale.ROOT) },
             )
 
         fun isSensitiveThread(chatId: String, messages: List<SignalMessage>): Boolean =

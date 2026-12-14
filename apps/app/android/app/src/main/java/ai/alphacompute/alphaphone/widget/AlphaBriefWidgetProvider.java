@@ -18,6 +18,7 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
 
     private static final String KEY_SUMMARY = "brief_summary_headline";
     private static final String KEY_DETAIL = "brief_summary_detail";
+    private static final String KEY_VISIBLE_DETAIL = "brief_visible_detail";
     private static final String KEY_STATUS = "brief_summary_status";
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] appWidgetIds) {
@@ -46,6 +47,10 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
 
     /** Persists a bounded daily brief summary with status metadata and refreshes all active widgets. */
     public static void updateSummary(Context context, String summary, String detail, String statusMeta) {
+        updateSummary(context, summary, detail, statusMeta, detail);
+    }
+
+    public static void updateSummary(Context context, String summary, String detail, String statusMeta, String displayDetail) {
         if (context == null) return;
         SharedPreferences.Editor editor = context
             .getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE)
@@ -53,6 +58,7 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_SUMMARY, summary, AlphaWidgetTheme.MAX_HEADLINE_CHARS);
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_DETAIL, detail, AlphaWidgetTheme.MAX_DETAIL_CHARS);
         AlphaWidgetTheme.writeBoundedPref(editor, KEY_STATUS, statusMeta, AlphaWidgetTheme.MAX_STATUS_CHARS);
+        AlphaWidgetTheme.writeBoundedPref(editor, KEY_VISIBLE_DETAIL, displayDetail, AlphaWidgetTheme.MAX_DETAIL_CHARS);
         editor.apply();
         refreshAll(context);
     }
@@ -75,7 +81,8 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         String status = cache.getString(KEY_STATUS, null);
-        if (status != null && !status.isBlank()) {
+        boolean syncStatus = "Partial".equals(status) || "Unavailable".equals(status) || "Synced".equals(status);
+        if (!syncStatus && status != null && !status.isBlank()) {
             views.setTextViewText(R.id.alpha_brief_status, status);
             views.setViewVisibility(R.id.alpha_brief_status, View.VISIBLE);
         } else {
@@ -91,7 +98,7 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
             )
         );
         views.setViewVisibility(R.id.alpha_brief_eyebrow, View.GONE);
-        String detail = cache.getString(KEY_DETAIL, null);
+        String detail = cache.getString(KEY_VISIBLE_DETAIL, null);
         if (detail != null && !detail.isBlank()) {
             views.setTextViewText(R.id.alpha_brief_detail, detail);
             views.setViewVisibility(R.id.alpha_brief_detail, View.VISIBLE);

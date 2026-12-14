@@ -1402,13 +1402,15 @@ function renderMaps(S, ctx) {
           });
         } else {
           sheetContent = ui.listGroup({
-            heading: `Results (${matches.length})`,
+            heading: matches.length === 1 ? "1 place" : `${matches.length} places`,
+            plain: true,
+            cls: "mw-place-list",
             id: "maps-search-results",
             rows: matches.map((p, index) => ui.listRow({
               title: esc(p.name),
-              detail: `${esc(p.distance)} · ${esc(p.address)}`,
-              leading: icon(p.saved ? "pin" : "maps", "ico-sm"),
-              trailing: p.outsideCoverage ? `<span class="mw-badge warn">Outside</span>` : icon("chevronRight", "ico-sm"),
+              detail: esc(p.address.split(",")[0].trim()),
+              leading: icon(p.saved ? "star" : "maps", "ico-sm"),
+              trailing: p.outsideCoverage ? `<span class="mw-badge warn">Outside</span>` : "",
               act: "maps-select-place",
               attrs: { "data-id": p.id, ...ui.native(title && `Open result in position ${index + 1}`) },
               id: `maps-res-${p.id}`,
@@ -1462,9 +1464,11 @@ function renderMaps(S, ctx) {
     } else if (M.mode === "Saved") {
       sheetContent = savedPlaces.length ? ui.listGroup({
         heading: "Saved places",
+        plain: true,
+        cls: "mw-place-list",
         id: "maps-saved-places",
         rows: savedPlaces.map(p => ui.listRow({
-          title: esc(p.name), detail: esc(p.address), leading: icon("pin", "ico-sm"),
+          title: esc(p.name), detail: esc(p.address.split(",")[0].trim()), leading: icon("star", "ico-sm"),
           act: "maps-select-place", attrs: { "data-id": p.id }, id: `maps-saved-row-${esc(p.id)}`,
         })),
       }) : ui.emptyState({ icon: "bookmark", title: "No saved places yet" });

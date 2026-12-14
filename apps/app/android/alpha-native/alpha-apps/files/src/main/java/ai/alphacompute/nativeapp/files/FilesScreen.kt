@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.selection.toggleable
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
+import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.showsItem
 import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -139,11 +141,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
 private val AlphaBlueFill = Color(0xFF0000FF)
@@ -246,6 +253,17 @@ fun FilesScreen(
     onToggleLayout: () -> Unit,
     onRefresh: () -> Unit,
     onClickEntry: (FileEntry) -> Unit,
+    onBeginSelection: () -> Unit,
+    onCancelSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onToggleSelection: (FileEntry) -> Unit,
+    onShareSelection: () -> Unit,
+    onSelectionAction: (FilesSelectionOperation) -> Unit,
+    onCancelOperation: () -> Unit,
+    onConfirmOperation: (FilesDestination?) -> Unit,
+    onCreateDestination: suspend (FilesDestination, String) -> String?,
+    selectionBusy: Boolean,
+    trashReady: Boolean,
     onOpenInfo: (FileEntry) -> Unit,
     onCloseInfo: () -> Unit,
     onPreviewEntry: (FileEntry) -> Unit,
@@ -256,6 +274,7 @@ fun FilesScreen(
     onShare: (FileEntry) -> Unit,
     onRequestRename: (FileEntry) -> Unit,
     onRequestDelete: (FileEntry) -> Unit,
+    onRequestRestore: (FileEntry) -> Unit,
     onConfirmDelete: (FileEntry) -> Unit,
     onDismissDelete: () -> Unit,
     onOpenNewFolder: () -> Unit,
@@ -320,7 +339,9 @@ fun FilesScreen(
             onShare = onShare,
             onRequestRename = onRequestRename,
             onRequestDelete = onRequestDelete,
+            onRequestRestore = onRequestRestore,
             onConfirmDelete = onConfirmDelete,
+            deleteReady = !selectionBusy && trashReady,
             onDismissDelete = onDismissDelete,
             onDraftNameChange = onDraftNameChange,
             onConfirmName = onConfirmName,
@@ -329,6 +350,7 @@ fun FilesScreen(
         return
     }
 
+    val marked = uiState.selection
     val needsPermissionGate = uiState.needsPermissionGate
     val atHome = uiState.atHome
     val showFilterInput = !needsPermissionGate && uiState.showsFilter
@@ -351,7 +373,12 @@ fun FilesScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-            FilesTopHeader(
+            if (marked != null) {
+                FilesSelectionHeader(
+                    palette, marked, uiState.canSelectAll, onCancelSelection,
+                    onSelectAll, onOpenInfo,
+                )
+            } else FilesTopHeader(
                 palette = palette,
                 title = headerTitle,
                 isTopLevel = needsPermissionGate || atHome,
@@ -369,6 +396,7 @@ fun FilesScreen(
                         onDismiss = { onMenuChange(null) },
                         atTop = atHome,
                         uiState = uiState,
+                        onBeginSelection = onBeginSelection,
                         onBrowseStorage = { onBrowseStorage(uiState) },
                         onScanDocument = {
                             onMenuChange(null)
@@ -399,7 +427,7 @@ fun FilesScreen(
                     onOpen = onOpenSafPicker,
                 )
             } else {
-                if (!atHome && uiState.section == FilesSection.BROWSE && uiState.breadcrumbs.isNotEmpty()) {
+                if (marked == null && !atHome && uiState.section == FilesSection.BROWSE && uiState.breadcrumbs.isNotEmpty()) {
                     FilesBreadcrumbTrail(
                         palette = palette,
                         breadcrumbs = uiState.breadcrumbs,
@@ -407,7 +435,7 @@ fun FilesScreen(
                     )
                 }
 
-                if (showFilterInput) {
+                if (marked == null && showFilterInput) {
                     FilesFilterField(
                         palette = palette,
                         query = uiState.searchQuery,
@@ -416,34 +444,7 @@ fun FilesScreen(
                     )
                 }
 
-                uiState.statusMessage?.let { status ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp),
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = palette.iconWell,
-                            border = BorderStroke(1.dp, palette.border),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = status,
-                                    color = palette.foreground,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f, fill = false).padding(horizontal = 14.dp, vertical = 6.dp),
-                                )
-                                uiState.undoTrashId?.let { mark ->
-                                    TextButton(onClick = { onFinishTrash(null, setOf(mark), false) }) { Text("Undo") }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (atHome) {
+                if (atHome && marked == null) {
                     FilesHomeContent(
                         palette = palette,
                         uiState = uiState,
@@ -451,23 +452,89 @@ fun FilesScreen(
                         onOpenAllFiles = onOpenAllFiles,
                         onSelectSection = onSelectSection,
                         onClickRecent = onClickEntry,
-                        onOpenRecentInfo = onOpenInfo,
+                        onHoldRecent = onToggleSelection,
                     )
                 } else if (inTrash && uiState.listing == FilesListing.READY && uiState.visibleEntries.isNotEmpty()) {
-                    FilesTrashContent(palette, uiState, onMarkTrash, onReviewErase, onFinishTrash)
+                    FilesTrashContent(palette, uiState, onMarkTrash, onReviewErase, onFinishTrash, onClickEntry)
                 } else {
-                    FilesDirectoryContent(
-                        palette = palette,
-                        uiState = uiState,
-                        thumbnailLoader = thumbnailLoader,
-                        onClickEntry = onClickEntry,
-                        onOpenInfo = onOpenInfo,
-                    )
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        FilesDirectoryContent(
+                            palette = palette,
+                            uiState = uiState,
+                            thumbnailLoader = thumbnailLoader,
+                            onClickEntry = if (marked == null) onClickEntry else onToggleSelection,
+                            onHoldEntry = if (uiState.canChooseFiles) onToggleSelection else onOpenInfo,
+                        )
+                        if (marked != null) {
+                            FilesSelectionActions(
+                                uiState, marked, palette, onShareSelection, onRequestRename, onSelectionAction,
+                                Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 96.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        uiState.statusMessage?.let { status ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = if (marked == null) DockBottomClearance else DockBottomClearance + 88.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = palette.iconWell,
+                    border = BorderStroke(1.dp, palette.border),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = status,
+                            color = palette.foreground,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f, fill = false).padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                        uiState.undoTrashId?.let { mark ->
+                            TextButton(onClick = { onFinishTrash(null, setOf(mark), false) }) { Text("Undo") }
+                        }
+                    }
                 }
             }
         }
     }
 
+    if (marked != null && uiState.selectionOperation != null) {
+        val operation = uiState.selectionOperation
+        if (operation == FilesSelectionOperation.DELETE) {
+            FilesCardDialog(
+                palette = palette,
+                title = if (marked.size == 1) "Move to Trash?" else "Move ${marked.size} items to Trash?",
+                confirmLabel = "Move to Trash",
+                confirmEnabled = trashReady && !selectionBusy,
+                destructive = true,
+                onDismiss = onCancelOperation,
+                onConfirm = { onConfirmOperation(null) },
+            ) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 168.dp)) {
+                    items(marked.toList(), key = { it.id }) { entry ->
+                        Text(
+                            entry.name, color = palette.foreground, fontSize = 15.sp, lineHeight = 22.sp,
+                            modifier = Modifier.padding(vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            FilesDestinationDialog(
+                uiState, palette, operation, selectionBusy,
+                onCancelOperation, onConfirmOperation, onCreateDestination,
+            )
+        }
+    }
     RenderFilesDialogs(
         palette = palette,
         uiState = uiState,
@@ -477,12 +544,239 @@ fun FilesScreen(
         onShare = onShare,
         onRequestRename = onRequestRename,
         onRequestDelete = onRequestDelete,
+        onRequestRestore = onRequestRestore,
         onConfirmDelete = onConfirmDelete,
+        deleteReady = !selectionBusy && trashReady,
         onDismissDelete = onDismissDelete,
         onDraftNameChange = onDraftNameChange,
         onConfirmName = onConfirmName,
         onDismissName = onDismissName,
     )
+}
+
+@Composable
+private fun FilesSelectionHeader(
+    palette: FilesPalette,
+    marked: Set<FileEntry>,
+    canSelectAll: Boolean,
+    onCancel: () -> Unit,
+    onSelectAll: () -> Unit,
+    onInfo: (FileEntry) -> Unit,
+) {
+    var showTotals by remember(marked) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onCancel,
+            modifier = Modifier.fileTarget(FILES_CANCEL_SELECTION_LABEL, FilesControlGroup.SELECTION),
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = FILES_CANCEL_SELECTION_LABEL, tint = palette.foreground)
+        }
+        Text(
+            text = if (marked.isEmpty()) "Select items" else "${marked.size} selected",
+            modifier = Modifier.weight(1f),
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 18.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = palette.foreground,
+        )
+        if (canSelectAll) {
+            TextButton(
+                onClick = onSelectAll,
+                modifier = Modifier.fileTarget(FILES_SELECT_ALL_LABEL, FilesControlGroup.SELECTION),
+            ) { Text(FILES_SELECT_ALL_LABEL) }
+        }
+        if (marked.isNotEmpty()) {
+            IconButton(onClick = {
+                val entry = marked.singleOrNull()
+                if (entry != null) onInfo(entry) else showTotals = !showTotals
+            }) {
+                Icon(Icons.Rounded.Info, contentDescription = "File details", tint = palette.foreground)
+            }
+        }
+    }
+    if (showTotals) {
+        val folders = marked.count { it.isDirectory }
+        val files = marked.size - folders
+        val bytes = marked.sumOf { if (it.isDirectory) 0L else it.sizeBytes.coerceAtLeast(0L) }
+        val facts = buildList {
+            if (folders > 0) add(if (folders == 1) "1 folder" else "$folders folders")
+            if (files > 0) add(if (files == 1) "1 file" else "$files files")
+            if (files > 0) add(FilesOrganizer.formatSize(bytes))
+        }
+        Text(
+            text = facts.joinToString(DOT_SEP), color = palette.muted,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun FilesSelectionActions(
+    state: FilesUiState,
+    marked: Set<FileEntry>,
+    palette: FilesPalette,
+    share: () -> Unit,
+    rename: (FileEntry) -> Unit,
+    open: (FilesSelectionOperation) -> Unit,
+    modifier: Modifier,
+) {
+    val single = marked.singleOrNull()
+    val empty = marked.isEmpty()
+    val local = state.hasAllFilesAccess && marked.all { !it.path.isNullOrBlank() }
+    val trash = remember(state) { FilesTrashActions.eligible(state) }
+    Surface(
+        modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
+        color = palette.popover, border = BorderStroke(1.dp, palette.border), shadowElevation = 6.dp,
+    ) {
+        Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            @Composable
+            fun Action(label: String, icon: ImageVector, available: Boolean, destructive: Boolean = false, perform: () -> Unit) {
+                if (!empty && !available) return
+                val enabled = available && !empty && state.selectionOperation == null
+                val color = when {
+                    !enabled -> palette.muted.copy(alpha = 0.5f)
+                    destructive -> palette.destructive
+                    else -> palette.foreground
+                }
+                Column(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = perform)
+                        .heightIn(min = 52.dp).padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+                    Text(label, color = color, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Action("Share", Icons.Rounded.Share, marked.size <= AlphaIntentUriGrants.MAX_SHARE_URIS && marked.none { it.isDirectory }, perform = share)
+            Action("Move", Icons.Outlined.Folder, local && marked.all { it.canWrite }) { open(FilesSelectionOperation.MOVE) }
+            Action("Copy", Icons.Rounded.ContentCopy, local) { open(FilesSelectionOperation.COPY) }
+            if (single?.canWrite == true) {
+                Action("Rename", Icons.Rounded.DriveFileRenameOutline, true) { rename(single) }
+            }
+            Action("Delete", Icons.Rounded.DeleteOutline, trash, destructive = true) { open(FilesSelectionOperation.DELETE) }
+        }
+    }
+}
+
+@Composable
+private fun FilesDestinationDialog(
+    state: FilesUiState,
+    palette: FilesPalette,
+    operation: FilesSelectionOperation,
+    busy: Boolean,
+    cancel: () -> Unit,
+    confirm: (FilesDestination) -> Unit,
+    create: suspend (FilesDestination, String) -> String?,
+) {
+    val move = operation == FilesSelectionOperation.MOVE
+    val scope = rememberCoroutineScope()
+    var path by remember(state.rootPath, state.selection, operation) { mutableStateOf(state.rootPath) }
+    var loaded by remember(path) { mutableStateOf<FilesDestination?>(null) }
+    val destination = loaded
+    val folders = destination?.folders
+    var error by remember(path) { mutableStateOf<String?>(null) }
+    var name by remember(path) { mutableStateOf<String?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    val active = !busy && !creating
+    val parent = FilesOrganizer.parentPath(state.rootPath, path)
+    LaunchedEffect(path) {
+        try {
+            loaded = FilesTransfer.folders(state.rootPath, path)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "Can't open this folder"
+        }
+    }
+    val candidate = name
+    val accepted = candidate?.trim()?.let { FilesOrganizer.validateFileName(it) == null } ?: false
+    val anotherFolder = state.selection.orEmpty().none { it.path?.substringBeforeLast('/') == path }
+    FilesCardDialog(
+        palette = palette,
+        title = when {
+            candidate != null -> "New folder"
+            move -> "Move to"
+            else -> "Copy to"
+        },
+        confirmLabel = when {
+            candidate != null -> "Create"
+            move -> "Move"
+            else -> "Copy"
+        },
+        confirmEnabled = active && folders != null && if (candidate == null) anotherFolder else accepted,
+        onDismiss = {
+            if (active) {
+                if (name != null) { name = null; error = null } else cancel()
+            }
+        },
+        onConfirm = {
+            if (active && !creating && destination != null && destination === loaded && path == destination.path && name == candidate) {
+                if (candidate == null && anotherFolder) confirm(destination)
+                else if (candidate != null && accepted) {
+                    creating = true
+                    scope.launch {
+                        try {
+                            val folder = create(destination, candidate.trim())
+                            if (folder == null) error = "Couldn't create the folder" else path = folder
+                        } finally {
+                            creating = false
+                        }
+                    }
+                }
+            }
+        },
+    ) {
+        Column {
+            if (candidate != null) {
+                OutlinedTextField(
+                    value = candidate, onValueChange = { name = it; error = null }, enabled = active,
+                    singleLine = true, label = { Text("Folder name") }, modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (parent != null) {
+                        IconButton(enabled = active, onClick = { path = parent }) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = FILES_UP_FOLDER_LABEL, tint = palette.foreground)
+                        }
+                    }
+                    Text(
+                        if (parent == null) FILES_ALL_LABEL else path.substringAfterLast('/'),
+                        Modifier.weight(1f), color = palette.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(enabled = active && folders != null, onClick = { name = "" }) {
+                        Icon(Icons.Rounded.Add, contentDescription = FILES_NEW_FOLDER_LABEL, tint = palette.foreground)
+                    }
+                }
+                if (folders == null && error == null || busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                        items(folders.orEmpty(), key = { it.id }) { child ->
+                            val childPath = child.path
+                            val choose = active && childPath != null && state.selection.orEmpty().none { it.path == childPath }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable(enabled = choose) { if (!creating && childPath != null) path = childPath }
+                                    .heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                val tint = if (choose) palette.foreground else palette.muted
+                                Icon(Icons.Outlined.Folder, contentDescription = null, tint = tint)
+                                Text(child.name, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            error?.let { Text(it, color = palette.destructive, fontSize = 14.sp) }
+        }
+    }
 }
 
 @Composable
@@ -594,6 +888,7 @@ private fun FilesOptionsMenu(
     onDismiss: () -> Unit,
     atTop: Boolean,
     uiState: FilesUiState,
+    onBeginSelection: () -> Unit,
     onBrowseStorage: () -> Unit,
     onScanDocument: () -> Unit,
     onOpenDocumentPicker: () -> Unit,
@@ -612,6 +907,12 @@ private fun FilesOptionsMenu(
         shadowElevation = 12.dp,
         modifier = Modifier.width(216.dp),
     ) {
+        if (uiState.canStartSelection) {
+            FilesMenuActionRow(
+                palette = palette, label = FILES_SELECT_LABEL,
+                icon = if (atTop) null else Icons.Rounded.Check, onClick = onBeginSelection,
+            )
+        }
         if (atTop) {
             if (!uiState.isOpenDocumentMode) {
                 FilesMenuActionRow(
@@ -888,7 +1189,7 @@ private fun FilesHomeContent(
     onOpenAllFiles: () -> Unit,
     onSelectSection: (FilesSection) -> Unit,
     onClickRecent: (FileEntry) -> Unit,
-    onOpenRecentInfo: (FileEntry) -> Unit,
+    onHoldRecent: (FileEntry) -> Unit,
 ) {
     val list = rememberLazyListState()
     LazyColumn(
@@ -901,6 +1202,8 @@ private fun FilesHomeContent(
                 palette = palette,
                 name = FILES_ALL_LABEL,
                 current = { list.showsItem("place:all-files") },
+                detail = uiState.storageSummary?.let(FilesOrganizer::formatFreeSpace),
+                progressFraction = uiState.storageSummary?.usedFraction,
                 icon = Icons.Outlined.Folder,
                 count = null,
                 onClick = onOpenAllFiles,
@@ -916,24 +1219,6 @@ private fun FilesHomeContent(
                 icon = category.icon,
                 count = count?.toString(),
                 onClick = { onSelectSection(category.section) },
-            )
-        }
-
-        item(key = "heading:storage") {
-            FilesSectionHeading(palette = palette, text = "Storage")
-        }
-
-        item(key = "place:storage") {
-            val summary = uiState.storageSummary
-            FilesPlaceRow(
-                palette = palette,
-                name = FILES_INTERNAL_LABEL,
-                current = { list.showsItem("place:storage") },
-                icon = Icons.Outlined.Storage,
-                detail = summary?.let { FilesOrganizer.formatFreeSpace(it) },
-                progressFraction = summary?.usedFraction,
-                count = null,
-                onClick = onOpenAllFiles,
             )
         }
 
@@ -959,7 +1244,8 @@ private fun FilesHomeContent(
                     thumbnailLoader = thumbnailLoader,
                     placeProportions = true,
                     onClick = { onClickRecent(entry) },
-                    onOpenInfo = { onOpenRecentInfo(entry) },
+                    marked = null,
+                    onHold = { onHoldRecent(entry) },
                 )
             }
         }
@@ -1217,8 +1503,9 @@ private fun FilesTrashContent(
     mark: (Set<String>) -> Unit,
     review: (Boolean) -> Unit,
     finish: (List<FileEntry>?, Set<String>, Boolean) -> Unit,
+    openAndroidItem: (FileEntry) -> Unit,
 ) {
-    val rows = state.visibleEntries
+    val (rows, androidRows) = state.visibleEntries.partition { it.trashOrigin != null }
     val visible = rows.mapTo(mutableSetOf()) { it.id }
     val selected = state.trashMarked.intersect(visible)
     val now = remember(state.entries) { System.currentTimeMillis() }
@@ -1226,7 +1513,7 @@ private fun FilesTrashContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = DockBottomClearance),
     ) {
-        item {
+        if (rows.isNotEmpty()) item {
             Text("Items stay in Files Trash for 30 days.", color = palette.muted, fontSize = 15.sp)
             FlowRow {
                 TextButton(onClick = { mark(if (selected == visible) emptySet() else visible) }) {
@@ -1261,6 +1548,16 @@ private fun FilesTrashContent(
                 }
             }
         }
+        if (androidRows.isNotEmpty()) item {
+            Text("Android Trash", color = palette.muted, fontSize = 15.sp)
+        }
+        items(androidRows, key = { it.id }) { entry ->
+            TextButton(
+                onClick = { openAndroidItem(entry) },
+                enabled = selected.isEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(entry.name, color = palette.foreground) }
+        }
     }
     if (state.reviewingErase) {
         FilesCardDialog(
@@ -1282,14 +1579,16 @@ private fun FilesDirectoryContent(
     uiState: FilesUiState,
     thumbnailLoader: FilesThumbnailLoader?,
     onClickEntry: (FileEntry) -> Unit,
-    onOpenInfo: (FileEntry) -> Unit,
+    onHoldEntry: (FileEntry) -> Unit,
 ) {
+    val entries = uiState.selectionEntries
+    val bottom = if (uiState.selection == null) DockBottomClearance else DockBottomClearance + 88.dp
     when {
         uiState.isLoading && (uiState.entries.isEmpty() || uiState.section == FilesSection.BROWSE || uiState.section == FilesSection.TRASH) -> {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = DockBottomClearance),
+                    .padding(bottom = bottom),
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator(
@@ -1299,7 +1598,7 @@ private fun FilesDirectoryContent(
                 )
             }
         }
-        uiState.visibleEntries.isEmpty() -> {
+        entries.isEmpty() -> {
             FilesEmptyState(
                 palette = palette,
                 section = uiState.section,
@@ -1317,12 +1616,12 @@ private fun FilesDirectoryContent(
                     start = 12.dp,
                     end = 12.dp,
                     top = 6.dp,
-                    bottom = DockBottomClearance,
+                    bottom = bottom,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                itemsIndexed(uiState.visibleEntries, key = { _, entry -> entry.id }) { index, entry ->
+                itemsIndexed(entries, key = { _, entry -> entry.id }) { index, entry ->
                     FilesGridTile(
                         palette = palette,
                         entry = entry,
@@ -1331,7 +1630,8 @@ private fun FilesDirectoryContent(
                         } ?: Modifier,
                         thumbnailLoader = thumbnailLoader,
                         onClick = { onClickEntry(entry) },
-                        onLongClick = { onOpenInfo(entry) },
+                        marked = uiState.selection?.contains(entry),
+                        onLongClick = { onHoldEntry(entry) },
                     )
                 }
             }
@@ -1341,9 +1641,9 @@ private fun FilesDirectoryContent(
             LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = DockBottomClearance),
+                contentPadding = PaddingValues(top = 4.dp, bottom = bottom),
             ) {
-                itemsIndexed(uiState.visibleEntries, key = { _, entry -> entry.id }) { index, entry ->
+                itemsIndexed(entries, key = { _, entry -> entry.id }) { index, entry ->
                     FilesItemRow(
                         palette = palette,
                         entry = entry,
@@ -1353,7 +1653,8 @@ private fun FilesDirectoryContent(
                         thumbnailLoader = thumbnailLoader,
                         placeProportions = false,
                         onClick = { onClickEntry(entry) },
-                        onOpenInfo = { onOpenInfo(entry) },
+                        marked = uiState.selection?.contains(entry),
+                        onHold = { onHoldEntry(entry) },
                     )
                 }
             }
@@ -1457,7 +1758,8 @@ private fun FilesItemRow(
     modifier: Modifier = Modifier,
     placeProportions: Boolean,
     onClick: () -> Unit,
-    onOpenInfo: () -> Unit,
+    marked: Boolean?,
+    onHold: () -> Unit,
 ) {
     val meta = if (entry.isDirectory) {
         entry.childCount?.let { count ->
@@ -1472,14 +1774,15 @@ private fun FilesItemRow(
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(18.dp))
+            .semantics { if (marked != null) selected = marked }
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onOpenInfo,
+                onLongClick = onHold,
             )
             .defaultMinSize(minHeight = 60.dp)
             .padding(
                 start = 10.dp,
-                end = 4.dp,
+                end = 12.dp,
                 top = if (placeProportions) 8.dp else 10.dp,
                 bottom = if (placeProportions) 8.dp else 10.dp,
             ),
@@ -1518,17 +1821,7 @@ private fun FilesItemRow(
             )
         }
 
-        IconButton(
-            onClick = onOpenInfo,
-            modifier = Modifier.size(44.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreHoriz,
-                contentDescription = "File details",
-                tint = palette.muted,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        if (marked != null) SelectionMark(marked, palette)
     }
 }
 
@@ -1540,29 +1833,36 @@ private fun FilesGridTile(
     thumbnailLoader: FilesThumbnailLoader?,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    marked: Boolean?,
     onLongClick: () -> Unit,
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
+            .semantics { if (marked != null) selected = marked }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
             .padding(4.dp),
     ) {
-        FilesEntryThumbnail(
-            palette = palette,
-            entry = entry,
-            thumbnailLoader = thumbnailLoader,
-            targetPx = FilesThumbnailPolicy.GRID_THUMBNAIL_PX,
-            fallbackIconSize = 28.dp,
-            showBadges = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f),
-        )
+        Box {
+            FilesEntryThumbnail(
+                palette = palette,
+                entry = entry,
+                thumbnailLoader = thumbnailLoader,
+                targetPx = FilesThumbnailPolicy.GRID_THUMBNAIL_PX,
+                fallbackIconSize = 28.dp,
+                showBadges = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f),
+            )
+            if (marked != null) {
+                Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { SelectionMark(marked, palette) }
+            }
+        }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = entry.name,
@@ -1573,6 +1873,18 @@ private fun FilesGridTile(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),
         )
+    }
+}
+
+@Composable
+private fun SelectionMark(marked: Boolean, palette: FilesPalette) {
+    Box(
+        modifier = Modifier.size(22.dp).clip(CircleShape)
+            .background(if (marked) AlphaBlueFill else palette.background)
+            .border(1.dp, if (marked) AlphaBlueFill else palette.muted, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (marked) Icon(Icons.Rounded.Check, contentDescription = null, tint = AlphaBlueOnFill, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -1635,7 +1947,9 @@ internal fun RenderFilesDialogs(
     onShare: (FileEntry) -> Unit,
     onRequestRename: (FileEntry) -> Unit,
     onRequestDelete: (FileEntry) -> Unit,
+    onRequestRestore: (FileEntry) -> Unit,
     onConfirmDelete: (FileEntry) -> Unit,
+    deleteReady: Boolean,
     onDismissDelete: () -> Unit,
     onDraftNameChange: (String) -> Unit,
     onConfirmName: (FilesNameDraft) -> Unit,
@@ -1659,6 +1973,8 @@ internal fun RenderFilesDialogs(
                 onOpenExternal = { onOpenExternal(infoEntry) },
                 onShare = { onShare(infoEntry) },
                 onRename = { onRequestRename(infoEntry) },
+                inTrash = uiState.section == FilesSection.TRASH && !uiState.atHome,
+                onRestore = { onRequestRestore(infoEntry) },
                 onDelete = { onRequestDelete(infoEntry) },
                 onClose = onCloseInfo,
             )
@@ -1669,6 +1985,8 @@ internal fun RenderFilesDialogs(
         DeleteEntryDialog(
             palette = palette,
             entry = target,
+            action = uiState.trashAction,
+            ready = deleteReady,
             onConfirm = { onConfirmDelete(target) },
             onDismiss = onDismissDelete,
         )
@@ -1695,6 +2013,8 @@ private fun FileInfoSheetContent(
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
+    inTrash: Boolean,
+    onRestore: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1743,42 +2063,57 @@ private fun FileInfoSheetContent(
             modifier = Modifier.padding(vertical = 14.dp),
         )
 
-        if (!isAlreadyPreviewing && FilesOrganizer.supportsBuiltInPreview(entry)) {
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.Visibility,
-                label = FILES_PREVIEW_LABEL,
-                onClick = onPreview,
-            )
-        }
-        if (!entry.isDirectory) {
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                label = "Open in another app",
-                onClick = onOpenExternal,
-            )
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.Share,
-                label = FILES_SHARE_LABEL,
-                onClick = onShare,
-            )
-        }
-        if (entry.canWrite) {
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.DriveFileRenameOutline,
-                label = FILES_RENAME_LABEL,
-                onClick = onRename,
-            )
-            SheetActionRow(
-                palette = palette,
-                icon = Icons.Rounded.DeleteOutline,
-                label = FILES_DELETE_LABEL,
-                destructive = true,
-                onClick = onDelete,
-            )
+        if (inTrash) {
+            if (FilesTrashActions.canManage(entry)) {
+                SheetActionRow(
+                    palette = palette, icon = Icons.Rounded.Refresh,
+                    label = "Restore", onClick = onRestore,
+                )
+                SheetActionRow(
+                    palette = palette, icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete forever", destructive = true, onClick = onDelete,
+                )
+            }
+        } else {
+            if (!isAlreadyPreviewing && FilesOrganizer.supportsBuiltInPreview(entry)) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.Visibility,
+                    label = FILES_PREVIEW_LABEL,
+                    onClick = onPreview,
+                )
+            }
+            if (!entry.isDirectory) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    label = "Open in another app",
+                    onClick = onOpenExternal,
+                )
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.Share,
+                    label = FILES_SHARE_LABEL,
+                    onClick = onShare,
+                )
+            }
+            if (entry.canWrite) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.DriveFileRenameOutline,
+                    label = FILES_RENAME_LABEL,
+                    onClick = onRename,
+                )
+            }
+            if (entry.canWrite) {
+                SheetActionRow(
+                    palette = palette,
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = FILES_DELETE_LABEL,
+                    destructive = true,
+                    onClick = onDelete,
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -1950,10 +2285,7 @@ private fun QuickPreviewScreen(
                             palette = palette,
                             label = FILES_SHARE_LABEL,
                             icon = Icons.Rounded.Share,
-                            onClick = {
-                                onMenuChange(null)
-                                onShare()
-                            },
+                            onClick = onShare,
                         )
                         FilesMenuActionRow(
                             group = FilesControlGroup.PREVIEW_MENU,
@@ -1970,10 +2302,7 @@ private fun QuickPreviewScreen(
                             palette = palette,
                             label = FILES_DETAILS_LABEL,
                             icon = Icons.Rounded.Info,
-                            onClick = {
-                                onMenuChange(null)
-                                onOpenDetails()
-                            },
+                            onClick = onOpenDetails,
                         )
                         if (entry.canWrite) {
                             FilesMenuActionRow(
@@ -2411,19 +2740,26 @@ private fun FilesNameDialog(
 private fun DeleteEntryDialog(
     palette: FilesPalette,
     entry: FileEntry,
+    action: FilesTrashAction,
+    ready: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     FilesCardDialog(
         palette = palette,
-        title = "Delete \u201c${entry.name}\u201d?",
-        message = if (entry.isDirectory) {
-            "This folder and its contents will move to Trash for 30 days."
-        } else {
-            "This file will move to Trash for 30 days."
+        title = when (action) {
+            FilesTrashAction.TRASH -> "Move to Trash?"
+            FilesTrashAction.RESTORE -> "Restore file?"
+            FilesTrashAction.ERASE -> "Delete forever?"
         },
-        confirmLabel = "Delete",
-        destructive = true,
+        message = if (entry.isDirectory) "${entry.name}\n\nThis folder and its contents will move to Trash for 30 days." else entry.name,
+        confirmLabel = when (action) {
+            FilesTrashAction.TRASH -> FILES_DELETE_LABEL
+            FilesTrashAction.RESTORE -> "Restore"
+            FilesTrashAction.ERASE -> "Delete forever"
+        },
+        confirmEnabled = ready,
+        destructive = action != FilesTrashAction.RESTORE,
         onDismiss = onDismiss,
         onConfirm = onConfirm,
     )

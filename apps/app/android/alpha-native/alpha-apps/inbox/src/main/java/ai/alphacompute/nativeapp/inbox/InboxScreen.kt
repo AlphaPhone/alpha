@@ -178,6 +178,7 @@ internal fun InboxScreen(
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
     onSendDraft: (String?) -> Unit,
     onCloseCompose: () -> Unit,
+    onAnswerDiscard: (Boolean) -> Unit,
     onConfirmReplaceDraft: () -> Unit = {},
     onDismissPendingDraft: () -> Unit = {},
     onConnectGoogle: () -> Unit,
@@ -226,6 +227,7 @@ internal fun InboxScreen(
                 onUpdateDraft = onUpdateDraft,
                 onSend = onSendDraft,
                 onClose = onCloseCompose,
+                onDiscard = onAnswerDiscard.takeIf { uiState.discarding },
                 onConfirmReplaceDraft = onConfirmReplaceDraft,
                 onDismissPendingDraft = onDismissPendingDraft,
             )
@@ -735,10 +737,11 @@ private fun InboxSenderAvatar(
     val resolved = remember(from, displayName) {
         InboxSenderAvatarPalette.resolve(rawFrom = from, displayName = displayName)
     }
-    var loadedAvatar by remember(from, allowRemoteLogos) {
+    val revision = avatarLoader.contactRevision
+    var loadedAvatar by remember(avatarLoader, revision, from, allowRemoteLogos) {
         mutableStateOf(avatarLoader.peek(from, allowRemoteLogos))
     }
-    LaunchedEffect(from, allowRemoteLogos) {
+    LaunchedEffect(avatarLoader, revision, from, allowRemoteLogos) {
         loadedAvatar = avatarLoader.load(from, allowRemoteLogos)
     }
 
@@ -1979,11 +1982,29 @@ private fun InboxComposeView(
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
     onSend: (String?) -> Unit,
     onClose: () -> Unit,
+    onDiscard: ((Boolean) -> Unit)?,
     onConfirmReplaceDraft: () -> Unit,
     onDismissPendingDraft: () -> Unit,
 ) {
     val savedInGmail = draft.draftId != null || draft.expectedDigest != null
-    val ready = canSend && !isSending && !savedInGmail && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank()
+    val ready = onDiscard == null && canSend && !isSending && !savedInGmail && !fromEmail.isNullOrBlank() && draft.toText.isNotBlank()
+    if (onDiscard != null && pendingReplacement == null && !isSending) {
+        AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            onDismissRequest = { onDiscard(false) },
+            title = { Text("Discard this draft?") },
+            text = {
+                val detail = when {
+                    unconfirmedSend != null -> "This email may already have been sent. Discarding the draft won’t recall it."
+                    savedInGmail -> "Your copy in Gmail Drafts will stay there."
+                    else -> "This removes the draft from this phone."
+                }
+                Text(detail, style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = { TextButton(onClick = { onDiscard(true) }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { onDiscard(false) }) { Text("Keep") } },
+        )
+    }
     var reviewAgain by remember(unconfirmedSend, draft, fromEmail, pendingReplacement, ready) { mutableStateOf(false) }
     if (reviewAgain && unconfirmedSend != null && ready && pendingReplacement == null) {
         AlertDialog(
@@ -2204,7 +2225,7 @@ private fun InboxComposeView(
             ) {
                 if (draft.bodyText.isEmpty()) {
                     Text(
-                        text = INBOX_BODY,
+                        text = "Write your message",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

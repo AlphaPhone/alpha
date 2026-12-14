@@ -29,7 +29,17 @@ data class RemindersSyncResult(
     val scheduledTasks: List<ScheduledReminderTask>,
     val ok: Boolean,
     val error: String? = null,
-)
+    val tasksAvailable: Boolean = false,
+) {
+    internal fun offersAccountLists(): Boolean {
+        val data = snapshot ?: return true
+        return !tasksAvailable || data.items.isNotEmpty() || data.lists.any { it.id != DEFAULT_REMINDER_LIST_ID } ||
+            scheduledTasks.any { task ->
+                task.ownerVisible && task.kind.contains("reminder", ignoreCase = true) &&
+                    task.status != "dismissed" && task.taskId !in data.deletedAgentTaskIds
+            }
+    }
+}
 
 class RemindersAgentClient(
     private val probe: BinderBrokerProbe,
@@ -67,7 +77,10 @@ class RemindersAgentClient(
         }
         val ok = snapshot != null || tasksResp?.isSuccess == true
         val error = if (ok) null else remResp?.errorMessage ?: "Could not reach Alpha reminders"
-        return RemindersSyncResult(snapshot = snapshot, scheduledTasks = tasks, ok = ok, error = error)
+        return RemindersSyncResult(
+            snapshot = snapshot, scheduledTasks = tasks, ok = ok, error = error,
+            tasksAvailable = tasksResp?.isSuccess == true,
+        )
     }
 
     suspend fun createItem(item: ReminderItem): RemindersSnapshot? {

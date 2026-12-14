@@ -1382,6 +1382,9 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (profile != null && APP_ACTION.equals(profile.carrier()) && "contacts".equals(profile.app().id())
+            && ("contacts-new".equals(layer) || "contacts-edit".equals(layer))
+            && "button".equals(role) && "Cancel".equals(label)) return "destructive";
         if (messageDraftField(profile, layer, role, label)) return "destructive";
         if (reviewsFilesScannerMove(profile, layer, role, label)) return "destructive";
         if (maps(profile) && "maps-place-name".equals(layer) && "field".equals(role) && "Place name".equals(label)) {

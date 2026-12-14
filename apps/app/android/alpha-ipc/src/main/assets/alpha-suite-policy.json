@@ -354,7 +354,10 @@
         "/api/v1/subscriptions/",
         "/api/v1/subscription/",
         "/api/v1/billing/",
-        "/api/v1/eliza/google/"
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/connect/initiate",
+        "/api/v1/eliza/google/disconnect"
       ],
       "allowedSecureStoreSlots": [],
       "imageOnly": false
@@ -457,7 +460,10 @@
         "/api/v1/subscriptions/",
         "/api/v1/subscription/",
         "/api/v1/billing/",
-        "/api/v1/eliza/google/"
+        "/api/v1/eliza/google/accounts",
+        "/api/v1/eliza/google/status",
+        "/api/v1/eliza/google/connect/initiate",
+        "/api/v1/eliza/google/disconnect"
       ],
       "allowedSecureStoreSlots": [],
       "imageOnly": false

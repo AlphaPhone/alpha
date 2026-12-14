@@ -1,6 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.eliza.os.agent.AgentPlugin;
 import ai.eliza.os.agent.AgentService;
 import com.getcapacitor.JSObject;
@@ -46,6 +47,10 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   }
 
   private void submit(PluginCall call, boolean streamed) {
+    if (AlphaControlUpgrade.reserved(call.getData())) {
+      call.reject("RouteRefused", "RouteRefused");
+      return;
+    }
     Runnable send = () -> {
       if (streamed) super.requestStream(call);
       else super.request(call);

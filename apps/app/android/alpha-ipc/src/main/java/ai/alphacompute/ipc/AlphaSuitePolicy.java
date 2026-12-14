@@ -165,6 +165,8 @@ public final class AlphaSuitePolicy {
         if (rule == null || normalized == null) return false;
         if (normalized.equals(CALENDAR_DAYS) || normalized.startsWith(CALENDAR_DAYS + "/")
             || normalized.equals(CALENDAR_REOPEN) || normalized.startsWith(CALENDAR_REOPEN + "/")) return false;
+        if (normalized.equals(AlphaIpcContract.CONTROL_UPGRADE_ROUTE)
+            || normalized.startsWith(AlphaIpcContract.CONTROL_UPGRADE_ROUTE + "/")) return false;
         if (normalized.equals(LOCAL_PII_PATH) || normalized.startsWith(LOCAL_PII_PATH + "/")) {
             return LOCAL_PII_PATH.equals(rawPath) && (AlphaIpcContract.CORE_PACKAGE.equals(packageName)
                 || "ai.alphacompute.os.settings".equals(packageName) && rule.agentRoutePrefixes().contains(LOCAL_PII_PATH));
@@ -465,7 +467,8 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/wallet", "/api/approvals", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
         put(rules, "settings", "Settings", "app", "ai.alphacompute.settings",
             Set.of("/api/health", "/api/status", "/api/auth/me", "/api/approvals", "/api/notifications", "/api/conversations", "/api/agents", "/api/turns/", "/api/lifeops/calendar", "/api/alpha/local-llm", "/api/views/", "/api/client-devices/"),
-            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
+            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status",
+                "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"),
             Set.of(), false);
         put(rules, "native_assistant", null, "native", "ai.alphacompute.native.assistant",
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
@@ -479,7 +482,8 @@ public final class AlphaSuitePolicy {
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
             Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", LOCAL_PII_PATH),
-            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/"),
+            Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status",
+                "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"),
             Set.of(), false);
         put(rules, "native_contacts", null, "native", "ai.alphacompute.native.contacts",
             Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);

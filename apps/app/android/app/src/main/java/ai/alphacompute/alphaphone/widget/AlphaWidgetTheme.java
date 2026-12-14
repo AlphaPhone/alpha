@@ -463,6 +463,11 @@ public final class AlphaWidgetTheme {
         return count > 99 ? "99+" : Integer.toString(count);
     }
 
+    static String formatUnreadBadge(int count, boolean more) {
+        String badge = formatUnreadBadge(count);
+        return more && !badge.isEmpty() && !badge.endsWith("+") ? badge + "+" : badge;
+    }
+
     /** Trims and bounds cached widget summary text so RemoteViews IPC payloads stay small and single-line safe. */
     static String sanitizeText(String raw, int maxLength) {
         if (raw == null || maxLength <= 0) return null;

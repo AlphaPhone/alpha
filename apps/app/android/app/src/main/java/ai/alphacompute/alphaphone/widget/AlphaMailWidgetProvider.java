@@ -90,7 +90,10 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         int unreadCount = cache.getInt(KEY_UNREAD_COUNT, 0);
         String status = cache.getString(KEY_STATUS, null);
-        if (status != null && !status.isBlank()) {
+        boolean unavailable = AlphaWidgetTheme.stringOrFallback(context,
+            R.string.alpha_mail_widget_unavailable, "Mail unavailable").equals(status);
+        boolean more = "More results".equals(status);
+        if (status != null && !status.isBlank() && !unavailable && !more && !"Synced".equals(status)) {
             views.setTextViewText(R.id.alpha_mail_status, status);
             views.setViewVisibility(R.id.alpha_mail_status, View.VISIBLE);
         } else {
@@ -102,21 +105,21 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SUBJECT,
-                BuildConfig.ALPHA_CORE_HEADLESS
+                BuildConfig.ALPHA_CORE_HEADLESS || unavailable
                     ? AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_open, "Open Inbox")
                     : AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Inbox clear")
             )
         );
         views.setViewVisibility(R.id.alpha_mail_eyebrow, View.GONE);
         String sender = cache.getString(KEY_SENDER, null);
-        if (sender != null && !sender.isBlank()) {
+        if (sender != null && !sender.isBlank() && (unreadCount > 0 || status == null)) {
             views.setTextViewText(R.id.alpha_mail_sender, sender);
             views.setViewVisibility(R.id.alpha_mail_sender, View.VISIBLE);
         } else {
             views.setViewVisibility(R.id.alpha_mail_sender, View.GONE);
         }
 
-        String badge = AlphaWidgetTheme.formatUnreadBadge(unreadCount);
+        String badge = AlphaWidgetTheme.formatUnreadBadge(unreadCount, more);
         if (badge.isEmpty()) {
             views.setViewVisibility(R.id.alpha_mail_badge, View.GONE);
         } else {

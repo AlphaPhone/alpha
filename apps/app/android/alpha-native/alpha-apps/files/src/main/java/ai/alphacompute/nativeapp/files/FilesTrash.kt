@@ -46,6 +46,15 @@ internal class FilesTrash(roots: List<File>) {
         return itemId(review.root, requireNotNull(result.to))
     }
 
+    fun moveReviewed(entries: List<FileEntry>, reviewed: List<BinReview>, now: Long, current: () -> Boolean): List<String> {
+        require(entries.isNotEmpty() && reviewed.size == entries.size && reviewed.distinct().size == entries.size)
+        check(current() && entries.map(::review) == reviewed)
+        return reviewed.map {
+            check(current())
+            move(it, now)
+        }
+    }
+
     private fun itemId(root: File, mark: String) = "${root.path}/$TRASH_FOLDER/files/$mark"
 
     private fun read(now: Long): List<FileEntry> = volumes.flatMap { (root, browser) ->

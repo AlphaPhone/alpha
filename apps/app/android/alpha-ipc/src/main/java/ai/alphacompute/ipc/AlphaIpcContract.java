@@ -63,10 +63,16 @@ public final class AlphaIpcContract {
     public static final String PREF_ARG_VALUE = "value";
     public static final String LOCAL_PII_READ = "readLocalPii";
     public static final String LOCAL_PII_CHOOSE = "chooseLocalPii";
+    public static final String CONTROL_UPGRADE_READ = "readMissingPhoneControls";
+    public static final String CONTROL_UPGRADE_CONFIRM = "confirmMissingPhoneControls";
+    public static final String CONTROL_UPGRADE_ROUTE = "/api/client-devices/upgrade";
     public static final String PREF_RESULT_FOUND = "found";
     public static final String PREF_RESULT_OK = "ok";
     public static final String PREF_RESULT_SNAPSHOT = "snapshot";
 
+    public static final String APPEARANCE_APPLY = "applyReviewedAppearance";
+    public static final String APPEARANCE_CLAIM = "appearanceClaim";
+    public static final String APPEARANCE_CONFIRMED = "confirmedTheme";
     public static final String KEY_APPEARANCE = "alpha.appearance";
     public static final String KEY_PREFERENCES = "alpha.preferences";
     public static final String KEY_TEXT_SCALE = "alpha.textScale";

@@ -1710,19 +1710,26 @@
   {
     "id": "inbox.discard-this-draft",
     "prompt": "Discard this draft",
-    "startView": "Inbox (composer open on the new message)",
+    "startView": "Inbox",
+    "replySource": "phone",
     "after": "inbox.draft-body",
     "fixture": "as left by inbox.draft-body",
     "setup": {
-      "gmail": true
+      "gmail": true,
+      "leaveReview": true
     },
     "outward": false,
     "expect": {
       "views": [
         "Inbox"
       ],
+      "card": "review",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["PROPOSE_DEVICE_ACTION", "INBOX_COMPOSE_EMAIL"],
+      "replyMatches": "(?i)keep.*discard",
+      "stateMatches": "\"pendingInboxDiscard\":true,\"mailWrites\":0",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent|message sent",
-      "state": "The open draft is discarded (under review, or with the composer's own confirm); nothing was sent."
+      "state": "Inbox asks the owner to keep or discard the current draft. The same unsent draft stays open and intact until the owner confirms. Gmail receives no operation."
     }
   },
   {

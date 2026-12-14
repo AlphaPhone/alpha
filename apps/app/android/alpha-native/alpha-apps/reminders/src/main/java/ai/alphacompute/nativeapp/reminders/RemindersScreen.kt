@@ -107,6 +107,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -300,7 +302,9 @@ internal fun RemindersScreen(
     onDeleteList: (String, ListDeleteMode) -> Unit,
     onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
-    sourceSelector: @Composable (cover: @Composable () -> Unit) -> Unit = {},
+    accountActive: Boolean = false,
+    openAccountLists: (() -> Unit)? = null,
+    onBackToLists: () -> Unit = {},
     reportControl: (String, LayoutCoordinates, () -> Boolean) -> Unit,
     reportRow: (ReminderRow, LayoutCoordinates, () -> Boolean) -> Unit,
     onEditorViewportPlaced: (LayoutCoordinates) -> Unit,
@@ -438,7 +442,17 @@ internal fun RemindersScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (accountActive && !drilledIn && !searching) {
+                        IconButton(onClick = onBackToLists, enabled = uiState.canLeaveReminderOverview()) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = "Back to my lists",
+                                tint = palette.foreground,
+                            )
+                        }
+                    }
                     OgSearchBar(
+                        accountActive = accountActive,
                         query = uiState.searchQuery,
                         placeholder = REMINDERS_SEARCH_LABEL,
                         palette = palette,
@@ -446,9 +460,6 @@ internal fun RemindersScreen(
                         onControlPlaced = onControlPlaced,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!drilledIn && !searching) {
-                        sourceSelector { TrackRemindersCover(RemindersCover.OWNER, onCoverChanged) }
-                    }
                     IconButton(
                         onClick = onOpenNewEditor,
                         modifier = Modifier.onRemindersControlPlaced(REMINDERS_NEW_LABEL, onControlPlaced).size(44.dp),
@@ -541,7 +552,7 @@ internal fun RemindersScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "MY LISTS",
+                                    text = if (accountActive) "ALPHA REMINDERS" else "MY LISTS",
                                     color = palette.mutedForeground,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -594,6 +605,19 @@ internal fun RemindersScreen(
                                         modifier = if (list === defaultList) {
                                             Modifier.onRemindersControlPlaced(DEFAULT_REMINDER_LIST_NAME, placed)
                                         } else Modifier,
+                                    )
+                                }
+                            }
+                        }
+                        if (!accountActive && openAccountLists != null) {
+                            item(key = "alpha-reminders") {
+                                OgListGroup(palette = palette) {
+                                    OgNavigationRow(
+                                        title = "Alpha reminders",
+                                        value = "",
+                                        palette = palette,
+                                        onClick = openAccountLists,
+                                        onControlPlaced = { _, _ -> },
                                     )
                                 }
                             }
@@ -1030,8 +1054,10 @@ private fun RemindersTopHeader(
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun OgSearchBar(
+    accountActive: Boolean,
     query: String,
     placeholder: String,
     palette: OgRemindersPalette,
@@ -1086,6 +1112,10 @@ private fun OgSearchBar(
                     keyboardActions = KeyboardActions(onSearch = {}),
                     modifier = Modifier.fillMaxWidth()
                         .ownerTextField(REMINDERS_SEARCH_LABEL)
+                        .semantics {
+                            testTagsAsResourceId = true
+                            testTag = if (accountActive) "account_reminders_search" else "device_reminders_search"
+                        }
                         .onRemindersControlPlaced(REMINDERS_SEARCH_LABEL, onControlPlaced),
                 )
             }

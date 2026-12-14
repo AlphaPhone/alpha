@@ -250,8 +250,17 @@ class SignalApiClient(
                 val json = res.json ?: return invalid
                 if ("ok" in json.fields && json.boolOrNull("ok") != true) return invalid
                 val rows = json.arrayOrNull("chats") ?: return invalid
+                var imageBudget = 32 * 1024
                 val chats = rows.items.map { row ->
-                    parseChat(row as? JsonObject ?: return invalid) ?: return invalid
+                    val item = row as? JsonObject ?: return invalid
+                    val chat = parseChat(item)?.copy(
+                        nativeUniqueDirectName = item.boolOrNull("nativeUniqueDirectName") == true,
+                    ) ?: return invalid
+                    val picture = SignalThumbnail.fromList(item.stringOrNull("nativeContactThumbnail"))
+                    if (picture != null && picture.encoded.length <= imageBudget) {
+                        imageBudget -= picture.encoded.length
+                        chat.copy(thumbnail = picture)
+                    } else chat
                 }
                 if (chats.distinctBy { it.id }.size != chats.size) return invalid
                 val totalUnread = json.intOrNull("unread")
@@ -840,7 +849,7 @@ class SignalApiClient(
             )
         }
         return agent.requestReplyDraft(
-            participant = chat.title,
+            participant = signalPersonLabel(signalTitle(chat.id, chat.title)),
             messages = turns,
             truncated = messages.size > 20,
         )
@@ -1026,7 +1035,7 @@ class SignalApiClient(
             val id = json.nonBlankStringOrNull("chat")
                 ?: json.nonBlankStringOrNull("id")
                 ?: return null
-            val title = json.nonBlankStringOrNull("title") ?: id
+            val title = signalTitle(id, json.nonBlankStringOrNull("title"))
             val rawKind = json.nonBlankStringOrNull("kind")
                 ?: json.nonBlankStringOrNull("type")
                 ?: "direct"
@@ -1257,7 +1266,9 @@ class SignalApiClient(
                     val msg = parseMessage(obj) ?: return@mapNotNull null
                     SignalSearchResult(
                         chatId = msg.chatId,
-                        chatTitle = titlesByChat[msg.chatId] ?: msg.senderName.ifBlank { msg.chatId },
+                        chatTitle = titlesByChat[msg.chatId] ?: if (msg.chatId.startsWith("group:")) {
+                            "Signal Group"
+                        } else msg.senderName.ifBlank { msg.chatId },
                         messageId = msg.id,
                         senderId = msg.senderId,
                         senderName = msg.senderName,
@@ -1280,9 +1291,8 @@ class SignalApiClient(
             val senderId = json.stringOrNull("senderId").orEmpty()
             return SignalSearchResult(
                 chatId = chatId,
-                chatTitle = json.nonBlankStringOrNull("chatTitle")
-                    ?: json.nonBlankStringOrNull("title")
-                    ?: chatId,
+                chatTitle = signalTitle(chatId, json.nonBlankStringOrNull("chatTitle")
+                    ?: json.nonBlankStringOrNull("title")),
                 messageId = messageId,
                 senderId = senderId,
                 senderName = json.nonBlankStringOrNull("senderName") ?: senderId.ifBlank { "Contact" },
@@ -1306,11 +1316,11 @@ class SignalApiClient(
             } else {
                 return null
             }
-            val chatTitle = json.nonBlankStringOrNull("title")
+            val chatTitle = signalTitle(chatId, json.nonBlankStringOrNull("title")
                 ?: json.nonBlankStringOrNull("chatTitle")
                 ?: chatId.ifBlank {
                     if (opKind == "ChangePolicy") "Signal settings" else "Signal devices"
-                }
+                })
             val rawText = json.stringOrNull("text")?.trim().orEmpty()
             val targetMsg = json.longOrNull("targetMsg") ?: 0L
             val resolvedText = if (rawText.isNotEmpty()) {

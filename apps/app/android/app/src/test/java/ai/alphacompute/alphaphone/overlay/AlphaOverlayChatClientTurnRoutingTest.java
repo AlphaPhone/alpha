@@ -38,6 +38,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -67,6 +68,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         final List<AlphaOverlayChatClient.TurnError> structuredErrors = new CopyOnWriteArrayList<>();
         final AtomicReference<CountDownLatch> settled = new AtomicReference<>(new CountDownLatch(1));
         volatile boolean seeScreen = true;
+        Runnable beforeDelta = () -> {};
 
         @Override public boolean isSeeScreenEnabled() { return seeScreen; }
 
@@ -77,6 +79,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
 
         @Override public void onAssistantDelta(String accumulatedText) {
+            beforeDelta.run();
             deltas.add(accumulatedText);
         }
 
@@ -319,6 +322,84 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     }
 
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+    @Test
+    public void interruptingAProgressCueHushesItsLateOrQueuedAnswer() throws Exception {
+        for (String timing : List.of("uninterrupted", "late", "queued", "paused", "live")) {
+            var channel = newStreamChannel(200, prompt ->
+                "data: {\"type\":\"acknowledgment\",\"text\":\"Checking.\"}\n\n"
+                    + "data: {\"type\":\"done\",\"fullText\":\"Twenty-eight.\"}\n\n", null);
+            assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/voice-progress.sock")));
+            var listener = new RecordingListener();
+            var cueQueued = new CountDownLatch(1);
+            var finishReply = new CountDownLatch(1);
+            listener.beforeDelta = () -> {
+                cueQueued.countDown();
+                try {
+                    assertTrue(finishReply.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(failure);
+                }
+            };
+            var spoken = new ArrayList<String>();
+            var started = new ArrayList<String>();
+            var owner = new AlphaAgentService.Session(1L, "fixture");
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "synthesizeLocal" -> {
+                        spoken.add(options.optString("text"));
+                        resolve.accept(new JSONObject(Map.of("playbackId", id)));
+                    }
+                    case "play", "cancel", "stopPlayback" -> resolve.accept(new JSONObject());
+                    case "liveCaptureStatus" -> resolve.accept(new JSONObject(Map.of(
+                        "available", true, "permission", true, "nativeTransport", true)));
+                    case "startLiveCapture" -> {
+                        started.add(id);
+                        resolve.accept(new JSONObject(Map.of("captureId", id, "nativeAsr", true)));
+                    }
+                    case "stopLiveCapture" -> resolve.accept(new JSONObject(Map.of(
+                        "captureId", options.optString("captureId"), "serverClosed", true)));
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            }, null, null, () -> owner)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                boolean live = timing.equals("live");
+                boolean paused = timing.equals("paused");
+                boolean interrupt = !timing.equals("uninterrupted");
+                if (live || paused) client.toggleVoiceInput();
+                if (paused) client.pauseVoiceCapture();
+                client.sendPrompt("What is twice fourteen?", null, false, true, null, null);
+                assertTrue(cueQueued.await(5, TimeUnit.SECONDS));
+                var main = ShadowLooper.shadowMainLooper();
+                main.idle();
+                assertEquals(List.of("Checking."), spoken);
+                if (timing.equals("queued")) {
+                    finishReply.countDown();
+                    assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                }
+                if (live) {
+                    client.handleSpeechEvent("liveCaptureBargeIn", new JSONObject().put("captureId", started.get(0)), 1L);
+                } else if (interrupt) {
+                    client.interruptSpeechAndListen();
+                }
+                finishReply.countDown();
+                assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+                main.idle();
+                assertEquals(timing, List.of("Twenty-eight."), listener.replies);
+                assertEquals(timing, interrupt ? List.of("Checking.") : List.of("Checking.", "Twenty-eight."), spoken);
+                assertEquals(timing, interrupt ? 1 : 0, started.size());
+                assertEquals(timing, paused, client.isVoicePaused());
+                assertEquals(timing, interrupt && !paused, client.recorderStarted());
+                client.stopActiveVoiceSession();
+            } finally {
+                finishReply.countDown();
+                channel.retire(1);
+            }
+        }
+    }
+
     @Test
     public void servingEpochChangeInvalidatesCachedConversationBeforeStreaming() throws Exception {
         AtomicInteger createCount = new AtomicInteger();

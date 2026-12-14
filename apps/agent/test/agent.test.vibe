@@ -122,6 +122,7 @@ describe("Build the pack only from the pinned eliza", () => {
     const { actions, plugins } = policy()
     const host = hostFile()
     expect(host.privacy).toEqual({ secretSwap: true, piiSwap: true })
+    expect(host.retention).toEqual({ days: 7, maxRowsPerRoom: 500, intervalMinutes: 60 })
     expect({ plugins: [...built.plugins].sort(), productPlugin: built.productPlugin, localInference: built.localInference, worker: /^[a-f0-9]{64}$/.test(built.workflowWorkerSha256 ?? "") })
       .toEqual({ plugins: [...packedPlugins].sort(), productPlugin: productPluginName, localInference: true, worker: true })
     const listedRoutes = listed()
@@ -154,6 +155,7 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "POST", path: "/api/alpha-control/interrupt", stream: false, maxBodyBytes: 2048 },
       { method: "POST", path: "/api/alpha-control/named", stream: false, maxBodyBytes: 32768 },
       { method: "POST", path: "/api/alpha-runtime/drive-review", stream: false, maxBodyBytes: 1024 },
+      { method: "POST", path: "/api/client-devices/upgrade", stream: false, maxBodyBytes: 1024 },
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
     ])
@@ -162,6 +164,12 @@ describe("Build the pack only from the pinned eliza", () => {
       phase: "probe", packageName: "org.mozilla.firefox", kind: "press", label: "More information", snapshotId: 1,
     })) }
     const nativeGate = defineRoutes(native)
+    const upgrade = { method: "POST", target: "/api/client-devices/upgrade", streamed: false,
+      body: encoder.encode(JSON.stringify({ registrationRevision: "0".repeat(64), addedCapabilities: ["system.controls.v1"], ownerConfirmed: true })) }
+    expect(listed().some(({ path }) => path === upgrade.target)).toBe(false)
+    expect([gate.admit(upgrade).tag, nativeGate.admit(upgrade).tag,
+      nativeGate.admit({ ...upgrade, body: encoder.encode(JSON.stringify({ padding: "x".repeat(1025 - emptyBody) })) }).tag])
+      .toEqual(["RouteRefused", "Admitted", "TooLarge"])
     const driveReview = { ...namedControl, target: "/api/alpha-runtime/drive-review" }
     expect([gate.admit(driveReview).tag, nativeGate.admit(driveReview).tag,
       nativeGate.admit({ ...driveReview, body: encoder.encode(JSON.stringify({ padding: "x".repeat(1025 - emptyBody) })) }).tag])

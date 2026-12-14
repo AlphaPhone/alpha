@@ -1,11 +1,13 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
+import ai.alphacompute.ipc.NativeSelection;
 import ai.alphacompute.ipc.NativeSettingsScreen;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
@@ -211,7 +213,7 @@ final class AlphaNativeScreen {
         "Timer: Off", "Timer: 3s", "Timer: 10s");
     private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
         "ai.alphacompute.nativeapp.files.FilesActivity");
-    private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files", "Internal storage",
+    private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh", "Internal storage");
     private static final Pattern FILES_FOLDER_POSITION = Pattern.compile("Open (?:folder in position |breadcrumb in position (?!1$))" + ROW_ORDINAL);
@@ -556,7 +558,8 @@ final class AlphaNativeScreen {
             FILES_FOLDER_DRAFT, FOLDER_DRAFT,
             FILES_RENAME_DRAFT, withButtons(Set.of(new Control("field", "Name")), "Cancel"),
             "files-tools", withButtons(Set.of(), "Filter files", "Grid view", "List view", "Date", "Name", "Size",
-                "Scan document", "New folder", "Browse storage"),
+                "Scan document", "New folder", "Browse storage", "Select"),
+            "files-selection", withButtons(Set.of(), "Cancel selection", "Select all"),
             "files-preview", withButtons(Set.of(), "Close preview", "File actions", "Previous page", "Next page"),
             "files-preview-actions", withButtons(Set.of(), "Details", "Rename", "Delete"),
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),
@@ -592,7 +595,7 @@ final class AlphaNativeScreen {
             "inbox-menu", withButtons(Set.of(), "Refresh mail", "Unread only", "Show all mail"),
             "inbox-message", withButtons(Set.of(), "Back", "Reply", "Reply all", "Forward", "Restore to Inbox"),
             INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
-                new Control("field", "Subject"), new Control("field", "Write your message")))),
+                new Control("field", "Subject"), new Control("field", "Message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
             WORKFLOWS_LIST, withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
             WORKFLOWS_FILTERS, withButtons(Set.of(CLEAR_SEARCH, new Control("field", "Search routines")), "Close filters", "Refresh workflows", "Done"),
@@ -1004,6 +1007,7 @@ final class AlphaNativeScreen {
                 if (CLOCK_SNOOZE.equals(layer) && !byControl.containsKey(CLOSE_SNOOZE)) return null;
                 if (cityResult && !byControl.containsKey(SEARCH_CITIES)) return null;
             }
+            if ("files-selection".equals(layer) && !byControl.containsKey(new Control("button", "Cancel selection"))) return null;
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (MAPS_PLACE_NAME.equals(layer) && !byControl.keySet().equals(MAPS_NAME_DRAFT)) return null;
@@ -1112,6 +1116,7 @@ final class AlphaNativeScreen {
                 case "files-home", "files-library" -> "Files";
                 case "files-filter" -> "Filter files";
                 case "files-tools" -> "Files tools";
+                case "files-selection" -> "File selection";
                 case "files-preview" -> "File preview";
                 case "files-preview-actions" -> "File actions";
                 case "files-info" -> "File details";
@@ -1300,10 +1305,65 @@ final class AlphaNativeScreen {
     }
 
     private static JSONObject metadata(Offer offer) throws JSONException {
+        return metadata(offer, null, null, 0L);
+    }
+
+    static JSONObject metadata(Offer offer, String expectedPackage, String activeContextJson, long nowMs) throws JSONException {
         JSONObject observation = new JSONObject().put("view", offer.view()).put("revision", offer.revision()).put("sensitive", false);
+        JSONObject selectedObject = selectedObjectFromActiveContext(expectedPackage, offer, activeContextJson, nowMs);
+        if (selectedObject != null) {
+            observation.put("selectedObject", selectedObject);
+        }
         return new JSONObject().put("observation", observation)
             .put("screen", described(offer).put("text", offer.text()).put("truncated",
                 offer.actions().isEmpty() && "notes".equals(offer.view()) && !NATIVE_NOTES_TRASH.equals(offer.layer())));
+    }
+
+    private static long contextTime(Object value) {
+        return value instanceof Long || value instanceof Integer ? ((Number) value).longValue() : -1L;
+    }
+
+    private static JSONObject selectedObjectFromActiveContext(
+        String expectedPackage, Offer offer, String activeContextJson, long nowMs
+    ) {
+        if (expectedPackage == null || activeContextJson == null || activeContextJson.isBlank()) return null;
+        try {
+            JSONObject ctx = new JSONObject(activeContextJson);
+            if (!Boolean.FALSE.equals(ctx.opt("sensitive")) || !expectedPackage.equals(ctx.opt("packageName"))
+                || !offer.view().equals(ctx.opt("view"))) return null;
+            long updatedAt = contextTime(ctx.opt("updatedAt"));
+            long expiresAt = contextTime(ctx.opt("expiresAt"));
+            if (updatedAt <= 0L || expiresAt <= updatedAt || nowMs < updatedAt || nowMs >= expiresAt
+                || expiresAt - updatedAt > AlphaIpcContract.MAX_CONTEXT_LEASE_MS) return null;
+            JSONObject snapshot = ctx.optJSONObject("snapshot");
+            if (snapshot == null || !"native".equals(snapshot.opt("source"))
+                || !(snapshot.opt("screen") instanceof String screen)) return null;
+            JSONObject candidate = snapshot.optJSONObject("selectedObject");
+            if (candidate == null || !(candidate.opt("kind") instanceof String kind)
+                || !(candidate.opt("id") instanceof String id)) return null;
+            // The registry lease can outlive the layer that published it.
+            boolean matches = switch (offer.layer()) {
+                case "notes-editor" -> NATIVE_NOTES.equals(expectedPackage) && "editor".equals(screen)
+                    && ("/notes/" + id).equals(ctx.opt("route")) && id.equals(snapshot.opt("focusedEntityId"));
+                case "calendar-event-detail" -> CALENDAR_PACKAGE.equals(expectedPackage) && "event_detail".equals(screen)
+                    && "alpha://calendar/event".equals(ctx.opt("route"));
+                case "maps-place-detail", "maps-directions" -> NATIVE_MAPS.getPackageName().equals(expectedPackage)
+                    && offer.layer().equals("maps-" + screen) && ("/maps/" + screen).equals(ctx.opt("route"));
+                default -> false;
+            };
+            if (!matches) return null;
+            JSONObject clean = new JSONObject().put("kind", kind).put("id", id);
+            for (String optionalKey : List.of("revision", "accountId", "sourceRevision", "occurrenceId")) {
+                if (!candidate.has(optionalKey)) continue;
+                if (!(candidate.opt(optionalKey) instanceof String value)) return null;
+                clean.put(optionalKey, value);
+            }
+            return NativeSelection.accepts(offer.view(), screen, kind, id, (String) clean.opt("revision"),
+                (String) clean.opt("accountId"), (String) clean.opt("sourceRevision"), (String) clean.opt("occurrenceId"))
+                ? clean : null;
+        } catch (JSONException invalid) {
+            return null;
+        }
     }
 
     record Operation(String lease, Control control, String value) {
@@ -1663,9 +1723,15 @@ final class AlphaNativeScreen {
                     lease = newLease(target, offer, expires);
                     prefetched = lease;
                 }
-                reply.accept(new Description(metadata(offer), offer.summary(), () -> generation == foregroundGeneration
-                    && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
-                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
+                boolean shareContext = unlockedOwner() && !PasswordSurfaces.visible()
+                    && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0;
+                String activeContextJson = shareContext ? AlphaContextRegistryService.currentActiveContextJson() : null;
+                reply.accept(new Description(
+                    metadata(offer, target.app().activity().getPackageName(), activeContextJson, System.currentTimeMillis()),
+                    offer.summary(),
+                    () -> generation == foregroundGeneration
+                        && SystemClock.elapsedRealtime() < expires && unlockedOwner() && !PasswordSurfaces.visible()
+                        && (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) == 0));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
@@ -2107,6 +2173,19 @@ final class AlphaNativeScreen {
 
     private boolean allowed(App app) {
         return allowsForegroundObservation() && hasOwnerSignature(app.activity());
+    }
+
+    AlphaScreenContextActivity.Access screenAccess() {
+        if (!unlockedOwner() || PasswordSurfaces.visible()) return AlphaScreenContextActivity.Access.HIDDEN;
+        if (Build.VERSION.SDK_INT >= 37) return AlphaScreenContextActivity.access(context);
+        try {
+            if ((session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) {
+                return AlphaScreenContextActivity.Access.BLOCKED;
+            }
+        } catch (RuntimeException unavailable) {
+            // Losing the session says nothing about the user's preference.
+        }
+        return AlphaScreenContextActivity.Access.HIDDEN;
     }
 
     boolean allowsForegroundObservation() {

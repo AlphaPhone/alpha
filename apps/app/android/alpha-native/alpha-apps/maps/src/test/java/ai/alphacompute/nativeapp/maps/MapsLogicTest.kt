@@ -177,6 +177,39 @@ class MapsLogicTest {
 
 
     @Test
+    fun searchTilesCoverAPlaceOpenedTwoLevelsCloser() {
+        val point = GeoPoint(37.7955, -122.3937)
+        val search = MapsProjection.visibleTiles(point, 13.5, 1080f, 1260f, 672.0).map { it.coord }.toSet()
+        val detail = MapsProjection.visibleTiles(point, 15.0, 1080f, 1640f, 672.0)
+        assertTrue(detail.isNotEmpty())
+        for (tile in detail) {
+            val parent = requireNotNull(tile.coord.ancestor(1))
+            val preview = requireNotNull(tile.coord.ancestor(2))
+            assertEquals(parent.ancestor(1), preview)
+            assertTrue(preview in search)
+        }
+        assertNull(TileCoord(3, 2, 3).ancestor(2))
+        assertNull(TileCoord(2, 1, 1).ancestor(1))
+    }
+
+    @Test
+    fun placeSelectionAndLongPressShareTheUncoveredMapCenter() {
+        val place = GeoPoint(37.7955, -122.3937)
+        val height = 2424
+        val width = 1080f
+        val top = 236
+        for (bottom in listOf(780, 1360, 1580)) {
+            val viewport = (height - MapsProjection.coveredBottom(top, bottom)).toFloat()
+            val (x, y) = MapsProjection.latLngToScreenOffset(place, place, 14.0, width, viewport)
+            assertEquals((top + height - bottom) / 2f, y, 0.5f)
+            val pin = MapsProjection.screenOffsetToLatLng(x, y, place, 14.0, width, viewport)
+            assertEquals(place.latitude, pin.latitude, 0.000001)
+            assertEquals(place.longitude, pin.longitude, 0.000001)
+        }
+        assertEquals(0, MapsProjection.coveredBottom(top, 0))
+    }
+
+    @Test
     fun webMercatorProjectionRoundTripsAndCalculatesVisibleTiles() {
         val sf = GeoPoint(37.7749, -122.4194)
         val px = MapsProjection.latLngToWorldPixel(sf, zoom = 14.0)
@@ -461,6 +494,12 @@ class MapsLogicTest {
         val found = store.submitSearch("Alpha HQ")
         assertEquals(1, found.size)
         store.selectPlace(found.single())
+        val favorite = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+        assertTrue(store.isSelectedPlaceFavorite())
+        store.deleteSavedPlace(favorite.id)
+        assertFalse(store.isSelectedPlaceFavorite())
+        assertTrue(db.loadAll().isEmpty())
+        assertEquals("Place removed from saved.", store.uiState.value.statusMessage)
         store.saveSelectedPlace(SavedPlaceSlot.WORK)
         store.saveSelectedPlace(SavedPlaceSlot.FAVORITE)
         assertNotNull(store.uiState.value.workPlace)
@@ -623,7 +662,7 @@ class MapsLogicTest {
         assertEquals("Golden Gate", store.uiState.value.selectedPlace?.name)
         assertEquals(true to null, replies.last())
 
-        val snapshot = MapsContextBuilder.fromState(store.uiState.value)
+        val snapshot = MapsContextBuilder().fromState(store.uiState.value)
         assertEquals("maps", snapshot.view)
         assertEquals("place-detail", snapshot.screen)
         assertFalse(snapshot.toString().contains("Golden Gate"))
@@ -1406,5 +1445,50 @@ class MapsLogicTest {
         assertEquals("Houndstooth Coffee", store.uiState.value.searchResults.single().name)
         assertRefused("search?q=coffee&lat=abc&lng=def")
         assertEquals(listOf(austinIndoorFix), observedNear)
+    }
+
+    @Test
+    fun contextBindsOpaqueDestinationAndRevisionWithoutSharingDeviceOrigins() {
+        val builder = MapsContextBuilder()
+        val place = MapPlace(
+            id = "place-42",
+            providerId = "osm-nominatim",
+            name = "Blue Bottle",
+            address = "66 Mint St",
+            point = GeoPoint(37.7825, -122.4079),
+        )
+        val details = MapsUiState(selectedPlace = place, activeSheet = MapsSheet.PLACE_DETAIL)
+        val detailCtx = builder.fromState(details)
+        val selected = requireNotNull(detailCtx.selectedObject)
+        assertEquals("map-place", selected.kind)
+        assertTrue(selected.id.startsWith("maps_"))
+        assertEquals(4, java.util.UUID.fromString(selected.id.removePrefix("maps_")).version())
+        assertEquals("1", selected.revision)
+        val encoded = detailCtx.toBoundedSnapshotJson()
+        for (privateValue in listOf(place.name, place.address, place.id, place.providerId, "37.7825")) {
+            assertFalse(encoded.contains(privateValue))
+        }
+        assertEquals(selected, builder.fromState(details.copy(zoom = 15.0)).selectedObject)
+        val directions = details.copy(activeSheet = MapsSheet.DIRECTIONS)
+        assertEquals("map-place", builder.fromState(directions).selectedObject?.kind)
+        val route = RoutePlan(
+            TravelMode.DRIVE, 1200.0, 240.0, listOf(GeoPoint(37.78, -122.41), place.point),
+            emptyList(), "OpenStreetMap", MapsDataSource.OPENSTREETMAP,
+        )
+        val preview = directions.copy(activeRoute = route)
+        val chosen = requireNotNull(builder.fromState(preview).selectedObject)
+        assertEquals("map-route", chosen.kind)
+        assertEquals(selected.id, chosen.id)
+        assertTrue(chosen.revision != selected.revision)
+        val navigating = preview.copy(isNavigating = true, routeFromFix = true)
+        val destination = requireNotNull(builder.fromState(navigating).selectedObject)
+        assertEquals("map-place", destination.kind)
+        assertEquals(selected.id, destination.id)
+        assertTrue(destination.revision != chosen.revision)
+        val other = details.copy(selectedPlace = place.copy(id = "place-43"))
+        assertTrue(selected.id != requireNotNull(builder.fromState(other).selectedObject).id)
+        assertNull(builder.fromState(details.copy(activeSheet = MapsSheet.NONE)).selectedObject)
+        assertNull(builder.fromState(preview.copy(isLoadingRoute = true)).selectedObject)
+        assertTrue(selected.id != requireNotNull(MapsContextBuilder().fromState(details).selectedObject).id)
     }
 }

@@ -8,6 +8,7 @@ import ai.alphacompute.nativeipc.ReversibleProfileManager
 import ai.alphacompute.nativeipc.ProfilePreviewState
 import ai.alphacompute.os.settings.AlphaThemeProvider
 import ai.alphacompute.os.settings.OverlayChatReset
+import ai.alphacompute.os.settings.PhoneControlReview
 import ai.alphacompute.os.settings.rememberClearChat
 import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -89,6 +90,7 @@ private enum class ProfilePreview(val id: String, val title: String, val label: 
 internal fun PhoneUseScreen(
     state: PhoneUseState,
     reset: OverlayChatReset,
+    controls: PhoneControlReview,
     seeScreenEnabled: Boolean = AlphaThemeProvider.DEFAULT_SEE_SCREEN_ENABLED,
     askBeforeActingEnabled: Boolean = true,
     onBack: () -> Unit,
@@ -181,11 +183,21 @@ internal fun PhoneUseScreen(
                         onCheckedChange = onAskBeforeActingToggle,
                     )
                 }
+                controls.offer?.let { offer ->
+                    item {
+                        SettingsActionRow(
+                            title = "Restore phone controls",
+                            leadingIcon = Icons.Rounded.Tune,
+                            enabled = !reset.active && !controls.active,
+                            onClick = { if (current()) controls.open(offer) },
+                        )
+                    }
+                }
                 item {
                     SettingsActionRow(
                         title = "Clear chat",
                         leadingIcon = Icons.Rounded.ChatBubbleOutline,
-                        enabled = !reset.active,
+                        enabled = !reset.active && !controls.active,
                         onClick = clearChat,
                     )
                 }

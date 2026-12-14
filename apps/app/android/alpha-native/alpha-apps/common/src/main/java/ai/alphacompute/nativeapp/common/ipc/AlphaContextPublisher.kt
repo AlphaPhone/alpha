@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.common.ipc
 
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.ipc.IAlphaContextRegistry
+import ai.alphacompute.ipc.NativeSelection
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -165,6 +166,15 @@ object AlphaContextContract {
     }
 }
 
+data class SelectedObjectContext(
+    val kind: String,
+    val id: String,
+    val revision: String? = null,
+    val accountId: String? = null,
+    val sourceRevision: String? = null,
+    val occurrenceId: String? = null,
+)
+
 data class BrowserPageContext(
     val tabId: String,
     val revision: String = "1",
@@ -190,6 +200,7 @@ data class ForegroundContextSnapshot(
     val leaseMs: Long = AlphaContextContract.DEFAULT_LEASE_MS,
     val metadata: Map<String, String> = emptyMap(),
     val browserPage: BrowserPageContext? = null,
+    val selectedObject: SelectedObjectContext? = null,
 ) {
     fun toBoundedSnapshotJson(): String {
         val cleanScreen = AlphaContextContract.sanitizeSummary(screen, 48)
@@ -199,8 +210,13 @@ data class ForegroundContextSnapshot(
             ?.takeIf { it.isNotEmpty() }
 
         val safeBrowserPage = if (sensitive) null else sanitizeBrowserPage(browserPage)
+        val safeSelectedObject = selectedObject?.takeIf {
+            !sensitive && NativeSelection.accepts(
+                view, screen, it.kind, it.id, it.revision, it.accountId, it.sourceRevision, it.occurrenceId,
+            )
+        }
 
-        val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage)
+        val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage, safeSelectedObject)
         if (full.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
             return full
         }
@@ -211,11 +227,12 @@ data class ForegroundContextSnapshot(
                 cleanEntityId,
                 cleanSummary,
                 safeBrowserPage.copy(text = reducedText, truncated = true),
+                safeSelectedObject,
             )
             if (shrunk.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
                 return shrunk
             }
-            val withoutPage = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, null)
+            val withoutPage = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, null, safeSelectedObject)
             if (withoutPage.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
                 return withoutPage
             }
@@ -252,6 +269,7 @@ data class ForegroundContextSnapshot(
         cleanEntityId: String?,
         cleanSummary: String,
         safeBrowserPage: BrowserPageContext?,
+        safeSelectedObject: SelectedObjectContext?,
     ): String {
         return buildString {
             append("""{"source":"native","screen":"""")
@@ -281,6 +299,34 @@ data class ForegroundContextSnapshot(
                     append(BinderJsonCodec.escape(value))
                     append('"')
                     first = false
+                }
+                append('}')
+            }
+            if (safeSelectedObject != null) {
+                append(""","selectedObject":{"kind":"""")
+                append(BinderJsonCodec.escape(safeSelectedObject.kind))
+                append("""","id":"""")
+                append(BinderJsonCodec.escape(safeSelectedObject.id))
+                append('"')
+                if (safeSelectedObject.revision != null) {
+                    append(""","revision":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.revision))
+                    append('"')
+                }
+                if (safeSelectedObject.accountId != null) {
+                    append(""","accountId":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.accountId))
+                    append('"')
+                }
+                if (safeSelectedObject.sourceRevision != null) {
+                    append(""","sourceRevision":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.sourceRevision))
+                    append('"')
+                }
+                if (safeSelectedObject.occurrenceId != null) {
+                    append(""","occurrenceId":"""")
+                    append(BinderJsonCodec.escape(safeSelectedObject.occurrenceId))
+                    append('"')
                 }
                 append('}')
             }

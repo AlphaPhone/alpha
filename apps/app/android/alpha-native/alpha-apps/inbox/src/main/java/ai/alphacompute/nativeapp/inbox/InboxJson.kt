@@ -2,7 +2,6 @@ package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
-import java.util.UUID
 
 internal sealed interface MailJson {
     data class Obj(val map: Map<String, MailJson>) : MailJson
@@ -198,7 +197,8 @@ object InboxJsonCodec {
             }
             else -> emptyList()
         }
-        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }.orEmpty()
+        return accounts.takeIf { it.distinctBy(GoogleMailAccount::connectionId).size == it.size }
+            ?.filter { it.connected }.orEmpty()
     }
 
     fun parseConnectAuthUrl(json: String?): String? {
@@ -322,9 +322,8 @@ object InboxJsonCodec {
         "google.gmail.send",
     )
 
-    fun encodeConnectInitiateBody(returnState: String = UUID.randomUUID().toString()): String {
-        val safeState = returnState.trim().ifEmpty { UUID.randomUUID().toString() }
-        val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$safeState"
+    fun encodeConnectInitiateBody(): String {
+        val redirectUrl = AlphaGoogleConnect.newReturnUrl()
         val capsJson = DEFAULT_GOOGLE_CAPABILITIES.joinToString(",") { "\"$it\"" }
         return """{"capabilities":[$capsJson],"redirectUrl":"${BinderJsonCodec.escape(redirectUrl)}"}"""
     }
@@ -418,7 +417,9 @@ object InboxJsonCodec {
         return GoogleMailAccount(
             connectionId = connectionId,
             email = email,
-            connected = true,
+            connected = ("configured" !in obj.map || obj.bool("configured") == true) &&
+                ("provider" !in obj.map || obj.str("provider") == "google") &&
+                ("side" !in obj.map || obj.str("side") == "owner"),
             capabilities = obj.strList("grantedCapabilities"),
             linkedAt = obj.str("linkedAt"),
         )

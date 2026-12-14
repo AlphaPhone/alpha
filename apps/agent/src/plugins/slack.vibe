@@ -80,6 +80,10 @@ export function withSlackActions(module: AgentModule, timeZone?: string): AgentM
     action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), ...slackContexts])]
     if (wrappedActions.has(action)) continue
     wrappedActions.add(action)
+    if (action.name === readAction) {
+      action.tags = [...new Set([...(action.tags ?? []), "slackbot"])]
+      action.description += " For the latest message from someone on Slack, including Slackbot, verify the workspace and conversation first. Use SLACK_LIST_CONVERSATIONS with section direct for existing DMs. Check sender and timestamp, since the newest message may be outgoing. If you cannot verify the sender or access Slack, say so. Never substitute another service."
+    }
     if (action.name === listAction || action.name === readAction) {
       action.description += ` ${slackSearchGuidance}`
     }

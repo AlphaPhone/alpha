@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.files
 
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -8,6 +9,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
@@ -96,7 +99,10 @@ object AndroidFilesRepository {
             FilesSection.AUDIO -> queryMediaCollection(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
             FilesSection.DOCUMENTS -> loadDocuments(context)
             FilesSection.BROWSE -> listDirectory(File(directoryPath))
-            FilesSection.TRASH -> FilesTrash.access(context, current) { list(System.currentTimeMillis()) }
+            FilesSection.TRASH -> FilesTrash.access(context, current) {
+                val files = list(System.currentTimeMillis())
+                files + queryTrashedFiles(context).filter(FilesTrashActions::canManage)
+            }
         }
     }
 
@@ -176,6 +182,39 @@ object AndroidFilesRepository {
         return runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }.getOrNull()
+    }
+
+    internal fun matchesTransferMedia(context: Context, entry: FileEntry): Boolean {
+        val uri = entry.uriString?.let(Uri::parse) ?: return false
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority != MediaStore.AUTHORITY ||
+            entry.id != "ms:$uri" || entry.path == null
+        ) return false
+        val columns = arrayOf(
+            MediaStore.MediaColumns.DATA, OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED,
+        )
+        return context.contentResolver.query(uri, columns, null, null, null)?.use { row ->
+            row.moveToFirst() && row.count == 1 && row.getString(0) == entry.path && row.getString(1) == entry.name &&
+                row.getLong(2) == entry.sizeBytes && row.getLong(3) * 1000L == entry.lastModifiedMs
+        } == true
+    }
+
+    internal suspend fun checkedShareUri(context: Context, entry: FileEntry): Uri? = withContext(Dispatchers.IO) {
+        if (entry.isDirectory) return@withContext null
+        val uri = shareableUri(context, entry) ?: return@withContext null
+        if (entry.uriString == null) {
+            val path = entry.path ?: return@withContext null
+            if (requestedEntry(path) != entry) return@withContext null
+        } else if (entry.isMediaStore) {
+            val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+            val matches = context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                cursor.moveToFirst() && cursor.getString(0) == entry.name && cursor.getLong(1) == entry.sizeBytes &&
+                    cursor.getLong(2) * 1000L == entry.lastModifiedMs
+            }
+            if (matches != true) return@withContext null
+        }
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            uri.takeIf { descriptor.statSize < 0L || entry.sizeBytes == 0L || descriptor.statSize == entry.sizeBytes }
+        }
     }
 
     suspend fun readTextPreview(context: Context, entry: FileEntry): TextPreviewLoaded? =
@@ -377,6 +416,85 @@ object AndroidFilesRepository {
         return merged.values.sortedByDescending { it.lastModifiedMs }
     }
 
+    @Suppress("DEPRECATION")
+    private fun queryTrashedFiles(context: Context): List<FileEntry> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.VOLUME_NAME,
+            MediaStore.MediaColumns.GENERATION_ADDED,
+            MediaStore.MediaColumns.GENERATION_MODIFIED,
+        )
+        val queryArgs = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.MediaColumns.DATE_MODIFIED))
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+        }
+        val results = mutableListOf<FileEntry>()
+        runCatching {
+            context.contentResolver.query(collection, projection, queryArgs, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+
+                val volumeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.VOLUME_NAME)
+                val addedIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.GENERATION_ADDED)
+                val generationIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.GENERATION_MODIFIED)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val cleanName = stripTrashedPrefix(rawName)
+                    if (cleanName.isBlank()) continue
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val modSec = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                    val rawPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                    val relPath = if (relIdx >= 0) cursor.getString(relIdx) else null
+                    val rawMime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    val mime = FilesOrganizer.inferMimeType(cleanName, rawMime)
+                    val volume = cursor.getString(volumeIdx)?.takeIf { it.isNotBlank() } ?: continue
+                    val contentUri = ContentUris.withAppendedId(MediaStore.Files.getContentUri(volume), id)
+                    val added = cursor.getLong(addedIdx)
+                    val generation = cursor.getLong(generationIdx)
+
+                    results += FileEntry(
+                        id = "ms-trash:$contentUri@$added:$generation",
+                        name = cleanName,
+                        path = rawPath?.takeIf { it.isNotBlank() } ?: relPath?.let { "$it$cleanName" },
+                        uriString = contentUri.toString(),
+                        isDirectory = false,
+                        sizeBytes = size,
+                        lastModifiedMs = modSec * 1_000L,
+                        mimeType = mime,
+                        canWrite = true,
+                        isMediaStore = true,
+                    )
+                }
+            }
+        }
+        return results
+    }
+
+    private fun stripTrashedPrefix(rawName: String): String {
+        val trimmed = rawName.trim()
+        if (!trimmed.startsWith(".trashed-")) return trimmed
+        val rest = trimmed.removePrefix(".trashed-")
+        val dash = rest.indexOf('-')
+        if (dash <= 0 || dash + 1 >= rest.length) return trimmed
+        val candidate = rest.substring(dash + 1).trim()
+        return candidate.ifEmpty { trimmed }
+    }
+
     // spec/app/files/index.md, "A place is called empty only after the phone read all of it; a reading cut short keeps what it read"
     internal fun listDirectory(dir: File): List<FileEntry> {
         val children = dir.listFiles() ?: run {
@@ -396,7 +514,7 @@ object AndroidFilesRepository {
             .map(::fileToEntry)
     }
 
-    private fun fileToEntry(file: File): FileEntry {
+    internal fun fileToEntry(file: File): FileEntry {
         val isDir = file.isDirectory
         val mime = if (isDir) "inode/directory" else FilesOrganizer.inferMimeType(file.name)
         val count = if (isDir) runCatching { file.list()?.size }.getOrNull() else null

@@ -930,12 +930,18 @@ public final class AlphaOverlayReviewQueueTest {
 
     @Test
     public void newChatClearsAndSuppressesStaleTrackedReviewsWithoutSilentlyApproving() {
-        var activity = Robolectric.buildActivity(Activity.class).setup();
-        AlphaFloatingOverlayController overlay = AlphaFloatingOverlayController.shared(activity.get());
-        reopenSheetOverlay(overlay, activity.get());
-        AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
-        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var serving = new AlphaAgentService.Session(5, "owner");
+            var overlay = new AlphaFloatingOverlayController(activity.get(), () -> serving);
+            reopenSheetOverlay(overlay, activity.get());
+            try (AlphaOverlayChatClient client = getField(overlay, "chatClient")) {
+                client.activateConversation(chat("conv-calendar-1", "room-calendar"), serving.epoch());
+                exerciseTrackedReviewSwitch(overlay, client);
+            }
+        }
+    }
 
+    private static void exerciseTrackedReviewSwitch(AlphaFloatingOverlayController overlay, AlphaOverlayChatClient chatClient) {
         List<Boolean> staleChoices = new ArrayList<>();
         overlay.onTrackedProposalReview(
             "rev-cal-stale",
@@ -950,9 +956,16 @@ public final class AlphaOverlayReviewQueueTest {
         assertEquals("rev-cal-stale", getField(overlay, "pendingReviewId"));
         assertNotNull(getField(overlay, "screenReviewRow"));
 
+        assertEquals("conv-calendar-1", chatClient.activeConversationId());
+        assertTrue(overlay.isRootVisible());
+        assertTrue("A tracked proposal alone must allow a conversation switch",
+            Boolean.TRUE.equals(callInstanceMethod(overlay, "canChangeChat")));
+        assertEquals(0, ((EditText) getField(overlay, "inputField")).length());
+        assertEquals(0, overlay.pendingAttachmentCount());
         startGuardedChat(overlay);
         shadowOf(Looper.getMainLooper()).idle();
 
+        assertEquals("New chat must actually leave the old conversation", "", chatClient.activeConversationId());
         assertNull(getField(overlay, "pendingReviewId"));
         assertNull(getField(overlay, "screenReviewRow"));
         assertEquals(1, staleChoices.size());
@@ -989,11 +1002,11 @@ public final class AlphaOverlayReviewQueueTest {
         assertNotNull(getField(overlay, "screenReviewRow"));
         assertTrue(freshNewChatChoices.isEmpty());
 
-        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
-        callInstanceMethod(overlay, "clearSuppressedReviewsForConversation",
-            org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class, "conv-calendar-1"));
-        callInstanceMethod(overlay, "clearSheetMessagesForSwitch");
+        chooseSavedChat(overlay, "conv-calendar-1", "room-calendar");
         shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("conv-calendar-1", chatClient.activeConversationId());
+        assertEquals(1, freshNewChatChoices.size());
+        assertNull(freshNewChatChoices.get(0));
 
         List<Boolean> restoredOwnerChoices = new ArrayList<>();
         overlay.onTrackedProposalReview(

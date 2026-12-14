@@ -94,7 +94,8 @@ it.each(["denied", "full"] as const)('Reject duplicate media identities with %s 
 
   conflict.id = scope === "full" ? "m:a0b1-c2d3:i:2" : "m:external_primary:i:4";
   conflict.name = "Another photo.jpg";
-  await press("Try again");
+  expect(button("Try again")?.dataset.story).toBe('spec/app/photos/index.md, "Story: Browse the library"');
+  await press("Try again", "retry");
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 2);
   expect(Boolean(button("Camera.jpg")) && Boolean(button("Another photo.jpg"))).toBe(true);
 });
@@ -147,7 +148,8 @@ it('Reject duplicate trashed identities before offering recovery (spec/app/photo
   expect([...catalog.rows.values()].some(({ item }) => item.id === "m:external_primary:i:2")).toBe(false);
 
   world.photos.rows.pop();
-  await press("Try again");
+  expect(button("Try again")?.dataset.story).toBe('spec/app/photos/trash.md, "Story: See what I deleted"');
+  await press("Try again", "retry");
   await until(alpha, runtime, Trash, (bin) => bin.read.status === "Loaded" && bin.rows.length === 1);
   expect(button("Camera.jpg")).toBeDefined();
 });
@@ -159,7 +161,8 @@ it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 1);
   expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg"))]).toEqual([true, false]);
 
-  await press("Allow access");
+  expect(button("Allow access")?.dataset.story).toBe('spec/app/photos/index.md, "Story: Give Photos access"');
+  await press("Allow access", "askAccess");
   // spec/kit/permission.md, "Story: Ask for access"
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Granted");
   await press("Show more");
@@ -472,6 +475,9 @@ it('Keep Viewer open on Limited-to-Limited library updates and offer both Limite
   });
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Limited");
   expect([Boolean(button("Choose items or allow all")), Boolean(button("Allow all photos"))]).toEqual([true, true]);
+  const story = 'spec/app/photos/index.md, "Story: Give Photos access"';
+  expect(button("Choose items or allow all")?.dataset).toMatchObject({ story, quint: "pickItems" });
+  expect(button("Allow all photos")?.dataset).toMatchObject({ story, quint: "openSettings" });
 
   // spec/app/photos/index.md, "Selection starts over a grid of items, toggles only items it lists, and has no limit"
   await photoAction("Select", "Photos tools");

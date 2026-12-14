@@ -487,6 +487,89 @@ class AlphaOsClientEnginesTest {
     }
 
     @Test
+    fun appearanceReportsEnabledPackagesAndRejectsAStaleOrFailedConfirmation() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefs = InMemorySettingsPreferenceStore()
+        val mode = AlphaThemeMode.InkDark
+        prefs.putString(AlphaThemeOverlayController.KEY_THEME_MODE, mode.id)
+        val active = mutableSetOf<String>()
+        var fail = false
+        var unreadable = false
+        var supported = true
+        var duringRead: (() -> Unit)? = null
+        var attempts = 0
+        val backend = object : AlphaThemeOverlayController.OverlayBackend {
+            override fun isSupported(): Boolean = supported
+            override fun isOverlayEnabled(overlayPackage: String): Boolean? {
+                val hook = duringRead
+                duringRead = null
+                hook?.invoke()
+                return if (unreadable) null else overlayPackage in active
+            }
+            override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean {
+                attempts++
+                return !fail
+            }
+        }
+        val controller = AlphaThemeOverlayController(backend, prefs)
+        val client = AlphaOsClient(
+            prefsStore = prefs, themeController = controller, dispatcher = dispatcher, ioDispatcher = dispatcher,
+        )
+        try {
+            val saved = client.state.value.themes
+            assertEquals(0, saved.activeSystemOverlayCount)
+            assertEquals(4, saved.rroTargets.size)
+            assertTrue(saved.rroTargets.none { it.activeOnSystem })
+            assertEquals("Ink Dark is set for Alpha apps only.", saved.appearanceNotice)
+            assertEquals(0, attempts)
+            assertFalse(client.selectThemeMode(mode, localOnly = true))
+            assertEquals(0, attempts)
+            assertFalse(client.selectThemeMode(mode))
+            assertEquals(4, attempts)
+            active.add(saved.rroTargets.first().overlayPackage)
+            client.refreshAppearance()
+            advanceUntilIdle()
+            assertEquals(1, client.state.value.themes.activeSystemOverlayCount)
+            assertEquals("Only part of Android uses Ink Dark.", client.state.value.themes.appearanceNotice)
+            assertEquals(4, attempts)
+            active.addAll(saved.rroTargets.map { it.overlayPackage })
+            assertTrue(client.selectThemeMode(mode))
+            assertNull(client.state.value.themes.appearanceNotice)
+            fail = true
+            assertFalse(client.selectThemeMode(mode))
+            assertEquals(mode, client.state.value.themes.failedTheme)
+            assertTrue(client.state.value.themes.appearanceNotice.orEmpty().contains("Couldn’t apply"))
+            fail = false
+            unreadable = true
+            assertFalse(client.selectThemeMode(mode))
+            assertEquals("Couldn’t check the system theme.", client.state.value.themes.appearanceNotice)
+            unreadable = false
+
+            val before = attempts
+            duringRead = { assertFalse(client.selectThemeMode(AlphaThemeMode.MaterialYou)) }
+            client.refreshAppearance()
+            advanceUntilIdle()
+            val dynamic = client.state.value.themes
+            assertEquals(AlphaThemeMode.MaterialYou, dynamic.activeThemeMode)
+            assertTrue(dynamic.customSystemThemeRemains)
+            assertNotNull(dynamic.appearanceNotice)
+            assertEquals(0, dynamic.activeSystemOverlayCount)
+            assertEquals(before, attempts)
+            active.clear()
+            client.refreshAppearance()
+            advanceUntilIdle()
+            assertNull(client.state.value.themes.appearanceNotice)
+            assertTrue(client.selectThemeMode(AlphaThemeMode.MaterialYou))
+            supported = false
+            assertTrue(client.selectThemeMode(mode, localOnly = true))
+            assertEquals("Ink Dark is set for Alpha apps only.", client.state.value.themes.appearanceNotice)
+            assertEquals(before, attempts)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun themeOverlayControllerDelegatesAtomicRollbackToPhase1AlphaThemeBridge() {
         val storeMap = mutableMapOf<String, String>()
         val calls = mutableListOf<String>()
@@ -521,6 +604,7 @@ class AlphaOsClientEnginesTest {
         failPackage = "ai.alphacompute.alpha.theme.tokyonight.launcher3"
         val afterFailure = controller.selectTheme(AlphaThemeMode.TokyoNight)
         assertEquals(AlphaThemeMode.InkDark, afterFailure.activeThemeMode)
+        assertEquals(AlphaThemeMode.TokyoNight, afterFailure.failedTheme)
         assertEquals(
             listOf(
                 "ai.alphacompute.alpha.theme.tokyonight.framework",
@@ -531,6 +615,54 @@ class AlphaOsClientEnginesTest {
             ),
             calls,
         )
+    }
+
+    @Test
+    fun reviewedAppearancePrecheckBlocksUnsupportedOrStaleOverlayTransitionsWithoutMutation() {
+        val prefs = InMemorySettingsPreferenceStore()
+        val notified = mutableListOf<AlphaThemeMode>()
+        val enabled = mutableSetOf<String>()
+        var supported = false
+        var unreadable = false
+        val backend = object : AlphaThemeOverlayController.OverlayBackend {
+            override fun isSupported(): Boolean = supported
+            override fun isOverlayEnabled(overlayPackage: String): Boolean? =
+                if (unreadable) null else overlayPackage in enabled
+            override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean {
+                val suffix = overlayPackage.substringAfterLast('.')
+                enabled.removeAll { it.endsWith(".$suffix") }
+                enabled.add(overlayPackage)
+                return true
+            }
+        }
+        val controller = AlphaThemeOverlayController(backend, prefs, phase1Bridge = null) { notified.add(it) }
+
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertEquals(AlphaThemeMode.MaterialYou.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, AlphaThemeMode.MaterialYou.id))
+        assertTrue(notified.isEmpty())
+
+        supported = true
+        assertTrue(controller.canApplyReviewedAppearance(AlphaThemeMode.InkDark))
+        assertTrue(controller.applyReviewedAppearance(AlphaThemeMode.InkDark))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        assertEquals(listOf(AlphaThemeMode.InkDark), notified)
+
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        assertEquals(listOf(AlphaThemeMode.InkDark), notified)
+
+        unreadable = true
+        assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.CrispLight))
+        assertEquals(AlphaThemeMode.InkDark.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
+        unreadable = false
+
+        enabled.clear()
+        assertTrue(controller.canApplyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertTrue(controller.applyReviewedAppearance(AlphaThemeMode.MaterialYou))
+        assertEquals(AlphaThemeMode.MaterialYou.id, prefs.getString(AlphaThemeOverlayController.KEY_THEME_MODE, ""))
     }
 
     @Test

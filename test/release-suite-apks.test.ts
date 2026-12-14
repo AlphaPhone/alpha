@@ -8,8 +8,8 @@ import { isMap, isSeq, parseDocument } from "yaml";
 const workflow = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release-suite-apks.yml"), "utf8"));
 const resolved = "${{ steps.validate.outputs.resolved_version }}";
 
-function step(name: string) {
-  const steps = workflow.getIn(["jobs", "build", "steps"]);
+function step(name: string, document = workflow, job = "build") {
+  const steps = document.getIn(["jobs", job, "steps"]);
   if (!isSeq(steps)) throw new Error("Missing build steps");
   const found = steps.items.find((row) => isMap(row) && row.get("name") === name);
   if (!isMap(found)) throw new Error(`Missing step ${name}`);
@@ -31,6 +31,49 @@ describe('Suite version codes (spec/app/image/index.md, "The native Pixel build 
     expect(stage.getIn(["env", "VERSION_CODE"])).toBe("${{ inputs.version_code }}");
     expect(stage.getIn(["env", "RESOLVED_VERSION"])).toBe(resolved);
     expect(step("Verify unsigned suite APK versions").getIn(["env", "RESOLVED_VERSION"])).toBe(resolved);
+  });
+
+  it("rejects a retained signed suite with inconsistent versions before Pixel publication", () => {
+    const pixel = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release-pixel.yml"), "utf8"));
+    const admission = step("Verify signed suite versions before production", pixel, "admit");
+    expect(admission.get("if")).toBe("inputs.native_ui && inputs.purpose != 'qualification'");
+    const script = admission.get("run");
+    if (typeof script !== "string") throw new Error("Missing signed suite guard");
+    const cwd = mkdtempSync(join(tmpdir(), "pixel-signed-suite-"));
+    try {
+      const tools = join(cwd, "build-tools/36.0.0");
+      const apks = join(cwd, "suite-apks");
+      mkdirSync(tools, { recursive: true });
+      mkdirSync(apks);
+      writeFileSync(join(tools, "aapt2"), '#!/bin/sh\n[ "$1 $2" = "dump badging" ] && cat "$3"\n', { mode: 0o755 });
+      const badge = (file: string, code: string) =>
+        writeFileSync(join(apks, file), `package: name='example.app' versionCode='${code}' versionName='1.0'\n`);
+      const verify = (requestedVersionCode = "", resolvedVersion = "314", apkCount = 22) => {
+        writeFileSync(join(apks, "build-manifest.json"), JSON.stringify({ requestedVersionCode, resolvedVersion, apkCount }));
+        return spawnSync("bash", ["-c", script], { cwd, env: { PATH: process.env.PATH, RUNNER_TEMP: cwd, ANDROID_HOME: cwd } }).status;
+      };
+      const core = "alpha-core-headless-release.apk";
+      badge(core, "314");
+      for (let i = 1; i <= 21; i++) badge(`native-${i}.apk`, "314");
+      expect(verify()).toBe(0);
+      expect(verify("314")).toBe(0);
+      expect(verify("315")).toBe(1);
+      expect(verify("", "")).toBe(1);
+      expect(verify("", "314", 23)).toBe(1);
+      expect(verify("", "0314")).toBe(1);
+      expect(verify("", "2100000001")).toBe(1);
+      badge(core, "121");
+      expect(verify()).toBe(1);
+      badge(core, "314");
+      badge("native-21.apk", "1");
+      expect(verify()).toBe(1);
+      writeFileSync(join(apks, "native-21.apk"), "unreadable");
+      expect(verify()).toBe(1);
+      rmSync(join(apks, "native-21.apk"));
+      expect(verify("", "314", 21)).toBe(1);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it.each([["", "314"], ["667", "667"]])("checks every APK against the actual dispatch result for input '%s'", (input, expected) => {

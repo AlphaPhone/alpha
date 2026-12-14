@@ -31,10 +31,11 @@ export function sameInboxScreenDraft(draft: InboxScreenDraft, checkRevision: boo
   return current?.key === draft.key && (!checkRevision || current.revision === draft.revision)
 }
 
-type PrepareInboxReview = (current: () => boolean) => Promise<boolean>
+type InboxReviewKind = "send" | "discard"
+type PrepareInboxReview = (review: InboxReviewKind, current: () => boolean) => Promise<boolean>
 const inboxReviews = new WeakMap<Element, PrepareInboxReview>()
 
-/** Bind only Inbox's first send review to this mounted composer. */
+// spec/app/inbox/drafts.md, "Discarding asks the owner first, and then forgets the draft on the phone"
 export function bindInboxReview(element: Element, prepare: PrepareInboxReview): () => void {
   inboxReviews.set(element, prepare)
   return () => { if (inboxReviews.get(element) === prepare) inboxReviews.delete(element) }
@@ -295,14 +296,16 @@ export function screenPanelCommand(text: string, view: string) {
   if (view === "settings") return preferenceReviewCommand(text)
   if (view === "notes") return noteReviewCommand(text)
   if (view !== "inbox") return undefined
-  const open = inboxReviewCommand(text)
-  return open && { open, success: "Review the draft in Inbox. Only you can send it.", failure: "I couldn’t open the send review. Check the draft in Inbox." }
+  if (/^(?:please )?discard (?:this|the current) (?:email )?draft[.!]?$/iu.test(text)) {
+    return { open: inboxReviewCommand("discard"), success: "Choose Keep or Discard in Inbox.", failure: "Check the current draft in Inbox before discarding it." }
+  }
+  if (!/^(?:press|tap|click) send(?: email)?[.!]?$/iu.test(text)) return undefined
+  return { open: inboxReviewCommand("send"), success: "Review the draft in Inbox. Only you can send it.", failure: "I couldn’t open the send review. Check the draft in Inbox." }
 }
 
 // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
-/** The typed request can only open the review for the draft in front at the start of the turn. */
-function inboxReviewCommand(text: string) {
-  if (!/^(?:press|tap|click) send(?: email)?[.!]?$/iu.test(text)) return undefined
+// spec/app/inbox/drafts.md, "Discarding asks the owner first, and then forgets the draft on the phone"
+function inboxReviewCommand(review: InboxReviewKind) {
   const element = inboxComposer()
   const draft = inboxDraftOnScreen()
   const visit = element && layerVisit(element)
@@ -315,12 +318,16 @@ function inboxReviewCommand(text: string) {
     const current = () => inboxComposer() === element && sameInboxScreenDraft(draft, true)
       && inboxReviews.has(element) && sameScreenPlace(seeScreen(page), place) && screenSubviews(place.root).get(element) === visit
     if (!current()) return false
-    const prepared = tryPromise(() => prepare(current)) catch () => false
+    const prepared = tryPromise(() => prepare(review, current)) catch () => false
     if (!prepared) return false
     for (let check = 0; check < 8; check++) {
       try sleep(Duration.millis(settleMillis))
       if (inboxComposer() !== element || !sameInboxScreenDraft(draft, true)) return false
-      const shown = Effect.try(() => seeScreen(page)?.root?.hasAttribute("data-inbox-send-review") === true) catch () => false
+      const shown = Effect.try(() => {
+        const root = seeScreen(page)?.root
+        return review === "send" ? root?.hasAttribute("data-inbox-send-review") === true
+          : root?.matches('[role="alertdialog"][data-screen-asks][data-state="open"]') === true && element.hasAttribute("data-inbox-discarding")
+      }) catch () => false
       if (shown) return true
     }
     return false
@@ -577,6 +584,10 @@ export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { 
   if (operation.type === "screen_press" && operation.label === "Cancel" && visit?.view === "clock" && visit.place.kind === "dom"
     && named(operation, visit)?.target.element.hasAttribute("data-alpha-alarm-discard") === true) {
     return { title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged." }
+  }
+  if (operation.type === "screen_press" && operation.label === "Cancel" && visit?.view === "contacts" && visit.place.kind === "dom"
+    && named(operation, visit)?.target.element.hasAttribute("data-alpha-contact-discard") === true) {
+    return { title: "Discard contact changes?", detail: "Close this draft without saving." }
   }
   if (operation.type === "screen_press" && visit?.view === "files" && visit.place.kind === "dom") {
     const move = scanPageMoveOf(operation.label)

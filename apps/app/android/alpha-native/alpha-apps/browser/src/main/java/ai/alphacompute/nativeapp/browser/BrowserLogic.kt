@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 sealed interface BrowserNavAction {
     class AgentSearch internal constructor(val owner: ResidentSession, val siteQuery: String? = null)
@@ -69,6 +70,9 @@ data class BrowserTab(
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
+
+    internal val hasUnfinishedSearch: Boolean
+        get() = pendingSearch != null || (!committed && (lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null)
 
     val stopped: Boolean
         get() = lastCommand?.action == BrowserNavAction.Stop
@@ -181,8 +185,6 @@ data class BrowserUiState(
         }
 }
 
-internal const val MAX_BROWSER_TABS = 8
-
 internal class BrowserRecreation(
     val owner: ResidentSession?,
     val selected: PersistedTabEntry?,
@@ -223,6 +225,9 @@ class BrowserStore(
             null
         }
         val restoredTabs = savedTabs.orEmpty().mapNotNull { entry ->
+            if (BrowserUrlEngine.isAlphaAppLinkCallback(entry.url)) {
+                return@mapNotNull BrowserTab(id = entry.id, updatedEpochMs = entry.updatedEpochMs)
+            }
             val safeUrl = if (entry.url.isBlank()) "" else BrowserUrlEngine.sanitizeWebUrl(entry.url) ?: return@mapNotNull null
             BrowserTab(
                 id = entry.id,
@@ -235,10 +240,11 @@ class BrowserStore(
                 updatedEpochMs = entry.updatedEpochMs,
             )
         }
-        val initialTabs = restoredTabs.filter { it.id.isNotBlank() }.distinctBy { it.id }.take(MAX_BROWSER_TABS).ifEmpty {
+        val initialTabs = restoredTabs.filter { it.id.isNotBlank() }.distinctBy { it.id }.ifEmpty {
             listOf(createFreshTab(isPrivate = false))
         }
-        val active = initialTabs.first()
+        val selected = savedTabs?.singleOrNull { it.selected }?.id
+        val active = initialTabs.firstOrNull { it.id == selected } ?: initialTabs.first()
         _uiState = MutableStateFlow(
             BrowserUiState(
                 tabs = initialTabs,
@@ -251,6 +257,7 @@ class BrowserStore(
             ),
         )
         uiState = _uiState.asStateFlow()
+        if (savedTabs?.any { BrowserUrlEngine.isAlphaAppLinkCallback(it.url) } == true) persistNormalTabs()
     }
 
     private fun rememberDraftOwner() {
@@ -271,8 +278,7 @@ class BrowserStore(
         val saved = savedTabs ?: return null
         val owner = ownerSession.value
         if ((draftOwner != null && draftOwner !== owner) || state.clearing || tab.isPrivate ||
-            tab.pageTextSensitive || tab.pendingSearch != null ||
-            (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null) ||
+            tab.pageTextSensitive || tab.hasUnfinishedSearch ||
             (!tab.isBlank && BrowserUrlEngine.isSensitivePageUrl(tab.url))
         ) return null
         val selected = saved.singleOrNull { it.id == tab.id }
@@ -515,6 +521,16 @@ class BrowserStore(
         return true
     }
 
+    // spec/app/browser/index.md, "Story: Open, pick and close tabs"
+    internal fun openIncomingUrl(rawUrl: String, allowCurrentPage: Boolean): Boolean {
+        val state = uiState.value
+        val tab = state.activeTab
+        val reusable = tab != null && !tab.isPrivate && (tab.isBlank || allowCurrentPage) &&
+            state.activeSheet == BrowserSheet.NONE && !state.isEditingOmnibox && !state.findState.active &&
+            tab.homeQuery.isEmpty() && !tab.hasUnfinishedSearch
+        return if (reusable) navigateActiveTab(rawUrl) else openUrlInNewTab(rawUrl) != null
+    }
+
     fun openUrlInNewTab(rawUrl: String, isPrivate: Boolean = false): String? {
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(rawUrl) ?: return null
         val tabId = openNewTab(isPrivate = isPrivate) ?: return null
@@ -524,10 +540,6 @@ class BrowserStore(
 
     fun openNewTab(isPrivate: Boolean = false, editAddress: Boolean = false): String? {
         if (!isPrivate && _uiState.value.clearing) return null
-        if (_uiState.value.tabs.size >= MAX_BROWSER_TABS) {
-            _uiState.update { it.copy(statusBanner = "Close a tab before opening another. You can have up to eight tabs.") }
-            return null
-        }
         if (isPrivate && !privateBrowsingSupported) {
             _uiState.update { it.copy(statusBanner = "Update Android System WebView to use private tabs.") }
             return null
@@ -551,6 +563,27 @@ class BrowserStore(
         return tab.id
     }
 
+    internal fun releaseBackgroundPage(tabId: String): BrowserTab? {
+        val state = _uiState.value
+        if (tabId == state.activeTabId) return null
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return null
+        val next = when {
+            tab.hasUnfinishedSearch || BrowserUrlEngine.isAlphaAppLinkCallback(tab.url) ->
+                BrowserTab(id = tab.id, isPrivate = tab.isPrivate, navigationGeneration = tab.navigationGeneration + 1)
+            tab.isBlank -> tab
+            else -> {
+                val action = if (tab.stopped || tab.errorMessage != null) BrowserNavAction.Stop else BrowserNavAction.LoadUrl(tab.url)
+                tab.issue(BrowserNavCommand(nextCommandSeq(), action)).copy(
+                    canGoBack = false,
+                    canGoForward = false,
+                    errorMessage = tab.errorMessage,
+                )
+            }
+        }
+        _uiState.value = state.copy(tabs = state.tabs.map { if (it === tab) next else it })
+        return next
+    }
+
     fun selectTab(tabId: String) {
         val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         if (target.id != _uiState.value.activeTabId) searchReview = null
@@ -564,6 +597,7 @@ class BrowserStore(
                 statusBanner = null,
             )
         }
+        if (!target.isPrivate) persistNormalTabs()
     }
 
     fun closeTab(tabId: String) {
@@ -759,7 +793,9 @@ class BrowserStore(
         val before = _uiState.value
         var updatedHistory = before.history
         var historyFailed = false
-        if (!targetBefore.isPrivate && before.libraryStatus == BrowserLibraryStatus.READY) {
+        if (!targetBefore.isPrivate && before.libraryStatus == BrowserLibraryStatus.READY &&
+            !BrowserUrlEngine.isAlphaAppLinkCallback(effectiveUrl)
+        ) {
             val visit = HistoryEntry(java.util.UUID.randomUUID().toString(), effectiveUrl, effectiveTitle, stamp)
             try {
                 persistence.recordHistory(visit)
@@ -992,6 +1028,7 @@ class BrowserStore(
             return libraryNotice("Open Library to check your saved bookmarks.")
         }
         val safeUrl = BrowserUrlEngine.sanitizeWebUrl(active.url) ?: return libraryNotice("Check the page address.")
+        if (BrowserUrlEngine.isAlphaAppLinkCallback(safeUrl)) return false
         if (state.isCurrentPageBookmarked) {
             if (deleteBookmark(safeUrl)) libraryNotice("Removed bookmark.")
             return false
@@ -1289,25 +1326,29 @@ class BrowserStore(
 
     private fun persistNormalTabs() {
         // An unread session is not an empty one. Never overwrite it with the fallback tab.
-        if (_uiState.value.clearing || savedTabs == null) return
-        val normal = _uiState.value.tabs
+        val saved = savedTabs ?: return
+        val state = _uiState.value
+        if (state.clearing) return
+        val selected = state.activeTab?.takeUnless { it.isPrivate }?.id ?: saved.firstOrNull { it.selected }?.id
+        val normal = state.tabs
             .filterNot { it.isPrivate }
             .mapIndexed { index, tab ->
-                val pending = tab.pendingSearch != null ||
-                    (!tab.committed && (tab.lastCommand?.action as? BrowserNavAction.LoadUrl)?.search != null)
-                val previous = if (pending) savedTabs?.firstOrNull { it.id == tab.id } else null
+                val pending = tab.hasUnfinishedSearch
+                val callback = BrowserUrlEngine.isAlphaAppLinkCallback(tab.url)
+                val previous = if (pending) saved.firstOrNull { it.id == tab.id && !BrowserUrlEngine.isAlphaAppLinkCallback(it.url) } else null
                 PersistedTabEntry(
                     id = tab.id,
-                    url = if (pending) previous?.url.orEmpty() else tab.url,
-                    title = if (pending) previous?.title.orEmpty() else tab.title,
+                    url = if (pending || callback) previous?.url.orEmpty() else tab.url,
+                    title = if (pending || callback) previous?.title.orEmpty() else tab.title,
                     isDesktopMode = tab.isDesktopMode,
                     position = index,
+                    selected = tab.id == selected,
                     updatedEpochMs = tab.updatedEpochMs,
                 )
             }
         if (normal == savedTabs) return
         try {
-            persistence.replaceTabs(normal)
+            persistence.updateTabs(saved, normal)
             savedTabs = normal
         } catch (_: Exception) {
             libraryNotice("Could not save tabs.")
@@ -1442,7 +1483,12 @@ internal fun AgentOpenTarget.isBrowserSearch(): Boolean = when (firstSegment()?.
 }
 
 object BrowserAgentOpenHandler {
-    fun apply(store: BrowserStore, verified: VerifiedAgentOpen, searchOwner: ResidentSession? = null): Boolean {
+    fun apply(
+        store: BrowserStore,
+        verified: VerifiedAgentOpen,
+        searchOwner: ResidentSession? = null,
+        existingWindow: Boolean = false,
+    ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "browser")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -1453,9 +1499,12 @@ object BrowserAgentOpenHandler {
         store.revokeStaleSearches()
         if (target.isBrowserSearch()) {
             val query = target.queryOrPayload("q", "query", "search").orEmpty()
-            val ok = store.searchFromAgent(query, target.queryOrPayload("site"), searchOwner)
+            val site = target.queryOrPayload("site")
+            val ok = store.searchFromAgent(query, site, searchOwner)
             if (ok) {
-                verified.reply(true, """{"view":"browser","query":"${BinderJsonCodec.escape(query)}"}""", null)
+                val answer = JSONObject().put("view", "browser").put("query", query)
+                if (site != null) answer.put("site", site)
+                verified.reply(true, answer.toString(), null)
             } else {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             }
@@ -1531,7 +1580,11 @@ object BrowserAgentOpenHandler {
             }
             "open", "go", null -> {
                 if (!rawUrl.isNullOrBlank()) {
-                    val ok = store.openUrlInNewTab(rawUrl, isPrivate = false) != null
+                    val reuse = existingWindow && target.payloadJson?.let { json ->
+                        runCatching { JSONObject(json).opt("newTab") == false }.getOrDefault(false)
+                    } == true
+                    val ok = if (reuse) store.openIncomingUrl(rawUrl, allowCurrentPage = true)
+                        else store.openUrlInNewTab(rawUrl) != null
                     if (ok) {
                         val safe = BrowserUrlEngine.sanitizeWebUrl(rawUrl).orEmpty()
                         verified.reply(true, """{"view":"browser","url":"${BinderJsonCodec.escape(safe)}"}""", null)

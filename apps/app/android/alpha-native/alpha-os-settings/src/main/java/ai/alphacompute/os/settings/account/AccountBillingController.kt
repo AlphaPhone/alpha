@@ -178,7 +178,33 @@ data class GoogleAccountLink(
     val canUseCalendar: Boolean,
     val canReadDrive: Boolean = false,
     val canManageDrive: Boolean = false,
-)
+    val driveAvailable: Boolean = false,
+) {
+    internal val canDisconnect: Boolean get() = grantId.matches(Regex("[A-Za-z0-9_-]{1,256}"))
+
+    internal val permissionLines: List<String>
+        get() = buildList {
+            val mail = buildList {
+                if (canModifyMail) add(if (canSendMail) "Read, manage and send" else "Read and manage") else {
+                    if ("google.gmail.triage" in capabilities) add("Read")
+                    if ("google.gmail.drafts" in capabilities) add("Drafts")
+                }
+                if (canSendMail && !canModifyMail) add("Send")
+            }
+            if (mail.isNotEmpty()) add("Gmail · " + mail.joinToString(", "))
+            if (canUseCalendar) {
+                add(if ("google.calendar.write" in capabilities) "Calendar · Read and edit" else "Calendar · Read only")
+            }
+            if (canReadDrive) add(when {
+                !driveAvailable -> "Drive · Access unverified"
+                canManageDrive -> "Drive · Read and manage"
+                else -> "Drive · Read only"
+            })
+        }
+}
+
+enum class GoogleStep { MAIL, DRIVE, VERIFY, DISCONNECT, CONSENT }
+data class GoogleActionError(val step: GoogleStep, val message: String, val grantId: String? = null)
 
 enum class GoogleDriveAccess { READ, MANAGE }
 
@@ -220,6 +246,8 @@ data class AccountBillingUiState(
     val invoices: List<BillingInvoiceItem> = emptyList(),
     val referral: ReferralSummary? = null,
     val googleAccounts: List<GoogleAccountLink> = emptyList(),
+    val googleAccountsKnown: Boolean = false,
+    val googleError: GoogleActionError? = null,
     val awaitingGoogleReturn: Boolean = false,
     val awaitingSignInReturn: Boolean = false,
     val awaitingBillingPageReturn: Boolean = false,
@@ -236,6 +264,13 @@ data class AccountBillingUiState(
 ) {
     val isSignedIn: Boolean
         get() = signIn.signedIn || profile != null
+
+    internal val canEditGoogle: Boolean
+        get() = loaded && platformConnected && !loading && busyAction == null &&
+            signIn.signedIn && !signIn.credentialId.isNullOrBlank()
+
+    internal val canConnectGoogle: Boolean
+        get() = canEditGoogle && googleAccountsKnown && !googleLeaseUpgradeNeeded && !awaitingGoogleReturn
 
     val hasBillingCustomer: Boolean
         get() = signIn.signedIn && !signIn.credentialId.isNullOrBlank() && plan?.accountStatus == "active" &&
@@ -571,6 +606,7 @@ class AccountBillingController(
                 billingManagementNotice = null,
                 statusMessage = null,
                 errorMessage = null,
+                googleError = null,
             )
         }
     }
@@ -593,6 +629,7 @@ class AccountBillingController(
             current.copy(
                 loading = true,
                 errorMessage = null,
+                googleError = null,
             )
         }
         val checking = pendingCheckout?.takeIf { it.awaitingPlan }
@@ -831,6 +868,7 @@ class AccountBillingController(
                     invoices = if (cloudSignedOut) emptyList() else invoices,
                     referral = if (cloudSignedOut) null else referral,
                     googleAccounts = if (cloudSignedOut) emptyList() else googleAccounts,
+                    googleAccountsKnown = !cloudSignedOut && resolvedSignIn.signedIn && refreshedGoogleAccounts,
                     awaitingGoogleReturn = if (cloudSignedOut || !resolvedSignIn.signedIn || refreshedGoogleAccounts) {
                         false
                     } else {
@@ -1677,8 +1715,7 @@ class AccountBillingController(
                 GoogleDriveAccess.READ -> listOf("google.basic_identity", "google.drive.read")
                 GoogleDriveAccess.MANAGE -> listOf("google.basic_identity", "google.drive.read", "google.drive.write")
             }
-            val returnState = idempotencyKeyProvider()
-            val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$returnState"
+            val redirectUrl = AlphaGoogleConnect.newReturnUrl()
             val body = SettingsJson.obj(
                 "capabilities" to SettingsJson.stringArray(capabilities),
                 "redirectUrl" to SettingsJson.quote(redirectUrl),
@@ -1694,7 +1731,8 @@ class AccountBillingController(
                 return@launchAction
             }
             if (!reply.isSuccess) {
-                reportCloudFailure(reply, "Could not start Google account connection.")
+                val step = if (drive == null) GoogleStep.MAIL else GoogleStep.DRIVE
+                _state.update { it.copy(googleError = googleFailure(step, reply)) }
                 return@launchAction
             }
             val rawAuthUrl = SettingsJson.parseObject(reply.body)?.str("authUrl")
@@ -1703,11 +1741,12 @@ class AccountBillingController(
                 _state.update {
                     it.copy(
                         awaitingGoogleReturn = true,
-                        statusMessage = "Opened Google consent page. Return here to refresh your Google accounts.",
+                        googleError = null,
                     )
                 }
             } else {
-                _state.update { it.copy(errorMessage = "Google authorization URL was missing or invalid.") }
+                val step = if (drive == null) GoogleStep.MAIL else GoogleStep.DRIVE
+                _state.update { it.copy(googleError = GoogleActionError(step, "Couldn’t open Google sign-in. Try again.")) }
             }
         }
     }
@@ -1725,7 +1764,7 @@ class AccountBillingController(
                 refresh(force = true)
             } else {
                 _state.update {
-                    it.copy(errorMessage = reply?.str("message") ?: "Could not verify Google mail sign-in.")
+                    it.copy(googleError = GoogleActionError(GoogleStep.VERIFY, "Couldn’t verify your Alpha sign-in. Try again."))
                 }
             }
         }
@@ -1760,7 +1799,7 @@ class AccountBillingController(
                 return@launchAction
             }
             if (!reply.isSuccess) {
-                reportCloudFailure(reply, "Could not disconnect Google account.")
+                _state.update { it.copy(googleError = googleFailure(GoogleStep.DISCONNECT, reply, grantId)) }
                 return@launchAction
             }
             _state.update { current ->
@@ -1801,7 +1840,7 @@ class AccountBillingController(
                 }
             } else {
                 _state.update {
-                    it.copy(errorMessage = "Could not update Google write permissions right now.")
+                    it.copy(googleError = GoogleActionError(GoogleStep.CONSENT, "Couldn’t save Alpha permissions. Try again."))
                 }
             }
         }
@@ -1859,6 +1898,7 @@ class AccountBillingController(
         _state.update {
             it.copy(
                 busyAction = actionName,
+                googleError = null,
                 planSwitch = null,
                 billingManagementNotice = null,
                 errorMessage = null,
@@ -1917,7 +1957,7 @@ class AccountBillingController(
         val message = when {
             reply.isPolicyDenied -> CLOUD_POLICY_NOTICE
             reply.isUnauthorized -> "Your Alpha Cloud session expired. Sign in again to continue."
-            else -> extractCloudError(reply.body) ?: reply.errorMessage ?: fallback
+            else -> fallback
         }
         _state.update { it.copy(errorMessage = message) }
     }
@@ -2260,12 +2300,28 @@ class AccountBillingController(
             return accountSignedIn == false || reply.bool("signedIn") == false
         }
 
+        internal fun googleFailure(step: GoogleStep, reply: SettingsBrokerReply, grant: String? = null): GoogleActionError {
+            val failure = when {
+                reply.isPolicyDenied -> "Google access is unavailable on this build."
+                reply.isUnauthorized -> "Sign in to Alpha again to continue."
+                isMailLeaseRefusal(reply) -> "Refresh your accounts and verify your Alpha sign-in."
+                step == GoogleStep.DISCONNECT -> "Couldn’t confirm disconnection. Refresh your accounts."
+                step == GoogleStep.DRIVE -> "Couldn’t request Drive access. Try again."
+                reply.status == 400 -> "Couldn’t start Google sign-in. Try again."
+                else -> "Couldn’t connect to Google. Try again."
+            }
+            return GoogleActionError(step, failure, grant)
+        }
+
         fun isMailLeaseRefusal(reply: SettingsBrokerReply): Boolean {
             val code = reply.errorCode?.lowercase(Locale.ROOT).orEmpty()
-            val body = reply.body.lowercase(Locale.ROOT)
-            return code.contains("mail-lease") ||
-                code.contains("lease") ||
-                (reply.status == 403 && body.contains("lease"))
+            if (code == "mail-lease-upgrade-required" || code == "mail-lease-required") return true
+            if (reply.status != 403) return false
+            val body = SettingsJson.parseObject(reply.body) ?: return false
+            return listOf("error", "reason").any { field ->
+                val marker = body.str(field)?.lowercase(Locale.ROOT)?.replace('_', '-')?.replace(' ', '-')
+                marker == "mail-lease-required" || marker == "mail-lease-upgrade-required"
+            }
         }
 
         fun parseGoogleAuthUrl(raw: String?): String? {
@@ -2335,7 +2391,9 @@ class AccountBillingController(
         }
 
         private fun parseGoogleEntry(obj: SettingsJsonValue.Obj): GoogleAccountLink? {
-            if (obj.bool("connected") == false) return null
+            if (obj.bool("connected") == false || obj.bool("configured") == false ||
+                obj.str("side")?.let { it != "owner" } == true || obj.str("provider")?.let { it != "google" } == true
+            ) return null
             val email = obj.obj("identity")?.str("email")?.trim().orEmpty()
                 .ifBlank { obj.str("email")?.trim().orEmpty() }
             val grantId = obj.str("connectionId")?.trim().orEmpty()
@@ -2343,8 +2401,13 @@ class AccountBillingController(
                 .ifBlank { obj.str("id")?.trim().orEmpty() }
             if (email.isEmpty() && grantId.isEmpty()) return null
             val caps = obj.arr("grantedCapabilities")?.strings().orEmpty()
-            val modify = caps.contains("google.gmail.manage") || caps.contains("google.gmail.drafts")
-            val read = modify || caps.contains("google.gmail.triage") || caps.contains("google.gmail.mailbox")
+            val modify = "google.gmail.manage" in caps || "google.gmail.mailbox" in caps
+            val read = modify || "google.gmail.triage" in caps || "google.gmail.drafts" in caps
+            val identity = obj.obj("identity")
+            val driveIdentity = listOf(obj.str("connectionId"), identity?.str("id"), identity?.str("email"))
+            val driveAvailable = obj.bool("connected") == true && obj.bool("configured") == true &&
+                obj.str("side") == "owner" && obj.str("provider") == "google" && "google.drive.read" in caps &&
+                driveIdentity.all { !it.isNullOrBlank() && it == it.trim() && it.length <= 512 && it.none(Char::isISOControl) }
             val send = caps.contains("google.gmail.send")
             val calendar = caps.contains("google.calendar.read") || caps.contains("google.calendar.write")
             return GoogleAccountLink(
@@ -2358,6 +2421,7 @@ class AccountBillingController(
                 canUseCalendar = calendar,
                 canReadDrive = "google.drive.read" in caps || "google.drive.write" in caps,
                 canManageDrive = "google.drive.write" in caps,
+                driveAvailable = driveAvailable,
             )
         }
 
@@ -2375,14 +2439,6 @@ class AccountBillingController(
             }
         }
 
-        private fun extractCloudError(body: String): String? {
-            val root = SettingsJson.parseObject(body) ?: return null
-            val nested = root.obj("error")
-            return nested?.str("message")
-                ?: nested?.str("code")
-                ?: root.str("message")
-                ?: root.str("error")
-        }
     }
 }
 

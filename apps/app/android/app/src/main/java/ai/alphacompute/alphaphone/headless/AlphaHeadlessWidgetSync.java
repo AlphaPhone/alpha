@@ -42,7 +42,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -88,6 +87,7 @@ public final class AlphaHeadlessWidgetSync {
     @FunctionalInterface
     public interface CloudRequester {
         HttpReply get(String path);
+        default boolean current() { return true; }
     }
 
     public record SyncReport(
@@ -103,7 +103,7 @@ public final class AlphaHeadlessWidgetSync {
 
     private final Context appContext;
     private final AgentRequester requester;
-    private final CloudRequester cloudRequester;
+    private final Supplier<CloudRequester> cloudRequester;
     private final BooleanSupplier isServing;
     private final Supplier<MessageCount> unreadMessages;
     private final LongSupplier clockMs;
@@ -141,10 +141,10 @@ public final class AlphaHeadlessWidgetSync {
                 instance = new AlphaHeadlessWidgetSync(
                     appCtx,
                     AlphaHeadlessWidgetSync::defaultAgentRequest,
-                    new DefaultCloudRequester(appCtx),
                     () -> AlphaAgentService.servingSession(appCtx) != null,
                     () -> readUnreadMessages(appCtx),
-                    System::currentTimeMillis
+                    System::currentTimeMillis,
+                    new DefaultCloudRequester(appCtx)
                 );
             }
             return instance;
@@ -168,6 +168,17 @@ public final class AlphaHeadlessWidgetSync {
         BooleanSupplier isServing,
         Supplier<MessageCount> unreadMessages,
         LongSupplier clockMs
+    ) {
+        this(appContext, requester, isServing, unreadMessages, clockMs, () -> cloudRequester);
+    }
+
+    private AlphaHeadlessWidgetSync(
+        Context appContext,
+        AgentRequester requester,
+        BooleanSupplier isServing,
+        Supplier<MessageCount> unreadMessages,
+        LongSupplier clockMs,
+        Supplier<CloudRequester> cloudRequester
     ) {
         this.appContext = appContext.getApplicationContext();
         this.requester = requester;
@@ -389,7 +400,7 @@ public final class AlphaHeadlessWidgetSync {
                 return ids != null && ids.length > 0;
             });
         } catch (RuntimeException failure) {
-            Log.w(TAG, "Headless widget sync failed: " + failure.getMessage());
+            Log.w(TAG, "Headless widget sync failed");
         }
     }
 
@@ -410,7 +421,9 @@ public final class AlphaHeadlessWidgetSync {
         if (!isServing.getAsBoolean()) return NO_UPDATES;
         long requestedDay = dayRevision;
         long requestedBrief = briefRevision;
-        JSONObject calendarJson = day ? getJson("/api/lifeops/calendar/feed") : null;
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate today = Instant.ofEpochMilli(clockMs.getAsLong()).atZone(zone).toLocalDate();
+        JSONObject calendarJson = day ? getJson(calendarFeed(today, zone)) : null;
         JSONObject remindersJson = day || brief ? getJson("/api/alpha/reminders") : null;
         JSONObject notesJson = brief ? getJson("/api/notes/state") : null;
         long requestedClock = clockRevision;
@@ -420,7 +433,8 @@ public final class AlphaHeadlessWidgetSync {
         JSONObject telegramJson = comms ? getJson("/api/telegram/account/chats?limit=20") : null;
         JSONObject signalJson = comms ? getJson("/api/signal/account/chats?limit=20") : null;
         long requestedMail = mailRevision;
-        MailSummary cloudMail = mail ? fetchCloudMailSummary(requestedMail) : null;
+        CloudRequester mailbox = mail && revision == requested ? bindMailbox() : null;
+        MailSummary cloudMail = mailbox == null ? null : fetchCloudMailSummary(mailbox, requested, requestedMail);
 
         MessageCount messages = comms ? unreadMessages.get() : null;
         ItemSummary reminders = day || brief ? parseItems(remindersJson, true) : null;
@@ -428,10 +442,11 @@ public final class AlphaHeadlessWidgetSync {
             if (comms) AlphaCommsWidgetProvider.retireRevokedMessages(appContext);
             return NO_UPDATES;
         }
+        if (cloudMail != null && !mailbox.current()) cloudMail = null;
         synchronized (AlphaWidgetTheme.PUBLICATION) {
             if (revision != requested || AgentService.channel().policy().servingEpoch() != epoch) return NO_UPDATES;
             return new SyncReport(
-                day && requestedDay == dayRevision && updateDayWidget(calendarJson, reminders),
+                day && requestedDay == dayRevision && updateDayWidget(calendarJson, reminders, today, zone),
                 brief && requestedBrief == briefRevision && updateBriefWidget(notesJson, reminders),
                 comms && requestedComms == commsRevision && updateCommsWidget(slackSummary, telegramJson, signalJson, messages),
                 mail && requestedMail == mailRevision && updateMailWidget(cloudMail),
@@ -440,8 +455,19 @@ public final class AlphaHeadlessWidgetSync {
         }
     }
 
-    private boolean updateDayWidget(JSONObject calendarJson, ItemSummary reminders) {
-        CalendarSummary calendar = readCalendar(calendarJson, clockMs.getAsLong(), ZoneId.systemDefault());
+    static String calendarFeed(LocalDate today, ZoneId zone) {
+        return "/api/lifeops/calendar/feed?timeMin=" + encodeQueryValue(today.atStartOfDay(zone).toInstant().toString())
+            + "&timeMax=" + encodeQueryValue(today.plusDays(2).atStartOfDay(zone).toInstant().toString())
+            + "&timeZone=" + encodeQueryValue(zone.getId());
+    }
+
+    private boolean updateDayWidget(JSONObject calendarJson, ItemSummary reminders, LocalDate day, ZoneId zone) {
+        long now = clockMs.getAsLong();
+        if (!zone.equals(ZoneId.systemDefault()) || !day.equals(Instant.ofEpochMilli(now).atZone(zone).toLocalDate())) {
+            retireAgenda(Agenda.DAY);
+            return false;
+        }
+        CalendarSummary calendar = readCalendar(calendarJson, now, zone);
         EventSummary next = calendar.next();
         boolean complete = calendar.complete() && reminders.complete();
         String title;
@@ -460,12 +486,13 @@ public final class AlphaHeadlessWidgetSync {
             title = null;
             subtitle = null;
         }
+        String display = next != null || reminders.count() > 0 ? subtitle : null;
         if (!complete) {
             String missing = calendar.complete() ? "Reminders unavailable"
                 : reminders.complete() ? "Calendar incomplete" : "Schedule incomplete";
             subtitle = subtitle == null ? missing : subtitle + " - " + missing;
         }
-        AlphaDayWidgetProvider.updateSummary(appContext, title, subtitle);
+        AlphaDayWidgetProvider.updateSummary(appContext, title, subtitle, display);
         return true;
     }
 
@@ -476,6 +503,7 @@ public final class AlphaHeadlessWidgetSync {
         List<String> details = new ArrayList<>();
         if (notes.count() > 0) details.add(notes.countLabel("note"));
         if (reminders.count() > 0) details.add(reminders.countLabel("reminder"));
+        String display = String.join(" · ", details);
         if (!complete) {
             details.add(notes.complete() ? "Reminders unavailable"
                 : reminders.complete() ? "Notes unavailable" : "Sources unavailable");
@@ -485,7 +513,7 @@ public final class AlphaHeadlessWidgetSync {
         boolean anyRead = notes.complete() || reminders.complete() || notes.count() > 0 || reminders.count() > 0;
         String status = complete ? "Synced" : anyRead ? "Partial" : "Unavailable";
         AlphaBriefWidgetProvider.updateSummary(appContext, summary.isEmpty() && complete ? "Your daily brief" : summary,
-            String.join(" - ", details), status);
+            String.join(" - ", details), status, display);
         return true;
     }
 
@@ -522,9 +550,7 @@ public final class AlphaHeadlessWidgetSync {
             String latest = !tg.latestTitle().isEmpty()
                 ? tg.latestTitle()
                 : (!sig.latestTitle().isEmpty() ? sig.latestTitle() : slack.latestTitle());
-            headline = latest.isEmpty()
-                ? unreadLabel(unread) + (totalUnread == 1 ? " unread message" : " unread messages")
-                : latest;
+            headline = latest.isEmpty() ? "Messages" : latest;
             if (!latest.isEmpty()) {
                 if (unread == tg.unreadCount()) source = Source.TELEGRAM;
                 else if (unread == sig.unreadCount()) source = Source.SIGNAL;
@@ -546,7 +572,7 @@ public final class AlphaHeadlessWidgetSync {
             AlphaMailWidgetProvider.updateSummary(
                 appContext,
                 cloudMail.latestSubject(),
-                cloudMail.latestSender().isEmpty() ? "Tap to open Inbox" : cloudMail.latestSender(),
+                cloudMail.latestSender(),
                 cloudMail.unreadCount(),
                 cloudMail.more() ? "More results" : "Synced"
             );
@@ -562,6 +588,7 @@ public final class AlphaHeadlessWidgetSync {
 
     private boolean updateClockWidget(JSONObject clockJson) {
         clearTimerDeadline();
+        String elapsed = null;
         JSONArray timers = extractArray(clockJson, "timers", "activeTimers");
         if (timers != null) {
             long now = clockMs.getAsLong();
@@ -578,7 +605,10 @@ public final class AlphaHeadlessWidgetSync {
                 if (endsAt > 0L) {
                     long untilEnd = endsAt - now;
                     remainingMs = remainingMs > 0L ? Math.min(remainingMs, untilEnd) : untilEnd;
-                    ringing |= untilEnd <= 0L;
+                    if (untilEnd <= 0L && !ringing) {
+                        if (elapsed == null) elapsed = label.isEmpty() ? "Timer" : label;
+                        continue;
+                    }
                 }
                 String durationText = ringing ? "Time's up" : formatDuration(remainingMs);
                 AlphaClockWidgetProvider.updateSummary(appContext, durationText, label.isEmpty() ? "Timer" : label);
@@ -590,7 +620,7 @@ public final class AlphaHeadlessWidgetSync {
             }
         }
         if (timers == null) AlphaClockWidgetProvider.showUnavailable(appContext);
-        else AlphaClockWidgetProvider.updateSummary(appContext, null, null);
+        else AlphaClockWidgetProvider.updateSummary(appContext, elapsed == null ? null : "Time's up", elapsed);
         return true;
     }
 
@@ -775,23 +805,30 @@ public final class AlphaHeadlessWidgetSync {
             complete && read == accounts.length());
     }
 
-    private MailSummary fetchCloudMailSummary(long requestedMail) {
-        if (cloudRequester == null) return null;
+    private CloudRequester bindMailbox() {
         try {
-            HttpReply accountsReply = cloudRequester.get(CLOUD_ACCOUNTS_PATH);
+            return cloudRequester.get();
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private MailSummary fetchCloudMailSummary(CloudRequester mailbox, long requested, long requestedMail) {
+        try {
+            if (revision != requested || mailRevision != requestedMail || !mailbox.current()) return null;
+            HttpReply accountsReply = mailbox.get(CLOUD_ACCOUNTS_PATH);
             if (accountsReply == null || accountsReply.status() < 200 || accountsReply.status() >= 300
                 || accountsReply.body() == null || accountsReply.body().isBlank()) {
                 return null;
             }
             String grantId = findMailGrantId(accountsReply.body());
-            if (grantId == null || mailRevision != requestedMail) {
-                return null;
-            }
+            if (grantId == null) return null;
             String searchPath = CLOUD_GMAIL_SEARCH_PATH
                 + "?grantId=" + encodeQueryValue(grantId)
                 + "&query=" + encodeQueryValue("in:inbox is:unread")
                 + "&maxResults=10";
-            HttpReply searchReply = cloudRequester.get(searchPath);
+            if (revision != requested || mailRevision != requestedMail || !mailbox.current()) return null;
+            HttpReply searchReply = mailbox.get(searchPath);
             if (searchReply == null || searchReply.status() < 200 || searchReply.status() >= 300
                 || searchReply.body() == null || searchReply.body().isBlank()) {
                 return null;
@@ -810,6 +847,7 @@ public final class AlphaHeadlessWidgetSync {
             if (parsed instanceof JSONArray arr) {
                 accounts = arr;
             } else if (parsed instanceof JSONObject obj) {
+                if (!obj.isNull("error") || Boolean.FALSE.equals(obj.opt("success"))) return null;
                 accounts = extractArray(obj, "accounts");
                 if (accounts == null) {
                     return extractConnectedMailGrantId(obj);
@@ -828,6 +866,9 @@ public final class AlphaHeadlessWidgetSync {
 
     private static String extractConnectedMailGrantId(JSONObject account) {
         if (account == null || !Boolean.TRUE.equals(account.opt("connected"))) return null;
+        if (account.has("configured") && !Boolean.TRUE.equals(account.opt("configured"))) return null;
+        if (account.has("provider") && !"google".equals(account.opt("provider"))) return null;
+        if (account.has("side") && !"owner".equals(account.opt("side"))) return null;
         if (!(account.opt("connectionId") instanceof String grantId) || !grantId.matches("[A-Za-z0-9._:@+-]{1,256}")) return null;
         JSONArray caps = account.optJSONArray("grantedCapabilities");
         if (caps == null) return null;
@@ -844,6 +885,7 @@ public final class AlphaHeadlessWidgetSync {
         if (rawSearchJson == null || rawSearchJson.isBlank()) return null;
         try {
             JSONObject root = new JSONObject(rawSearchJson.trim());
+            if (!root.isNull("error") || Boolean.FALSE.equals(root.opt("success"))) return null;
             JSONArray messages = root.getJSONArray("messages");
             if (root.has("state") && !"complete".equals(root.opt("state")) && !"partial".equals(root.opt("state"))) return null;
             if (root.has("truncated") && !(root.opt("truncated") instanceof Boolean)) return null;
@@ -920,7 +962,7 @@ public final class AlphaHeadlessWidgetSync {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private static final class DefaultCloudRequester implements CloudRequester {
+    private static final class DefaultCloudRequester implements Supplier<CloudRequester> {
         private final Context appContext;
         private volatile boolean initialized;
         private volatile CloudRequests cloudRequests;
@@ -929,28 +971,28 @@ public final class AlphaHeadlessWidgetSync {
             this.appContext = appContext.getApplicationContext();
         }
 
-        @Override public HttpReply get(String path) {
+        @Override public CloudRequester get() {
             CloudRequests client = resolveClient();
-            if (client == null || path == null || path.isBlank()) return null;
             String origin = BuildConfig.CLOUD_API_ORIGIN;
-            if (origin == null || origin.isBlank()) return null;
-            CloudRequests.Outcome outcome = client.send(
-                "widget-" + UUID.randomUUID(),
-                origin,
-                DeviceCustody.cloud(appContext, origin),
-                "GET",
-                path,
-                Map.of("Accept", "application/json"),
-                new byte[0],
-                null,
-                false
-            );
-            if (!(outcome instanceof CloudRequests.Answered answered)) {
-                return null;
-            }
-            byte[] body = answered.body();
-            if (body == null) return null;
-            return new HttpReply(answered.status(), new String(body, StandardCharsets.UTF_8));
+            if (client == null || origin == null || origin.isBlank()) return null;
+            var custody = DeviceCustody.cloud(appContext, origin);
+            var authority = custody.mailAuthority();
+            if (authority == null) return null;
+            return new CloudRequester() {
+                @Override public boolean current() {
+                    try {
+                        return authority.equals(custody.mailAuthority());
+                    } catch (RuntimeException unavailable) {
+                        return false;
+                    }
+                }
+
+                @Override public HttpReply get(String path) {
+                    var outcome = client.readMail(origin, custody, authority, path, Map.of("Accept", "application/json"));
+                    if (!(outcome instanceof CloudRequests.Answered answered) || answered.body() == null) return null;
+                    return new HttpReply(answered.status(), new String(answered.body(), StandardCharsets.UTF_8));
+                }
+            };
         }
 
         private CloudRequests resolveClient() {

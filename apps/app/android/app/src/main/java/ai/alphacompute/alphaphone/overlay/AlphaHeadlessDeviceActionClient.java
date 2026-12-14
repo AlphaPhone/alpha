@@ -2,10 +2,12 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.ipc.AlphaCalendarCompletionMailbox;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.ipc.AlphaCalendarAvailability;
@@ -29,7 +31,7 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.AudioManager;
 import android.net.Uri;
-import androidx.appcompat.app.AppCompatDelegate;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import android.provider.CallLog;
 import android.provider.CalendarContract;
 import android.provider.ContactsContract;
@@ -63,6 +65,7 @@ import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -74,10 +77,9 @@ import org.json.JSONObject;
  *
  * <p>Enrolls this device with {@code /api/client-devices/*} using the shared hardware-backed
  * {@link AlphaMediaEnrollmentPlugin} key slot, attaches {@code x-eliza-device-*} headers to
- * Headless Core turns, and polls pending client-device proposals across telephony, contacts,
- * and local phone calendar capabilities. Every proposal is strictly gated behind an explicit
- * owner-review card; Headless Core never auto-approves, never silently sends SMS, never places
- * silent phone calls, and fails closed when Android runtime permissions are missing.
+ * Headless Core turns, and polls pending client-device proposals. A system control can skip
+ * review only for a matching direct request while Ask before Alpha acts is off.
+ * Headless Core never silently sends SMS or places calls.
  */
 public final class AlphaHeadlessDeviceActionClient {
     private static final String TAG = "AlphaHeadlessDevAct";
@@ -107,6 +109,7 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_CALENDAR_NEXT_READ_V1 = "calendar.next-read.v1";
     static final String CAP_CALENDAR_AVAILABILITY_READ_V1 = "calendar.availability-read.v1";
     static final String CAP_BROWSER_OPEN_NEW_TAB_V1 = "browser.open-new-tab.v1";
+    static final String CAP_BROWSER_TABS_V1 = "browser.tabs.v1";
     static final String CAP_BROWSER_SEARCH_V1 = "browser.search.v1";
     static final String CAP_BROWSER_OPEN_DIRECT_V1 = "browser.open-direct.v1";
     static final String CAP_CAMERA_CAPTURE_PHOTO_V1 = "camera.capture-photo.v1";
@@ -131,7 +134,7 @@ public final class AlphaHeadlessDeviceActionClient {
     private static final long CAMERA_CAPTURE_TIMEOUT_MS = 15_000L;
     private static final long ACTION_RECEIPT_TIMEOUT_MS = 5_000L;
     private static final String SYSTEM_PREFS_NAME = "alpha_device_system_controls";
-    private static final int[] TEXT_SIZE_STEPS = {85, 100, 115, 130};
+    private static final int[] TEXT_SIZE_STEPS = {75, 100, 115, 130, 150};
     private static final long DAY_MS = 86_400_000L;
     private static final int MAX_TRACKED_PROPOSALS = 128;
     private static final int MAX_CALL_ROWS = 20;
@@ -252,6 +255,7 @@ public final class AlphaHeadlessDeviceActionClient {
         CalendarAvailabilityOperation,
         BrowserNavigateOperation,
         BrowserSearchOperation,
+        BrowserTabOperation,
         CameraCapturePhotoOperation,
         FilesFilterOperation,
         FilesOpenOperation,
@@ -459,6 +463,24 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    public sealed interface BrowserTabOperation extends DeviceOperation {
+        default String target() { return null; }
+        default boolean privateTab() { return false; }
+    }
+
+    public record BrowserNewTab(boolean privateTab) implements BrowserTabOperation {
+        @Override public String type() { return "browser_tab_new"; }
+    }
+
+    public record BrowserSwitchTab(String target) implements BrowserTabOperation {
+        @Override public String type() { return "browser_tab_switch"; }
+    }
+
+    public record BrowserCloseTab(String target) implements BrowserTabOperation {
+        @Override public String type() { return "browser_tab_close"; }
+    }
+
     public record CameraCapturePhotoOperation(String lens) implements DeviceOperation {
         @Override public String type() {
             return "camera_capture_photo";
@@ -642,13 +664,14 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean workflow,
         String requestMessageId,
         String installationId,
-        CalendarOrigin calendarOrigin
+        CalendarOrigin calendarOrigin,
+        ReadOrigin readOrigin
     ) {
         public PendingDeviceProposal(
             String id, String digest, String enrollmentId, String expiresAt, DeviceOperation operation,
             boolean workflow, String requestMessageId, String installationId
         ) {
-            this(id, digest, enrollmentId, expiresAt, operation, workflow, requestMessageId, installationId, null);
+            this(id, digest, enrollmentId, expiresAt, operation, workflow, requestMessageId, installationId, null, null);
         }
 
         public PendingDeviceProposal(
@@ -680,10 +703,12 @@ public final class AlphaHeadlessDeviceActionClient {
         UNKNOWN
     }
 
-    public interface FilesAction {
+    public interface BoundAction {
         boolean current();
         ExecutionOutcome execute();
     }
+
+    public interface FilesAction extends BoundAction {}
 
     /** Status codes for {@code contact_show} execution. */
     public enum ContactShowStatus {
@@ -944,12 +969,12 @@ public final class AlphaHeadlessDeviceActionClient {
             return null;
         }
 
-        default boolean openBrowserUrl(String url, boolean newTab) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt openBrowserUrl(String url, boolean newTab, long epoch) {
+            return null;
         }
 
-        default boolean searchBrowser(String query, String site) {
-            return false;
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt searchBrowser(String query, String site, long epoch) {
+            return null;
         }
 
         default boolean supportsSystemControls() {
@@ -988,11 +1013,11 @@ public final class AlphaHeadlessDeviceActionClient {
             return SystemVolumeResult.unavailable(op.stream());
         }
 
-        default SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op) {
+        default SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op, long epoch, BooleanSupplier current) {
             return SystemAppearanceResult.unavailable();
         }
 
-        default SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
+        default SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op, long epoch, BooleanSupplier current) {
             return SystemTextSizeResult.unavailable();
         }
 
@@ -1005,11 +1030,53 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    record BrowserTurn(long epoch, AlphaFilesReply.Mode mode, String words, Function<BrowserTabOperation, BoundAction> bind) {
+        boolean eligible() {
+            return mode == AlphaFilesReply.Mode.TYPED || mode == AlphaFilesReply.Mode.SPOKEN;
+        }
+
+        boolean admits(EnrollmentState state, PendingDeviceProposal proposal, AlphaFilesReply terminal, Instant now) {
+            var authority = terminal.actions().get(proposal.id());
+            if (mode == AlphaFilesReply.Mode.NONE || terminal.actions().size() != 1 || terminal.messageId().isBlank()
+                || (authority != AlphaFilesReply.Authority.DIRECT && authority != AlphaFilesReply.Authority.REVIEW)
+                || proposal.workflow() || epoch <= 0 || epoch != state.servingEpoch() || !state.capabilities().contains(CAP_BROWSER_TABS_V1)
+                || !state.agentId().equals(proposal.installationId()) || state.enrollmentId() == null
+                || state.enrollmentId().isBlank() || !state.enrollmentId().equals(proposal.enrollmentId())) return false;
+            if (authority == AlphaFilesReply.Authority.DIRECT || !proposal.requestMessageId().isBlank()) {
+                if (!terminal.messageId().equals(proposal.requestMessageId())) return false;
+            }
+            var expiry = parseProposalExpiryOrMax(proposal.expiresAt());
+            return !Instant.MAX.equals(expiry) && expiry.isAfter(now);
+        }
+
+        boolean direct(BrowserTabOperation operation) {
+            if (!eligible() || operation instanceof BrowserCloseTab) return false;
+            if (operation instanceof BrowserNewTab tab) {
+                return !tab.privateTab() || Pattern.compile("(?iu)\\b(private|incognito)\\b").matcher(words).find();
+            }
+            return mode == AlphaFilesReply.Mode.TYPED && Pattern.compile("(?iu)(?<![\\p{L}\\p{N}])"
+                + Pattern.quote(operation.target()) + "(?![\\p{L}\\p{N}])").matcher(words).find();
+        }
+    }
+
     record CalendarReadSource(BooleanSupplier current, BooleanSupplier availability) {}
 
     record FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
         BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
-        CalendarRequest calendarRequest, CalendarReadSource calendarSource) {
+        CalendarRequest calendarRequest, CalendarReadSource calendarSource, ReadTurn readTurn, BrowserTurn tabs) {
+        FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
+            BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
+            CalendarRequest calendarRequest, CalendarReadSource calendarSource, ReadTurn readTurn) {
+            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, calendarRequest, calendarSource, readTurn, null);
+        }
+
+
+        FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
+            BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
+            CalendarRequest calendarRequest, CalendarReadSource calendarSource) {
+            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, calendarRequest, calendarSource, null);
+        }
+
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
             BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed,
             CalendarRequest calendarRequest) {
@@ -1018,7 +1085,7 @@ public final class AlphaHeadlessDeviceActionClient {
 
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
             BooleanSupplier directSource, AlphaFilesAction frame, Consumer<String> dismiss, boolean calendarDraftAllowed) {
-            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, null);
+            this(reply, mode, current, directSource, frame, dismiss, calendarDraftAllowed, null, null);
         }
 
         FilesTurn(AlphaFilesReply reply, AlphaFilesReply.Mode mode, BooleanSupplier current,
@@ -1051,6 +1118,153 @@ public final class AlphaHeadlessDeviceActionClient {
             } catch (RuntimeException invalid) {
                 return false;
             }
+        }
+    }
+
+    private static final Pattern READ_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}");
+    static final String READ_UNCONFIRMED = "I couldn’t get an answer from your phone.";
+
+    // The origin appears on the pending proposal only. It disappears as soon as the owner decides.
+    record ReadOrigin(String requestId, String conversationId, String inReplyTo) {
+        static ReadOrigin parse(JSONObject value) {
+            if (value == null || !Integer.valueOf(1).equals(value.opt("version"))
+                || !(value.opt("requestId") instanceof String request) || request.isBlank() || request.length() > 128
+                || !(value.opt("conversationId") instanceof String chat) || !READ_ID.matcher(chat).matches()
+                || !(value.opt("inReplyTo") instanceof String parent) || !READ_ID.matcher(parent).matches()) return null;
+            return new ReadOrigin(request, chat, parent);
+        }
+
+        JSONObject hint(PendingDeviceProposal proposal, String attempt) throws JSONException {
+            return new JSONObject().put("version", 1).put("requestId", requestId)
+                .put("conversationId", conversationId).put("inReplyTo", inReplyTo)
+                .put("proposalId", proposal.id()).put("digest", proposal.digest()).put("attemptId", attempt);
+        }
+    }
+
+    private static String readCapability(DeviceOperation op) {
+        if (op instanceof CalendarReadDayOperation) return CAP_CALENDAR_DAY_READ_V1;
+        if (op instanceof CalendarReadNextOperation) return CAP_CALENDAR_NEXT_READ_V1;
+        if (op instanceof CallsReadRecentOperation) return CAP_CALLS_RECENT_READ_V1;
+        if (op instanceof MessagesReadRecentOperation) return CAP_MESSAGES_RECENT_READ_V1;
+        return null;
+    }
+
+    private static boolean needsResidentReadGuard(PendingDeviceProposal proposal, FilesTurn turn) {
+        var request = turn == null ? null : turn.calendarRequest();
+        var destination = request == null ? null : request.destination();
+        return destination != null && destination.resident() != null
+            && readCapability(proposal.operation()) != null && calendarReadCapability(proposal.operation()) != null;
+    }
+
+    private static ReadTurn reviewedReply(PendingDeviceProposal proposal, FilesTurn turn) {
+        if (turn == null || proposal.workflow() || readCapability(proposal.operation()) == null) return null;
+        if (calendarReadCapability(proposal.operation()) != null && turn.calendarRequest() != null
+            && turn.calendarRequest().destination() != null) return null;
+        return turn.readTurn();
+    }
+
+    record ReadTurn(long epoch, ReadOrigin origin, BooleanSupplier current, Consumer<String> publish) {
+        boolean matches(PendingDeviceProposal proposal, EnrollmentState state, AlphaFilesReply terminal) {
+            var authority = terminal.actions().get(proposal.id());
+            return !proposal.workflow() && epoch == state.servingEpoch() && current.getAsBoolean()
+                && state.enrollmentId() != null && !state.enrollmentId().isBlank()
+                && state.enrollmentId().equals(proposal.enrollmentId()) && state.agentId().equals(proposal.installationId())
+                && state.capabilities().contains(readCapability(proposal.operation()))
+                && (authority == AlphaFilesReply.Authority.REVIEW || authority == AlphaFilesReply.Authority.DIRECT)
+                && origin.equals(proposal.readOrigin()) && origin.inReplyTo().equals(terminal.messageId())
+                && (proposal.requestMessageId().isEmpty() || proposal.requestMessageId().equals(origin.inReplyTo()));
+        }
+
+        void show(String text) {
+            if (current.getAsBoolean()) publish.accept(text);
+        }
+
+        private static JSONObject body(AgentChannel.Response response) {
+            if (response == null || response.status() != 200 || response.body() == null) return null;
+            try {
+                return new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
+            } catch (JSONException invalid) {
+                return null;
+            }
+        }
+
+        private static JSONObject bound(AgentChannel.Response response, PendingDeviceProposal proposal, String phase) {
+            var result = body(response);
+            var row = result == null ? null : result.optJSONObject("proposal");
+            if (row == null || !proposal.digest().equals(result.opt("digest"))
+                || !proposal.id().equals(row.opt("id")) || !phase.equals(row.opt("state"))) {
+                throw new IllegalStateException("Unconfirmed read decision");
+            }
+            return row;
+        }
+
+        Rpc admission(Rpc rpc, PendingDeviceProposal proposal) {
+            String root = ROUTE_PROPOSALS + "/" + proposal.id();
+            return (method, path, bytes, headers) -> {
+                boolean deciding = path.equals(root + "/decision");
+                if (!current.getAsBoolean() || !"POST".equals(method) || (!deciding && !path.equals(root + "/claim"))) {
+                    throw new IllegalStateException("Read retired");
+                }
+                return rpc.request(method, path, bytes, headers).thenApply(response -> {
+                    var row = bound(response, proposal, deciding ? "approved" : "executing");
+                    if (!deciding) {
+                        var claim = row.optJSONObject("execution");
+                        if (claim == null || !proposal.id().equals(claim.opt("providerIdempotencyKey"))
+                            || !(claim.opt("attemptId") instanceof String id) || !READ_ID.matcher(id).matches()) {
+                            throw new IllegalStateException("Unconfirmed read claim");
+                        }
+                    }
+                    return response;
+                });
+            };
+        }
+
+        // Only the applied receipt from our current claim can start inference. Never resend the read.
+        Rpc receipt(Rpc rpc, PendingDeviceProposal proposal, String attempt) {
+            return (method, path, bytes, headers) -> {
+                if (!current.getAsBoolean() || !"POST".equals(method)
+                    || !path.equals(ROUTE_PROPOSALS + "/" + proposal.id() + "/receipt")) {
+                    throw new IllegalStateException("Read retired");
+                }
+                return rpc.request(method, path, bytes, headers).thenApply(response -> {
+                    var row = bound(response, proposal, "done");
+                    var claim = row.optJSONObject("execution");
+                    var provider = claim == null ? null : claim.optJSONObject("providerReceipt");
+                    if (provider == null || !proposal.id().equals(claim.opt("providerIdempotencyKey"))
+                        || !attempt.equals(claim.opt("attemptId"))
+                        || !"applied".equals(provider.opt("outcome"))
+                        || !proposal.id().equals(provider.opt("operationId"))) throw new IllegalStateException("Read receipt unconfirmed");
+                    return response;
+                });
+            };
+        }
+
+        void complete(Rpc rpc, EnrollmentState state, PendingDeviceProposal proposal, String attempt) throws JSONException {
+            if (!current.getAsBoolean()) return;
+            var hint = origin.hint(proposal, attempt);
+            var response = rpc.request("POST", ROUTE_PROPOSALS + "/" + proposal.id() + "/read-completion",
+                hint.toString().getBytes(StandardCharsets.UTF_8), state.headers());
+            // Completion may run a model. Do not hold the single device-action worker during inference.
+            CompletableFuture.runAsync(() -> {
+                String answer = READ_UNCONFIRMED;
+                try {
+                    var result = body(response.get(180, TimeUnit.SECONDS));
+                    var reply = result == null ? null : result.optJSONObject("reply");
+                    if (reply != null && reply.length() == 6 && origin.equals(ReadOrigin.parse(reply))
+                        && reply.opt("messageId") instanceof String id && READ_ID.matcher(id).matches()
+                        && !origin.inReplyTo().equals(id) && reply.opt("text") instanceof String text && !text.isBlank()) {
+                        answer = text;
+                    }
+                } catch (InterruptedException stopped) {
+                    response.cancel(true);
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.TimeoutException timeout) {
+                    response.cancel(true);
+                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException unavailable) {
+                    // A lost response is not permission to repeat the read.
+                }
+                show(answer);
+            });
         }
     }
 
@@ -1199,27 +1413,68 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    List<String> supportedControlAdditions(Set<String> offered) {
+        List<String> supported = new ArrayList<>();
+        if (offered.contains(CAP_NOTES_ORGANIZE_V1) && actionExecutor.isAppInstalled("notes")) supported.add(CAP_NOTES_ORGANIZE_V1);
+        if (offered.contains(CAP_SYSTEM_CONTROLS_V1) && actionExecutor.supportsSystemControls()) supported.add(CAP_SYSTEM_CONTROLS_V1);
+        return List.copyOf(supported);
+    }
+
+    List<String> reviewableControlAdditions(long epoch, Set<String> offered) {
+        var local = supportedControlAdditions(offered);
+        var enrolled = cachedEnrollment;
+        if (enrolled == null || enrolled.servingEpoch() != epoch) return local;
+        return local.stream().filter(enrolled.capabilities()::contains).toList();
+    }
+
     /** Returns enrolled {@code x-eliza-device-*} headers for a live Headless Core turn, or an empty map if unavailable. */
     public Map<String, Object> prepareTurnHeaders(AgentChannel channel) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || channel == null) {
             return Map.of();
         }
         long epoch = channel.policy() == null ? 0L : channel.policy().servingEpoch();
-        EnrollmentState state = ensureEnrolled(rpcForChannel(channel, epoch), epoch);
-        return state == null ? Map.of() : state.headers();
+        return prepareTurnHeaders(channel, epoch, () -> true);
+    }
+
+    Map<String, Object> prepareTurnHeaders(AgentChannel channel, long epoch, BooleanSupplier current) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || epoch <= 0 || !current.getAsBoolean()) return Map.of();
+        Rpc rpc = rpcForChannel(channel, epoch);
+        EnrollmentState state = ensureEnrolled((method, path, body, headers) -> {
+            synchronized (channel.policy()) {
+                if (!current.getAsBoolean() || channel.policy().servingEpoch() != epoch) return CompletableFuture.completedFuture(null);
+                return rpc.request(method, path, body, headers);
+            }
+        }, epoch);
+        return state == null || !current.getAsBoolean() || channel.policy().servingEpoch() != epoch ? Map.of() : state.headers();
+    }
+
+    boolean offersBrowserTabs(Map<String, Object> headers) {
+        EnrollmentState state = cachedEnrollment;
+        return state != null && headers != null && state.agentId().equals(headers.get(HEADER_DEVICE_ID))
+            && state.capabilities().contains(CAP_BROWSER_TABS_V1);
     }
 
     Map<String, Object> browserTurnHeaders(Map<String, Object> headers, AlphaFilesReply.Mode mode) {
+        return browserTurnHeaders(headers, mode, null);
+    }
+
+    Map<String, Object> browserTurnHeaders(Map<String, Object> headers, AlphaFilesReply.Mode mode, BrowserTurn tabs) {
         EnrollmentState state = cachedEnrollment;
-        if (state == null || headers == null || askFirstSupplier == null
-            || (mode != AlphaFilesReply.Mode.TYPED && mode != AlphaFilesReply.Mode.SPOKEN)
-            || !state.capabilities().contains(CAP_BROWSER_OPEN_DIRECT_V1)
-            || !state.agentId().equals(headers.get(HEADER_DEVICE_ID))
-            || !(headers.get(HEADER_DEVICE_CAPABILITIES) instanceof String offered)
-            || offered.isBlank() || offered.contains(CAP_BROWSER_OPEN_DIRECT_V1) || askFirstSupplier.getAsBoolean()) return headers;
-        Map<String, Object> scoped = new LinkedHashMap<>(headers);
-        scoped.put(HEADER_DEVICE_CAPABILITIES, offered + "," + CAP_BROWSER_OPEN_DIRECT_V1);
-        return Collections.unmodifiableMap(scoped);
+        if (state == null || headers == null || !state.agentId().equals(headers.get(HEADER_DEVICE_ID))
+            || !(headers.get(HEADER_DEVICE_CAPABILITIES) instanceof String offered) || offered.isBlank()) return headers;
+        String scoped = offered;
+        boolean bound = tabs != null && tabs.epoch() == state.servingEpoch() && state.capabilities().contains(CAP_BROWSER_TABS_V1);
+        if (bound) scoped += "," + CAP_BROWSER_TABS_V1;
+        boolean direct = mode == AlphaFilesReply.Mode.TYPED || mode == AlphaFilesReply.Mode.SPOKEN
+            || (bound && tabs.eligible());
+        if (direct && state.capabilities().contains(CAP_BROWSER_OPEN_DIRECT_V1)
+            && !offered.contains(CAP_BROWSER_OPEN_DIRECT_V1) && askFirstSupplier != null && !askFirstSupplier.getAsBoolean()) {
+            scoped += "," + CAP_BROWSER_OPEN_DIRECT_V1;
+        }
+        if (offered.equals(scoped)) return headers;
+        var updated = new LinkedHashMap<>(headers);
+        updated.put(HEADER_DEVICE_CAPABILITIES, scoped);
+        return Collections.unmodifiableMap(updated);
     }
 
     /** Computes the ordered list of safe, locally supported capabilities offered by the agent. */
@@ -1275,6 +1530,7 @@ public final class AlphaHeadlessDeviceActionClient {
         if (hasBrowser) {
             addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_NEW_TAB_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_SEARCH_V1);
+            addIfOffered(negotiated, offered, CAP_BROWSER_TABS_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_DIRECT_V1);
         }
         if (actionExecutor.isAppInstalled("camera")) {
@@ -1288,12 +1544,7 @@ public final class AlphaHeadlessDeviceActionClient {
             addIfOffered(negotiated, offered, CAP_PHOTOS_VIEW_V1);
             addIfOffered(negotiated, offered, CAP_PHOTOS_VIEW_NEWEST_V1);
         }
-        if (actionExecutor.isAppInstalled("notes")) {
-            addIfOffered(negotiated, offered, CAP_NOTES_ORGANIZE_V1);
-        }
-        if (actionExecutor.supportsSystemControls()) {
-            addIfOffered(negotiated, offered, CAP_SYSTEM_CONTROLS_V1);
-        }
+        negotiated.addAll(supportedControlAdditions(offered));
         return List.copyOf(negotiated);
     }
 
@@ -1364,6 +1615,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 headers.put(HEADER_DEVICE_KEY, key);
                 List<String> ordinary = new ArrayList<>(negotiated);
                 ordinary.remove(CAP_BROWSER_OPEN_DIRECT_V1);
+                ordinary.remove(CAP_BROWSER_TABS_V1);
                 headers.put(HEADER_DEVICE_CAPABILITIES, String.join(",", ordinary));
                 Map<String, Object> immutableHeaders = Collections.unmodifiableMap(headers);
 
@@ -1418,6 +1670,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    /** Only an explicit missing authorization permits a registration attempt. */
     private static String readContextEnrollmentId(Rpc rpc, Map<String, Object> headers, String expectedAgentId) {
         return readContextEnrollmentId(rpc, headers, expectedAgentId, null);
     }
@@ -1426,24 +1679,16 @@ public final class AlphaHeadlessDeviceActionClient {
         Rpc rpc, Map<String, Object> headers, String expectedAgentId, String expectedOwner
     ) {
         try {
-            AgentChannel.Response ctxResp = rpc.request("GET", ROUTE_CONTEXT, null, headers)
-                .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            if (ctxResp == null || ctxResp.status() != 200 || ctxResp.body() == null) {
-                return null;
-            }
-            JSONObject ctxJson = new JSONObject(new String(ctxResp.body(), StandardCharsets.UTF_8));
-            String agentId = ctxJson.optString("agentId", "").trim();
-            String installationId = ctxJson.optString("installationId", "").trim();
-            if (!expectedAgentId.equals(agentId) || !expectedAgentId.equals(installationId)) {
-                return null;
-            }
-            String enrollmentId = ctxJson.optString("enrollmentId", "").trim();
-            if (expectedOwner != null && (!expectedOwner.equals(ctxJson.opt("subjectUserId"))
-                || !expectedAgentId.equals(ctxJson.opt("agentId")) || !expectedAgentId.equals(ctxJson.opt("installationId"))
-                || !enrollmentId.equals(ctxJson.opt("enrollmentId")))) return null;
-            return enrollmentId.isEmpty() ? null : enrollmentId;
+            var reply = rpc.request("GET", ROUTE_CONTEXT, null, headers).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (reply != null && reply.status() == 401) return null;
+            if (reply == null || reply.status() != 200 || reply.body() == null) return "";
+            var context = new JSONObject(new String(reply.body(), StandardCharsets.UTF_8));
+            if (!expectedAgentId.equals(context.opt("agentId")) || !expectedAgentId.equals(context.opt("installationId"))
+                || (expectedOwner != null && !expectedOwner.equals(context.opt("subjectUserId")))
+                || !(context.opt("enrollmentId") instanceof String id) || id.isBlank() || !id.equals(id.trim())) return "";
+            return id;
         } catch (Exception unavailable) {
-            return null;
+            return "";
         }
     }
 
@@ -1513,9 +1758,16 @@ public final class AlphaHeadlessDeviceActionClient {
         for (PendingDeviceProposal proposal : proposals) {
             // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
             if (proposal.operation() instanceof ScreenPressOperation || proposal.operation() instanceof ScreenFillOperation) continue;
+            if (proposal.operation() instanceof BrowserTabOperation && (turn == null || turn.tabs() == null
+                || !turn.tabs().admits(state, proposal, turn.reply(), actionExecutor.now()))) continue;
             if (isFilesOperation(proposal.operation()) && (turn == null || !turn.admits(proposal, state, actionExecutor.now()))) continue;
             if (proposal.calendarOrigin() == null && calendarReadCapability(proposal.operation()) != null) continue;
             if (proposal.calendarOrigin() != null && (competingReads || !currentProposalTurn(rpc, proposal, state, turn))) continue;
+            ReadTurn read = reviewedReply(proposal, turn);
+            if (read != null && !read.matches(proposal, state, turn.reply())) {
+                if (turn.reply().actions().containsKey(proposal.id())) read.show(READ_UNCONFIRMED);
+                continue;
+            }
             if (!handledProposalIds.add(proposal.id())) {
                 continue;
             }
@@ -1535,6 +1787,10 @@ public final class AlphaHeadlessDeviceActionClient {
 
     private static boolean isFilesOperation(DeviceOperation op) {
         return op instanceof FilesFolderCreateOperation || op instanceof FilesOpenOperation || op instanceof FilesFilterOperation;
+    }
+
+    private static boolean isSystemControl(DeviceOperation op) {
+        return op instanceof SystemVolumeOperation || op instanceof SystemAppearanceOperation || op instanceof SystemTextSizeOperation;
     }
 
     private static TrackedProposalReviewer asTrackedReviewer(ProposalReviewer reviewer) {
@@ -1664,7 +1920,10 @@ public final class AlphaHeadlessDeviceActionClient {
             String installation = payload.opt("installationId") instanceof String device ? device : "";
             boolean exactEnvelope = "device_action".equals(payload.opt("action")) && Integer.valueOf(1).equals(payload.opt("version"))
                 && id.equals(entry.opt("id")) && enrollmentId.equals(payload.opt("enrollmentId")) && !payload.has("workflow");
+            if (op instanceof BrowserTabOperation && (!exactEnvelope || !digest.equals(entry.opt("digest"))
+                || installation.isBlank() || (payload.has("requestMessageId") && request.isBlank()))) continue;
             if ((isFilesOperation(op) || calendarReadCapability(op) != null) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
+            if (!exactEnvelope && isSystemControl(op)) request = "";
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
             if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
                 && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
@@ -1677,7 +1936,12 @@ public final class AlphaHeadlessDeviceActionClient {
                     || (payload.has("requestMessageId") && (op instanceof CalendarAvailabilityOperation
                         || !origin.inReplyTo().equals(request)))) continue;
             }
-            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation, origin));
+            var reply = entry.optJSONObject("readReplyOrigin");
+            boolean exactRead = readCapability(op) != null && exactEnvelope && digest.equals(entry.opt("digest"))
+                && !payload.has("calendarAgendaSource") && (!payload.has("requestMessageId") || !request.isBlank())
+                && reply != null && reply.length() == 4;
+            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow, request, installation,
+                origin, exactRead ? ReadOrigin.parse(reply) : null));
         }
         return found;
     }
@@ -1706,6 +1970,7 @@ public final class AlphaHeadlessDeviceActionClient {
             case "calendar_availability" -> parseCalendarAvailabilityOperation(operation);
             case "browser_navigate" -> parseBrowserNavigateOperation(operation);
             case "browser_search" -> parseBrowserSearchOperation(operation);
+            case "browser_tab_new", "browser_tab_close", "browser_tab_switch" -> parseBrowserTab(operation, type);
             case "camera_capture_photo" -> parseCameraCapturePhotoOperation(operation);
             case "files_filter" -> parseFilesFilterOperation(operation);
             case "files_open" -> parseFilesOpenOperation(operation);
@@ -1912,6 +2177,21 @@ public final class AlphaHeadlessDeviceActionClient {
         return new BrowserNavigateOperation(safeUrl, newTab);
     }
 
+    private static BrowserTabOperation parseBrowserTab(JSONObject operation, String type) {
+        if (!type.equals(operation.opt("type"))) return null;
+        if ("browser_tab_new".equals(type)) {
+            if (operation.length() == 1) return new BrowserNewTab(false);
+            return operation.length() == 2 && Boolean.TRUE.equals(operation.opt("private")) ? new BrowserNewTab(true) : null;
+        }
+        boolean close = "browser_tab_close".equals(type);
+        if (close && operation.length() == 1) return new BrowserCloseTab(null);
+        if (operation.length() != 2 || !(operation.opt("target") instanceof String words)
+            || words.isBlank() || words.length() > 128 || hasDisallowedControlChars(words, false)
+            || words.codePoints().anyMatch(cp -> Character.getType(cp) == Character.FORMAT)) return null;
+        String target = words.strip();
+        return close ? new BrowserCloseTab(target) : new BrowserSwitchTab(target);
+    }
+
     private static BrowserSearchOperation parseBrowserSearchOperation(JSONObject operation) {
         if (!(operation.opt("query") instanceof String)) return null;
         String query = optTrimmedString(operation, "query");
@@ -2045,7 +2325,7 @@ public final class AlphaHeadlessDeviceActionClient {
             if (p < 50 || p > 200) return null;
             percent = p;
         }
-        if (change == null && percent == null) return null;
+        if ((change == null) == (percent == null) || (percent != null && !(operation.opt("percent") instanceof Integer))) return null;
         return new SystemTextSizeOperation(change, percent);
     }
 
@@ -2165,6 +2445,11 @@ public final class AlphaHeadlessDeviceActionClient {
                 || terminal.has("conversationId") && !conversationId.equals(terminal.opt("conversationId"))
                 || terminal.has("clientMessageId") && !requestId.equals(terminal.opt("clientMessageId"))
                 || terminal.has("requestId") && !requestId.equals(terminal.opt("requestId"))) return null;
+            var actions = terminal.optJSONArray("actionResults");
+            if (destination.directAllowed() && (actions == null || actions.length() != 1
+                || terminal.has("review") || terminal.has("proposal"))) {
+                return addressedTo(destination.session(), destination.caller(), false, null);
+            }
             return this;
         }
 
@@ -2182,7 +2467,7 @@ public final class AlphaHeadlessDeviceActionClient {
             if (session == null || session.epoch() != epoch || session.ownerScope() == null || session.ownerScope().isBlank()
                 || !CALENDAR_REQUEST_KEY.matcher(requestId).matches() || !AlphaCalendarCompletionMailbox.allowed(caller)) return this;
             return new CalendarRequest(requestId, conversationId, epoch, agent, owner, enrollment,
-                new CalendarDestination(session, caller, directAllowed, null, null), sheetSource, capabilities);
+                new CalendarDestination(session, caller, directAllowed && !AlphaPreferencesProvider.hasUnconfirmedChoices(), null, null), sheetSource, capabilities);
         }
     }
 
@@ -2243,7 +2528,11 @@ public final class AlphaHeadlessDeviceActionClient {
         if (turn == null || turn.calendarSource() == null || proposal.calendarOrigin() == null) return false;
         try {
             var source = turn.calendarSource();
-            return currentCalendarRead(proposal, state, turn) && source.current().getAsBoolean()
+            boolean resident = needsResidentReadGuard(proposal, turn);
+            var read = resident ? turn.readTurn() : reviewedReply(proposal, turn);
+            return currentCalendarRead(proposal, state, turn)
+                && (read == null ? !resident : read.matches(proposal, state, turn.reply()))
+                && source.current().getAsBoolean()
                 && (!(proposal.operation() instanceof CalendarAvailabilityOperation) || source.availability().getAsBoolean())
                 && turn.current().getAsBoolean() && cachedEnrollment == state;
         } catch (RuntimeException unavailable) {
@@ -2290,7 +2579,7 @@ public final class AlphaHeadlessDeviceActionClient {
         } else if (proposal.operation() instanceof CalendarEditLocalOperation) {
             if (!turn.calendarDraftAllowed() || proposal.calendarOrigin() == null || calendarDelivery == null
                 || !currentCalendarRead(proposal, state, turn) || turn.calendarRequest().destination() == null
-                || !turn.calendarRequest().destination().directAllowed()) return false;
+                || !turn.calendarRequest().destination().directAllowed() || AlphaPreferencesProvider.hasUnconfirmedChoices()) return false;
             if (AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(turn.calendarRequest().destination().caller())) {
                 source = turn.calendarRequest().sheetSource();
                 if (source == null) return false;
@@ -2308,6 +2597,27 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    private static boolean systemControlCurrent(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn, Instant now) {
+        try {
+            return state.servingEpoch() > 0 && state.capabilities().contains(CAP_SYSTEM_CONTROLS_V1)
+                && state.enrollmentId() != null && !state.enrollmentId().isBlank()
+                && state.enrollmentId().equals(proposal.enrollmentId())
+                && (proposal.installationId().isBlank() || state.agentId().equals(proposal.installationId()))
+                && Instant.parse(proposal.expiresAt()).isAfter(now)
+                && (turn == null || turn.current().getAsBoolean());
+        } catch (RuntimeException stale) {
+            return false;
+        }
+    }
+
+    /** System controls carry the owner's message independently of the negotiated Files mode. */
+    private static boolean directlyRequestedSystemControl(EnrollmentState state, PendingDeviceProposal proposal, FilesTurn turn) {
+        if (turn == null || !state.agentId().equals(proposal.installationId())) return false;
+        var reply = turn.reply();
+        return !reply.messageId().isBlank() && reply.messageId().equals(proposal.requestMessageId())
+            && reply.actions().size() == 1 && reply.actions().get(proposal.id()) == AlphaFilesReply.Authority.DIRECT;
+    }
+
     static boolean canExecuteDirectlyWithoutReview(PendingDeviceProposal proposal) {
         if (proposal == null || proposal.workflow() || proposal.operation() == null) {
             return false;
@@ -2320,9 +2630,7 @@ public final class AlphaHeadlessDeviceActionClient {
             || op instanceof FilesOpenOperation
             || op instanceof PhotosFilterOperation
             || op instanceof PhotosOpenOperation
-            || op instanceof SystemVolumeOperation
-            || op instanceof SystemAppearanceOperation
-            || op instanceof SystemTextSizeOperation) {
+            || isSystemControl(op)) {
             return true;
         }
         if (op instanceof SmsComposeOperation sms) {
@@ -2352,23 +2660,50 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         DeviceOperation op = proposal.operation();
         boolean files = isFilesOperation(op);
+        BrowserTabOperation tab = op instanceof BrowserTabOperation change ? change : null;
+        BrowserTurn tabs = turn == null ? null : turn.tabs();
         boolean calendarRead = calendarReadCapability(op) != null;
-        BooleanSupplier live = () -> calendarRead ? visibleCalendarRead(proposal, state, turn)
-            : op instanceof CalendarEditLocalOperation
-            ? currentCalendarRead(proposal, state, turn)
-            : !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
-        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        ReadTurn read = reviewedReply(proposal, turn);
+        boolean systemControl = isSystemControl(op);
+        BooleanSupplier live;
+        if (tab != null) {
+            live = () -> tabs != null && turn.current().getAsBoolean()
+                && tabs.admits(state, proposal, turn.reply(), actionExecutor.now());
+        } else if (read != null) {
+            live = () -> (!calendarRead || visibleCalendarRead(proposal, state, turn))
+                && read.matches(proposal, state, turn.reply())
+                && !Instant.MAX.equals(parseProposalExpiryOrMax(proposal.expiresAt()))
+                && parseProposalExpiryOrMax(proposal.expiresAt()).isAfter(actionExecutor.now());
+        } else if (calendarRead) {
+            live = () -> visibleCalendarRead(proposal, state, turn);
+        } else if (systemControl) {
+            live = () -> systemControlCurrent(state, proposal, turn, actionExecutor.now());
+        } else if (op instanceof CalendarEditLocalOperation) {
+            live = () -> currentCalendarRead(proposal, state, turn);
+        } else {
+            live = () -> !files || (turn != null && turn.admits(proposal, state, actionExecutor.now()));
+        }
+        if (!live.getAsBoolean()) {
+            if (read != null) read.show(READ_UNCONFIRMED);
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        }
         boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
         boolean directOpen = !askFirst && admitsDirectOpen(proposal, state, turn);
-        boolean direct = directOpen ||
-            (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal)));
+        boolean directTab = tab != null && !askFirst && state.capabilities().contains(CAP_BROWSER_OPEN_DIRECT_V1)
+            && turn.reply().actions().get(proposal.id()) == AlphaFilesReply.Authority.DIRECT && tabs.direct(tab);
+        boolean direct = directOpen || directTab ||
+            (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
+                && (!systemControl || directlyRequestedSystemControl(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }
-        FilesAction prepared = !files ? null : direct && turn.frame() != null
+        BoundAction prepared = tab != null ? tabs.bind().apply(tab) : !files ? null : direct && turn.frame() != null
             ? turn.frame().prepareBound(op) : actionExecutor.prepareFiles(op, state.servingEpoch(), !direct);
         AtomicBoolean answered = new AtomicBoolean();
         if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (tab != null && (prepared == null || !prepared.current())) {
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
+        }
         if (files && prepared == null) {
             if (refreshed || !(op instanceof FilesFolderCreateOperation)) {
                 return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
@@ -2397,7 +2732,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     }
                     try {
                         executor.execute(() -> settled.complete(live.getAsBoolean()
-                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null)
+                            ? settleOwnerDecision(rpc, state, proposal, null, false, null, null, live, null)
                             : ExecutionOutcome.UNREVIEWED));
                     } catch (RejectedExecutionException closed) {
                         settled.complete(ExecutionOutcome.ABORTED);
@@ -2405,7 +2740,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 });
             return settled;
         }
-        FilesAction fileAction = prepared == null ? null : new FilesAction() {
+        BoundAction bound = prepared == null ? null : new BoundAction() {
             private boolean permitted() {
                 return live.getAsBoolean() && (!direct || (askFirstSupplier != null && !askFirstSupplier.getAsBoolean()));
             }
@@ -2418,13 +2753,15 @@ public final class AlphaHeadlessDeviceActionClient {
         };
         ResolvedContact preResolved = preResolveForReview(op);
         if (direct) {
+            BooleanSupplier directLive = () -> live.getAsBoolean()
+                && askFirstSupplier != null && !askFirstSupplier.getAsBoolean();
             FilesTurn source = directOpen && op instanceof CalendarEditLocalOperation
                 ? new FilesTurn(turn.reply(), turn.mode(), () -> admitsDirectOpen(proposal, state, turn),
-                    turn.directSource(), null, turn.dismiss(), turn.calendarDraftAllowed(), turn.calendarRequest())
+                    turn.directSource(), null, turn.dismiss(), turn.calendarDraftAllowed(), turn.calendarRequest(), null)
                 : directOpen ? turn : null;
             try {
                 executor.execute(() -> {
-                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, fileAction, source);
+                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true, bound, source, directLive, null);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -2450,10 +2787,11 @@ public final class AlphaHeadlessDeviceActionClient {
                 try {
                     executor.execute(() -> {
                         ExecutionOutcome outcome = live.getAsBoolean()
-                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, fileAction,
-                                calendarRead || proposal.calendarOrigin() != null ? turn : null)
+                            ? settleOwnerDecision(rpc, state, proposal, preResolved, approved, bound,
+                                calendarRead || proposal.calendarOrigin() != null ? turn : null, live, read)
                             : ExecutionOutcome.UNREVIEWED;
                         if (outcome == ExecutionOutcome.UNREVIEWED) handledProposalIds.remove(proposal.id());
+                        if (read != null && approved && outcome != ExecutionOutcome.APPLIED) read.show(READ_UNCONFIRMED);
                         settled.complete(outcome);
                     });
                 } catch (RejectedExecutionException closed) {
@@ -2631,6 +2969,15 @@ public final class AlphaHeadlessDeviceActionClient {
                 "Cancel"
             );
         }
+        if (op instanceof BrowserNewTab tab) {
+            return new ReviewPrompt(tab.privateTab() ? "Open a private tab?" : "Open a new tab?", "Browser", "Open", "Cancel");
+        }
+        if (op instanceof BrowserSwitchTab tab) {
+            return new ReviewPrompt("Switch tabs?", tab.target(), "Switch", "Cancel");
+        }
+        if (op instanceof BrowserCloseTab tab) {
+            return new ReviewPrompt("Close tab?", tab.target() == null ? "Current tab in Browser" : tab.target(), "Close tab", "Cancel");
+        }
         if (op instanceof BrowserNavigateOperation nav) {
             String title = nav.newTab() ? "Open website in new tab?" : "Open website in Browser?";
             return new ReviewPrompt(title, nav.url(), "Open link", "Cancel");
@@ -2689,7 +3036,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         if (op instanceof SystemTextSizeOperation size) {
             String target = size.percent() != null ? (size.percent() + "%") : size.change();
-            return new ReviewPrompt("Change text size?", "Adjust text size (" + target + ").", "Apply", "Cancel");
+            return new ReviewPrompt("Change Alpha text size?", "Adjust text in Alpha apps (" + target + ").", "Apply", "Cancel");
         }
         if (op instanceof ScreenPressOperation press) {
             return new ReviewPrompt(
@@ -2726,11 +3073,14 @@ public final class AlphaHeadlessDeviceActionClient {
         PendingDeviceProposal proposal,
         ResolvedContact preResolved,
         boolean approved,
-        FilesAction files,
-        FilesTurn originatingTurn
+        BoundAction bound,
+        FilesTurn originatingTurn,
+        BooleanSupplier current,
+        ReadTurn read
     ) {
         try {
-            if ((approved && files != null && !files.current())
+            if ((approved && bound != null && !bound.current())
+                || (current != null && !current.getAsBoolean())
                 || !currentProposalTurn(rpc, proposal, state, originatingTurn)) {
                 handledProposalIds.remove(proposal.id());
                 return ExecutionOutcome.UNREVIEWED;
@@ -2739,7 +3089,9 @@ public final class AlphaHeadlessDeviceActionClient {
                 postDecision(rpc, state, proposal.id(), proposal.digest(), "reject");
                 return ExecutionOutcome.REJECTED_BY_OWNER;
             }
-            if (!postDecision(rpc, state, proposal.id(), proposal.digest(), "approve")) {
+            ReadTurn guard = needsResidentReadGuard(proposal, originatingTurn) ? originatingTurn.readTurn() : read;
+            Rpc admission = guard == null ? rpc : guard.admission(rpc, proposal);
+            if (!postDecision(admission, state, proposal.id(), proposal.digest(), "approve")) {
                 return ExecutionOutcome.ABORTED;
             }
             boolean calendarRead = calendarReadCapability(proposal.operation()) != null;
@@ -2747,16 +3099,17 @@ public final class AlphaHeadlessDeviceActionClient {
                 : proposal.calendarOrigin() != null && !currentCalendarRead(proposal, state, originatingTurn)) {
                 return ExecutionOutcome.UNAVAILABLE;
             }
-            String attemptId = postClaim(rpc, state, proposal);
+            String attemptId = postClaim(admission, state, proposal);
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
-            if (!currentProposalTurn(rpc, proposal, state, originatingTurn)) {
+            if ((current != null && !current.getAsBoolean())
+                || !currentProposalTurn(rpc, proposal, state, originatingTurn)) {
                 postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
             }
-            if (files != null) {
-                ExecutionOutcome outcome = files.current() ? files.execute() : ExecutionOutcome.UNAVAILABLE;
+            if (bound != null) {
+                ExecutionOutcome outcome = bound.current() ? bound.execute() : ExecutionOutcome.UNAVAILABLE;
                 switch (outcome) {
                     case APPLIED -> postNoResultAppliedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
                     case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
@@ -2769,8 +3122,27 @@ public final class AlphaHeadlessDeviceActionClient {
                 CalendarDestination destination = proposal.calendarOrigin() == null ? null : originatingTurn.calendarRequest().destination();
                 return executeCalendarEditLocal(rpc, state, proposal, attemptId, edit, destination);
             }
-            if (calendarRead) return executeCalendarRead(rpc, state, proposal, attemptId, originatingTurn);
-            return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved);
+            if (guard != null && !READ_ID.matcher(attemptId).matches()) return ExecutionOutcome.ABORTED;
+            if (calendarRead) {
+                var outcome = executeCalendarRead(rpc, state, proposal, attemptId, originatingTurn);
+                if (read != null && outcome == ExecutionOutcome.APPLIED
+                    && currentProposalTurn(rpc, proposal, state, originatingTurn)
+                    && read.matches(proposal, state, originatingTurn.reply())) {
+                    read.complete(rpc, state, proposal, attemptId);
+                }
+                return outcome;
+            }
+            try {
+                if (read == null) return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved, current);
+                var outcome = executeApprovedOperation(read.receipt(rpc, proposal, attemptId),
+                    state, proposal, attemptId, preResolved, current);
+                if (outcome == ExecutionOutcome.APPLIED) read.complete(rpc, state, proposal, attemptId);
+                return outcome;
+            } catch (AlphaDisplayRequest.Unconfirmed uncertain) {
+                postReceiptBody(rpc, state, proposal.id(), proposal.digest(), attemptId,
+                    new JSONObject().put("outcome", "unknown").put("operationId", proposal.id()));
+                return ExecutionOutcome.UNKNOWN;
+            }
         } catch (Exception failed) {
             warnQuietly("Settling client-device proposal failed: " + failed.getMessage());
             return ExecutionOutcome.ABORTED;
@@ -2782,7 +3154,8 @@ public final class AlphaHeadlessDeviceActionClient {
         EnrollmentState state,
         PendingDeviceProposal proposal,
         String attemptId,
-        ResolvedContact preResolved
+        ResolvedContact preResolved,
+        BooleanSupplier current
     ) throws Exception {
         DeviceOperation op = proposal.operation();
         String id = proposal.id();
@@ -2864,33 +3237,31 @@ public final class AlphaHeadlessDeviceActionClient {
         if (op instanceof ContactDeleteOperation del) {
             return executeContactDelete(rpc, state, id, digest, attemptId, del);
         }
-        if (op instanceof CalendarCreateLocalOperation cal) {
-            var acknowledgment = actionExecutor.openCalendarCreateDraft(cal, state.servingEpoch());
-            var outcome = calendarDraftOutcome(cal, acknowledgment);
+        if (op instanceof CalendarCreateLocalOperation || op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation) {
+            AlphaHeadlessViewOpenHandler.ActionOpenReceipt acknowledgment;
+            if (op instanceof CalendarCreateLocalOperation draft) {
+                acknowledgment = actionExecutor.openCalendarCreateDraft(draft, state.servingEpoch());
+            } else if (op instanceof BrowserNavigateOperation nav) {
+                acknowledgment = actionExecutor.openBrowserUrl(nav.url(), nav.newTab(), state.servingEpoch());
+            } else {
+                var search = (BrowserSearchOperation) op;
+                acknowledgment = actionExecutor.searchBrowser(search.query(), search.site(), state.servingEpoch());
+            }
+            var outcome = acknowledgedOpen(op, acknowledgment);
             switch (outcome) {
-                case APPLIED -> postResultReceipt(rpc, state, id, digest, attemptId, "applied",
-                    new JSONObject().put("kind", "calendar-draft").put("status", "opened"));
+                case APPLIED -> {
+                    if (op instanceof CalendarCreateLocalOperation) {
+                        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                            new JSONObject().put("kind", "calendar-draft").put("status", "opened"));
+                    } else {
+                        postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+                    }
+                }
                 case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
                 default -> postReceiptBody(rpc, state, id, digest, attemptId,
                     new JSONObject().put("outcome", "unknown").put("operationId", id));
             }
             return outcome;
-        }
-        if (op instanceof BrowserNavigateOperation nav) {
-            if (!actionExecutor.openBrowserUrl(nav.url(), nav.newTab())) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
-            return ExecutionOutcome.APPLIED;
-        }
-        if (op instanceof BrowserSearchOperation search) {
-            if (!actionExecutor.searchBrowser(search.query(), search.site())) {
-                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
-            return ExecutionOutcome.APPLIED;
         }
         if (op instanceof CameraCapturePhotoOperation cam) {
             var acknowledgment = actionExecutor.capturePhoto(cam.lens(), state.servingEpoch());
@@ -2974,7 +3345,7 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof SystemAppearanceOperation app) {
-            SystemAppearanceResult res = actionExecutor.applySystemAppearance(app);
+            SystemAppearanceResult res = actionExecutor.applySystemAppearance(app, state.servingEpoch(), current);
             if (res == null || !res.ok()) {
                 postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
@@ -2984,7 +3355,7 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (op instanceof SystemTextSizeOperation size) {
-            SystemTextSizeResult res = actionExecutor.applySystemTextSize(size);
+            SystemTextSizeResult res = actionExecutor.applySystemTextSize(size, state.servingEpoch(), current);
             if (res == null || !res.ok()) {
                 postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
@@ -3380,7 +3751,7 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean bound = proposal.calendarOrigin() != null;
         var reply = actionExecutor.editLocalCalendarEvent(edit, state.servingEpoch());
         if (bound && !currentCalendarSettlement(rpc, state)) return ExecutionOutcome.UNKNOWN;
-        if (calendarRefused(reply)) {
+        if (openRefused(reply)) {
             postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.UNAVAILABLE;
         }
@@ -3927,7 +4298,7 @@ public final class AlphaHeadlessDeviceActionClient {
             end == null ? null : end.toEpochMilli(), op.location(), op.description());
     }
 
-    private static boolean calendarRefused(AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt) {
+    private static boolean openRefused(AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt) {
         if (receipt == null) return true;
         if (receipt.switched() || receipt.errorCode() == null || receipt.resultJson() != null) return false;
         return switch (receipt.errorCode()) {
@@ -3936,16 +4307,28 @@ public final class AlphaHeadlessDeviceActionClient {
         };
     }
 
-    private static ExecutionOutcome calendarDraftOutcome(
-        CalendarCreateLocalOperation op, AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt
+    private static ExecutionOutcome acknowledgedOpen(
+        DeviceOperation op, AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt
     ) {
-        if (calendarRefused(receipt)) return ExecutionOutcome.UNAVAILABLE;
+        if (openRefused(receipt)) return ExecutionOutcome.UNAVAILABLE;
         if (!receipt.switched() || receipt.errorCode() != null || receipt.resultJson() == null) return ExecutionOutcome.UNKNOWN;
         try {
             JSONObject result = new JSONObject(receipt.resultJson());
-            if (result.length() == 2 && "calendar".equals(result.opt("view"))
-                && calendarDraftUri(op).equals(result.opt("route"))) return ExecutionOutcome.APPLIED;
-        } catch (JSONException malformed) {
+            if (op instanceof CalendarCreateLocalOperation draft) {
+                return result.length() == 2 && "calendar".equals(result.opt("view"))
+                    && calendarDraftUri(draft).equals(result.opt("route")) ? ExecutionOutcome.APPLIED : ExecutionOutcome.UNKNOWN;
+            }
+            if (!"browser".equals(result.opt("view"))) return ExecutionOutcome.UNKNOWN;
+            // BrowserUrlEngine serializes the admitted URI using toASCIIString. Compare the
+            // exact expected wire spelling without decoding or normalizing the reply.
+            if (op instanceof BrowserNavigateOperation nav && result.length() == 2
+                && new java.net.URI(nav.url()).toASCIIString().equals(result.opt("url"))) {
+                return ExecutionOutcome.APPLIED;
+            }
+            if (op instanceof BrowserSearchOperation search && search.query().equals(result.opt("query"))
+                && (search.site() == null ? result.length() == 2
+                    : result.length() == 3 && search.site().equals(result.opt("site")))) return ExecutionOutcome.APPLIED;
+        } catch (JSONException | java.net.URISyntaxException malformed) {
             return ExecutionOutcome.UNKNOWN;
         }
         return ExecutionOutcome.UNKNOWN;
@@ -4353,35 +4736,34 @@ public final class AlphaHeadlessDeviceActionClient {
                 }
             }
 
-            @Override public boolean openBrowserUrl(String url, boolean newTab) {
-                String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(url);
-                String deepUri = buildBrowserOpenUri(safeUrl);
-                if (safeUrl == null || deepUri == null) return false;
-                String payloadJson = "";
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt openBrowserUrl(String url, boolean newTab, long epoch) {
+                String deepUri = buildBrowserOpenUri(url);
+                if (deepUri == null) return null;
+                boolean inFront = AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(
+                    AlphaContextRegistryService.currentForegroundRegisteredPackage());
                 try {
-                    payloadJson = new JSONObject()
-                        .put("view", "Browser")
-                        .put("url", safeUrl)
-                        .put("newTab", newTab)
-                        .toString();
-                } catch (JSONException ignored) {
+                    return openBrowser(deepUri, new JSONObject().put("view", "Browser")
+                        .put("url", url).put("newTab", newTab || !inFront), epoch);
+                } catch (JSONException invalid) {
+                    return null;
                 }
-                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
             }
 
-            @Override public boolean searchBrowser(String query, String site) {
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt searchBrowser(String query, String site, long epoch) {
                 String deepUri = buildBrowserSearchUri(query, site);
-                if (deepUri == null) return false;
-                String payloadJson = "";
+                if (deepUri == null) return null;
                 try {
-                    payloadJson = new JSONObject()
-                        .put("view", "Browser")
-                        .put("query", query.trim())
-                        .put("site", site == null || site.isBlank() ? null : site.trim())
-                        .toString();
-                } catch (JSONException ignored) {
+                    return openBrowser(deepUri, new JSONObject().put("view", "Browser")
+                        .put("query", query).put("site", site), epoch);
+                } catch (JSONException invalid) {
+                    return null;
                 }
-                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
+            }
+
+            private AlphaHeadlessViewOpenHandler.ActionOpenReceipt openBrowser(String uri, JSONObject payload, long epoch) {
+                var owner = AlphaAgentService.servingSession(appContext);
+                if (owner == null || owner.epoch() != epoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
+                return launchSignedAlphaUriWithReceipt(appContext, "browser", uri, payload.toString(), ACTION_RECEIPT_TIMEOUT_MS, owner);
             }
 
             @Override public boolean supportsSystemControls() {
@@ -4475,12 +4857,12 @@ public final class AlphaHeadlessDeviceActionClient {
                 return applyAndroidSystemVolume(appContext, op);
             }
 
-            @Override public SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op) {
-                return applyAndroidSystemAppearance(appContext, op);
+            @Override public SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op, long epoch, BooleanSupplier current) {
+                return AlphaDisplayRequest.appearance(appContext, op.theme(), epoch, current);
             }
 
-            @Override public SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
-                return applyAndroidSystemTextSize(appContext, op);
+            @Override public SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op, long epoch, BooleanSupplier current) {
+                return applyAndroidSystemTextSize(appContext, op, epoch, current);
             }
 
             @Override public ScreenControlOutcome pressScreenControl(String label) {
@@ -4670,57 +5052,51 @@ public final class AlphaHeadlessDeviceActionClient {
         return new SystemVolumeResult(true, op.stream(), pct, muted);
     }
 
-    static SystemAppearanceResult applyAndroidSystemAppearance(Context appContext, SystemAppearanceOperation op) {
-        if (appContext == null || op == null) return SystemAppearanceResult.unavailable();
-        int nightMode = switch (op.theme()) {
-            case "light" -> AppCompatDelegate.MODE_NIGHT_NO;
-            case "dark" -> AppCompatDelegate.MODE_NIGHT_YES;
-            default -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
-        };
-        appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString("appearance_theme", op.theme())
-            .apply();
-        try {
-            AppCompatDelegate.setDefaultNightMode(nightMode);
-        } catch (RuntimeException ignored) {
+    // spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"
+    static int nextTextSize(int current, SystemTextSizeOperation op) {
+        if (op == null || (op.percent() == null) == (op.change() == null)) return 0;
+        if (op.percent() != null) {
+            if (op.percent() < 50 || op.percent() > 200) return 0;
+            if (!AlphaDisplayRequest.supportedSize(current)) {
+                return current == 85 && AlphaDisplayRequest.supportedSize(op.percent()) ? op.percent() : 0;
+            }
+            int nearest = TEXT_SIZE_STEPS[0];
+            for (int candidate : TEXT_SIZE_STEPS) {
+                if (Math.abs(op.percent() - candidate) < Math.abs(op.percent() - nearest)) nearest = candidate;
+            }
+            return nearest;
         }
-        return new SystemAppearanceResult(true, op.theme());
+        if (!AlphaDisplayRequest.supportedSize(current)) return 0;
+        if ("larger".equals(op.change())) {
+            for (int size : TEXT_SIZE_STEPS) if (size > current) return size;
+        } else if ("smaller".equals(op.change())) {
+            for (int i = TEXT_SIZE_STEPS.length - 1; i >= 0; i--) if (TEXT_SIZE_STEPS[i] < current) return TEXT_SIZE_STEPS[i];
+        } else return 0;
+        return current;
     }
 
-    static SystemTextSizeResult applyAndroidSystemTextSize(Context appContext, SystemTextSizeOperation op) {
-        if (appContext == null || op == null) return SystemTextSizeResult.unavailable();
-        SharedPreferences prefs = appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE);
-        int current = prefs.getInt("text_size_percent", 100);
-        int wanted = current;
-        if (op.percent() != null) {
-            int nearest = TEXT_SIZE_STEPS[0];
-            int bestDiff = Math.abs(op.percent() - nearest);
-            for (int step : TEXT_SIZE_STEPS) {
-                int diff = Math.abs(op.percent() - step);
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    nearest = step;
-                }
-            }
-            wanted = nearest;
-        } else if ("larger".equals(op.change())) {
-            for (int step : TEXT_SIZE_STEPS) {
-                if (step > current) {
-                    wanted = step;
-                    break;
-                }
-            }
-        } else if ("smaller".equals(op.change())) {
-            for (int i = TEXT_SIZE_STEPS.length - 1; i >= 0; i--) {
-                if (TEXT_SIZE_STEPS[i] < current) {
-                    wanted = TEXT_SIZE_STEPS[i];
-                    break;
-                }
-            }
+    static synchronized SystemTextSizeResult applyAndroidSystemTextSize(
+        Context context, SystemTextSizeOperation op, long epoch, BooleanSupplier current
+    ) {
+        return applyTextSize(op, AlphaDisplayRequest.owner(context, epoch, current),
+            () -> AlphaDisplayRequest.storedTextSize(context),
+            percent -> AlphaPreferencesProvider.writeForCore(context, AlphaIpcContract.KEY_TEXT_SCALE, Integer.toString(percent)));
+    }
+
+    static SystemTextSizeResult applyTextSize(SystemTextSizeOperation op, BooleanSupplier authorized,
+            java.util.function.IntSupplier read, java.util.function.IntPredicate write) {
+        if (!authorized.getAsBoolean()) return SystemTextSizeResult.unavailable();
+        int before = read.getAsInt();
+        int wanted = nextTextSize(before, op);
+        if (wanted == 0 || !authorized.getAsBoolean()) return SystemTextSizeResult.unavailable();
+        try {
+            if (wanted != before && !write.test(wanted)) throw new AlphaDisplayRequest.Unconfirmed();
+            int observed = read.getAsInt();
+            if (observed != wanted || !authorized.getAsBoolean()) throw new AlphaDisplayRequest.Unconfirmed();
+            return new SystemTextSizeResult(true, observed);
+        } catch (RuntimeException failure) {
+            throw new AlphaDisplayRequest.Unconfirmed();
         }
-        prefs.edit().putInt("text_size_percent", wanted).apply();
-        return new SystemTextSizeResult(true, wanted);
     }
 
     private static boolean isSignedAlphaAppInstalled(Context appContext, String appKey) {

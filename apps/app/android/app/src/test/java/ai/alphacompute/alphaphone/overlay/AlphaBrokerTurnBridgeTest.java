@@ -10,7 +10,9 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -32,6 +34,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -144,6 +147,42 @@ public final class AlphaBrokerTurnBridgeTest {
             metadata.put("source", sheet ? "native-assistant" : "os-overlay");
             assertFalse(AlphaBrokerTurnBridge.directCalendarInput(scope, payload));
         }
+    }
+
+    // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
+    @Test @Config(manifest = Config.NONE, sdk = 35)
+    public void calendarKeepsTheReviewWhenTurningAskFirstOffFailedToReachDisk() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        String choices = AlphaIpcContract.KEY_PREFERENCES;
+        String off = "{\"askFirst\":false}";
+        var request = new AlphaHeadlessDeviceActionClient.CalendarRequest(
+            "00000000-1234-4abc-9000-000000000001", CONV_ID, 1L, TEST_AGENT_ID, "owner", TEST_ENROLLMENT_ID, null, null,
+            java.util.Set.of("calendar.edit-draft.v1"));
+        var session = DEFAULT_SCOPE.session();
+        assertNull(AlphaPreferencesProvider.readForCore(app, choices));
+        assertTrue(request.addressedTo(session, ASSISTANT_CALLER, true, null).destination().directAllowed());
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, choices, "{\"askFirst\":true}"));
+        Path file = app.getDataDir().toPath().resolve("shared_prefs/alpha-shared-preferences.xml");
+        Path previous = file.resolveSibling("previous-choices.xml");
+        Path backup = file.resolveSibling(file.getFileName() + ".bak");
+        Files.move(file, previous);
+        Files.copy(previous, backup);
+        Files.createDirectory(file);
+        Path blocked = Files.createFile(file.resolve("blocked"));
+        try {
+            assertFalse(AlphaPreferencesProvider.writeForCore(app, choices, off));
+            assertEquals(off, AlphaPreferencesProvider.readForCore(app, choices));
+            var held = request.addressedTo(session, ASSISTANT_CALLER, true, null);
+            assertEquals(session, held.destination().session());
+            assertFalse(held.destination().directAllowed());
+        } finally {
+            Files.delete(blocked);
+            Files.delete(file);
+            Files.delete(backup);
+            Files.move(previous, file);
+            assertTrue(AlphaPreferencesProvider.writeForCore(app, choices, off));
+        }
+        assertTrue(request.addressedTo(session, ASSISTANT_CALLER, true, null).destination().directAllowed());
     }
 
     private record RecordedReview(

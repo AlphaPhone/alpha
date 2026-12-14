@@ -191,6 +191,12 @@ request to create a contact with only a phone number once met an unnecessary
 request for a name, so the prompt directs the model to open the new-contact
 form with the number alone, for the person to review and save.
 
+To list notes or read one back, the agent checks the current store with
+`NOTES_LIST` or `NOTES_GET`, even if the last turn just wrote a note.
+The person may have edited or removed it in Notes since that turn.
+A request for a new reminder without a title opens the empty form with
+`VIEWS` and leaves the title and time to the person.
+
 An explicit owner question about the current screen uses the turn's
 validated screen description. The agent reports the description as
 unavailable when this turn carries none. A question solely about visible
@@ -259,7 +265,18 @@ asks. Asked to check for updates, the model answered that the phone's app
 store handles them, so the prompt also tells the agent that Alpha updates
 itself from its own update channel, never through an app store, and that
 showing the Alpha updates view checks that channel at once and installs
-nothing. The prompt also grounds Alpha in its actual on-screen setup paths
+nothing. On Home or in Settings, a standalone request to check for Alpha
+updates selects only the offered updates view on the current owner's
+launcher. A standalone request to install the Alpha update opens that
+same view for the owner to decide. It cannot accept an offer, approve
+automatic updates or restart the phone. Asking whether Alpha is up to
+date checks the channel again. An Android system update request gives
+directions to Android Settings without using the Alpha app channel.
+A previous check cannot establish
+when an update was installed. The last finding never answers a request
+to check again. A
+question about eligibility, installation instructions or an Android system
+update does not request that check. The prompt also grounds Alpha in its actual on-screen setup paths
 and capability boundaries: exact labels for connecting Gmail (`Inbox >
 Connect Gmail` or `Settings > Account > Google > Connect Google`, not a phone
 settings change or nonexistent providers), Calendar, Slack, Telegram,
@@ -313,7 +330,9 @@ Alpha cannot block a number yet, naming no other app or Android setting to block
 it with. To keep the session's top-level tool prefix immutable across turns,
 Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `DEVICE_CONTROL`,
-`INBOX_COMPOSE_EMAIL`, `MAPS_PLACE`, `NOTES_CREATE`, `PROPOSE_DEVICE_ACTION` with its 21 direct device operations,
+`INBOX_COMPOSE_EMAIL`, `INBOX_READ`, `MAPS_PLACE`, `MAPS_SELECT`, `MAPS_WHERE_AM_I`,
+`NOTES_CREATE`, `NOTES_GET`, `NOTES_LIST`, `PROPOSE_DEVICE_ACTION` with its 26
+direct device operations,
 `REMINDERS_MANAGE`, `VIEWS`, `WEB_SEARCH`, `WORKFLOW`, plus `get_live_context`, `run_action`,
 and `tool_search`, and on macOS desktop builds the registered coding/desktop
 tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
@@ -322,7 +341,21 @@ volatile context providers behind owner-exclusive `get_live_context` scopes
 and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
 and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
 completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
-outward review cards. The planner can recognize explicit requests for a
+outward review cards. A switch to a named Browser tab uses `browser_tab_switch`
+with the name or site the person gave. The phone matches it locally without
+returning a list of tabs. An empty private tab uses `browser_tab_new` with
+`private` set. Tab lists stay on the phone. In-page search and page history
+use Browser actions, while navigation between apps uses the view action.
+Questions about saved notes or work schedules read the current list or
+note, even when the conversation already mentions it. A missing folder
+does not authorize creating a replacement. The phone resolves a contact
+after an email draft opens, so the opening reply cannot confirm a recipient.
+Mail questions use the connected account's read
+action. A request to open Inbox can show the view by itself. A question
+about whom the owner spoke with includes only connected calls with
+positive duration. A question about missed calls reads recent calls with
+`missedOnly` set, without inferring a date the person didn’t specify.
+The planner can recognize explicit requests for a
 view, a screen control, Home editing instructions, an Inbox draft or a
 text for review. On Home, an exact request to text one named contact
 with a quoted body can select only the offered `sms_compose` proposal
@@ -337,14 +370,20 @@ into `to` and names without addresses into `toContacts` for lookup on
 the phone. On the Inbox page with Compose available, an explicit new
 draft for one address can select only that draft action for the same
 address. A masked reference stays masked until the host resolves it.
-A quoted email title or body names the Subject or
-Message field only when both are present in the open draft. Sending
-still requires the owner's review in Inbox.
+An email title or subject names Subject, and email text or body names
+Message. The open draft must show exactly one enabled field of each
+name. The owner can give one literal value in straight or curly double
+quotes or as simple unquoted text. Ambiguous or combined instructions
+select no edit. A native field change still needs the owner's review
+and replaces only that field. Sending stays a separate action in Inbox
+that requires the owner's review.
 
-The model searches from the phone's current location for nearby places,
-chooses the first matching result in distance order for a nearest place,
-and uses that place's provider identity when asked for directions. A current
-location lookup answers which city the person is in. A note with only a title
+Nearby searches use the phone's current location and leave the results in
+the conversation. The nearest place is the first match in distance order.
+When asked to show that place on the map, the agent selects it by its
+provider identity. Directions use that same identity and leave Start for
+the owner. A current location lookup answers which city the person is in.
+A note with only a title
 has an empty body. When asked to write content, the model drafts and saves it
 in one note creation. It proposes a new named Notes folder for phone approval.
 It moves a named note using a folder the phone reports, or no folder when
@@ -658,6 +697,11 @@ workspaces it did not read and any matches it left out. A request to send
 a named person a short quoted message uses those exact words as the body,
 even if the owner calls them a title. It goes to the Slack draft review
 and is posted only upon approval.
+
+A Slack history request stays in Slack. To summarize a message from
+Slackbot, verify the conversation and sender there. If Slack is signed
+out or no conversation matches, say so. A missing result never permits
+a substitute read of phone texts, even after another Slack lookup.
 
 ```quint
 pure val slackSearchGuidance: str = "The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
@@ -1168,7 +1212,13 @@ press New note” the planner requests only the offered Notes view. The
 launcher checks the newly visible list before pressing New note once,
 as described in `spec/app/notes/editor.md`. For a quoted request, a
 pending review or a missing or partial screen, the planner does not
-select Notes automatically. The model can also choose a view by name.
+select Notes automatically. An explicit request to show Downloads, All
+files, Documents or the Files Trash from Home or Files uses its own
+declared view, even if there is a button with the same name. The phone
+must offer that view on a complete, current screen with no pending review.
+A request to find files by kind uses the Files filter. Opening a result
+by position refers only to the current list.
+The model can also choose a view by name.
 The phone decides whether to open it.
 An app the phone does not admit, or any app over a sensitive screen,
 stays closed (`spec/app/assistant/index.md`, "Story: Let
@@ -1252,7 +1302,8 @@ notifications and marks one read. Home and Calendar
 calendar feed and the calendars, create, change, answer and delete
 events, and read and update linked calendar sync control, destinations and
 event links through the calendar plugin. Standalone Calendar reads dated
-reminders for its visible days. Clock reads and replaces its
+reminders for its visible days and can reopen a reviewed one-time reminder
+without an alert. Clock reads and replaces its
 state, creates, changes and deletes alarms and timers, snoozes and
 dismisses alarms, and adds and deletes world clocks. Reminders reads its
 state, creates, changes and deletes lists, and creates, changes, deletes,
@@ -1306,6 +1357,7 @@ The phone applies a request body limit in bytes
 before each of these writes reaches the agent:
 - control lease: 4096
 - control stop: 1024
+- Calendar reminder reopen: 1024
 - maps navigation relay: 8192
 - each local-LLM mode, activate and delete request: 1024
 - each local PII redaction POST: 1024
@@ -1859,7 +1911,7 @@ The page can read pending receipts. It cannot complete them. The phone's
 native route table is admitted only when it is exactly the native routes
 these rules name: the speech scope and live capture, the digest scope,
 status, results and acknowledgement, this cleanup, the five control routes,
-the Drive review and the two recap review routes.
+the Drive review, the registered phone action upgrade and the two recap review routes.
 
 ```quint
 pure val nativeNotesCleanup = "/api/alpha-runtime/notes-recording-cleanup"
@@ -1890,7 +1942,14 @@ A phone turn may prepare and decide its current Drive offer, using a
 request of at most 1,024 bytes. A page cannot request an offer or
 approve one. The host must carry exactly this inventory.
 
+Only the native channel may post an owner-confirmed change to the
+registered phone actions. The route accepts a single request of at most
+1,024 bytes. It is absent from the page table. The host still checks the
+current enrollment and the permissions the owner reviewed.
+
 ```quint
+pure val nativeActionUpgrade = "/api/client-devices/upgrade"
+pure val nativeActionUpgradeLimit = 1024
 pure val nativeDriveReview = "/api/alpha-runtime/drive-review"
 pure val nativeDriveReviewLimit = 1024
 pure val nativeRoutes: List[Route] = List(
@@ -1907,6 +1966,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
   { method: Post, path: nativeDriveReview, stream: false },
+  { method: Post, path: nativeActionUpgrade, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },
 )

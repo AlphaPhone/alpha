@@ -86,10 +86,127 @@ class SystemUpdatesControllerTest {
             deviceModel = "Pixel 10a",
         )
 
-        override fun openAndroidSystemUpdateSettings(): Boolean {
+        override fun openRestartSettings(): Boolean {
             openedSystemUpdateCount += 1
             return canOpenSystemUpdate
         }
+    }
+
+    // spec/app/settings/android.md, "Story: Change what only Android can change"
+    @Test
+    fun ordinaryUpdaterNeverTreatsTheGenericSettingsFallbackAsAnUpdatePage() = runTest {
+        val bridge = FakeUpdatesBridge()
+        val adapter = FakeDeviceAdapter()
+        val controller = SystemUpdatesController(bridge, adapter, StandardTestDispatcher(testScheduler))
+        fun reply(body: String) = CorePluginReply(ok = true, result = SettingsJson.parseObject(body))
+        val ready = reply("""{"systemUpdaterAvailable":true,"fieldUpdaterEligible":false}""")
+        val opened = reply("""{"status":"opened","page":"system-update","specific":true}""")
+        var facts = ready
+        var handoff = opened
+        var foreground = true
+        var leaveDuringRead = false
+        bridge.pluginHandler = { plugin, method, options ->
+            assertEquals("AlphaDevice", plugin)
+            when (method) {
+                "updateState" -> reply("""{"pending":false,"idle":true}""")
+                "settingsFacts" -> facts.also { if (leaveDuringRead) foreground = false }
+                "openSettings" -> {
+                    assertEquals("system-update", SettingsJson.parseObject(options)?.str("page"))
+                    handoff
+                }
+                else -> reply("{}")
+            }
+        }
+        fun tap(shown: SystemUpdatesUiState = controller.state.value) = controller.openAndroidSystemUpdate(shown) { foreground }
+        fun opens() = bridge.calls.count { it.second == "openSettings" }
+        assertFalse(controller.state.value.showAndroidUpdater)
+        tap()
+        assertTrue(bridge.calls.isEmpty())
+        controller.refresh()
+        advanceUntilIdle()
+        val earlier = controller.state.value
+        assertTrue(earlier.showAndroidUpdater)
+        controller.refresh()
+        advanceUntilIdle()
+        tap(earlier)
+        advanceUntilIdle()
+        assertEquals(0, opens())
+        tap()
+        bridge.residentSession.value = requireNotNull(ResidentSession.read(
+            """{"state":"running","ownerScope":"${"e".repeat(64)}","epoch":1}""",
+        ))
+        advanceUntilIdle()
+        assertEquals(0, opens())
+        leaveDuringRead = true
+        tap()
+        advanceUntilIdle()
+        assertEquals(0, opens())
+        leaveDuringRead = false
+        foreground = true
+        tap()
+        tap()
+        advanceUntilIdle()
+        assertEquals(1, opens())
+        assertNotNull(controller.state.value.statusMessage)
+        assertNull(controller.state.value.errorMessage)
+        for (refused in listOf(
+            CorePluginReply(ok = false, errorCode = "UNAVAILABLE"),
+            reply("""{"status":"opened","page":"system-update","specific":false}"""),
+            reply("""{"status":"opened","page":"system","specific":true}"""),
+            reply("""{"status":"opened","page":"system-update"}"""),
+            reply("""{"status":"opened","page":"system-update","specific":"true"}"""),
+            reply("""{"status":"failed","page":"system-update","specific":true}"""),
+            opened.copy(disconnected = true),
+            opened.copy(ok = false),
+            reply("{}"),
+        )) {
+            controller.refresh()
+            advanceUntilIdle()
+            handoff = refused
+            val before = opens()
+            tap()
+            advanceUntilIdle()
+            assertEquals(before + 1, opens())
+            assertEquals(0, adapter.openedSystemUpdateCount)
+            assertNull(controller.state.value.statusMessage)
+            assertNotNull(controller.state.value.errorMessage)
+        }
+        handoff = opened
+        val before = opens()
+        controller.refresh()
+        advanceUntilIdle()
+        facts = reply("""{"systemUpdaterAvailable":true,"fieldUpdaterEligible":true}""")
+        tap()
+        advanceUntilIdle()
+        assertEquals(before, opens())
+        assertFalse(controller.state.value.showAndroidUpdater)
+        for (unavailable in listOf(
+            reply("""{"systemUpdaterAvailable":false,"fieldUpdaterEligible":false}"""),
+            reply("""{"systemUpdaterAvailable":true,"fieldUpdaterEligible":true}"""),
+            reply("""{"systemUpdaterAvailable":"true"}"""),
+            reply("""{"systemUpdaterAvailable":true,"fieldUpdaterEligible":"false"}"""),
+            ready.copy(ok = false),
+            ready.copy(disconnected = true),
+            reply("{}"),
+        )) {
+            facts = unavailable
+            controller.refresh()
+            advanceUntilIdle()
+            assertFalse(controller.state.value.showAndroidUpdater)
+            tap()
+            advanceUntilIdle()
+            assertEquals(before, opens())
+        }
+        facts = ready
+        controller.refresh()
+        advanceUntilIdle()
+        bridge.isPlatformConnected = false
+        tap()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.showAndroidUpdater)
+        assertEquals(before, opens())
+        assertEquals(0, adapter.openedSystemUpdateCount)
+        controller.close()
     }
 
     @Test
@@ -215,7 +332,7 @@ class SystemUpdatesControllerTest {
                         )
                         "openSettings" -> CorePluginReply(
                             ok = true,
-                            result = SettingsJson.parseObject("""{"status":"opened","page":"system-update"}"""),
+                            result = SettingsJson.parseObject("""{"status":"opened","page":"system-update","specific":true}"""),
                         )
                         else -> CorePluginReply(ok = false)
                     }
@@ -455,7 +572,7 @@ class SystemUpdatesControllerTest {
         assertTrue(reopenedController.state.value.statusMessage.orEmpty().contains("240"))
         reopenedController.close()
 
-        controller.openAndroidSystemUpdate()
+        controller.openAndroidSystemUpdate(controller.state.value) { true }
         advanceUntilIdle()
         assertTrue(bridge.calls.any { it.second == "openSettings" && it.third.contains("system-update") })
 
