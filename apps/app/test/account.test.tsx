@@ -33,7 +33,7 @@ import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
 import { shownSection } from "../src/account/sections.vibe";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
-import { AI_MODE_KEY, Agent, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, Agent, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName, setLocalLlmMode } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -584,6 +584,26 @@ describe("Account", () => {
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
   });
 
+  it('forgets unsubmitted text credentials when the form closes outside its Cancel button (spec/app/account/provider.md, "Story: Restart or erase")', async () => {
+    const { alpha, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    await openAccountTab(alpha, "AI");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const input = () => document.querySelector<HTMLInputElement>("#account-provider-key");
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await vi.waitFor(() => expect(input()).not.toBeNull());
+    const field = input();
+    if (!field) throw new Error("Missing text key field");
+    await drawn(() => typeInto(field, "csk-not-for-voice"));
+    expect(field.value).toBe("csk-not-for-voice");
+    await runtime.runPromise(provider.send({ type: "restart" }));
+    await waitFor(runtime, Provider.Machine, (p) => !p.form && p.report.status === "Loaded");
+    await vi.waitFor(() => expect(input()).toBeNull());
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "VoiceKey" }));
+    await vi.waitFor(() => expect(input()?.value).toBe(""));
+    expect(input()?.autocomplete).toBe("off");
+  });
+
   const providerMetadata = "alpha/account/provider-meta@1";
   const localRouting = (raw?: string) => {
     const modes = [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
@@ -604,6 +624,22 @@ describe("Account", () => {
     await drawn(() => cloud?.click());
     await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Switch to Alpha Cloud?"));
   };
+
+  it.each(["TextKey", "VoiceKey"] as const)('does not confirm removal of an unavailable %s from display metadata (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async (kind) => {
+    const prior = JSON.stringify({ mode: "CloudAi", text: true, voice: true, revision: 1 });
+    const routing = localRouting(prior);
+    const { runtime } = await bootFreeAccount();
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const { state } = await runtime.runPromise(provider.send({ type: "askReport" }));
+    await runtime.runPromise(provider.send({
+      type: "reported", ticket: state.report.ticket, ok: true, mode: "CloudAi", text: true, voice: true, revision: 1,
+    }));
+    await runtime.runPromise(provider.send({ type: "removeKey", kind, busy: false, origin: "ByOwner", now: untimed }));
+    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "NotRemoved" && p.report.status === "Loaded");
+    expect(localStorage.getItem(providerMetadata)).toBe(prior);
+    expect(routing()).toEqual(["false", "local", "local", "local"]);
+  });
 
   it.each(["absent", "prior", "replacement"] as const)('refuses Cloud when the mode write fails with %s metadata (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async (slot) => {
     const prior = slot === "absent" ? undefined : JSON.stringify({ mode: "OwnKey", text: true, voice: true, revision: 1 });
@@ -2206,6 +2242,48 @@ describe("Account", () => {
     await pressOnTop("Delete model");
     await vi.waitFor(() => expect(button("Delete")).toBeUndefined());
     expect([downloading, loaded, installed]).toEqual([false, false, false]);
+  });
+
+  it('requires a matching native mode receipt and shared routing before accepting a selection (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const model = DEFAULT_LOCAL_MODEL_ID;
+    const prefs = new Map([
+      [LLM_MODE_KEY, "local"], [AI_MODE_KEY, "local"], [LOCAL_MODEL_KEY, model],
+      [LLM_MODE_CHOSEN_KEY, "true"], [VOICE_MODE_KEY, "local"], [VOICE_MODE_CHOSEN_KEY, "true"],
+    ]);
+    const receipt = { ok: true, mode: "cloud", activeModelId: model };
+    let response: unknown;
+    let commit = false;
+    const calls: unknown[] = [];
+    const { runtime } = await bootFreeAccount({
+      preferences: () => ({
+        get: ({ key }: { readonly key: string }) => Promise.resolve({ found: prefs.has(key), value: prefs.get(key) ?? null }),
+        set: ({ key, value }: { readonly key: string; readonly value: string }) => {
+          prefs.set(key, value);
+          return Promise.resolve({ ok: true });
+        },
+        snapshot: () => Promise.resolve({ values: Object.fromEntries(prefs) }),
+      }),
+      localLlm: () => ({
+        status: () => Promise.resolve({ models: [] }),
+        setMode: (request: unknown) => {
+          calls.push(request);
+          if (commit) {
+            prefs.set(LLM_MODE_KEY, "cloud");
+            prefs.set(AI_MODE_KEY, "cloud");
+          }
+          return response === undefined ? Promise.reject(new Error("unavailable")) : Promise.resolve(response);
+        },
+      }),
+    });
+    for (response of [undefined, { ...receipt, ok: false }, { ...receipt, mode: "local" }, { ...receipt, activeModelId: "other" }, receipt]) {
+      expect(await runtime.runPromise(setLocalLlmMode("cloud", model))).toBe(false);
+      expect(calls.pop()).toEqual({ mode: "cloud", modelId: model });
+      expect([prefs.get(LLM_MODE_KEY), prefs.get(AI_MODE_KEY)]).toEqual(["local", "local"]);
+    }
+    response = receipt;
+    commit = true;
+    expect(await runtime.runPromise(setLocalLlmMode("cloud", model))).toBe(true);
+    expect([prefs.get(LLM_MODE_KEY), prefs.get(AI_MODE_KEY), prefs.get(VOICE_MODE_KEY)]).toEqual(["cloud", "cloud", "local"]);
   });
 
   it("changes routing only after the native engine loads the requested model (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
