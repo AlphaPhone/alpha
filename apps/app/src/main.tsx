@@ -1,7 +1,7 @@
 // spec/app/platform/index.md, "Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it"
 import { Capacitor } from "@capacitor/core";
 import { Alert, StartupMark } from "@repo/ui";
-import { LaunchFailure } from "./startup/LaunchFailure.tsx";
+import { LaunchFailure } from "./LaunchFailure.tsx";
 import { StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";

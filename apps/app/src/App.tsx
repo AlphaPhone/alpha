@@ -59,7 +59,7 @@ import { StandaloneView, type AlphaSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
-import { LaunchFailure } from "./startup/LaunchFailure.tsx";
+import { LaunchFailure } from "./LaunchFailure.tsx";
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
