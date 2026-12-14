@@ -4,7 +4,7 @@ import { prepared } from "../../fakes/notes.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, Json, PhoneWorld } from "../flow.ts";
-import { awayAndBack } from "../steps.ts";
+import { awayAndBack, standalone } from "../steps.ts";
 import { openChat, send } from "./assistant.ts";
 
 /** Wheel the page under the pointer until `target` is fully on screen, as a person scrolls to it. */
@@ -206,7 +206,7 @@ export const settings: AreaFlows = {
         await press("back");
         await shot("Back: General again");
         await press("back");
-        for (const title of ["Privacy", "Apps", "About"]) {
+        for (const title of ["Privacy", "About"]) {
           await tapRow(page, title);
           await shot(title);
           if (title !== "About") {
@@ -215,14 +215,16 @@ export const settings: AreaFlows = {
           }
           await press("back");
         }
-        await tapRow(page, "Apps");
-        await tapRow(page, "Inbox");
-        await shot("Apps: Inbox");
+        await tapRow(page, "Privacy");
+        for (const app of ["Inbox", "Calendar"]) {
+          await tapRow(page, app);
+          await shot(`Privacy: ${app}`);
+          await press("back");
+          await row(page, app).waitFor();
+        }
         await press("back");
-        await tapRow(page, "Camera");
-        await shot("Apps: Camera");
-        await press("back");
-        await press("back");
+        await row(page, "General").waitFor();
+        if (standalone(page, "Settings")) return;
         await press("back");
         await shot("Back from the first page leaves Settings");
       },
@@ -235,8 +237,7 @@ export const settings: AreaFlows = {
         const { page, shot, press } = capture;
         const tree = {
           General: ["Carrier & SIM setup", "Display", "Notifications", "Sound", "Battery", "Network", "Phone"],
-          Privacy: ["Permissions"],
-          Apps: ["Inbox", "Workflows", "Calendar", "Camera", "Photos", "Maps", "Notes", "Passwords"],
+          Privacy: ["Permissions", "Inbox", "Calendar", "Password manager"],
           About: ["Agent activity", "Licenses"],
         };
         await openSettings(capture);
@@ -308,10 +309,7 @@ export const settings: AreaFlows = {
         await tapRow(page, "Notifications");
         await shot("Notifications opened from Privacy");
         await page.getByRole("button", { name: "Back to Privacy" }).click();
-        await back(page);
-        await tapRow(page, "Apps");
-        await shot("browser Apps");
-        await tapRow(page, "Passwords");
+        await tapRow(page, "Password manager");
         await shot("browser Password manager");
         await back(page);
         await back(page);
@@ -343,13 +341,13 @@ export const settings: AreaFlows = {
         await page.getByRole("dialog").waitFor();
         await shot("Account opens over Settings");
         await page.getByRole("button", { name: "Close Account" }).click();
-        await tapRow(page, "Apps");
+        await tapRow(page, "Privacy");
         await tapRow(page, "Inbox");
         await tapRow(page, "Google & email");
         await shot("Google & email opens Inbox");
         await press("home");
-        await openSettings(capture, "Apps", "Calendar");
-        await shot("Apps: Calendar, with its account");
+        await openSettings(capture, "Privacy", "Calendar");
+        await shot("Calendar with its account");
         await press("back");
         await press("back");
         await tapRow(page, "About");
@@ -591,7 +589,7 @@ export const settings: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await openSettings(capture, "Apps", "Passwords");
+        await openSettings(capture, "Privacy", "Password manager");
         await shot("Password manager, locked");
         await toEnd(page);
         await shot("Autofill and Proton Pass below");
@@ -794,11 +792,11 @@ export const settings: AreaFlows = {
         const { page, shot } = capture;
         await page.addInitScript(() => { if (sessionStorage.getItem("alpha-capture-broken") === null) { sessionStorage.setItem("alpha-capture-broken", "1"); localStorage.setItem("alpha.preferences", "{ not json"); } });
         await reopened(capture);
-        await openSettings(capture, "Apps", "Inbox");
+        await openSettings(capture, "Privacy", "Inbox");
         await page.waitForTimeout(1_000);
-        await shot("Apps: Inbox while the device preferences cannot be read: Load images off and held");
+        await shot("Inbox with Load images off while device preferences cannot be read");
         await toEnd(page);
-        await shot("Apps: Inbox, scrolled to its end");
+        await shot("Inbox scrolled to its end");
         await capture.press("home");
         await openSettings(capture, "Privacy");
         await shot("the device preferences could not be read");
@@ -1248,7 +1246,7 @@ export const settings: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, press } = capture;
-        await openSettings(capture, "Apps", "Passwords");
+        await openSettings(capture, "Privacy", "Password manager");
         await tapRow(page, "Unlock");
         await page.getByText("Example account").first().waitFor();
         await page.getByRole("button", { name: "Options for Example account" }).click();
@@ -1281,7 +1279,7 @@ export const settings: AreaFlows = {
         const { page, shot, press } = capture;
         const visit = async (said: Answer, label: string) => {
           await answer(capture, { "ElizaPasswords.status": said });
-          await openSettings(capture, "Apps", "Passwords");
+          await openSettings(capture, "Privacy", "Password manager");
           await page.waitForTimeout(1_500);
           await shot(label);
           await press("home");
@@ -1559,11 +1557,7 @@ export const settings: AreaFlows = {
         await press("back");
         await tapRow(page, "Privacy");
         await toEnd(page);
-        await shot("Privacy: no listener");
-        await press("back");
-        await tapRow(page, "Apps");
-        await toEnd(page);
-        await shot("Apps: no Messages");
+        await shot("Privacy without the listener or Messages");
       },
     },
     {

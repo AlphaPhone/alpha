@@ -25,6 +25,9 @@ import android.os.OutcomeReceiver
 import android.telecom.InCallService
 import android.telecom.TelecomManager
 import android.telecom.VideoProfile
+import android.telephony.ServiceState
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -68,7 +71,24 @@ data class PhonePermissionsSnapshot(
 
 enum class CallPlaceOutcome {
     TELECOM_PLACED,
+    DIALER_OPENED,
+    UNKNOWN,
     FAILED,
+}
+
+internal enum class CallRoute { DIRECT, DIALER, BLOCKED }
+
+internal fun externalDialer(self: String, system: String?, preferred: String?, emergency: Boolean): String? =
+    listOfNotNull(if (emergency) null else preferred, system).firstOrNull { it.isNotBlank() && it != self }
+
+internal fun ownerCallRoute(
+    canPlace: Boolean, inCall: Boolean?, inService: Boolean?, emergency: Boolean?,
+): CallRoute = when {
+    inCall == true -> CallRoute.BLOCKED
+    emergency == true -> CallRoute.DIALER
+    inService == false -> CallRoute.BLOCKED
+    canPlace && emergency == false && inService == true && inCall == false -> CallRoute.DIRECT
+    else -> CallRoute.DIALER
 }
 
 /**
@@ -756,24 +776,68 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome {
-        val dialable = AlphaDialHandoff.dialText(phoneNumber)
-        if (dialable.isEmpty()) return CallPlaceOutcome.FAILED
-        val uri = Uri.fromParts("tel", dialable, null)
-
-        if (isGranted(Manifest.permission.CALL_PHONE)) {
-            val telecom = appContext.getSystemService(TelecomManager::class.java)
-            val placed = runCatching {
-                if (telecom != null) {
-                    telecom.placeCall(uri, Bundle())
-                    true
-                } else {
-                    false
-                }
-            }.getOrDefault(false)
-            if (placed) return CallPlaceOutcome.TELECOM_PLACED
+        val number = AlphaDialHandoff.dialText(phoneNumber)
+        if (number.none { it in '0'..'9' }) return CallPlaceOutcome.FAILED
+        val telecom = appContext.getSystemService(TelecomManager::class.java)
+        val phone = appContext.getSystemService(TelephonyManager::class.java)
+        val emergency = runCatching { phone?.isEmergencyNumber(number) }.getOrNull()
+        val canPlace = isGranted(Manifest.permission.CALL_PHONE) && runCatching {
+            appContext.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_DIALER) == true &&
+                telecom?.defaultDialerPackage == appContext.packageName
+        }.getOrDefault(false)
+        val service = carrierReady(phone)
+        val inCall = if (TelecomCallBridge.liveCall.value != null) true
+            else if (canPlace || isGranted(Manifest.permission.READ_PHONE_STATE)) runCatching { telecom?.isInCall }.getOrNull()
+            else null
+        val route = ownerCallRoute(canPlace, inCall, service, emergency)
+        if (route == CallRoute.BLOCKED) return CallPlaceOutcome.FAILED
+        val uri = Uri.fromParts("tel", number, null)
+        if (route == CallRoute.DIALER) return openSystemDialer(telecom, uri, emergency == true)
+        if (telecom == null) return CallPlaceOutcome.FAILED
+        return try {
+            telecom.placeCall(uri, Bundle())
+            CallPlaceOutcome.TELECOM_PLACED
+        } catch (_: SecurityException) {
+            openSystemDialer(telecom, uri, false)
+        } catch (_: IllegalArgumentException) {
+            CallPlaceOutcome.FAILED
+        } catch (_: RuntimeException) {
+            CallPlaceOutcome.UNKNOWN
         }
+    }
 
-        return CallPlaceOutcome.FAILED
+    @SuppressLint("MissingPermission")
+    private fun carrierReady(phone: TelephonyManager?): Boolean? {
+        if (phone == null) return null
+        return runCatching {
+            if (!phone.isVoiceCapable) return false
+            val lines = appContext.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList
+                ?: return null
+            var unknown = false
+            for (line in lines) {
+                val state = runCatching { phone.createForSubscriptionId(line.subscriptionId).serviceState }.getOrNull()
+                if (state?.state == ServiceState.STATE_IN_SERVICE) return true
+                if (state == null) unknown = true
+            }
+            if (unknown) null else false
+        }.getOrNull()
+    }
+
+    private fun openSystemDialer(telecom: TelecomManager?, uri: Uri, emergency: Boolean): CallPlaceOutcome {
+        val system = runCatching { telecom?.systemDialerPackage }.getOrNull()
+        val preferred = runCatching { telecom?.defaultDialerPackage }.getOrNull()
+        val target = externalDialer(appContext.packageName, system, preferred, emergency)
+            ?: return CallPlaceOutcome.FAILED
+        val dial = Intent(Intent.ACTION_DIAL, uri).setPackage(target)
+        if (TelecomCallBridge.liveCall.value != null) return CallPlaceOutcome.FAILED
+        return try {
+            appContext.startActivity(dial.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            CallPlaceOutcome.DIALER_OPENED
+        } catch (_: android.content.ActivityNotFoundException) {
+            CallPlaceOutcome.FAILED
+        } catch (_: SecurityException) {
+            CallPlaceOutcome.FAILED
+        }
     }
 
     override fun canReadVoicemail() = hasVoicemailAccess("com.android.voicemail.permission.READ_VOICEMAIL")

@@ -5,7 +5,7 @@ import type { Page } from "playwright";
 import { letter } from "../../fakes/inbox.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { awayAndBack, selectPicture } from "../steps.ts";
+import { awayAndBack, launch, selectPicture } from "../steps.ts";
 
 const list = (page: Page) => page.locator("ul[aria-label='Email messages']");
 const row = (page: Page, subject: string) => list(page).locator("button").filter({ has: page.locator("[data-inbox-subject]", { hasText: subject }) }).first();
@@ -15,7 +15,7 @@ const named = (page: Page, name: string | RegExp) => page.getByRole("button", { 
 /** Inbox opened from its tile on Home, with its first page drawn. */
 async function openInbox({ page }: Capture, drawn = true) {
   page.setDefaultTimeout(120_000);
-  await page.locator("[data-alpha-home-layer]:not([inert]) [data-home-tile='view:Inbox']").first().click();
+  await launch(page, "Inbox");
   if (drawn) await list(page).locator("button").first().waitFor();
 }
 
