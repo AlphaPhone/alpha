@@ -165,6 +165,8 @@ public final class AlphaSuitePolicy {
         if (rule == null || normalized == null) return false;
         if (normalized.equals(CALENDAR_DAYS) || normalized.startsWith(CALENDAR_DAYS + "/")
             || normalized.equals(CALENDAR_REOPEN) || normalized.startsWith(CALENDAR_REOPEN + "/")) return false;
+        if (normalized.equals(AlphaIpcContract.CONTROL_UPGRADE_ROUTE)
+            || normalized.startsWith(AlphaIpcContract.CONTROL_UPGRADE_ROUTE + "/")) return false;
         if (normalized.equals(LOCAL_PII_PATH) || normalized.startsWith(LOCAL_PII_PATH + "/")) {
             return LOCAL_PII_PATH.equals(rawPath) && (AlphaIpcContract.CORE_PACKAGE.equals(packageName)
                 || "ai.alphacompute.os.settings".equals(packageName) && rule.agentRoutePrefixes().contains(LOCAL_PII_PATH));

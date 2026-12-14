@@ -777,6 +777,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     }
 
     private void submitAgentRequest(String callId, String operation, JSONObject options) {
+        if (AlphaControlUpgrade.reserved(options)) {
+            rejectCall(callId, "RouteRefused", "RouteRefused");
+            return;
+        }
         var origin = new AlphaHeadlessViewOpenHandler.ViewOrigin(AgentService.channel());
         String method = options.optString("method");
         String path = options.optString("path");

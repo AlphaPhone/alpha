@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync.Agenda;
 import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBrokerTurnBridge;
+import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.alphaphone.signal.SignalDeviceSync;
 import ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider.Source;
@@ -1325,6 +1326,7 @@ public final class AlphaAgentBrokerService extends Service {
                     calendar = true;
                     continue;
                 }
+                if (AlphaControlUpgrade.DETAIL.equals(normalizedKey)) return null;
                 if (session != null && "x-alpha-owner-scope".equals(normalizedKey)) {
                     if (scope || !session.ownerScope().equals(rawValue)) return null;
                     scope = true;
