@@ -395,14 +395,17 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
 });
 
 describe('Tier-1 Alpha routing benchmark (spec/agent/index.md, "Story: Run Alpha\'s agent on the phone")', () => {
-  it("loads exact 105 policy.json actions in Catalog A, scales Catalog B >= 220 actions, and validates 300+ golden cases", () => {
+  it("loads 105 individual actions and four Drive category grants in Catalog A, scales Catalog B >= 220 actions, and validates 300+ golden cases", () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const policy = JSON.parse(fs.readFileSync(path.resolve(here, "../host/policy.json"), "utf8")) as {
       actions: { allowed: readonly string[] };
     };
     const prod = loadProdCatalog();
     expect(prod.length).toBe(policy.actions.allowed.length);
-    expect(prod.length).toBe(105);
+    const categories = new Set(["DRIVE_READ", "DRIVE_EDIT", "DRIVE_ORGANIZE", "DRIVE_SHARE"]);
+    expect(prod.filter((tool) => !categories.has(tool.name))).toHaveLength(105);
+    expect(new Set(prod.filter((tool) => categories.has(tool.name)).map((tool) => tool.name))).toEqual(categories);
+    expect(prod).toHaveLength(109);
     expect(prod.map((t) => t.name)).toEqual(policy.actions.allowed);
 
     const scaled = buildScaledCatalog(prod);
@@ -425,7 +428,7 @@ describe('Tier-1 Alpha routing benchmark (spec/agent/index.md, "Story: Run Alpha
 
   it("proves Fixed Lexical and DecisionModel beat Baseline BM25 with 0.0% forbidden violations and 0 sensitive leaks", async () => {
     const report = await runRoutingBenchmark({ runs: 1 });
-    expect(report.prodPolicyActionCount).toBe(105);
+    expect(report.prodPolicyActionCount).toBe(109);
     expect(report.totalDatasetCases).toBeGreaterThanOrEqual(300);
 
     const get = (catalog: "A" | "B", router: "baseline-bm25" | "fixed-lexical" | "decision-model") => {
