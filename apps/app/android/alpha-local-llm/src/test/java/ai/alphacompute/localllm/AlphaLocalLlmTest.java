@@ -2830,7 +2830,7 @@ public final class AlphaLocalLlmTest {
         Path tempDir = Files.createTempDirectory("pii-batch-");
         Path socketPath = tempDir.resolve("pb.sock");
         Path detector = tempDir.resolve("nym-pii-multilingual-small.gguf");
-        Files.writeString(detector, "fake-detector-gguf", StandardCharsets.UTF_8);
+        Files.write(detector, "fake-detector-gguf".getBytes(StandardCharsets.UTF_8));
 
         AlphaLocalModelManager manager = new AlphaLocalModelManager(
             tempDir.toFile(),
