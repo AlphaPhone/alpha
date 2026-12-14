@@ -1045,6 +1045,9 @@ new normal tab at its blank Address editor, keeping the previous tabs and
 their pages. Close menu and Back to page from the Library return to the
 same tab and visit. Only the loaded page offers Find in page, whose
 search field and Close find in page stay bound to that page.
+In the launcher and standalone Browser on Android, a fully visible
+[tab card](../browser/index.md) can open a settled blank tab or a
+retained secure page. A saved page waiting to load stays unavailable.
 When the signed Browser offers both Previous match
 and Next match with action handles, Core can use those two buttons on that
 same Find in page view. The screen offer withholds the query and matches.
