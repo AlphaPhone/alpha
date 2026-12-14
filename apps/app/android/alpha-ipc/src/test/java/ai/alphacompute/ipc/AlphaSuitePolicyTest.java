@@ -3946,6 +3946,11 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Search Maps", "Back", "Coffee", "Raise the search", "Map credits", "Food", "Gas", "Pharmacy", "Groceries", "Gym"),
             empty.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(otherCarrier, categories));
+        var recenter = categories.replace("Coffee", "Recenter");
+        assertNotNull(ThinNotesObservation.offer(maps, recenter));
+        assertNull(ThinNotesObservation.offer(otherCarrier, recenter));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Recenter", "Recenter on home")));
+        assertNull(ThinNotesObservation.offer(maps, withCredits.replace("Map credits", "Recenter")));
         assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Clear search")));
         assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Gym")));
         assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Private cafe")));
@@ -3992,6 +3997,12 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Search", "Retry map"), shown.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(otherCarrier, retry));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("maps-browse", "maps-place")));
+        var recenter = retry.replace("Retry map", "Recenter");
+        assertNotNull(ThinNotesObservation.offer(maps, recenter));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Search", "Retry map")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("maps-browse", "maps-place")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("\"Recenter\"", "\"Recenter\",\"value\":\"location\"")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("\"button\",\"label\":\"Recenter\"", "\"field\",\"label\":\"Recenter\"")));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("Retry map", "Retry connection")));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("\"label\":\"Retry map\"", "\"label\":\"Retry map\",\"consequence\":\"outward\"")));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("\"label\":\"Retry map\"", "\"label\":\"Retry map\",\"disabled\":true")));

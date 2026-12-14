@@ -361,7 +361,10 @@ coverage is read where it may be, and the search is sent once a provider
 is installed; Back or another search drops it. A hidden screen takes no
 input.
 
-In standalone Maps, Ask Alpha can press Clear search in the ordinary
+In standalone Maps, Ask Alpha confirms opening Search once the same
+map shows the empty field and the half-height sheet has settled. That
+lets the next press resize it immediately, even without a provider.
+Ask Alpha can press Clear search in the ordinary
 Search view. Maps confirms it after the same search field and sheet show
 the empty prompt. With the field empty and a provider working for the
 signed-in account, Ask Alpha can press a fully visible Coffee, Food, Gas,
@@ -1753,6 +1756,17 @@ opening. In directions, asking again from "Your location" while its route
 is on its way or shown reuses that fix; after a failed route it locates
 again. An answer from Android that allows location locates at once with
 Maps on screen, and on coming back otherwise.
+
+In standalone Maps, Ask Alpha can press **Recenter** when the button
+and map centre are visible in Browse or under an empty Search lowered
+to its peek. The map must be drawn and idle with location already
+allowed. Maps checks Android's current grant without asking for access
+and starts just one fix for the same account, map and search. Changing
+the grant or opening Settings stays with the owner.
+
+Success requires that session's fix, the same canvas settled at the new
+location and the phone dot visible at its centre. An unconfirmed press
+is never repeated. The screen offer contains no coordinates.
 
 ```quint
 pure def reusesTheFix(m: Maps): bool =

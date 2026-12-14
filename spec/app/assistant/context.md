@@ -1036,6 +1036,10 @@ their values, and saving is consequential. Calendar and Maps can offer
 their open search fields without attaching the search query to the turn.
 When Maps needs the owner to sign in, its search draft still offers the
 same visible field. Any Cloud search still requires an account.
+On a drawn map in standalone Maps, **Recenter** is available while
+browsing or on empty Search if the phone already grants location.
+Ask Alpha checks the grant again without prompting. Only a fresh fix
+shown on the same map confirms the press. The offer includes no location.
 On the empty Search sheet in standalone Maps, a ready provider lets
 Ask Alpha press a fully visible Coffee, Food, Gas, Pharmacy, Groceries
 or Gym button. The same sheet must show that category's search starting

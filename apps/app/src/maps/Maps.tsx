@@ -12,7 +12,7 @@ import { untimed } from "../runtime/index.vibe";
 import { AppBack, SharePanel } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { useMachine as useScreen } from "../../gen/app__maps.react.ts";
-import { answering, canChooseRoute, canContinueDisclosure, canPickResult, canResize, canSearch, chooseRoute as chooseRouteState, followsThePhone, goBack as backState, googleShown, mode, panPixels, pickResult as pickResultState, resize as resizeState, retryMap as retryMapState, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
+import { answering, canChooseRoute, canContinueDisclosure, canPickResult, canResize, canSearch, canUseMyLocation, chooseRoute as chooseRouteState, followsThePhone, goBack as backState, googleShown, mode, panPixels, pickResult as pickResultState, resize as resizeState, retryMap as retryMapState, saysOutsideCoverage, search as searchState } from "../../gen/app__maps.ts";
 import type { CopyNotice, GuideNotice, Maps as State, SavedNotice, Sheet } from "../../gen/app__maps.ts";
 import { Machine as ScreenMachine } from "../../gen/app__maps.effect.vibe";
 import { useMachine as useCredits } from "../../gen/app__maps__credits.react.ts";
@@ -26,11 +26,11 @@ import { hasRoom } from "../../gen/app__maps__places.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way } from "./atlas.vibe";
-import { degreesOf, normalizeLng, openingOf, pointIn } from "./geometry.ts";
+import { degreesOf, normalizeLng, openingOf, pointIn, pointOf } from "./geometry.ts";
 import { placeNumber } from "./handoff.ts";
 import googleMaps from "./google-maps-attribution.svg";
 import { liftOver } from "./lift.ts";
-import { coverageOf, savedChoice, settled, tile, tileAhead } from "./maps.vibe";
+import { coverageOf, recenterShown, savedChoice, settled, tile, tileAhead } from "./maps.vibe";
 
 const ways: ReadonlyArray<{ travel: Travel; label: string; icon: LucideIcon }> = [
   { travel: "Drive", label: "Drive", icon: Car }, { travel: "Transit", label: "Transit", icon: Bus }, { travel: "Walk", label: "Walk", icon: Footprints }, { travel: "Bicycle", label: "Bike", icon: Bike },
@@ -373,6 +373,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const [recentered, setRecentered] = useState(0);
   const { launcher, visible } = useCanvas(alpha.runtime, canvasOf, shallow).state;
   const { state, can, send } = screen;
+  const recenterRef = useRef<(() => void) | undefined>(undefined);
+  const recenter = useRecenterSource(standalone ? state : undefined, credits.state, seen, field);
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
   const { pins, here, following, compass, mapEvents, style, opening, coverage, tiles } = useMapInputs(runtime, screen, store, seen);
   if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
@@ -427,7 +429,12 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const myLocation = offer(screen, { type: "useMyLocation" });
   const needsLocationOwner = !allows(state.link.location);
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
-  const locate = () => myLocation?.();
+  const locate = () => {
+    const requested = recenterRef.current;
+    recenterRef.current = undefined;
+    if (requested) requested();
+    else myLocation?.();
+  };
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
   const thinRetry = standalone && retryMap && !googleMapMissing && !info.infoOpen && ordinaryBrowse(state);
   const searchRuntime = !info.infoOpen && ordinarySearch(state) ? runtime : undefined;
@@ -512,7 +519,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           leading={now === "Browse" && <AppBack alpha={alpha} standaloneHide />}
           lead={now === "Browse" ? "search" : "back"}
           onLead={now === "Browse" ? openSearch : leave}
-          leadLayer={now === "Browse" && openSearch ? "maps-search" : now === "Search" ? "maps-browse" : undefined}
+          thinLead={!standalone ? undefined : now === "Browse" && openSearch
+            ? { layer: "maps-search", ref: (button) => bindOpenSearch(button, runtime, state) }
+            : now === "Search" ? { layer: "maps-browse" } : undefined}
           aria-label="Search Maps"
           data-screen-value-withheld=""
           data-alpha-thin-control={now === "Search" ? "" : undefined}
@@ -573,7 +582,10 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
 
       {now !== "Navigating" && now !== "Directions" && !hideFloatingForSheet && (
         <Floating at={floatBottom} className="absolute right-4 z-10 flex" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
-          <MapsRoundButton tone="float" size="md" aria-label="Recenter" data-screen-withheld={needsLocationOwner ? "" : undefined} onClick={locate}><LocateFixed /></MapsRoundButton>
+          <MapsRoundButton tone="float" size="md" aria-label="Recenter" data-screen-withheld={needsLocationOwner ? "" : undefined}
+            data-screen-fully-visible={recenter ? "" : undefined} data-alpha-thin-control={recenter?.layer}
+            ref={recenter ? (button) => bindRecenter(button, runtime, store, recenter, (request) => { recenterRef.current = request; }) : undefined}
+            onClick={locate}><LocateFixed /></MapsRoundButton>
         </Floating>
       )}
       {now === "Navigating" && can({ type: "recenter" }) && (
@@ -712,6 +724,30 @@ const searchVisit = (state: State) => JSON.stringify([state.link.account, state.
 const mapSearchVisit = (state: State) => JSON.stringify([mapSurfaceVisit(state), state.search.ticket, state.types, state.sheet]);
 const mapPlaceVisit = (state: State) => JSON.stringify([state.link.account, state.place, state.details.ticket]);
 
+function sheetAtRest(root: HTMLElement, pane: HTMLElement) {
+  const sheet = pane.getBoundingClientRect();
+  return pane.offsetParent === root && sheet.height > 0 && Math.abs(sheet.bottom - root.getBoundingClientRect().bottom) <= 1;
+}
+
+// spec/app/maps/index.md, "Story: Search for a place"
+function bindOpenSearch(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
+  if (button === null) return undefined;
+  const source = searchVisit(state);
+  return thinScreenDestination(button, () => {
+    const root = button.closest<HTMLElement>("[data-alpha-thin-layer='maps-browse']");
+    const input = button.form?.querySelector<HTMLInputElement>("input[type='search']");
+    const [before, info] = readMapScreen(runtime);
+    if (!root || !input || !root.contains(input) || info.infoOpen || mode(before) !== "Browse" || searchVisit(before) !== source) return undefined;
+    return (anchor) => {
+      const pane = root.querySelector<HTMLElement>("section[aria-label='Search results']");
+      const [after, credits] = readMapScreen(runtime);
+      return anchor === root && root.contains(input) && input.value === "" && !credits.infoOpen
+        && mode(after) === "Search" && after.sheet === "Half" && after.link.account === before.link.account
+        && after.search.ticket === before.search.ticket && pane !== null && sheetAtRest(root, pane);
+    };
+  }, source, "layout");
+}
+
 type MapCreditsSource = { readonly layer: "maps-browse" | "maps-search"; readonly visit: string };
 
 function mapCreditsSource(state: State, standalone: boolean): MapCreditsSource | undefined {
@@ -781,6 +817,81 @@ function settledSearch(state: State) {
 
 function placeKindVisit(state: State) {
   return settledSearch(state) && state.query === "" && state.search.status === "Idle" ? mapSearchVisit(state) : undefined;
+}
+
+type RecenterSource = MapCreditsSource & Pick<Seen, "view" | "showings" | "here"> & { readonly session: number };
+
+function recenterVisit(state: State) {
+  if (!canUseMyLocation(state) || !allows(state.link.location) || state.link.surface !== "Drawn"
+    || state.pressing || state.pinning || state.pausing || state.waitingProvider || state.owedLocate || state.results !== 0
+    || (!ordinaryBrowse(state) && (state.sheet !== "Peek" || placeKindVisit(state) === undefined))) return undefined;
+  return JSON.stringify([mode(state), mapSearchVisit(state), state.link.location.grant]);
+}
+
+function useRecenterSource(state: State | undefined, credits: ReturnType<typeof useCredits>["state"], seen: Seen, field: Field) {
+  const visit = state && credits?.drawn && !credits.infoOpen && credits.plane === state.link.plane
+    && (!state.searching || fieldText(field, state.query) === "") ? recenterVisit(state) : undefined;
+  const layer = state?.searching ? "maps-search" : "maps-browse";
+  const session = state?.link.session;
+  const { view, showings, here } = seen;
+  return useMemo<RecenterSource | undefined>(() => visit === undefined || session === undefined ? undefined
+    : { layer, visit, session, view, showings, here }, [layer, visit, session, view, showings, here]);
+}
+
+function visibleMapCentre(canvas: HTMLCanvasElement) {
+  const box = canvas.getBoundingClientRect();
+  const x = box.left + box.width / 2;
+  const y = box.top + box.height / 2;
+  return canvas.width > 0 && canvas.height > 0 && canvas.ownerDocument.elementFromPoint(x, y) === canvas ? { x, y } : undefined;
+}
+
+// spec/app/maps/index.md, "Story: Use my location"
+function bindRecenter(button: HTMLButtonElement | null, runtime: MapsRuntime, store: AtlasStore, source: RecenterSource,
+  prepare: (request: () => void) => void) {
+  if (!button) return undefined;
+  const unbind = bindScreenControlVisit(button, source);
+  const clear = thinScreenDestination(button, () => {
+    const root = button.closest(`[data-alpha-thin-layer='${source.layer}']`);
+    const map = root?.querySelector('[role="application"][aria-label="Map"]');
+    const canvas = map?.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas");
+    const input = root?.querySelector<HTMLInputElement>("input[type='search']");
+    const sheet = root?.querySelector("[aria-label='Search results']");
+    if (!root || !map || !canvas || !input) return undefined;
+    const mounted = () => button.ownerDocument.visibilityState === "visible" && root.contains(button)
+      && !button.disabled && screenFullyVisible(button) && !isScreenTargetProtected(button)
+      && root.getAttribute("data-alpha-thin-layer") === source.layer && root.contains(map) && map.contains(canvas)
+      && root.querySelector("[role='dialog']") === null && root.contains(input) && input.value === ""
+      && (source.layer === "maps-search" ? !!sheet && root.contains(sheet) : sheet === null);
+    const current = (state: State) => {
+      const seen = store.snapshot();
+      return recenterVisit(state) === source.visit && state.link.session === source.session && screenControlVisit(button) === source
+        && seen.view === source.view && seen.showings === source.showings && seen.here === source.here
+        && mounted() && visibleMapCentre(canvas) !== undefined;
+    };
+    const [before, info] = readMapScreen(runtime);
+    if (info.infoOpen || !info.drawn || info.plane !== before.link.plane || !current(before)) return undefined;
+    let session: number | undefined;
+    prepare(() => {
+      void runtime.runPromiseExit(recenterShown(current)).then((result) => {
+        if (Exit.isSuccess(result)) session = result.value;
+      });
+    });
+    return (anchor) => {
+      if (session === undefined || anchor !== root || !mounted()) return false;
+      const [after, credits] = readMapScreen(runtime);
+      const { view, showings, here } = store.snapshot();
+      if (after.link.session !== session || after.missedFix || recenterVisit(after) !== source.visit
+        || credits.infoOpen || !credits.drawn || credits.plane !== after.link.plane
+        || showings !== source.showings + 1 || !here || here === source.here || !view || view === source.view || view.zoom !== placeZoom) return false;
+      const centre = visibleMapCentre(canvas);
+      const at = pointOf({ latitude: view.centre.lat, longitude: view.centre.lng });
+      const dot = map.querySelector("[role='img'][aria-label='Your location']");
+      if (!centre || !dot || !screenFullyVisible(dot) || here.at.lat !== at.lat || here.at.lng !== at.lng) return false;
+      const box = dot.getBoundingClientRect();
+      return Math.hypot(centre.x - box.left - box.width / 2, centre.y - box.top - box.height / 2) <= 1;
+    };
+  }, source, "read");
+  return () => { clear(); unbind(); };
 }
 
 function bindPlaceKind(button: HTMLButtonElement | null, runtime: MapsRuntime, visit: string, query: (typeof kindsOfPlace)[number]["query"]) {
@@ -1206,9 +1317,7 @@ function bindSheetResize(button: HTMLButtonElement | null, frame: SheetResizeFra
     const bounds = root.getBoundingClientRect();
     const laidOut = () => {
       const map = root.getBoundingClientRect();
-      const sheet = pane.getBoundingClientRect();
-      return idle() && pane.offsetParent === root && map.width === bounds.width && map.height === bounds.height
-        && sheet.height > 0 && Math.abs(sheet.bottom - map.bottom) <= 1;
+      return idle() && map.width === bounds.width && map.height === bounds.height && sheetAtRest(root, pane);
     };
     const before = currentSheetResize(frame);
     const size = pane.style[dimension];
