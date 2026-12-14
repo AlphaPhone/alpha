@@ -370,7 +370,8 @@ internal fun PhoneScreen(
                         itemModifier = { Modifier.screenPlacement(recentsFilters, Unit, it.label) },
                     )
                 }
-                if (!uiState.phoneStatusMessage.isNullOrBlank()) {
+                val status = uiState.callNotice ?: uiState.phoneStatusMessage
+                if (!status.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -386,7 +387,7 @@ internal fun PhoneScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = uiState.phoneStatusMessage,
+                                text = status,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -421,6 +422,7 @@ internal fun PhoneScreen(
                     onEnrichRecent(id)
                 },
                 onRecentRowDrawn = onRecentRowDrawn,
+                canRequestCall = uiState.canRequestCall,
                 onCall = onStartCall,
                 onOpenContact = onOpenRecentContact,
                 onContactDrawn = onRecentContactDrawn,
@@ -440,6 +442,7 @@ internal fun PhoneScreen(
                 onRequestPermissions = onRequestPermissions,
                 onContactClick = onSelectContact,
                 onContactRowDrawn = onContactRowDrawn,
+                canRequestCall = uiState.canRequestCall,
                 onQuickCall = { contact -> onStartCall(contact.phoneNumber, contact.name) },
                 modifier = Modifier
                     .fillMaxSize()
@@ -448,11 +451,11 @@ internal fun PhoneScreen(
 
             PhoneTab.KEYPAD -> KeypadTab(
                 dialInput = uiState.dialInput,
-                checkingDialTarget = uiState.checkingDialTarget,
                 contacts = uiState.contacts,
                 onDialChar = onDialChar,
                 onBackspace = onDialBackspace,
                 onClear = onDialClear,
+                canRequestCall = uiState.canRequestCall,
                 onCall = onStartCall,
                 onAddToContacts = onAddToContacts,
                 onContactDraftSourceDrawn = onContactDraftSourceDrawn,
@@ -471,6 +474,7 @@ internal fun PhoneScreen(
                 onTogglePlay = onTogglePlayVoicemail,
                 onSeek = onSeekVoicemail,
                 onToggleSpeaker = onToggleVoicemailSpeaker,
+                canRequestCall = uiState.canRequestCall,
                 onCall = onStartCall,
                 onBlockNumber = onBlockNumber,
                 onUnblockNumber = onUnblockNumber,
@@ -489,6 +493,7 @@ internal fun PhoneScreen(
             detail = detail,
             isBlocked = isBlocked,
             onToggleFavorite = { onToggleFavorite(contact.id) },
+            canRequestCall = uiState.canRequestCall,
             onCall = { onStartCall(contact.phoneNumber, contact.name) },
             onToggleBlock = {
                 if (isBlocked) {
@@ -604,6 +609,7 @@ private fun RecentsTab(
     expandedRecentId: String?,
     onToggleExpand: (String) -> Unit,
     onRecentRowDrawn: (MountedRecentRow, DrawnRecentRow?) -> Unit,
+    canRequestCall: Boolean,
     onCall: (String, String?) -> Unit,
     onOpenContact: (RecentContactTarget) -> Unit,
     onContactDrawn: (MountedRecentContact, Boolean) -> Unit,
@@ -785,7 +791,7 @@ private fun RecentsTab(
                             }
                         }
 
-                        IconButton(onClick = { onCall(entry.phoneNumber, entry.displayName) }) {
+                        IconButton(enabled = canRequestCall, onClick = { onCall(entry.phoneNumber, entry.displayName) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Call,
                                 contentDescription = "Call $title",
@@ -902,6 +908,7 @@ private fun ContactsTab(
     onRequestPermissions: () -> Unit,
     onContactClick: (ContactEntry) -> Unit,
     onContactRowDrawn: (MountedContactRow, Boolean) -> Unit,
+    canRequestCall: Boolean,
     onQuickCall: (ContactEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1061,7 +1068,7 @@ private fun ContactsTab(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = { onQuickCall(contact) }) {
+                    IconButton(enabled = canRequestCall, onClick = { onQuickCall(contact) }) {
                         Icon(
                             imageVector = Icons.Outlined.Call,
                             contentDescription = "Call ${contact.name}",
@@ -1124,11 +1131,11 @@ internal class PortraitKeypad(width: Dp, available: Dp, dock: Dp) {
 @Composable
 private fun KeypadTab(
     dialInput: String,
-    checkingDialTarget: Boolean,
     contacts: List<ContactEntry>,
     onDialChar: (String) -> Unit,
     onBackspace: () -> Unit,
     onClear: () -> Unit,
+    canRequestCall: Boolean,
     onCall: (String, String?) -> Unit,
     onAddToContacts: (ContactDraftSource) -> Unit,
     onContactDraftSourceDrawn: (MountedContactDraftSource, Boolean) -> Unit,
@@ -1181,7 +1188,7 @@ private fun KeypadTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(enabled = !checkingDialTarget) { onCall(match.phoneNumber, match.name) }
+                        .clickable(enabled = canRequestCall) { onCall(match.phoneNumber, match.name) }
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1343,7 +1350,7 @@ private fun KeypadTab(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(CircleShape)
-                    .clickable(enabled = !checkingDialTarget && dialInput.isNotEmpty(), role = Role.Button) {
+                    .clickable(enabled = canRequestCall && dialInput.isNotEmpty(), role = Role.Button) {
                         onCall(dialInput, null)
                     },
             ) {
@@ -1402,6 +1409,7 @@ private fun ContactDetailBottomSheet(
     detail: PhoneContactDetail,
     isBlocked: Boolean,
     onToggleFavorite: () -> Unit,
+    canRequestCall: Boolean,
     onCall: () -> Unit,
     onToggleBlock: () -> Unit,
     onDismiss: () -> Unit,
@@ -1475,7 +1483,7 @@ private fun ContactDetailBottomSheet(
             Spacer(modifier = Modifier.height(18.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(onClick = onCall) {
+                FilledTonalButton(enabled = canRequestCall, onClick = onCall) {
                     Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Call")
@@ -1567,6 +1575,7 @@ private fun VoicemailTab(
     onTogglePlay: (VoicemailEntry) -> Unit,
     onSeek: (String, Long) -> Unit,
     onToggleSpeaker: () -> Unit,
+    canRequestCall: Boolean,
     onCall: (String, String?) -> Unit,
     onBlockNumber: (String, String?) -> Unit,
     onUnblockNumber: (String) -> Unit,
@@ -1831,6 +1840,7 @@ private fun VoicemailTab(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item(key = "vm-call") {
                                 FilledTonalButton(
+                                    enabled = canRequestCall,
                                     onClick = { onCall(vm.phoneNumber, vm.displayName) },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
