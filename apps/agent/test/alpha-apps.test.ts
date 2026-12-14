@@ -2920,7 +2920,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly maxTokens?: number;
             readonly system?: string;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera" | "slack";
+              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera" | "slack" | "telegram";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -3190,6 +3190,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         for (const [view, layer, text] of [
           ["photos", "photos-viewer-actions", "Photo actions"],
           ["slack", "slack-options", "Slack options"],
+          ["telegram", "telegram-options", "Telegram options"],
           ["slack", "slack-conversation-options", "Conversation options"],
         ] as const) {
           expect(await ask("Which menu is open?", { view, displayed: [], reading: { layer, text } }))
@@ -3373,6 +3374,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["inbox", "inbox-search", "Search mail", "Clear search"],
           ["photos", "photos-still-viewer", "", "Photo actions"],
           ["slack", "slack-sections", "", "Slack options"],
+          ["telegram", "telegram-chat-filters", "", "Telegram options"],
           ["slack", "slack-composer", "", "Conversation options"],
         ] as const) {
           expect(await ask(`Press ${label}`, {

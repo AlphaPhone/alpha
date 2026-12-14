@@ -53,7 +53,7 @@ import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search
 import { type ReactNode, type Ref, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { bindScreenControlVisit, bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenMenu } from "../assistant/thin-web-screen.ts";
 import { sized } from "../files/entries.vibe";
 import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
@@ -381,12 +381,14 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
 function AccountMenu({
   owner,
   avatarSrc,
+  options,
   onEditProfile,
   onNewChat,
   onSignOut,
 }: {
   owner: Person | undefined;
   avatarSrc: string | undefined;
+  options: ReturnType<typeof thinScreenMenu> | undefined;
   onEditProfile: () => void;
   onNewChat: () => void;
   onSignOut: () => void;
@@ -395,9 +397,9 @@ function AccountMenu({
   return (
     <Menu>
       <MenuTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Telegram options"><Ellipsis aria-hidden /></Button>
+        <Button {...options?.trigger} variant="ghost" size="icon" aria-label="Telegram options"><Ellipsis aria-hidden /></Button>
       </MenuTrigger>
-      <MenuContent sideOffset={8}>
+      <MenuContent {...options?.menu} sideOffset={8}>
         {name === undefined ? null : (
           <div className="flex items-center gap-2 px-2 py-1.5">
             <Avatar name={name} src={avatarSrc} size="sm" aria-hidden />
@@ -670,6 +672,16 @@ function useTelegramChatsThinBindings({
     return listFrameRef.current === list && list.isConnected && hasMessagingListVisit(list, visit)
       && telegramListVisit(latest) === visit && latest.proposal === undefined && latest.conversation.state.chat === "";
   };
+  const options = finderVisit !== undefined && searchRevision !== undefined && newChat === undefined
+    ? thinScreenMenu({
+      layer: "telegram-options",
+      source: JSON.stringify([finderVisit, searchRevision]),
+      current(button) {
+        const list = listFrameRef.current;
+        return list !== null && list.contains(button) && sameChats(list, finderVisit)
+          && list.dataset.alphaDraftRevision === searchRevision && list.querySelector<HTMLInputElement>("input[type='search']")?.value === "";
+      },
+    }) : undefined;
   const bindOpenNewChat = (button: HTMLButtonElement | null) => {
     if (!button || finderVisit === undefined) return undefined;
     return thinScreenDestination(button, () => {
@@ -701,7 +713,7 @@ function useTelegramChatsThinBindings({
       return (anchor) => anchor === held.list && sameChats(held.list, held.visit) && !held.sheet.isConnected;
     }, finderRevision);
   };
-  return { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat };
+  return { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat, options };
 }
 
 function Chats({ runtime, desk, shown, photos, onBack }: {
@@ -761,7 +773,7 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
     && !editingMe && shown.proposal === undefined && shown.conversation.state.chat === "" ? thinList : undefined;
   const finderRevision = ownsDraft && finderVisit !== undefined
     ? `${state.list.ticket}:${newChat.revision}` : undefined;
-  const { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat } = useTelegramChatsThinBindings({
+  const { changeSearch, loadNextPage, bindSearch, bindClearSearch, bindLoadMore, bindOpenNewChat, bindNewChatName, bindCloseNewChat, options } = useTelegramChatsThinBindings({
     runtime, desk, state, chats, query, queryRevision, searchScope, searchRevision, readTicket, offersSearch, offersLoadMore,
     loadMore, finderVisit, finderRevision, newChat, name, listFrameRef, typeQuery, typeNewChat,
   });
@@ -811,7 +823,7 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
             data-alpha-thin-control={finderVisit !== undefined && newChat === undefined ? "telegram-new-chat" : undefined}>
             <SquarePen aria-hidden />
           </Button>
-          <AccountMenu owner={owner} avatarSrc={ownerAvatarSrc} onEditProfile={openEditProfile} onNewChat={openNewChat} onSignOut={() => setLeaving(true)} />
+          <AccountMenu owner={owner} avatarSrc={ownerAvatarSrc} options={options} onEditProfile={openEditProfile} onNewChat={openNewChat} onSignOut={() => setLeaving(true)} />
         </div>
       )}
       className={launcherTop}

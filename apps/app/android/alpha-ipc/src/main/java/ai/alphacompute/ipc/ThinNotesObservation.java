@@ -839,6 +839,10 @@ public final class ThinNotesObservation {
             boolean telegramNewChat = "telegram-new-chat".equals(layer);
             boolean telegramProfile = "telegram-profile".equals(layer);
             boolean telegramFile = "telegram-file".equals(layer);
+            if ("telegram-options".equals(layer)) {
+                return telegram && controls.length() == 0
+                    ? new Offer(revision.longValue(), layer, List.of(), "Telegram options") : null;
+            }
             boolean slackApp = "slack".equals(profile.app().id());
             if ("slack-options".equals(layer) || "slack-conversation-options".equals(layer)) {
                 String title = "slack-options".equals(layer) ? "Slack options" : "Conversation options";
@@ -941,7 +945,7 @@ public final class ThinNotesObservation {
             if (workflowsGenerated && (!workflows || controls.length() > 2)) return null;
             if (workflowsDrafting && (!workflows || controls.length() != 1)) return null;
             if (telegramSearch && (!telegram || controls.length() < 2 || controls.length() > 3)) return null;
-            if (telegramList && (!telegram || controls.length() > 8)) return null;
+            if (telegramList && (!telegram || controls.length() > TELEGRAM_LIST_FILTERS.size() + 4)) return null;
             if (telegramNewChat && (!telegram || controls.length() != 2)) return null;
             if ((alarmDraft || savedAlarm || alarmPicker != null || cityPicker || cityOptionsMenu || clockTimers || clockAlarms) && !signedClock) return null;
             if (savedAlarm && controls.length() > CLOCK_ALARM_TIME_STEPS.size() + 3) return null;
@@ -1090,6 +1094,7 @@ public final class ThinNotesObservation {
                 if ("Photo actions".equals(label) && !(photos && namedButton
                     && ("photos-still-viewer".equals(layer) || "photos-clip-viewer".equals(layer)))) return null;
                 if ("Slack options".equals(label) && !(slackSections && namedButton)) return null;
+                if ("Telegram options".equals(label) && !(telegramList && namedButton)) return null;
                 if ("Conversation options".equals(label) && !(slackApp && "slack-composer".equals(layer) && namedButton)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 if ("Close add city".equals(label) && !cityPicker) return null;
@@ -1432,7 +1437,7 @@ public final class ThinNotesObservation {
                     || (telegramMenu && (id == null || !"button".equals(role) || !"Search in chat".equals(label)))
                     || (telegramSearch && (id == null || !("button".equals(role) && ("Close chat search".equals(label) || "Clear chat search".equals(label))
                         || "field".equals(role) && "Search in chat".equals(label))))
-                    || (telegramList && !(telegramListFilter || telegramListRead || opensTelegramChat))
+                    || (telegramList && !(telegramListFilter || telegramListRead || opensTelegramChat || "Telegram options".equals(label)))
                     || (telegramNewChat && !telegramChatDraft)
                     || (telegramProfile && !closesTelegramProfile)
                     || (telegramApp && "Close profile".equals(label) && !closesTelegramProfile)
@@ -1521,7 +1526,8 @@ public final class ThinNotesObservation {
             if (telegramSearch && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || allowed.stream().noneMatch(control -> "Search in chat".equals(control.label()))
                 || allowed.stream().noneMatch(control -> "Close chat search".equals(control.label())))) return null;
-            if (telegramList && allowed.stream().map(Control::label).distinct().count() != allowed.size()) return null;
+            if (telegramList && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
+                || labels.contains("press Clear search") && labels.contains("press Telegram options"))) return null;
             if (mapsSearch && allowed.stream().filter(control -> MAPS_SEARCH_RESIZES.contains(control.label())).count() > 1) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;

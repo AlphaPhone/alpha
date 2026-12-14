@@ -1134,6 +1134,10 @@ button and the switcher from Ask Alpha.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
+On the loaded standalone Telegram chat list with an empty search and
+no pending draft review, **Telegram options** opens the workspace menu.
+Alpha confirms the menu on the same account and describes its fixed
+title only. Profile edits and sign-out stay with the owner.
 On a normal Browser page, a question about its contents can use the
 page the owner allowed Browser to share. A URL alone does not permit an
 image or page text. The same tab, revision and page must still be shared

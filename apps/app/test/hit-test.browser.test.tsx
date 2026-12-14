@@ -8348,6 +8348,7 @@ describe("Browser hit-test", () => {
     const mainTab = page.getByRole("tab", { name: "All", exact: true });
     const otherChat = page.getByRole("button", { name: new RegExp(channelTitle) });
     expect(mainOffer).toMatchObject({ layer: "telegram-chat-filters", controls: expect.arrayContaining([
+      { role: "button", label: "Telegram options", id: expect.any(String) as unknown },
       { role: "field", label: "Search Telegram", id: expect.any(String) as unknown },
       { role: "tab", label: "Unread", id: expect.any(String) as unknown },
     ]) as unknown });
@@ -8364,6 +8365,7 @@ describe("Browser hit-test", () => {
       const filtered = thinOffer();
       const olderClear = filtered?.controls.find(({ label }) => label === "Clear search");
       expect(olderClear).toMatchObject({ role: "button", label: "Clear search", id: expect.any(String) as unknown });
+      expect(filtered?.controls.some(({ label }) => label === "Telegram options")).toBe(false);
       expect(JSON.stringify(filtered)).not.toMatch(/Fixture confidential|701067|701073|user:82|channel:92/u);
       await listSearch.fill("Different owner draft");
       await listSearch.fill(title);
@@ -8409,7 +8411,26 @@ describe("Browser hit-test", () => {
     await switchTelegramAccount(701071);
     expect(thinBridge()?.perform(beforeSwitch, "Old account draft")).toBe("refused");
     await expect.element(listSearch).toHaveValue("");
+    const optionsId = () => thinOffer()?.controls.find(({ label }) => label === "Telegram options")?.id ?? "";
+    const otherOptions = optionsId();
+    expect(otherOptions).not.toBe("");
     await switchTelegramAccount(701067);
+    expect(thinBridge()?.perform(otherOptions)).toBe("refused");
+    const beforeTyping = optionsId();
+    expect(beforeTyping).not.toBe("");
+    await listSearch.fill("Private local edit");
+    await listSearch.fill("");
+    expect(thinBridge()?.perform(beforeTyping)).toBe("refused");
+    const telegramOptions = await actThin("Telegram options");
+    const signOut = page.getByRole("menuitem", { name: "Sign out", exact: true });
+    await expect.element(signOut).toBeVisible();
+    const optionsMenu = thinBridge()?.read();
+    expect(optionsMenu?.offer).toMatchObject({ view: "telegram", layer: "telegram-options", controls: [] });
+    expect(JSON.stringify(optionsMenu)).not.toMatch(/Sign out|Edit profile|New chat|Owner|Private local edit|Fixture confidential|701067|701073|user:82|channel:92/u);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(signOut).not.toBeInTheDocument();
+    await expect.element(contact).toBeVisible();
+    expect(thinBridge()?.perform(telegramOptions)).toBe("refused");
     const newChatButton = page.getByRole("button", { name: "New chat", exact: true });
     await expect.element(newChatButton).toBeEnabled();
     const finderParent = newChatButton.element().closest("[data-alpha-telegram-list]");

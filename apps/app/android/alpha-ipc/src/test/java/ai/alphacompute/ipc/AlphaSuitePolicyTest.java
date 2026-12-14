@@ -458,6 +458,30 @@ public final class AlphaSuitePolicyTest {
         assertTrue(ThinNotesObservation.readsTelegramList(telegram, offer.layer(), "button", "Clear search"));
         String paged = wire.replace("Clear search", "Load more");
         assertNotNull(ThinNotesObservation.offer(telegram, paged));
+        String options = paged.replace("{\"role\":\"tab\",\"label\":\"All\"}", """
+            {"role":"button","label":"Telegram options","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"},
+            {"role":"button","label":"New chat","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5"},
+            {"role":"tab","label":"Personal"},{"role":"tab","label":"Groups"},{"role":"tab","label":"Channels"},
+            {"role":"tab","label":"All"}
+            """);
+        var list = ThinNotesObservation.offer(telegram, options);
+        assertNotNull(list);
+        assertEquals(9, list.controls().size());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, options));
+        assertNull(ThinNotesObservation.offer(telegram, options.replace("Load more", "Clear search")));
+        assertNull(ThinNotesObservation.offer(telegram, options.replace("New chat", "Telegram options")));
+        assertNull(ThinNotesObservation.offer(telegram, options.replace("Telegram options", "Sign out")));
+        assertNull(ThinNotesObservation.offer(telegram, options.replace("\"Telegram options\"", "\"Telegram options\",\"disabled\":true")));
+        assertNull(ThinNotesObservation.offer(telegram, options.replace("\"Telegram options\"", "\"Telegram options\",\"value\":\"private\"")));
+        String menu = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"telegram","layer":"telegram-options","revision":9,"controls":[]}
+            """;
+        var shown = ThinNotesObservation.offer(telegram, menu);
+        assertNotNull(shown);
+        assertTrue(shown.controls().isEmpty());
+        assertEquals("Telegram options", shown.publicTitle());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, menu));
+        assertNull(ThinNotesObservation.offer(telegram, options.replace("telegram-chat-filters", "telegram-options")));
         assertTrue(ThinNotesObservation.readsTelegramList(telegram, offer.layer(), "button", "Load more"));
         assertNull(ThinNotesObservation.offer(wrongCarrier, paged));
         assertNull(ThinNotesObservation.offer(telegram, paged.replace("telegram-chat-filters", "telegram-chat")));

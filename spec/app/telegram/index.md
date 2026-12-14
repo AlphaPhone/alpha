@@ -30,6 +30,12 @@ and prevents a queued lookup or sign-out from acting on the new account.
 The screen offer uses the fixed labels and keeps account identity, the
 draft and chat rows private.
 
+In the standalone app, Ask Alpha can press **Telegram options** on the
+loaded chat list with an empty search and no draft or review open. The
+same account, filter, list and search edit must still be current when
+the button's own menu appears. Only the menu title is shared. The
+account name, menu actions and chats underneath stay private.
+
 The signed native Telegram activity offers its mounted search, ordinary
 chat filters and **New chat**. The native dialog offers **Username
 (e.g. @alex)** and **Cancel**, and the owner uses **Open** to resolve the

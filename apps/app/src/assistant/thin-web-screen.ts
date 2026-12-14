@@ -94,7 +94,7 @@ export function thinScreenDestination(
 
 /** Offers a menu opener and confirms its own visible panel on the same visit. The items stay owner-only. */
 export function thinScreenMenu({ layer, source, current }: {
-  readonly layer: "photos-viewer-actions" | "slack-options" | "slack-conversation-options";
+  readonly layer: "photos-viewer-actions" | "slack-options" | "slack-conversation-options" | "telegram-options";
   readonly source: NonNullable<Destination["source"]>;
   readonly current: (trigger: HTMLButtonElement) => boolean;
 }) {
