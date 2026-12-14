@@ -303,9 +303,6 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.ACCOUNT) { entry ->
-            LaunchedEffect(Unit) {
-                viewModel.refreshAccountBilling()
-            }
             SettingsDetail(SettingsHubSection.ACCOUNT, entry, navController, onRouteRendered) { back ->
                 val reviewed = accountState
                 val view = androidx.compose.ui.platform.LocalView.current
@@ -313,7 +310,12 @@ private fun AlphaSettingsNavApp(
                 val accountCurrent = {
                     visit != null && foregroundVisit() === visit && view.hasWindowFocus() && navController.presents(entry)
                 }
-                PlanSwitchDialog(reviewed.planSwitch, viewModel::decidePlanSwitch, viewModel::leaveBilling)
+                PlanSwitchDialog(
+                    reviewed.planSwitch,
+                    viewModel::decidePlanSwitch,
+                    onLeave = viewModel::leaveBilling,
+                    onEnter = viewModel::enterBilling,
+                )
                 AccountBillingScreen(
                     state = reviewed,
                     driveFocusRequest = driveFocusRequest,

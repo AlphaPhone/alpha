@@ -225,7 +225,7 @@ class AccountBillingControllerTest {
             dispatcher = StandardTestDispatcher(testScheduler),
             idempotencyKeyProvider = { "idem-1" },
         )
-        controller.refresh()
+        controller.enterBilling()
         advanceUntilIdle()
 
         val state = controller.state.value
@@ -258,7 +258,7 @@ class AccountBillingControllerTest {
         val bridge = populatedAccountBridge()
         val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
         val delivered = mutableListOf<String>()
-        controller.refresh()
+        controller.enterBilling()
         advanceUntilIdle()
         val original = controller.state.value
         assertTrue(original.canUseCodes)
@@ -296,6 +296,66 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/codes.md, "Story: Share or apply a referral"
+    @Test
+    fun leavingRetiresTheLoadedReferralUntilTheAccountPageReturns() = runTest {
+        val bridge = populatedAccountBridge()
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        val delivered = mutableListOf<String>()
+        controller.enterBilling()
+        advanceUntilIdle()
+        val previous = controller.state.value
+        assertEquals("ALPHA-REF-7", previous.referral?.code)
+        controller.leaveBilling()
+        assertNull(controller.state.value.referral)
+        assertEquals(previous.plan, controller.state.value.plan)
+        controller.refresh()
+        advanceUntilIdle()
+        assertNull(controller.state.value.referral)
+        assertEquals(1, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_REFERRALS })
+
+        controller.onActivityResumed()
+        controller.enterBilling()
+        advanceUntilIdle()
+        controller.useReferral(previous, { true }, delivered::add)
+        advanceUntilIdle()
+        assertTrue(delivered.isEmpty())
+        controller.useReferral(controller.state.value, { true }, delivered::add)
+        advanceUntilIdle()
+        assertEquals(listOf("ALPHA-REF-7"), delivered)
+        assertEquals(2, bridge.recordedCloudCalls.count { it.second == AccountBillingController.PATH_REFERRALS })
+        controller.close()
+    }
+
+    // spec/app/account/codes.md, "Story: Share or apply a referral"
+    @Test
+    fun leavingDuringAReferralReadRejectsItsAnswerWithoutDroppingOtherDetails() = runTest {
+        val bridge = populatedAccountBridge()
+        val cloud = bridge.cloudHandler
+        val delayed = CompletableDeferred<SettingsBrokerReply>()
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_REFERRALS) delayed.await()
+            else cloud(method, path, query, headers, body)
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.enterBilling()
+        runCurrent()
+        assertEquals(AccountBillingController.PATH_REFERRALS, bridge.recordedCloudCalls.last().second)
+        controller.leaveBilling()
+        delayed.complete(SettingsBrokerReply(status = 200, body = """{"code":"OLD","total_referrals":1,"is_active":true}"""))
+        advanceUntilIdle()
+        assertNull(controller.state.value.referral)
+        assertEquals("Alpha Plus", controller.state.value.plan?.planDisplayName)
+        assertEquals("owner@gmail.com", controller.state.value.googleAccounts.single().email)
+
+        bridge.cloudHandler = cloud
+        controller.onActivityResumed()
+        controller.enterBilling()
+        advanceUntilIdle()
+        assertEquals("ALPHA-REF-7", controller.state.value.referral?.code)
+        controller.close()
+    }
+
     // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
     @Test
     fun leavingDuringVerificationOrChangingCredentialRetiresEveryCodeAction() = runTest {
@@ -303,7 +363,7 @@ class AccountBillingControllerTest {
         for (action in listOf("copy", "redeem", "apply")) {
             val bridge = populatedAccountBridge()
             val controller = AccountBillingController(bridge, dispatcher)
-            controller.refresh()
+            controller.enterBilling()
             advanceUntilIdle()
             val reviewed = controller.state.value
             assertTrue(reviewed.canSubmitCode)
@@ -452,12 +512,15 @@ class AccountBillingControllerTest {
         }
         val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
         controller.start()
+        controller.enterBilling()
         advanceUntilIdle()
         var visit = true
         controller.applyReferralCode("FRIEND", controller.state.value) { visit }
         runCurrent()
         visit = false
+        controller.leaveBilling()
         controller.onActivityResumed()
+        controller.enterBilling()
         runCurrent()
         assertEquals(1, plans)
         assertTrue(controller.state.value.codePending)
@@ -1306,6 +1369,7 @@ class AccountBillingControllerTest {
         val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler),
             reservations = CheckoutReservations(write = { disk = it; true }))
         controller.start()
+        controller.enterBilling()
         advanceUntilIdle()
         bridge.cloudHandler = { method, path, query, headers, body ->
             if (method == "POST") SettingsBrokerReply(errorCode = "timeout") else cloud(method, path, query, headers, body)
@@ -1761,6 +1825,7 @@ class AccountBillingControllerTest {
             val bridge = populatedAccountBridge()
             val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
             controller.start()
+            controller.enterBilling()
             advanceUntilIdle()
             controller.updateAgentGoogleConsent(true, true, true)
             advanceUntilIdle()
@@ -1768,6 +1833,7 @@ class AccountBillingControllerTest {
             assertTrue(loaded.hubSummaryLine.contains("owner@alpha.test"))
             assertTrue(loaded.agentDriveChangesAllowed)
             assertNotNull(loaded.statusMessage)
+            assertNotNull(loaded.referral)
             val calls = bridge.recordedCloudCalls.size
 
             val signedOut = """{"account":{"signedIn":false}}"""

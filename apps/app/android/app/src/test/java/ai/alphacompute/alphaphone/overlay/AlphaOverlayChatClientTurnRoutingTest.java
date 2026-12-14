@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,6 +40,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -1286,17 +1288,20 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
             client.setTransientRetryBackoffMsForTest(5_000L);
-            long startedMs = System.currentTimeMillis();
+            ExecutorService worker = ReflectionHelpers.getField(client, "worker");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
             client.sendPrompt("Cancel me", null, false, false, null, null);
             assertTrue(firstAttemptFinished.await(2, TimeUnit.SECONDS));
-            Thread.sleep(40L);
+            AlphaOverlayChatClientTestWait.untilCancellable(client, deadline);
             client.cancelActiveTurn();
-            Thread.sleep(60L);
-            long elapsedMs = System.currentTimeMillis() - startedMs;
-            assertTrue(elapsedMs < 2_000L);
+            // Drain the single-thread executor before checking that no retry or callback ran.
+            worker.submit(() -> {}).get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            assertTrue(System.nanoTime() < deadline);
             assertEquals(1, attempts.get());
             assertTrue(listener.errors.isEmpty());
             assertTrue(listener.replies.isEmpty());
+        } finally {
+            channel.retire(1L);
         }
     }
 

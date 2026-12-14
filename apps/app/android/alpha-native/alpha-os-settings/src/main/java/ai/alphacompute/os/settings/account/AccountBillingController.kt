@@ -402,10 +402,27 @@ class AccountBillingController(
     private var pendingCheckout: Checkout? = null
     private var billingReturnJob: Job? = null
     private var billingVisit = Any()
+    private var accountPageVisible = false
+    private var referralReadVisit: Any? = null
+
+    // spec/app/account/codes.md, "Story: Share or apply a referral"
+    fun enterBilling() {
+        if (accountPageVisible) return
+        accountPageVisible = true
+        val visit = billingVisit
+        scope.launch {
+            // Let a submission or browser return finish. Its refresh may already read this visit's referral.
+            actionJob?.join()
+            billingReturnJob?.join()
+            refreshJob?.join()
+            if (billingVisit === visit && referralReadVisit !== visit) refresh()
+        }
+    }
 
     fun leaveBilling() {
+        accountPageVisible = false
         billingVisit = Any()
-        _state.update { it.copy(planSwitch = null) }
+        _state.update { it.copy(planSwitch = null, referral = null) }
     }
 
     fun start() {
@@ -677,10 +694,12 @@ class AccountBillingController(
         if (force) {
             refreshJob?.cancel()
         }
-        leaveBilling()
+        val visit = Any()
+        billingVisit = visit
         _state.update { current ->
             current.copy(
                 loading = true,
+                planSwitch = null,
                 referral = null,
                 errorMessage = null,
                 googleError = null,
@@ -815,7 +834,8 @@ class AccountBillingController(
                         invoices = parseInvoices(invoicesReply.body)
                     }
 
-                    if (signInInfo.canReadCodes(profile)) {
+                    if (accountPageVisible && billingVisit === visit && signInInfo.canReadCodes(profile)) {
+                        referralReadVisit = visit
                         val referralsReply = bridge.cloudRequest(
                             method = "GET",
                             path = PATH_REFERRALS,
@@ -942,7 +962,7 @@ class AccountBillingController(
                     plan = if (cloudSignedOut) null else plan,
                     offers = if (cloudSignedOut) emptyList() else offers,
                     invoices = if (cloudSignedOut) emptyList() else invoices,
-                    referral = if (cloudSignedOut) null else referral,
+                    referral = if (cloudSignedOut || billingVisit !== visit) null else referral,
                     googleAccounts = if (cloudSignedOut) emptyList() else googleAccounts,
                     googleAccountsKnown = !cloudSignedOut && resolvedSignIn.signedIn && refreshedGoogleAccounts,
                     awaitingGoogleReturn = if (cloudSignedOut || !resolvedSignIn.signedIn || refreshedGoogleAccounts) {

@@ -2639,8 +2639,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, listening);
     await drawn(() => vi.waitFor(() => expect(checkItem(toggle)?.disabled).toBe(false)));
+    const beforeSpeech = world.ask.said.length;
     await drawn(() => speakUtterance(world, `Press ${toggle}`));
-    await drawn(() => vi.waitFor(() => expect(world.ask.said.at(-1)).toBe(`Press ${toggle}`)));
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.sent === 1 && state.reviewPending && listening(state));
+    expect(world.ask.said.slice(beforeSpeech)).toEqual([`Press ${toggle}`]);
     expect(sent()?.controls.filter(({ label }) => label === toggle)).toEqual([expect.objectContaining({ role: "toggle", label: toggle })]);
     expect(JSON.stringify(sent())).not.toContain(value);
     const mountedToggle = checkItem(toggle);
