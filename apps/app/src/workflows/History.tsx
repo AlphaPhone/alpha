@@ -440,7 +440,7 @@ export function History({ runtime, row, owner, editing, editSteps }: HistoryProp
   const description = history.workflow?.description ?? row.summary;
   // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
   const editor = editSteps?.(definition?.version ?? 0, history.owner === owner && !unfinished && sameWorkflow(definition, runs)
-    && definition !== undefined && changeable(definition) && !definition.removed
+    && definition !== undefined && changeable(definition)
     && runs?.reading.status === "Loaded" && !runPending(runs));
   if (editing) return (
     <section className="flex flex-col gap-4">
