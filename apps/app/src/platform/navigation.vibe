@@ -97,7 +97,7 @@ export const phoneNavigation = Layer.sync(Navigation, () => {
     stop: (journey: number) => tryPromise(() => native.stopNavigation({ sessionId: sessionOf(journey) })) |> Effect.ignore(%),
     say: (text: string) => sync(() => said(text)),
     hush: () => sync(hushed),
-    opened: () => tryPromise(() => native.consumeNavigationOpen())
+    opened: () => Effect.retry(tryPromise(() => native.consumeNavigationOpen()), { times: 1 })
       |> Effect.map(%, (r) => r.open === true && typeof r.sessionId === "string" ? journeyOf(r.sessionId) : undefined)
       |> Effect.orElseSucceed(%, () => undefined),
     ended: Stream.callback<Ended>((queue) => Effect.asVoid(acquireRelease(

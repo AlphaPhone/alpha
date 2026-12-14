@@ -65,7 +65,7 @@ export interface MapsScene {
   /** The native watches the page started and has not cleared. */
   readonly watches: Set<string>;
   /** Alpha's screen-off guidance service: the session running with its notification, the arrival notices shown, and whether the owner opened Alpha from the notification. */
-  readonly guidance: { session: string | undefined; title: string; text: string; arrivals: string[]; opened: boolean | string; stop?: (reason: string) => void };
+  readonly guidance: { session: string | undefined; title: string; text: string; arrivals: string[]; opened: boolean | string; failNextRead?: boolean; stop?: (reason: string) => void };
   /** Receipt for an arrival notification while the guidance service is still running. */
   arrivalAnswer?: Promise<void>;
   /** Tiles answer 429 with this wait in seconds, once each, while it is set. */
@@ -373,6 +373,10 @@ export function alphaMapsTransport(scene: MapsScene): Faked {
         return Promise.resolve({ stopped });
       },
       consumeNavigationOpen: () => {
+        if (guidance.failNextRead) {
+          guidance.failNextRead = false;
+          return Promise.reject(rejection("UNAVAILABLE"));
+        }
         const tapped = guidance.opened;
         guidance.opened = false;
         const sessionId = typeof tapped === "string" ? tapped : guidance.session;

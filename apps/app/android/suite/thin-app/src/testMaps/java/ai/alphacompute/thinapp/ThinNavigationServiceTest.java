@@ -83,7 +83,10 @@ public final class ThinNavigationServiceTest {
             assertEquals("journey-1", ThinNavigationService.consumeShowMaps(owner));
             assertNull(ThinNavigationService.consumeShowMaps(owner));
             assertTrue(ThinNavigationService.offerFromIntent(new Intent(open)));
-            ThinNavigationService.clearShowMaps();
+            ThinNavigationService.clearShowMaps((session, reason) -> {});
+            assertEquals("journey-1", ThinNavigationService.consumeShowMaps(owner));
+            assertTrue(ThinNavigationService.offerFromIntent(new Intent(open)));
+            ThinNavigationService.clearShowMaps(owner);
             assertNull(ThinNavigationService.consumeShowMaps(owner));
 
             assertTrue(ThinNavigationService.arrived(app, owner, "Arrived", "At destination"));

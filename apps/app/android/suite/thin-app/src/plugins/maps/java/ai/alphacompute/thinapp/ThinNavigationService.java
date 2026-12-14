@@ -85,9 +85,9 @@ public final class ThinNavigationService extends Service {
         }
     }
 
-    static void clearShowMaps() {
+    static void clearShowMaps(StopListener owner) {
         synchronized (LOCK) {
-            if (active != null) active.showMapsUntil = -1L;
+            if (active != null && active.owner == owner) active.showMapsUntil = -1L;
         }
     }
 

@@ -575,6 +575,7 @@ describe("Maps on a phone", () => {
     await vi.waitFor(() => expect(world.maps.guidance.opened).toBe(false));
     expect((await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).trip.away).toBe(true);
     world.maps.guidance.opened = true;
+    world.maps.guidance.failNextRead = true;
     await drawn(() => { window.dispatchEvent(new Event("alpha:maps-open")); });
     await until(alpha, runtime, Screen, (s) => !s.trip.away && s.trip.guidance === "Going");
     expect(world.maps.guidance.opened).toBe(false);

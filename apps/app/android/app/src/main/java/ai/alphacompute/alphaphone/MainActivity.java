@@ -731,8 +731,6 @@ public class MainActivity extends BridgeActivity {
   return AlphaNavigationService.offerFromIntent(intent);
  }
 
- void clearNavigationOpen() { if (!isAssistantSurface()) AlphaNavigationService.clearShowMaps(); }
-
  private void signalNavigationOpen() {
   if (getBridge() != null && getBridge().getWebView() != null && !isAssistantSurface()) {
    getBridge().getWebView().evaluateJavascript("window.dispatchEvent(new Event('alpha:maps-open'))", null);
