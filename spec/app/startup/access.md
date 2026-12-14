@@ -9,7 +9,10 @@ exists, never during sign-in or under another panel, and it can be opened
 again from Settings. Each access is the kit's
 [Permission](../../kit/permission.md), read through the kit's
 [Read](../../kit/read.md). [Startup](./index.md) begins it once it knows
-where Alpha runs, and never on the assistant-only surface; how it ends,
+where Alpha runs, and never on the assistant-only surface. Only Home
+can automatically present the walkthrough. Standalone apps still read
+the account and access state. They never give Back to a sign-in or
+walkthrough panel that Home would draw. How it ends,
 with "All set" or not, is [Finish](./finish.md). Whether a panel of it
 shows is what holds Home still beneath it. On a browser, Android's
 Settings is the browser's own, and opening it only reads the access back.

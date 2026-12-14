@@ -42,6 +42,7 @@ import {
   watchOverlaySurface,
 } from "./platform/contextBridge.vibe";
 import { isIOS, native } from "./platform/device.vibe";
+import type { Booted } from "./boot.tsx";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
 import { versions } from "./settings/build.ts";
@@ -54,7 +55,7 @@ import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home, taking } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
-import { StandaloneView, type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
+import { StandaloneView, type AlphaSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
@@ -62,9 +63,7 @@ import { launcherBeforeMount, openHomeSettings, reloadPage } from "./startup/rec
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
-  alpha: Alpha;
-  /** Optional explicit surface override; defaults to `currentSurface()`. */
-  surface?: AlphaSurface;
+  alpha: Booted;
 }
 
 type StartedSwipe = {
@@ -691,8 +690,8 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
  * stage did (45f6bed30 prototype/model.js:5759-5785).
  * @model spec/app/shell/index.md
  */
-export function App({ alpha, surface }: AppProps) {
-  const resolved = surface ?? currentSurface();
+export function App({ alpha }: AppProps) {
+  const resolved = alpha.surface;
   let content: ReactNode;
   switch (resolved.mode) {
     case "overlay":

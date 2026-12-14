@@ -9802,7 +9802,7 @@ describe("Browser hit-test", () => {
     const blankEdit = page.getByRole("button", { name: /^Edit address Search/u });
     const address = page.getByRole("textbox", { name: "Address", exact: true });
     try {
-      await openOver(fakeWorld(world), only("view:Browser", "notice"), { world, surface: { mode: "app", view: "Browser" } });
+      await openOver(fakeWorld(world), only("view:Browser", "notice"), { world, requireNativeSignIn: true, surface: { mode: "app", view: "Browser" } });
       await expect.element(blankEdit).toBeEnabled();
       await expect.poll(() => world.browser.calls, { timeout: 4_000 }).toContain("browsingState");
       await expect.poll(() => thinOffer()?.layer).toBe("browser-blank");

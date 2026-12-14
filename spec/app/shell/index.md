@@ -248,7 +248,9 @@ The control is only how Back is drawn: Android's own Back gesture still
 closes the app as the rule above says.
 
 In a standalone Android app, the header Back lets the current detail,
-sheet or assistant visit take its step first. At the app root it asks
+sheet or assistant visit take its step first. The same is true of the
+system gesture, even before Home's first-run walkthrough is finished.
+At the app root it asks
 Android to leave that task while the app is still the active view. When
 the owner opens the app again, its rendered view and session agree.
 
