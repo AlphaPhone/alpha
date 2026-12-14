@@ -3,7 +3,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, SELECTED_REMINDERS_WINDOW, type PhoneStep, type PhoneWorkflowCatalog, type PhoneWorkflowSaveExpectation, type PhoneWorkflowSpec, type PhoneWorkflowTrigger, WorkflowHttpError, WorkflowTypedRejected, phoneStepUsesDevice, phoneWorkflowCivilMidnight, validatePhoneWorkflowSpec, workflowCalendarRangeFitsLocalDays, workflowSha, workflowUuid } from "@elizaos/plugin-workflow-client"
 import { projectNoteForModel } from "@elizaos/plugin-notes-client"
 import { MediaReview, type WorkflowPhone } from "../assistant/media-review.vibe"
-import { type Agent, NoteStore, PhoneCalendar, SystemSettings, earlierSlot, launchOwnerOf, ownerAt, registered } from "../platform/index.vibe"
+import { type Agent, NoteStore, PhoneCalendar, SystemSettings, earlierSlot, forgetOwner, launchOwnerAt, launchOwnerOf, ownerAt, registered } from "../platform/index.vibe"
 import * as Build from "../../gen/app__workflows__builder.effect.vibe"
 import * as Generate from "../../gen/app__workflows__generate.effect.vibe"
 import * as List from "../../gen/app__workflows__list.effect.vibe"
@@ -206,15 +206,21 @@ export effect function adoptReviewedDraft(held: GeneratedDraftReview, mounted: (
   }
 }
 
+export function reviewedSchedule(state: Build.Builder, draft: Draft): string | undefined {
+  const { trigger } = specification(state, draft)
+  return trigger.kind === "manual" ? undefined
+    : `${trigger.days.map((day) => weekdayNames[day]).join(", ")} at ${trigger.localTime} in ${trigger.timeZone}`
+}
+
 export function textWorkflowSaveReview(state: Build.Builder, draft: Draft): WorkflowSaveReview | undefined {
   if (state.owner <= 0 || draft.owner !== state.owner || state.workflow !== 0 || state.version !== 0
     || state.save.offered || !Build.canConfirmSave(state, false)
     || state.shown !== state.draft.edits || draft.catalog === undefined || draft.steps.length === 0
     || draft.steps.some(({ operation }) => operation !== "supplied_text" && operation !== "compose_draft")) return undefined
   const name = draft.name.trim()
-  const { trigger } = specification(state, draft)
-  const timing = trigger.kind === "manual" ? "It starts turned off and runs only when you start it."
-    : `It starts turned off. Its schedule is ${trigger.days.map((day) => weekdayNames[day]).join(", ")} at ${trigger.localTime} in ${trigger.timeZone}.`
+  const schedule = reviewedSchedule(state, draft)
+  const timing = schedule === undefined ? "It starts turned off and runs only when you start it."
+    : `It starts turned off. Its schedule is ${schedule}.`
   const detail = `Save “${name}” in Workflows on your current Alpha agent. ${timing}`
   if (name === "" || detail.length > 512 || /[\p{Cc}\u2028\u2029]/u.test(detail)) return undefined
   return { draft, base: state.draft.base, edits: state.draft.edits, review: state.review.revision,
@@ -351,18 +357,25 @@ effect function adoptPreviousDraft(scope: string, state: Build.Builder): boolean
   const store = try KeyValueStore.KeyValueStore
   const rows = try Rows
   const bytes = JSON.stringify(spec)
+  const receipt = `${draftKey(scope)}/adopted`
+  const digest = try workflowSha(found.value)
+  if (digest === "") return false
   return effect {
+    const recorded = (try store.get(receipt)) === digest
     const existingDraft = try store.get(draftKey(scope))
     const existingSave = try store.get(saveKey(scope))
     if (existingDraft !== undefined && existingDraft !== bytes) return true
     const matchingSave = pending !== undefined && (try matchesPreviousSave(existingSave, pending))
-    if (existingSave !== undefined && !matchingSave) return existingDraft !== bytes || pending === undefined
+    if (!recorded && existingSave !== undefined && !matchingSave) return existingDraft !== bytes || pending === undefined
     const complete = existingDraft === bytes && (pending === undefined || matchingSave)
     if (!complete) {
-      const held = state.name !== 0 || state.steps.length !== 0 || state.save.offered || state.save.attempt.outcome === "Sent" || state.save.attempt.outcome === "Recorded"
-      if (!Build.previousDraftAdopted(previous, held)) return existingDraft !== bytes
+      const held = !Build.emptyDraft(state) || state.save.offered || state.save.attempt.outcome === "Sent" || state.save.attempt.outcome === "Recorded"
+      if (!Build.previousDraftAdopted(previous, held, recorded)) {
+        if (recorded && (ownerAt() catch () => "") === scope && (try rows.sameOwner(scope, state.owner))) try ignore(place.clear())
+        return recorded || existingDraft !== bytes
+      }
       if ((ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
-      if (Build.previousSaveKept(previous, held) && pending !== undefined && existingSave === undefined) {
+      if (Build.previousSaveKept(previous, held, recorded) && pending !== undefined && existingSave === undefined) {
         if ((try store.get(saveKey(scope))) !== undefined || (try store.get(draftKey(scope))) !== existingDraft) return false
         try store.set(saveKey(scope), JSON.stringify({ id: 1, expected: pending }))
         if (!(try matchesPreviousSave(try store.get(saveKey(scope)), pending))) return false
@@ -374,7 +387,10 @@ effect function adoptPreviousDraft(scope: string, state: Build.Builder): boolean
     }
     const same = (try store.get(draftKey(scope))) === bytes
       && (pending === undefined || (try matchesPreviousSave(try store.get(saveKey(scope)), pending)))
-    if (!Build.previousDraftSlotClears(previous, same) || (ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
+    if (!same || (ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
+    if (!recorded) try store.set(receipt, digest)
+    if (!Build.previousDraftSlotClears(previous, (try store.get(receipt)) === digest)
+      || (ownerAt() catch () => "") !== scope || !(try rows.sameOwner(scope, state.owner))) return false
     try ignore(place.clear())
     return true
   } catch () => false
@@ -395,7 +411,7 @@ effect function offer(ticket: number): Build.Event!!Needs {
   const catalog = (workflow.phoneCatalog() catch () => undefined)
   if (catalog === undefined || (ownerAt() catch () => "") !== scope) return failed
   if (!(try adoptPreviousDraft(scope, state))) return failed
-  const empty = state.name === 0 && state.steps.length === 0
+  const empty = Build.emptyDraft(state)
   const prior = empty ? try readDraft(scope) : undefined
   if (prior === null || (prior !== undefined && prior.name.length > Build.maxName)) return failed
   const store = try KeyValueStore.KeyValueStore
@@ -423,7 +439,7 @@ effect function offer(ticket: number): Build.Event!!Needs {
   const live = try machine.get()
   if (live.owner !== state.owner || !Build.canOfferRead(live, ticket, [])) return failed
   const draft = try box.view()
-  const restored = prior === undefined || live.name !== 0 || live.steps.length > 0 ? undefined : prior
+  const restored = Build.emptyDraft(live) ? prior : undefined
   if (pending !== undefined) {
     if (restored === undefined || !(try rows.sameOwner(scope, live.owner))) return failed
     const id = live.save.attempt.id + 1
@@ -528,10 +544,18 @@ effect function retireSubmission(scope: string, submission: string, held?: numbe
   if ((try store.get(receipt)) === submission) try store.remove(receipt)
 }
 
+// spec/app/workflows/builder.md, "Confirming records the save of what was shown, on the version read, and sends it once"
+effect function ownsSave(scope: string, owner: number): boolean!!(Agent | Rows) {
+  try forgetOwner()
+  const proof = launchOwnerAt() catch () => undefined
+  return proof !== undefined && proof.agentId === scope && (try (try Rows).sameDigestOwner(proof, owner))
+}
+
 effect function save(id: number, revision: number): Build.Event!!Needs {
   const refused: Build.Event = { type: "saveAnswered", id, applied: false }
-  const lost: Build.Event = { type: "saveUnanswered" }
-  const state = try (try Build.Machine).get()
+  const lost: Build.Event = { type: "saveUnanswered", id }
+  const machine = try Build.Machine
+  const state = try machine.get()
   const box = try DraftWords
   const words = try box.view()
   const catalog = words.catalog
@@ -549,9 +573,16 @@ effect function save(id: number, revision: number): Build.Event!!Needs {
   const previous = value === undefined || value === "" ? undefined : (Schema.decodeUnknownEffect(Saved)(value) catch () => undefined)
   if (value !== undefined && value !== words.submission) return lost
   if (state.save.again ? previous?.id !== id : (value !== undefined && (previous === undefined || previous.id >= id))) return lost
+  const stillCurrent = effect {
+    if (!(try ownsSave(scope, state.owner))) return false
+    const live = try machine.get()
+    return live.owner === state.owner && live.workflow === state.workflow && live.version === state.version
+      && live.shown === revision && live.draft.edits === revision && Build.canSaveAnswered(live, id)
+  }
   let submission: string | undefined
   let dispatched = state.save.again
   const outcome = effect {
+    if (!(try stillCurrent) || box.snapshot() !== words) return "unknown"
     const reviewed = try validatePhoneWorkflowSpec(specification(state, words))
     const { spec, specDigest } = try workflow.validatePhone(reviewed, catalog)
     const expected: PhoneWorkflowSaveExpectation = state.save.again && previous !== undefined ? previous.expected : { mutationId: try workflowUuid(), specDigest, compilerRevision: catalog.compilerRevision }
@@ -561,14 +592,15 @@ effect function save(id: number, revision: number): Build.Event!!Needs {
     const recorded = JSON.stringify({ id, expected, held: state.save.again ? previous?.held ?? words.held : words.held })
     try store.set(key, recorded)
     submission = recorded
-    const current = box.snapshot()
-    if (current.owner !== words.owner || !box.replace(current, { ...current, submission: recorded })) return "unknown"
+    const held = { ...words, submission: recorded }
+    if (!box.replace(words, held)) return "unknown"
+    if ((store.get(key) catch () => null) !== recorded || !(try stillCurrent) || box.snapshot() !== held) return "unknown"
     dispatched = true
     try workflow.savePhone(spec, catalog, expected)
     return "accepted"
   } catch (error) => !dispatched || error instanceof WorkflowTypedRejected || (error instanceof WorkflowHttpError && [400, 401, 403, 404, 409, 422].includes(error.status))
     ? "refused" : "unknown"
-  if ((ownerAt() catch () => "") !== scope || outcome === "unknown") return lost
+  if (outcome === "unknown" || !(try stillCurrent)) return lost
   if (submission !== undefined && (outcome === "accepted" || !state.save.again)) {
     try ignore(retireSubmission(scope, submission, outcome === "accepted" ? words.held : undefined))
   }
@@ -591,11 +623,12 @@ effect function checked(ticket: number, id: number): Build.Event!!Needs {
   const previous = raw === undefined ? undefined : (Schema.decodeUnknownEffect(Saved)(raw) catch () => undefined)
   const box = try DraftWords
   const words = try box.view()
-  if (raw === undefined || words.submission !== raw || words.owner !== state.owner || previous?.id !== id) return failed
+  if (raw === undefined || words.submission !== raw || words.owner !== state.owner || previous?.id !== id
+    || !(try ownsSave(scope, state.owner))) return failed
   const { workflow } = try WorkflowsApi
   const answer = (workflow.phoneSaveReceipt(previous.expected) catch () => undefined)
   const live = try (try Build.Machine).get()
-  if (answer === undefined || (ownerAt() catch () => "") !== scope || live.owner !== state.owner
+  if (answer === undefined || !(try ownsSave(scope, state.owner)) || live.owner !== state.owner
     || !Build.canSaveChecked(live, ticket) || live.save.attempt.id !== id || (store.get(saveKey(scope)) catch () => null) !== raw) return failed
   const updated = answer === null && words.catalog !== undefined && words.catalog.compilerRevision !== previous.expected.compilerRevision
   if (updated) try ignore(retireSubmission(scope, raw))
@@ -650,7 +683,7 @@ function carry(fx: Build.Effect): Job<Build.Event, Needs, []> {
       return { type: "calendarAccess", grant: try (try PhoneCalendar).workflowAccess() } satisfies Build.Event
     }, { type: "calendarAccess", grant: "Denied" });
     when { tag: "OpenSettings" }: run("workflow calendar settings", effect { try ignore((try SystemSettings).open("AppPermissions", "")) });
-    when { tag: "SaveWorkflow", let id, let revision }: answer("save workflow", save(id, revision), { type: "saveUnanswered" });
+    when { tag: "SaveWorkflow", let id, let revision }: answer("save workflow", save(id, revision), { type: "saveUnanswered", id });
     when { tag: "ReleaseSave", let owner, let id }: run("release workflow save", releaseSave(owner, id));
     when { tag: "ReadSaveRecord", let ticket, let id }: answer("workflow save receipt", checked(ticket, id), { type: "saveChecked", ticket, ok: false, found: false, updated: false });
   }
@@ -858,7 +891,7 @@ effect function releaseSave(owner: number, id: number) {
   const words = (try DraftWords).snapshot()
   if (words.owner !== owner || words.submission === undefined) return
   const previous = Schema.decodeUnknownEffect(Saved)(words.submission) catch () => undefined
-  if (previous?.id === id) try ignore(retireSubmission(scope, words.submission))
+  if (previous?.id === id && (try ownsSave(scope, owner))) try ignore(retireSubmission(scope, words.submission))
 }
 
 export const authoring = together(

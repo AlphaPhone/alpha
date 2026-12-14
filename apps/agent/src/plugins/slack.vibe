@@ -139,7 +139,7 @@ const unreadPage = Schema.decodeUnknownOption(Schema.Struct({
 }))
 
 function channelsOnly(message: Memory): boolean {
-  return /\bchannels[.?!]*$/iu.test(message.content.text?.trim() ?? "")
+  return /\bchannels\b/iu.test(message.content.text ?? "")
 }
 
 function unreadAnswer(result: ActionResult, limit: number, channels: boolean): string {
@@ -149,10 +149,16 @@ function unreadAnswer(result: ActionResult, limit: number, channels: boolean): s
     (!channels || row.kind === "channel" || row.kind === "private"))
   const partial = page.uncounted > 0 || page.conversations.length === limit ||
     page.conversations.some((row) => !row.counted || (row.unread === 0 && row.unreadAtLeast))
-  if (counted.length === 0) return partial ? unreadUnavailable : `Slack returned no unread ${channels ? "channels" : "conversations"} in ${page.workspace}.`
+  const gap = "Slack may not have counted every conversation."
+  if (counted.length === 0) {
+    if (partial) return `${unreadUnavailable} ${gap}`
+    return channels ? `Slack returned no unread channels in ${page.workspace}.`
+      : `No unread conversations appeared in the ${page.workspace} list. ${gap}`
+  }
   const lines = counted.map(({ kind, title, unread, unreadAtLeast }) =>
     `${kind === "channel" || kind === "private" ? "#" : ""}${title} — ${unreadAtLeast ? "at least " : ""}${unread} unread`)
   if (partial) lines.push("There may be more unread conversations.")
+  else if (!channels) lines.push(gap)
   return [`Unread in ${page.workspace}`, ...lines].join("\n")
 }
 
@@ -203,8 +209,11 @@ function requireUnreadList(action: Action, planner: SlackPlanner): void {
     const words = directSlackQuestion(message, planner.owner)
     if (!words || message.content.task !== undefined) return false
     const question = words.replace(politeLead, "")
-    return /^what(?:['’]s| is) unread (?:on|in) slack$/u.test(question) ||
-      /^(?:show|list|check) (?:me )?(?:my |the )?unread slack (?:messages|conversations|channels)$/u.test(question)
+    const unscoped = question.replace(/ (?:in|on) slack$| slack(?= (?:messages|conversations|channels)\b)/u, "")
+    if (unscoped === question) return false
+    return /^what(?:['’]s| is) unread$/u.test(unscoped) ||
+      /^(?:show|list|check) (?:me )?(?:my |the )?unread (?:messages|conversations|channels)$/u.test(unscoped) ||
+      /^(?:which|what) (?:messages|conversations|channels) are unread$/u.test(unscoped)
   }
   const note = "List unread Slack conversations now using SLACK_LIST_CONVERSATIONS with section unread and limit 20. Give names and counts from this result. Do not mark them read."
   turnNotes.set(action, (_runtime, message) => request(message) ? note : undefined)
@@ -219,8 +228,11 @@ function requireSlackConversation(action: Action, planner: SlackPlanner): void {
   const target = (message: Memory) => {
     const words = directSlackQuestion(message, planner.owner)
     if (!words || message.content.task !== undefined) return undefined
-    const person = /^what did ([\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}) say (?:on|in) slack$/u.exec(words)?.[1]
-    return person && !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
+    const question = words.replace(politeLead, "")
+    const person = /^what did (.+) say (?:on|in) slack$/u.exec(question)?.[1] ??
+      /^tell me what (.+) said (?:on|in) slack$/u.exec(question)?.[1]
+    if (!person || !/^[\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{L}\p{M}'’-]*){0,2}$/u.test(person)) return undefined
+    return !/\b(?:they|i|you|anyone|someone|everyone|we|and|or|not|that|channel|team)\b/u.test(person) ? person : undefined
   }
   const note = "Use tool_search to find SLACK_READ_MESSAGES. Use run_action with the person named in the request and limit 20. Check their direct conversation and summarize only their words. Ask which person if ambiguous."
   turnNotes.set(action, (_runtime, message) => target(message) ? note : undefined)

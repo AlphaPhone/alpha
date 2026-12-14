@@ -3394,8 +3394,7 @@ describe("Account", () => {
     expect(scene.agentResidentStarts).toEqual([false, false]);
   });
 
-  // spec/app/account/index.md, "The agent is checked only while it is up"
-  it.each([false, true])('retains a failure during a status read and cancels its recheck on hold (%s) (spec/app/account/index.md, "Story: Come back after a failure")', async (hold) => {
+  async function holdProbeThroughFailure() {
     const { runtime, scene, advance } = await bootAccount({ signedIn: true });
     const resident = () => runtime.runPromise(Resident.Machine.use((m) => m.get()));
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound");
@@ -3407,9 +3406,35 @@ describe("Account", () => {
       scene.agentState = "failed";
       scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });
       await vi.waitFor(async () => expect(await resident()).toMatchObject({ checkPending: true, liveness: { status: "Loading", ticket: 1 } }));
+      return { runtime, scene, advance, resident, gate };
+    } catch (error) {
+      gate.resolve();
+      throw error;
+    }
+  }
+
+  // spec/app/account/index.md, "The agent is checked only while it is up"
+  it('recovers when a check never answers and ignores the old running snapshot (spec/app/account/index.md, "Story: Come back after a failure")', async () => {
+    const { runtime, scene, advance, resident, gate } = await holdProbeThroughFailure();
+    try {
+      await advance(9_999);
+      expect(await resident()).toMatchObject({ phase: "Up", checkPending: true });
+      await advance(1);
+      expect(await resident()).toMatchObject({ phase: "Down", why: "FoundDead", checkPending: false });
     } finally {
       gate.resolve();
     }
+    await advance(2_999);
+    expect(await resident()).toMatchObject({ phase: "Down", why: "FoundDead" });
+    await advance(1);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentResidentStarts).toEqual([false]);
+  });
+
+  // spec/app/account/index.md, "The agent is checked only while it is up"
+  it.each([false, true])('retains a failure during a status read and cancels its recheck on hold (%s) (spec/app/account/index.md, "Story: Come back after a failure")', async (hold) => {
+    const { runtime, scene, advance, resident, gate } = await holdProbeThroughFailure();
+    gate.resolve();
     await vi.waitFor(async () => expect(await resident()).toMatchObject({ phase: "Up", checkPending: true, liveness: { status: "Loaded" } }));
     if (hold) {
       await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));

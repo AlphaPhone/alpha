@@ -76,16 +76,20 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
     const owner = stringToUuid("slack-owner")
     const planner: NonNullable<Parameters<typeof withSlackActions>[2]> = { owner, turnReadsFirst: new WeakMap(), turnReplyChecks: new WeakMap() }
+    const selections: unknown[] = []
+    let page: { workspace: string; uncounted: number; conversations: { title: string; kind: string; counted: boolean; unread: number; unreadAtLeast: boolean }[] } | undefined
     const list: Action = {
       name: "SLACK_LIST_CONVERSATIONS", description: "List Slack conversations.",
       validate: async () => true,
       handler: async (_runtime, _turn, _state, options) => {
+        selections.push(options?.parameters)
         const channels = options?.parameters && typeof options.parameters === "object" && "section" in options.parameters &&
           options.parameters.section === "channels"
-        if (!channels) return { success: true, text: "Listed." }
+        if (!channels) return page ? { success: true, data: page } : { success: true, text: "Listed." }
         return { success: true, data: { workspace: "Alpha Team", uncounted: 0, conversations: [
           { title: "engineering", kind: "channel", counted: true, unread: 2, unreadAtLeast: true },
           { title: "Maya", kind: "direct", counted: true, unread: 1, unreadAtLeast: false },
+          { title: "Sam, Jo", kind: "group", counted: true, unread: 3, unreadAtLeast: false },
           { title: "quiet", kind: "private", counted: true, unread: 0, unreadAtLeast: false },
           { title: "unknown", kind: "private", counted: false, unread: 0, unreadAtLeast: false },
         ] } }
@@ -108,7 +112,14 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     expect(named?.reads({ channel: "#Casey", limit: 20 })).toBe(false)
     expect(named?.reads({ person: "Casey Lee", channel: "#Casey", limit: 20 })).toBe(false)
     expect(named?.reads({ person: "Casey Lee", thread: "123.456", limit: 20 })).toBe(false)
-    for (const text of ["What did Casey say?", "What did Casey say in Slack and email?", "What did I say in Slack?", "What did Casey or Taylor say on Slack?"]) {
+    const polite = ask("Please tell me what Casey Lee said in Slack.")
+    expect(lookup(runtime, polite)[0]?.reads({ person: "Casey Lee", limit: 20 })).toBe(true)
+    await read.handler(runtime, polite, undefined, { parameters: { person: "Casey Lee", limit: 20, workspace: "Guessed" } })
+    expect(selections.at(-1)).toEqual({ person: "Casey Lee", limit: 20 })
+    for (const text of [
+      "What did Casey say?", "What did Casey say in Slack and email?", "What did I say in Slack?", "What did Casey or Taylor say on Slack?",
+      "Tell me what Casey said on Slack in Alpha Team", "Please tell me what Casey and Taylor said on Slack", "Tell me what Casey said",
+    ]) {
       expect(lookup(runtime, ask(text))).toEqual([])
     }
     const guard = planner.turnReadsFirst.get(list)
@@ -127,17 +138,35 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       expect(needed?.reads({ section: "direct", limit: 20 })).toBe(false)
       expect(turnNotes.get(list)?.(runtime, turn)).toContain("section unread and limit 20")
     }
-    const channels = ask("List my unread Slack channels")
-    expect(guard(runtime, channels)[0]?.reads({ section: "channels", limit: 20 })).toBe(true)
-    const channelResult = await list.handler(runtime, channels, undefined, { parameters: { section: "unread", limit: 20 } })
-    expect(channelResult.userFacingText).toBe("Unread in Alpha Team\n#engineering — at least 2 unread\nThere may be more unread conversations.")
+    for (const text of ["List my unread Slack channels", "Which Slack channels are unread?", "Show my unread channels in Slack", "What channels are unread on Slack?"]) {
+      const channels = ask(text)
+      expect(guard(runtime, channels)[0]?.reads({ section: "channels", limit: 20 })).toBe(true)
+      const channelResult = await list.handler(runtime, channels, undefined, { parameters: { section: "unread", limit: 20, workspace: "Guessed" } })
+      expect(selections.at(-1)).toEqual({ section: "channels", limit: 20 })
+      expect(channelResult.userFacingText).toBe("Unread in Alpha Team\n#engineering — at least 2 unread\nThere may be more unread conversations.")
+    }
     const turn = ask("What's unread in Slack?")
     expect(guard(runtime, turn)[0]?.reads({ section: "channels", limit: 20 })).toBe(false)
     expect(await list.handler(runtime, turn, undefined, { parameters: { section: "unread", limit: 20 } }))
       .toEqual({ success: true, text: "Listed.", turnComplete: true, verifiedUserFacing: true, userFacingText: "I couldn’t verify which Slack conversations are unread." })
     expect(await list.handler(runtime, turn, undefined, { parameters: { section: "all", limit: 20 } }))
       .toEqual({ success: true, text: "Listed." })
+    const conversations = ask("Which Slack conversations are unread?")
+    const parameters = { section: "unread", limit: 20 }
+    const replyCheck = await planner.turnReplyChecks.get(list)?.(runtime, conversations)
+    const gap = "Slack may not have counted every conversation."
+    page = { workspace: "Alpha Team", uncounted: 0, conversations: [] }
+    const empty = await list.handler(runtime, conversations, undefined, { parameters })
+    expect(empty.userFacingText).toBe(`No unread conversations appeared in the Alpha Team list. ${gap}`)
+    expect(replyCheck?.("You have no unread messages.", [{ action: list.name, params: parameters, result: empty }])?.fixed).toBe(empty.userFacingText)
+    page = { ...page, uncounted: 1 }
+    expect((await list.handler(runtime, conversations, undefined, { parameters })).userFacingText)
+      .toBe(`I couldn’t verify which Slack conversations are unread. ${gap}`)
+    page = { ...page, uncounted: 0, conversations: [{ title: "Maya", kind: "direct", counted: true, unread: 1, unreadAtLeast: false }] }
+    expect((await list.handler(runtime, conversations, undefined, { parameters })).userFacingText).toBe(`Unread in Alpha Team\nMaya — 1 unread\n${gap}`)
     for (const other of [
+      ask("Which channels are unread?"), ask("Which Slack channels are unread in Alpha Team?"),
+      ask("Show unread channels in Slack and email"), ask("Which channels in Telegram are unread?"),
       ask("What’s unread in Slack and Telegram?"), ask("Read the Slackbot DM"), ask("Open Slack"),
       ask("What is unread in Slack today?"), ask("Search my texts for what's unread in Slack"),
       ask("List unread Slack messages from Maya"), ask("Don’t check unread Slack conversations"),
@@ -469,6 +498,8 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     const read = module.plugin.actions?.find(({ name }) => name === "SLACK_READ_MESSAGES")
     if (list === undefined || read === undefined) throw new Error("Slack list/read actions were not registered")
 
+    expect(list.description).toContain("Unread channels exclude DMs and group DMs.")
+    expect(read.description).toContain("Never infer a workspace.")
     expect(list.description).toContain("USLACK and USLACKBOT Slack and Slackbot")
     expect(read.description).toContain("USLACK and USLACKBOT Slack and Slackbot")
     expect(list.description.split("USLACK and USLACKBOT").length - 1).toBe(1)

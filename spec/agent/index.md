@@ -709,8 +709,11 @@ conversation, including when Slack is not in front. A direct question
 about what is unread in Slack needs this turn's unread conversation list.
 Name only conversations and counts verified by that list. A request for
 unread channels excludes direct and group direct messages. Preserve lower
-bounds and mention incomplete counts. An empty result with conversations
-still uncounted cannot establish that nothing is unread. If the owner
+bounds and mention incomplete counts. Slack reports uncounted
+conversations from a bounded page. Even if none are reported, other
+conversations may remain uncounted. Describe what the unread list
+returned, including that limit. An empty list cannot establish that
+nothing is unread across the workspace. If the owner
 asks what is unread or what a person said without naming a workspace,
 leave the workspace open and ask which one if several match. A workspace
 guessed by the model cannot make that choice. If Slack requires sign-in, say how to
@@ -753,7 +756,7 @@ The system members' IDs and mentions identify Slack even when a
 conversation is missing.
 
 ```quint
-pure val slackSearchGuidance: str = "For unread Slack, list unread conversations this turn. Use only returned names and verified counts, state lower bounds and gaps, and leave messages unread. For a named person, read their direct conversation. Clarify ambiguous people or workspaces. Distinguish sign-in requirements from provider failure. The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
+pure val slackSearchGuidance: str = "For unread Slack, list unread conversations this turn. Use only returned names and verified counts, state lower bounds and gaps, and leave messages unread. Unread channels exclude DMs and group DMs. Say that Slack may not have counted every conversation. For a named person, read their direct conversation. If it is empty, say so. Never infer a workspace. Clarify ambiguous people or workspaces. Distinguish sign-in requirements from provider failure. The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. In summaries call the system members USLACK and USLACKBOT Slack and Slackbot only when identified by member ID. Preserve the conversation and original message text. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
 pure val slackSendGuidance: str = "To send a direct message to a named person, set person to their name and text to the exact quoted words if provided, even if they are phrased as a title. Slack messages have a body only. After preparing it, direct the owner to review the draft in Slack."
 ```
 

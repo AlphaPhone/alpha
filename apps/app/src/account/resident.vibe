@@ -7,7 +7,7 @@ import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as Records from "../../gen/app__account__records.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { Agent, agentStartBlocked, type Cloud } from "../platform/index.vibe"
+import { Agent, agentStartBlocked, type Cloud, type Life, patience } from "../platform/index.vibe"
 import { type Job, answer, contained, due, following, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { AccountShelf, readSignInStatus } from "./bridge.vibe"
 import { From } from "../runtime/index.vibe"
@@ -23,6 +23,11 @@ function landed(status: AgentStatus): Resident.Outcome {
   return "Crashed"
 }
 
+// spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
+effect function snapshot(life: Life): (AgentStatus | undefined)!! {
+  return timeout(life.status(), patience) catch () => undefined
+}
+
 /**
  * Starts the agent and answers once the phone reports how the start ended. The phone only starts its service and
  * answers with the status it had before, then reports the launch on its status feed under a newer epoch, so the start
@@ -31,7 +36,7 @@ function landed(status: AgentStatus): Resident.Outcome {
  */
 effect function launchAgent(ticket: number, joining: boolean, explicit: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
-  const before = life.status() catch () => undefined
+  const before = try snapshot(life)
   if (before !== undefined) {
     if (before.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
     if (before.state === "failed" && before.failure === "storage") return { type: "started", ticket, result: "KeptRecords", now: untimed }
@@ -49,7 +54,7 @@ effect function launchAgent(ticket: number, joining: boolean, explicit: boolean)
   const since = answered.state === "starting" ? answered.epoch - 1 : answered.epoch
   const settled = (status: AgentStatus) => status.state === "unavailable" || agentStartBlocked(status) || (status.state !== "starting" && status.epoch > since)
   const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), settled)), "8 minutes") catch () => Option.none()
-  const last = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
+  const last = Option.isSome(reported) ? reported.value : try snapshot(life)
   return { type: "started", ticket, result: last === undefined ? "Crashed" : landed(last), now: untimed }
 }
 
@@ -64,13 +69,13 @@ effect function haltAgent(ticket: number, temporary: boolean): Resident.Event!!A
   const answered = life.stop(temporary) catch () => undefined
   if (answered === undefined || !answered.available || stopped(answered)) return { type: "halted", ticket, confirmed: answered !== undefined && stopped(answered), now: untimed }
   const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), stopped)), "30 seconds") catch () => Option.none()
-  const settled = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
+  const settled = Option.isSome(reported) ? reported.value : try snapshot(life)
   return { type: "halted", ticket, confirmed: settled !== undefined && stopped(settled), now: untimed }
 }
 
 effect function probeAgent(check: number): Resident.Event!!Agent {
   const life = (try Agent).life
-  const current = life.status() catch () => undefined
+  const current = try snapshot(life)
   if (current?.state === "running") return { type: "probed", ticket: check, alive: true, kept: false, now: untimed }
   if (current?.state === "failed" && current.failure === "storage") return { type: "probed", ticket: check, alive: false, kept: true, now: untimed }
   return { type: "probed", ticket: check, alive: false, kept: false, now: untimed }
@@ -125,7 +130,7 @@ const bootResident = started(effect {
   const agent = try Agent
   try Stream.runForEach(resident.changes, effect (state) => {
     if (!Resident.canBoot(state)) return
-    const current = agent.life.status() catch () => undefined
+    const current = try snapshot(agent.life)
     const found = current?.state === "running"
     try contained(resident.send({ type: "boot", found }, residentBy), "resident boot")
   })
@@ -186,7 +191,7 @@ export const residentMachine = together(
  */
 effect function bindCloudAi(ticket: number, signIn: number, cloud: boolean): Binding.Event!!(Agent | Cloud | Session.Machine | AccountShelf) {
   const life = (try Agent).life
-  const current = life.status() catch () => undefined
+  const current = try snapshot(life)
   if (current === undefined) return { type: "bound", ticket, ok: false, known: false }
   if (current.state !== "running") return { type: "bound", ticket, ok: false, known: true }
   if (!cloud) return { type: "bound", ticket, ok: true, known: true }

@@ -16,7 +16,7 @@ import type { Preset } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenFill, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, removeDraftStep, renameDraft, resolveDraft, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
+import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, generatedDraftReview, removeDraftStep, renameDraft, resolveDraft, reviewedSchedule, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
 import { weekdayNames, workflowTimeEdit } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords>, "runtime"> {
@@ -741,7 +741,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       } : { screen: "withheld" as const })}
         open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
         confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell(cancelReview)}>
-        {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
+        {state.when.preset === "Manual" ? "Runs only when you start it." : `${reviewedSchedule(state, draft)}.`} It starts turned off.
       </ConfirmDialog>
       <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open) pressPrompt(closePrompt); }}>
         <SheetContent ref={promptRef} title="Describe a workflow" withAskAlpha={mayOfferPrompt}

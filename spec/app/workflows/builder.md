@@ -136,12 +136,16 @@ pure val weight_confirmResend = 3
 ### A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished
 
 A draft of another workflow, or one not yet kept, is never written over:
-the owner discards it first. Opening reads what this agent offers and, for
-a saved workflow, the workflow as it is now.
+the owner discards it first. Choosing a schedule occupies the draft slot
+even before the owner adds a name or step. Opening reads what this agent
+offers and, for a saved workflow, the workflow as it is now.
 
 ```quint
+pure def emptyDraft(b: Builder): bool =
+  b.steps.length() == 0 and b.name == 0 and b.when.preset == S::Manual
+
 pure def slotFree(b: Builder, workflow: int): bool =
-  b.workflow == workflow or (b.steps.length() == 0 and b.name == 0 and not(D::unsaved(b.draft)))
+  b.workflow == workflow or (emptyDraft(b) and not(D::unsaved(b.draft)))
 
 pure def canOpenBuilder(b: Builder, workflow: int, version: int, unfinished: bool): bool =
   not(b.open) and b.owner >= 1 and workflow >= 0 and slotFree(b, workflow)
@@ -159,7 +163,7 @@ pure def offerRead(b: Builder, ticket: int, ok: bool, speaks: bool, reminders: b
                    generates: bool, submitted: bool, steps: List[T::Step], name: int, when: S::When): Builder =
   val read = { ...b, offer: R::answer(b.offer, ok), catalog: { speaks: ok and speaks, reminders: ok and reminders, runDay: ok and runDay },
     schedules: ok and schedules, generates: ok and generates }
-  val loads = ok and b.steps.length() == 0 and b.name == 0 and 0 <= name and name <= maxName and S::wellFormed(when)
+  val loads = ok and emptyDraft(b) and 0 <= name and name <= maxName and S::wellFormed(when)
   val pending = submitted and name >= 1 and steps.length() >= 1 and Q::canFile(b.save)
   val held = if (pending) Q::lose(Q::send(Q::file(b.save))) else b.save
   if (loads) { ...read, save: held, steps: steps, name: name, when: when, next: steps.foldl(1, (n, s) => if (s.id >= n) s.id + 1 else n) } else read
@@ -406,14 +410,14 @@ pure def takeSaved(b: Builder, steps: List[T::Step], name: int, when: S::When): 
 
 ### Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for
 
-A draft whose save is kept, or in conflict, cannot be discarded. The
-first tap keeps the fields intact. Confirmation clears the unfinished
+A draft whose save is kept, or in conflict, cannot be discarded. A schedule
+alone is enough to discard. The first tap keeps the fields intact. Confirmation clears the unfinished
 step, its sources and the prompt as well. A fresh schedule starts at
 the default time. An earlier field handle cannot edit the new draft.
 
 ```quint
 pure def canDiscard(b: Builder): bool =
-  b.open and not(Q::kept(b.save)) and b.draft.sync != D::Conflicted and (b.steps.length() >= 1 or b.name >= 1 or b.workflow >= 1)
+  b.open and not(Q::kept(b.save)) and b.draft.sync != D::Conflicted and (not(emptyDraft(b)) or b.workflow >= 1)
 
 pure def discard(b: Builder): Builder =
   if (b.discarding) { ...changed(b.draft, b), steps: List(), name: 0, workflow: 0, version: 0,
@@ -450,7 +454,8 @@ kept draft. For a new manual or scheduled workflow made of supplied or composed 
 Ask Alpha can offer Save workflow for approval on the phone. That approval
 names the exact kept draft, its trigger and the resident Workflows
 destination. A scheduled trigger shows its selected days, local time and
-time zone. The normal save is sent once, only from that same live review.
+time zone. The owner's save and resend dialogs show the same schedule.
+The normal save is sent once, only from that same live review.
 A missing answer leaves the save unconfirmed. The draft's name and schedule
 stay private to the owner. Sending an unconfirmed request again remains
 with the owner.
@@ -478,6 +483,11 @@ pure def cancelSave(b: Builder): Builder = { ...b, review: V::dismiss(b.review) 
 ```
 
 ### Confirming records the save of what was shown, on the version read, and sends it once
+
+Before handing the save to the resident client, the phone reads back the
+exact submission and checks the current agent, account and live review
+again. A missing or replaced submission or a change of owner stops dispatch.
+A late failure can leave only its own attempt unanswered.
 
 ```quint
 pure def canConfirmSave(b: Builder, unfinished: bool): bool =
@@ -534,9 +544,12 @@ Not found while the agent's step compiler is unchanged, the same save is
 offered to be sent again; after the agent was updated it can never apply.
 
 ```quint
-pure def canSaveUnanswered(b: Builder): bool = b.save.live
+pure def canSaveUnanswered(b: Builder, id: int): bool = Q::canAnswer(b.save, id)
 
-pure def saveUnanswered(b: Builder): Builder = { ...b, save: Q::lose(b.save) }
+pure def saveUnanswered(b: Builder, id: int): Builder = { ...b, save: Q::lose(b.save) }
+
+pure def lawOnlyTheCurrentSaveCanLoseItsAnswer(b: Builder, id: int): bool =
+  canSaveUnanswered(b, id) implies (b.save.live and b.save.attempt.id == id)
 
 pure def canCheckSave(b: Builder): bool = Q::canCheck(b.save)
 
@@ -580,7 +593,7 @@ pure val eval_witness_canReviewResend = (
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, true, false, false),
   "reviewResend",
@@ -596,7 +609,7 @@ pure val eval_witness_canConfirmResend = (
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, true, false, false),
   "reviewResend",
@@ -675,7 +688,7 @@ pure val eval_witness_sometimesASaveIsOfferedAgain = (
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, true, false, false),
 )
@@ -695,7 +708,7 @@ pure val eval_witness_sometimesASaveIsApplied = (
 pure val eval_witness_sometimesALostSaveIsFound = (
   ("ownerChanged", 1), ("openBuilder", 0, 0, false),
   ("offerRead", 1, true, true, true, true, true, true, false, List({ op: T::SuppliedText, id: 1, source: 0, text: 5, items: 0, span: T::FixedDates, days: 1 }), 1, S::daily(0)),
-  ("reviewSave", false), ("confirmSave", false), "saveUnanswered", "checkSave", ("saveChecked", 1, true, true, false)
+  ("reviewSave", false), ("confirmSave", false), ("saveUnanswered", 1), "checkSave", ("saveChecked", 1, true, true, false)
 )
 
 pure val eval_witness_sometimesASaveIsRefused = (
@@ -726,7 +739,7 @@ pure val eval_witness_sometimesASaveIsLetGo = (
   ("draftKept", 1, WriteLanded, 1),
   ("reviewSave", false),
   ("confirmSave", false),
-  "saveUnanswered",
+  ("saveUnanswered", 1),
   "checkSave",
   ("saveChecked", 1, false, false, false),
   "letGo",
@@ -802,30 +815,36 @@ mutation id, so the first thing offered is asking the agent for it, never a seco
 The phone writes and verifies that receipt before copying the submitted draft.
 After an interruption it fills in only the missing half when the saved draft
 matches byte for byte or the receipt matches the mutation, digest and compiler.
-A failed read cannot establish an empty slot. The earlier slot is
-cleared only once the draft this phone keeps reads back as exactly that draft, so a draft taken in
-whose slot could not be cleared is never taken in a second time; a slot that cannot be read as such
-a draft is never cleared. The draft is taken in only while the agent's phone catalog can be read,
+A failed read cannot establish an empty slot. Once the copy and any
+submission read back, the phone records the digest of the original slot
+for this owner. Only after that digest reads back can it clear the matching
+slot. If clearing fails, the phone can retry cleanup without importing that
+copy again, even after the owner saved it. Different contents need their
+own check. An unreadable draft is never cleared.
+The draft is taken in only while the agent's phone catalog can be read,
 since a draft is kept with the compiler revision it is saved under. A development browser build
 never kept one, so nothing moves there.
 
 ```quint
 type PreviousDraft = NoPreviousDraft | UnreadablePreviousDraft | PreviousDraftHeld | PreviousSaveSent
 
-pure def previousDraftAdopted(previous: PreviousDraft, kept: bool): bool =
-  not(kept) and (previous == PreviousDraftHeld or previous == PreviousSaveSent)
+pure def previousDraftAdopted(previous: PreviousDraft, kept: bool, recorded: bool): bool =
+  not(kept) and not(recorded) and (previous == PreviousDraftHeld or previous == PreviousSaveSent)
 
 pure def previousDraftSlotClears(previous: PreviousDraft, readBack: bool): bool =
   (previous == PreviousDraftHeld or previous == PreviousSaveSent) and readBack
 
-pure def previousSaveKept(previous: PreviousDraft, kept: bool): bool =
-  previousDraftAdopted(previous, kept) and previous == PreviousSaveSent
+pure def previousSaveKept(previous: PreviousDraft, kept: bool, recorded: bool): bool =
+  previousDraftAdopted(previous, kept, recorded) and previous == PreviousSaveSent
 
 pure val previousValues = Set(NoPreviousDraft, UnreadablePreviousDraft, PreviousDraftHeld, PreviousSaveSent)
 pure val readBackValues = Set(true, false)
 
 pure def lawADraftWrittenSinceIsNeverReplaced(previous: PreviousDraft): bool =
-  not(previousDraftAdopted(previous, true))
+  not(previousDraftAdopted(previous, true, false)) and not(previousDraftAdopted(previous, true, true))
+
+pure def lawAnImportedDraftCannotReturnAfterSaving(previous: PreviousDraft): bool =
+  not(previousDraftAdopted(previous, false, true)) and not(previousSaveKept(previous, false, true))
 
 pure def lawAnUnreadableDraftStaysInItsSlot(readBack: bool): bool =
   not(previousDraftSlotClears(UnreadablePreviousDraft, readBack))
