@@ -1,6 +1,6 @@
 // spec/app/workflows/builder.md, "Story: Write a workflow step by step"; spec/app/workflows/builder.md, "Story: Keep the draft on the phone"; spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"; spec/app/workflows/builder.md, "The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"; spec/app/workflows/generate.md, "Story: Have the agent draft a workflow"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, SELECTED_REMINDERS_WINDOW, type PhoneStep, type PhoneWorkflowCatalog, type PhoneWorkflowSaveExpectation, type PhoneWorkflowSpec, type PhoneWorkflowTrigger, WorkflowHttpError, WorkflowTypedRejected, phoneStepUsesDevice, phoneWorkflowCivilMidnight, validatePhoneWorkflowSpec, workflowCalendarRangeFitsLocalDays, workflowSha, workflowUuid } from "@elizaos/plugin-workflow-client"
+import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, SELECTED_REMINDERS_WINDOW, type PhoneStep, type PhoneWorkflowCatalog, type PhoneWorkflowSaveExpectation, type PhoneWorkflowSpec, type PhoneWorkflowTrigger, type RemoteWorkflow, WorkflowHttpError, WorkflowTypedRejected, phoneStepUsesDevice, phoneWorkflowCivilMidnight, validatePhoneWorkflowSpec, workflowCalendarRangeFitsLocalDays, workflowSha, workflowUuid } from "@elizaos/plugin-workflow-client"
 import { projectNoteForModel } from "@elizaos/plugin-notes-client"
 import { MediaReview, type WorkflowPhone } from "../assistant/media-review.vibe"
 import { type Agent, NoteStore, PhoneCalendar, SystemSettings, earlierSlot, forgetOwner, launchOwnerAt, launchOwnerOf, ownerAt, registered } from "../platform/index.vibe"
@@ -26,6 +26,7 @@ function sameTarget(left?: Pick<PhoneWorkflowSaveExpectation, "workflowId" | "ve
 
 interface Draft {
   readonly target?: DraftTarget
+  readonly storedWorkflowId?: string
   readonly discardingTarget?: DraftTarget
   readonly editProblem?: "otherDraft" | "changed" | "unavailable"
   readonly editor: number
@@ -418,6 +419,10 @@ type Needs = Agent | WorkflowsApi | DraftWords | Rows | KeyValueStore.KeyValueSt
   | NoteStore | PhoneCalendar | MediaReview | SystemSettings | Definition.Machine | DefinitionWords | Runs.Machine
 
 // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+export function savedDraftOnly(removed: boolean, workflow: RemoteWorkflow | undefined): boolean {
+  return removed || workflow?.removed || workflow?.phoneSpec === undefined
+}
+
 export effect function editable(state: Build.Builder, target: DraftTarget): boolean!!(List.Machine | Definition.Machine | Runs.Machine | DefinitionWords) {
   const list = try (try List.Machine).get()
   const definition = try (try Definition.Machine).get()
@@ -473,9 +478,10 @@ effect function offer(ticket: number, row: number): Build.Event!!Needs {
     if (original !== undefined) return problem("otherDraft")
   } else {
     const selected = try rows.row(state.owner, row)
-    if (selected?.kind !== "Routine" || selected.removed || !(try ownsSave(scope, state.owner))) return problem("unavailable")
+    const seen = try (try DefinitionWords).read(row)
+    if (selected?.kind !== "Routine" || seen?.workflow.id !== selected.id || seen.workflow.hostedDigest || !(try ownsSave(scope, state.owner))) return problem("unavailable")
     if (original === undefined ? !empty || occupied || (bytes !== undefined && prior === undefined) : original.workflowId !== selected.id) return problem("otherDraft")
-    edit = try readEdit(state, selected.id)
+    if (!savedDraftOnly(selected.removed, seen.workflow)) edit = try readEdit(state, selected.id)
     if (edit === undefined && original === undefined) return problem("unavailable")
   }
   const target = original ?? edit?.target
@@ -527,7 +533,7 @@ effect function offer(ticket: number, row: number): Build.Event!!Needs {
   const current = try machine.get()
   const steps = restored === undefined ? [] : shapes(restored.steps)
   if (!current.open || current.owner !== live.owner || current.workflow !== row || !Build.canOfferRead(current, ticket, steps)) return failed
-  if (!box.replace(draft, { ...draft, owner: live.owner, target, editProblem: stale ? "changed" : undefined, catalog, device, choices: undefined,
+  if (!box.replace(draft, { ...draft, owner: live.owner, target, storedWorkflowId: undefined, editProblem: stale ? "changed" : undefined, catalog, device, choices: undefined,
     name: restored?.name ?? draft.name, description: restored?.description ?? draft.description, steps: restored?.steps ?? draft.steps,
     held: prior?.held ?? draft.held, submission: empty ? submission : draft.submission,
     zone: restored?.trigger.kind === "time" ? restored.trigger.timeZone : draft.zone || localTimeZone() })) return failed
@@ -1003,6 +1009,16 @@ const visible = applying(List.Machine, (state) => ({ owner: state.owner,
       // spec/app/workflows/generate.md, "Story: Close the prompt"
       try ignore((try Generate.Machine).send({ type: "closeBuilder" }))
     }
+    const draft = box.snapshot()
+    if (row <= 0 || draft.target || draft.discardingTarget || draft.owner !== owner) return
+    const scope = ownerAt() catch () => ""
+    const rows = try Rows
+    if (!(try rows.sameOwner(scope, owner)) || (try rows.row(owner, row))?.kind !== "Routine") return
+    const storedWorkflowId = (try readDraft(scope))?.target?.workflowId
+    const list = try (try List.Machine).get()
+    if (list.owner === owner && list.place.tag === "ListingDetail" && list.place.row === row
+      && !(try machine.get()).open && draft.storedWorkflowId !== storedWorkflowId && (try ownsSave(scope, owner)))
+      box.replace(draft, { ...draft, storedWorkflowId })
   })
 
 export effect function backDraft(): boolean!!(Build.Machine | Generate.Machine | DraftWords) {

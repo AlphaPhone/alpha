@@ -20,7 +20,7 @@ import { useMachine as useApprovals } from "../../gen/app__workflows__approvals.
 import type { Machine as BuilderMachine } from "../../gen/app__workflows__builder.effect.vibe";
 import type { Machine as GenerateMachine } from "../../gen/app__workflows__generate.effect.vibe";
 import { Authoring } from "./Authoring.tsx";
-import type { DraftWords } from "./authoring.vibe";
+import { type DraftWords, savedDraftOnly } from "./authoring.vibe";
 import type { Machine as AutomationsMachine } from "../../gen/app__workflows__automations.effect.vibe";
 import { useMachine as useAutomations } from "../../gen/app__workflows__automations.react.ts";
 import { Automation, AutomationPower, automationSource } from "./Automation.tsx";
@@ -613,10 +613,11 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         : selected.kind === "Routine"
           ? <History runtime={runtime} row={selected} owner={state.owner} editing={editingWorkflow === true}
               editSteps={(version, ready) => <Authoring runtime={runtime} owner={state.owner} standalone={standalone}
-                edit={{ row: selected.number, version, workflowId: selected.id, versionId: seen?.workflow.versionId }}
-                offered={ready && state.list.status === "Loaded" && !selected.removed && !definitionSnapshot.toggling.has(selected.number)
+                edit={{ row: selected.number, version, workflowId: selected.id, versionId: seen?.workflow.versionId,
+                  readOnly: savedDraftOnly(selected.removed, seen?.workflow) }}
+                offered={ready && state.list.status === "Loaded" && !definitionSnapshot.toggling.has(selected.number)
                   && seen?.row === selected.number && seen.version === version && seen.workflow.id === selected.id
-                  && !seen.workflow.removed && !seen.workflow.hostedDigest && seen.workflow.phoneSpec !== undefined} />} />
+                  && !seen.workflow.hostedDigest} />} />
           : <AutomationDetail runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
     </Screen>
   );

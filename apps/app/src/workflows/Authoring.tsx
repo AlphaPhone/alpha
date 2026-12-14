@@ -24,9 +24,9 @@ import { weekdayNames, workflowTimeEdit } from "./when.ts";
 
 interface AuthoringProps extends Pick<Shown<Resident | BuilderMachine | GenerateMachine | RunsMachine | DraftWords | WorkflowMachine | ListMachine | DefinitionWords>, "runtime"> {
   readonly owner: number;
-  /** Add shows the Steps choice, or this exact saved workflow is ready for editing. */
+  /** Add shows the Steps choice, or this exact saved workflow is ready to open. */
   readonly offered?: boolean;
-  readonly edit?: { readonly row: number; readonly version: number; readonly workflowId: string; readonly versionId: string | undefined };
+  readonly edit?: { readonly row: number; readonly version: number; readonly workflowId: string; readonly versionId: string | undefined; readonly readOnly: boolean };
   readonly standalone: boolean;
 }
 
@@ -552,12 +552,13 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
   if (!state.open) {
     if (state.save.live && workflow === state.workflow) return <Spinner aria-label="Saving workflow" />;
     if (!offered) return null;
+    if (edit?.readOnly && (draft.owner !== owner || (draft.target?.workflowId ?? draft.storedWorkflowId) !== edit.workflowId)) return null;
     if (!slotFree(state, workflow)) return <Alert role="status">Save or discard your other draft first.</Alert>;
     const open = { type: "openBuilder", workflow, version: edit?.version ?? 0, unfinished: activeRun } as const;
     if (!builder.can(open)) return null;
     if (!edit) return <WorkflowChoice label="Steps" data-alpha-thin-control={builderLayer} icon={<ListChecks />} onClick={() => tell(open)} />;
     const expected = openBuilder(state, workflow, edit.version, activeRun).state;
-    const eligible = target !== undefined && expected.version === edit.version && !state.save.offered
+    const eligible = !edit.readOnly && target !== undefined && expected.version === edit.version && !state.save.offered
       && (!draft.target || draft.target.workflowId === target.workflowId && draft.target.versionId === target.versionId);
     const current = (live: Builder) => eligible && !live.open && draftStamp(live) === draftStamp(state)
       && draftWords.snapshot() === draft && runtime.runSync(editable(expected, target));
@@ -591,11 +592,11 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
         })) return;
         if (eligible) void dispatch();
         else tell(open);
-      }}>Edit steps</Button>;
+      }}>{edit.readOnly ? "Review saved draft" : "Edit steps"}</Button>;
   }
   if (state.workflow !== workflow || state.offer.status === "Loading") return <Spinner aria-label="Reading available steps" />;
   if (draft.editProblem === "otherDraft") return <Alert role="status">Save or discard your other draft first.</Alert>;
-  const current = !edit || (offered && state.version === edit.version && draft.target?.workflowId === edit.workflowId
+  const current = !edit || (offered && !edit.readOnly && state.version === edit.version && draft.target?.workflowId === edit.workflowId
     && draft.target.versionId === edit.versionId && state.offer.status === "Loaded");
   const draftIncomplete = draft.name.trim() === "" || draft.steps.length === 0 || state.draft.sync !== "Kept";
   const unfinished = !current || activeRun || draftIncomplete;
@@ -644,9 +645,10 @@ function SaveStatus({ state, draft, builder, tell, unfinished, bindings }: {
       {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
       {mayConfirm
         ? <ConfirmDialog {...dialog} onConfirm={() => tell(confirm)}
-            confirmLabel={state.save.offered ? "Send again" : (
-              <span data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="confirmSave">Save workflow</span>
-            )}>{description}</ConfirmDialog>
+            confirmLabel={state.save.offered ? "Send again" :
+              <span data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="confirmSave">Save workflow</span>}>
+            {description}
+          </ConfirmDialog>
         : <ConfirmDialog {...dialog}>{description}</ConfirmDialog>}
     </>
   );
@@ -844,7 +846,8 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
         {builder.can(review) && <Button data-alpha-thin-control={mayReview ? saveReviewLayer : undefined}
           data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="reviewSave"
           ref={mayReview ? bindReview : undefined} onClick={() => tell(review)}>Review workflow</Button>}
-        {(state.workflow === 0 || draft.target) && builder.can({ type: "discard" }) && <Button variant="ghost" onClick={() => void runtime.runPromiseExit(discardDraft())}>
+        {(state.workflow === 0 || draft.target) && builder.can({ type: "discard" }) && <Button variant="ghost"
+          data-screen-observe-only={state.discarding ? "" : undefined} onClick={() => void runtime.runPromiseExit(discardDraft())}>
           {state.discarding ? "Confirm discard" : "Discard draft"}
         </Button>}
         {state.unwritable && builder.can({ type: "keepDraft" }) && (draft.unreadable === undefined
