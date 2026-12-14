@@ -1,12 +1,9 @@
 """A disposable GitHub Releases API for the protected Pixel publication journey."""
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
-from urllib.parse import parse_qs, urlsplit
 
 storage = Path(os.environ["BUNDLE_TEST_GITHUB"])
 state_file = storage / "github.json"
@@ -18,7 +15,6 @@ step = re.fullmatch(r"actions/jobs/([0-9]+)/steps/([0-9]+)/logs", route)
 if step and args[:3] == ["api", "-H", "X-GitHub-Api-Version: 2026-03-10"]:
     sys.stdout.buffer.write((storage / f"job-{step[1]}-step-{step[2]}.log").read_bytes())
     sys.exit(0)
-
 
 
 def output(value):
@@ -35,6 +31,9 @@ def by_id(number):
 
 
 if args[:3] == ["api", "--method", "POST"] and args[3].startswith("https://uploads.github.com/"):
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
     url = urlsplit(args[3])
     source = Path(args[args.index("--input") + 1])
     match = re.fullmatch(r"/repos/AlphaPhone/alpha/releases/(\d+)/assets", url.path)
@@ -58,6 +57,8 @@ if args[:3] == ["api", "--method", "POST"] and args[3].startswith("https://uploa
         release["draft"] = False
     record("upload:" + source.name)
 elif args[:2] == ["api", "graphql"] and not any(arg.startswith("tag=") for arg in args):
+    import subprocess
+
     nodes = [dict(databaseId=r["id"], tagName=r["tag_name"], tagCommit={"oid": r["target_commitish"]},
                   isDraft=r["draft"], isPrerelease=r.get("prerelease", False), isLatest=r["id"] == state.get("latest"))
              for r in state["releases"]]
@@ -71,6 +72,8 @@ elif args[:2] == ["api", "graphql"]:
     inventory = dict(nodes=nodes, totalCount=len(nodes), pageInfo=dict(hasNextPage=False, endCursor=None))
     output([dict(data=dict(repository=dict(databaseId=1396333361, release=exact, releases=inventory)))])
 elif route.startswith("releases?"):
+    import subprocess
+
     subprocess.run(["jq", "-c", args[args.index("--jq") + 1]], input=json.dumps(state["releases"]), text=True, check=True)
 elif route.startswith("git/matching-refs/tags/"):
     tag = route.split("/")[-1]
