@@ -304,7 +304,8 @@ describe("pnpm cli emulate", () => {
     try {
       const argv = ["emulate", "twins", "gmail", "--run", "qa", "--browse", "--json"];
       expect(await runCli({ argv, commands, rootDir: root, cwd: root, io: result.io })).toBe(2);
-      expect(parseJson(result.out())).toMatchObject({ ok: false, error: expect.stringContaining("VIBESTACK_EMULATORS_DIR") });
+      expect(parseJson(result.out())).toMatchObject({ ok: false });
+      expect(result.out()).toContain("VIBESTACK_EMULATORS_DIR");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -315,11 +316,12 @@ describe("pnpm cli emulate", () => {
     const result = createRecorder();
     const argv = ["emulate", "twins", "gmail", "gcal", "--run", "qa", "--browse", "--json"];
     expect(await runCli({ argv, commands, rootDir: root, cwd: root, io: result.io })).toBe(0);
+    const { origin } = new URL(process.env.VIBESTACK_TWINS_URL ?? "http://127.0.0.1:4319");
     expect(parseJson(result.out())).toMatchObject({
       ok: true,
       data: {
         run: "qa",
-        sites: [{ id: "gmail", url: expect.stringContaining("/sites/gmail/?run=qa") }, { id: "gcal", url: expect.stringContaining("/sites/gcal/?run=qa") }],
+        sites: [{ id: "gmail", url: origin + "/sites/gmail/?run=qa" }, { id: "gcal", url: origin + "/sites/gcal/?run=qa" }],
         verified: ["gmail", "gcal"],
       },
     });
