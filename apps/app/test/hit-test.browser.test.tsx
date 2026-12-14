@@ -3075,6 +3075,7 @@ describe("Browser hit-test", () => {
       await expect.element(page.getByRole("button", { name: "Drafts, more folders", exact: true })).toBeVisible();
       expect(thinBridge()?.status(chooseDrafts)).toBe("pending");
       draftsReady.resolve();
+      await expect.element(page.getByText("No drafts", { exact: true })).toBeVisible();
       await expect.poll(() => thinBridge()?.status(chooseDrafts)).toBe("applied");
       expect(thinBridge()?.perform(chooseDrafts)).toBe("refused");
     } finally {
@@ -6887,7 +6888,6 @@ describe("Browser hit-test", () => {
 
   const privateMapDetails = /harbour|gallery|quai|monaco|grimaldi|private lookout|43\.73|7\.42|7\.4167|test-open/iu;
 
-  // spec/app/maps/index.md, "The agent's search shows its cards in the conversation and leaves the screen alone"
   async function refreshMapResult({ alpha, world, next }: {
     alpha: Awaited<ReturnType<typeof open>>["alpha"]; world: Scene; next: typeof gallery;
   }) {
@@ -7305,7 +7305,14 @@ describe("Browser hit-test", () => {
     const second = searchSheet.getByRole("button", { name: gallery.name, exact: true }).element();
     const replaced = resultId(2);
     const renamed = { ...gallery, name: "Harbour Art Gallery" };
+    // spec/app/maps/index.md, "Story: Let the agent help with Maps"
+    // spec/app/maps/index.md, "The agent's search shows its cards in the conversation and leaves the screen alone"
+    const beforeAgent = maps.maps.asked.length;
     expect(await refreshMapResult({ alpha: mapsView.alpha, world: maps, next: renamed })).toBe(second);
+    const agentSearches = maps.maps.asked.slice(beforeAgent).filter(({ path }) => path === "/api/v1/maps/places/search");
+    expect(agentSearches.map(({ body }) => body)).toContainEqual(expect.objectContaining({ query: renamed.name }));
+    await expect.element(mapsSearch).toHaveValue("harbour");
+    expect(thinOffer()?.layer).toBe("maps-search");
     expect(thinBridge()?.perform(replaced)).toBe("refused");
     expect(searchSheet.element()).toBe(openedSearch);
     expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);

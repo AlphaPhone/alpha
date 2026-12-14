@@ -565,6 +565,23 @@ describe("Account", () => {
     expect(scene.agentState).toBe("running");
   });
 
+  it.each(["Idle", "Loading", "Failed"])('retires an older provider change stored with %s status without losing the request numbers (spec/app/account/provider.md, "Story: Restart or erase")', async (status) => {
+    const key = storeKey(Provider.Machine.key, 1);
+    const previous = {
+      ...Provider.initial, work: "Using", offer: "SaveText", candidate: true, ticket: 6,
+      mode: "CloudAi", text: true, revision: 4, report: { status, ticket: 4 },
+    };
+    expect(Provider.parseState(previous)).toBeUndefined();
+    localStorage.setItem(key, JSON.stringify(previous));
+    const { runtime } = await bootAccount();
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    expect(await runtime.runPromise(Provider.Machine.use((m) => m.get()))).toMatchObject({
+      work: "Resting", trouble: "Interrupted", candidate: false, ticket: 6,
+      holding: false, text: false, report: { ticket: 5 },
+    });
+    expect(localStorage.getItem(key + ".unreadable")).toBeNull();
+  });
+
   it("answers a typed key as one that could not be checked, keeps no key and leaves where requests go as it was (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
     const { alpha, runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");

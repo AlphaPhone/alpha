@@ -593,7 +593,11 @@ pure def sometimesNotRemoved(s: Provider): bool = s.trouble == NotRemoved and s.
 
 ### After a restart the provider is undecided until the phone reports it, and a change cut short is said so
 
-The agent is reopened with Alpha, so no hold survives.
+The agent is reopened with Alpha, so no hold survives. An earlier
+build could keep a change in progress without a confirmed status.
+Reopening retires that change, keeps its request numbers and reports
+the interruption while asking the phone again. It never resumes a
+change on the strength of that incomplete record.
 
 ```quint
 pure def cleared(trouble: Trouble, s: Provider): Provider =
@@ -601,7 +605,7 @@ pure def cleared(trouble: Trouble, s: Provider): Provider =
     choice: V::dismiss(V::revise(s.choice)), removing: false, holding: false, report: O::retire(s.report) }
 
 pure def restart(s: Provider): Moved =
-  askReport(cleared(if (s.work == Resting) Fine else Interrupted, s))
+  askReport(cleared(if (s.work != Resting or (s.trouble == Interrupted and s.report.status == R::Idle)) Interrupted else Fine, s))
 ```
 
 ### A change cut short by a restart is said so
