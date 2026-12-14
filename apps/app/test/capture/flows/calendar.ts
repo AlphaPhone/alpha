@@ -540,6 +540,15 @@ async function offersItself(capture: Capture, device: "phone" | "browser") {
   await shot(device === "phone" ? "everything the agent asks for that this phone runs" : "in a browser, what the agent is offered");
 }
 
+/** Return from the conversation or workflow and check the result at its source. */
+async function calendarAfterReview(capture: Capture) {
+  const { page } = capture;
+  if (await button(page, "Minimize chat").isVisible()) await minimizeChat(page);
+  await capture.press("home");
+  await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
+  await calendarOpen(capture);
+}
+
 /** A workflow's step on this phone turned into a read of its calendar for two days, as eliza's workflow reads one, opened for my review and approved. */
 async function rangeStep(capture: Capture, { maximumEvents, card: cardLabel, ended, seedPhone = false }: { readonly maximumEvents: number; readonly card: string; readonly ended: string; readonly seedPhone?: boolean }) {
   const { open, page, shot } = capture;
@@ -552,9 +561,29 @@ async function rangeStep(capture: Capture, { maximumEvents, card: cardLabel, end
   await shot(cardLabel);
   await button(page, "Approve device action").click();
   await button(page, "Approve device action").waitFor({ state: "detached" });
-  await page.getByText("Waiting for your phone…").waitFor({ state: "detached", timeout: 12_000 }).catch(() => undefined);
+  await page.getByText("Waiting for your phone…").waitFor({ state: "detached", timeout: 12_000 });
   await page.waitForTimeout(1500);
   await shot(ended);
+  await capture.onPhone((world, seeded) => {
+    const reads = world.calendar.eventReads.filter((read) => read.startsWith("readWorkflowRange "));
+    if (world.calendar.phoneSaves !== 0) throw new Error("A workflow read wrote to the phone calendar");
+    if (seeded) {
+      if (reads.length !== 1 || reads[0] !== "readWorkflowRange 1") throw new Error("The reviewed range did not read the chosen calendar exactly once");
+    } else if (world.calendar.granted || reads.length) throw new Error("The denied range accessed the phone calendar");
+  }, seedPhone);
+  await calendarAfterReview(capture);
+  if (seedPhone) {
+    await row(page, "Piano lesson").waitFor();
+    await day(page, 1);
+    await openEvent(page, "Dentist");
+    await shot("the next day's event remains in Calendar after the range review");
+  } else {
+    await row(page, "Deep work").waitFor();
+    await capture.onPhone((world) => {
+      if (world.calendar.granted) throw new Error("Opening Calendar after the denial changed the phone permission");
+    });
+    await shot("the agent's day remains available without phone access");
+  }
 }
 
 export const calendar: AreaFlows = {
@@ -1647,6 +1676,13 @@ export const calendar: AreaFlows = {
         await button(page, "Approve").click();
         await page.getByText("Done, and seen in your calendar.").first().waitFor();
         await shot("approved in Ask Alpha");
+        await calendarAfterReview(capture);
+        await day(page, 1);
+        await openEvent(page, "camera setup");
+        if (world.calendar.events.filter((event) => event.title === "camera setup").length !== 1) {
+          throw new Error("The approved event should appear exactly once");
+        }
+        await shot("the approved camera setup event in Calendar");
       },
     },
     {
@@ -2273,19 +2309,20 @@ export const calendar: AreaFlows = {
         await page.waitForTimeout(8000);
         await act(page, "Edit event");
         await page.getByLabel("Reminder time").waitFor();
-        await page.getByLabel("Reminder time").fill("00:05");
+        await page.getByLabel("Calendar date").fill(dateField(-1));
+        await page.getByLabel("Reminder time").fill("12:00");
         await button(page, "Save event").click();
-        await page.waitForTimeout(300);
+        await page.getByText("Time passed", { exact: true }).waitFor();
         await shot("moved to a time already past: Time passed, nothing sent");
         await page.waitForTimeout(6000);
         await button(page, "Weekdays").click();
         await page.getByLabel("Calendar date").fill(dateField(Array.from({ length: 7 }, (_, index) => index + 1).find((off) => midnight(off).getDay() === 6) ?? 1));
         await button(page, "Save event").click();
-        await page.waitForTimeout(300);
+        await page.getByText("Pick a weekday", { exact: true }).waitFor();
         await shot("weekdays on a Saturday: Pick a weekday, nothing sent");
         await page.waitForTimeout(6000);
         await button(page, "Once").click();
-        await page.getByLabel("Calendar date").fill(dateField(0));
+        await page.getByLabel("Calendar date").fill(dateField(1));
         await page.getByLabel("Reminder time").fill("22:45");
         await button(page, "Save event").click();
         await page.getByRole("dialog").getByText("Reschedule?").waitFor();
@@ -2372,6 +2409,7 @@ export const calendar: AreaFlows = {
         const title = page.getByRole("textbox", { name: "Title", exact: true });
         await button(page, "Keep my changes").waitFor();
         const conflict = page.getByRole("status").getByText("Event changed", { exact: true });
+        if (await conflict.count() !== 1) throw new Error("Calendar must announce the event conflict once");
         if (!await conflict.evaluate((node) => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)) {
           throw new Error("Calendar's conflict notice overlaps its choices");
         }

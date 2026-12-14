@@ -1672,6 +1672,32 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Keeps Clock navigation in reach at the last ready timer (spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    await page.viewport(390, 640);
+    const world = { ...scene(), phone: true };
+    for (let i = 0; i < 16; i += 1) {
+      const durationMs = (i + 2) * 60_000;
+      world.clock.timers.push({ id: `timer-${i}`, label: `Private timer ${i}`, durationMs, remainingMs: durationMs, status: "ready",
+        startedAtMs: null, endAtMs: null, ringStartedAtMs: null, revision: 1, updatedAtMs: Date.now() });
+      world.clock.version += 1;
+    }
+    await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    await actThin("Timers");
+    const last = page.getByRole("button", { name: /^Delete Private timer /u }).nth(15);
+    await expect.element(last).toBeInTheDocument();
+    last.element().scrollIntoView({ block: "center" });
+    await expect.poll(() => last.element().contains(hitAtCenter(last.element())[0] ?? null)).toBe(true);
+    const worldTab = page.getByRole("tab", { name: "World", exact: true });
+    await expect.poll(() => worldTab.element().contains(hitAtCenter(worldTab.element())[0] ?? null)).toBe(true);
+    const offer = thinOffer();
+    expect(offer?.layer).toBe("clock-timers");
+    expect(JSON.stringify(offer)).not.toMatch(/Private timer|Start|Delete/u);
+    await actThin("World");
+    await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
+    expect(world.clock.timers).toHaveLength(16);
+    expect(world.clock.timers.every((timer) => timer.status === "ready")).toBe(true);
+  });
+
   it('Works the Clock timer draft and Stopwatch (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -3131,9 +3157,14 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Send email", exact: true })).toBeDisabled();
 
     const contacts = page.getByRole("button", { name: "Choose contacts", exact: true });
+    const beforeContacts = thinOffer()?.controls.find(({ label }) => label === "Subject")?.id;
+    expect(beforeContacts).toBeTruthy();
     await contacts.click();
     await expect.element(contacts).toHaveAttribute("aria-expanded", "true");
-    expect(thinOffer()).toBeUndefined();
+    expect(thinBridge()?.read()).toBeNull();
+    expect(seeScreen(document)).toMatchObject({ text: "", controls: [] });
+    expect(thinBridge()?.perform(beforeContacts ?? "", "Changed during lookup")).toBe("refused");
+    await expect.element(subject).toHaveValue(words.subject);
     await contacts.click();
     await expect.element(contacts).toHaveAttribute("aria-expanded", "false");
     await later(alpha, 2_000);

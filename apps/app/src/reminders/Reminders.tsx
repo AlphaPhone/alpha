@@ -58,6 +58,7 @@ import {
   createReminderList,
   deleteReminderItem,
   deleteReminderList,
+  type ReminderBulkReview,
   type RemindersMachines,
   saveReminderDraft,
   saveReviewedReminderList,
@@ -1146,6 +1147,19 @@ function buildSavedReminderListVisit(input: {
   };
 }
 
+function useBulkReview(state: RemindersState | undefined, snapshot: ReminderBulkReview["snapshot"]) {
+  const [pending, setPending] = useState<(ReminderBulkReview & { readonly list: ReminderListRecord | null })>();
+  const review = state?.front && pending?.owner === state.owner && pending.snapshot === snapshot ? pending : undefined;
+  if (pending && !review) setPending(undefined);
+  function request(list: ReminderListRecord | null) {
+    if (state?.front) setPending({ list, owner: state.owner, snapshot });
+  }
+  return {
+    review, deletingList: review?.list ?? null, confirmClear: review?.list === null,
+    reviewDeletion: request, reviewClear: () => request(null), closeReview: () => setPending(undefined),
+  };
+}
+
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, and the editor page in their place while it is open. */
 export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines>) {
   const { state, can, send } = useTimed(runtime, useRemindersMachine);
@@ -1158,9 +1172,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const searchQuery = searchDraft.query;
   const shownQuery = shownSearch.query;
   const [listDialog, setListDialog] = useState<{ readonly open: boolean; readonly editing: ReminderListRecord | null }>({ open: false, editing: null });
-  const [deletingList, setDeletingList] = useState<ReminderListRecord | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
   const { snapshot, hiddenIds, syncError } = storeView;
+  const { review, deletingList, confirmClear, reviewDeletion, reviewClear, closeReview } = useBulkReview(state, snapshot);
   const listNames = useMemo(() => new Map(snapshot.lists.map((list) => [list.id, list.name])), [snapshot.lists]);
   const counts = useMemo(() => computeSmartCounts(snapshot.items, hiddenIds, nowMs), [snapshot.items, hiddenIds, nowMs]);
   const searchingShown = shownQuery.trim() !== "";
@@ -1251,7 +1264,6 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate })).then((created) => created !== undefined, () => false);
   const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon): Promise<boolean> =>
     runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon)).then((saved) => saved !== undefined, () => false);
-  const handleDeleteList = (listId: string, mode: DeleteMode) => { runVoid(deleteReminderList(listId, mode)); };
   const groupsFor = (model: RemindersState, read: typeof storeView, time: number) => {
     const { view, sort, filter } = model;
     const source = view.tag === "Smart" ? { kind: "smart" as const, view: view.view } : { kind: "list" as const, listId: activeListId };
@@ -1304,7 +1316,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
             const change = changePriority(priority);
             if (can(change)) void send(change);
           }}
-          onClearCompleted={() => setConfirmClear(true)}
+          onClearCompleted={reviewClear}
           onNewReminder={openNewEditor}
         />
 
@@ -1351,7 +1363,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
               onOpenCustomList={openCustomList}
               onNewList={() => setListDialog({ open: true, editing: null })}
               onRenameList={(list) => setListDialog({ open: true, editing: list })}
-              onDeleteList={setDeletingList}
+              onDeleteList={reviewDeletion}
             />
           ) : (
             <RemindersDetail
@@ -1370,11 +1382,11 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
               canRenameActive={activeList ? canRenameListRecord(activeList) : false}
               canDeleteActive={activeList ? canDeleteListRecord(activeList) : false}
               onQuickAdd={handleQuickAdd}
-              onClearCompleted={() => setConfirmClear(true)}
+              onClearCompleted={reviewClear}
               onToggleComplete={handleToggleComplete}
               onEdit={openEditEditor}
               onRenameList={(list) => setListDialog({ open: true, editing: list })}
-              onDeleteList={setDeletingList}
+              onDeleteList={reviewDeletion}
               rowVisit={rowVisit}
             />
           )}
@@ -1392,13 +1404,13 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
         confirmClear={confirmClear}
         onCloseListDialog={() => setListDialog({ open: false, editing: null })}
         onSubmitList={handleListSubmit}
-        onCloseDeleteList={() => setDeletingList(null)}
-        onDeleteList={handleDeleteList}
+        onCloseDeleteList={closeReview}
+        onDeleteList={(listId, mode) => { if (review?.list?.id === listId) runVoid(deleteReminderList(listId, mode, review)); }}
         onConfirmClear={() => {
-          setConfirmClear(false);
-          runVoid(clearCompletedReminders());
+          closeReview();
+          if (review?.list === null) runVoid(clearCompletedReminders(review));
         }}
-        onCancelClear={() => setConfirmClear(false)}
+        onCancelClear={closeReview}
       />
     </>
   );

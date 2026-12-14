@@ -401,6 +401,10 @@ function readsAsAsked(operation: DeviceOperation): boolean {
     || operation.type === "calendar_read_next" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
 }
 
+function opensCalendarForm(operation: DeviceOperation): boolean {
+  return operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
+}
+
 function acceptsRead(opened: Session, operation: ReviewedRead): boolean {
   const capabilities = opened.capabilities
   if (operation.type === "messages_read_selected") return capabilities.has("messages.read.v1")
@@ -1339,18 +1343,19 @@ function spokenReadRunner(context: SpokenReadContext): MediaReview.Shape["spoken
     for (const { proposal, operation: op, origin } of matches) {
       const expiresAt = Date.parse(proposal.expiresAt)
       const one = try lock.withPermits(1)(effect {
-        const active = effect {
-          return isLatest(opened) && (try current) && opensAtOnce(try preferences.get())
+        effect function eligible(present: boolean!!): boolean!! {
+          return isLatest(opened) && (try present) && opensAtOnce(try preferences.get())
             && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt
         }
+        const active = eligible(current)
         if (!(try active)) return undefined
-        scopes.set(proposal.id, { active })
+        scopes.set(proposal.id, { active, ...(opensCalendarForm(op) ? { continueDraft: eligible(after) } : {}) })
         const result = (tryPromise(() => opened.execute.approve(deviceProposal(proposal, expiresAt, op), {
           live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
         })) |> ensuring(%, sync(() => { scopes.delete(proposal.id) }))) catch () => undefined
         if (result?.kind === "noAuthority" || result?.kind === "invalid") return undefined
         // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
-        const stillAfter = op.type === "calendar_edit_local" || op.type === "calendar_create_local" ? after : current
+        const stillAfter = opensCalendarForm(op) ? after : current
         if (result?.kind === "settled" && result.result.tag === "Applied" && result.synced) {
           const read = try readAttempt(opened, { id: proposal.id, digest: proposal.digest, operation: op })
           if (read !== undefined && isLatest(opened) && (try stillAfter) && (try enrollmentIsCurrent(opened))) {
@@ -2045,20 +2050,21 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         && ((card.operation.type === "sms_send" && card.sms !== undefined) || card.composeLine !== undefined)
       const reviewedShell = try shell.get()
       const textAskTicket = reviewedShell.textAsk.tag === "TextAskVisit" ? reviewedShell.textAsk.ticket : 0
-      effect function matches(session: Session): boolean!! {
+      effect function matches(session: Session, inCalendar = false): boolean!! {
         if (sendsReviewedText) {
           const current = try shell.get()
           const visit = current.textAsk
           if (current.textAskThrough !== reviewedShell.textAskThrough
             || (visit.tag === "TextAskVisit" ? visit.closing || visit.ticket !== textAskTicket : textAskTicket !== 0)) return false
         }
-        const showing = (try conversation.get()).context
+        const context = (try conversation.get()).context
         const chosen = (try chats.get()).chosen
+        if (inCalendar && (card.read === undefined || !showing(try shell.get(), "Calendar") || !(try device.showing()))) return false
         const time = try Clock.currentTimeMillis
         if (!isLatest(session) || (card.target !== undefined && !sameTarget(card.target, try messageTarget())) || (card.sms !== undefined && !(try sameSms(card.sms)))
           || (card.voicemail !== undefined && !sameVoicemail(card.voicemail, try voicemailTarget()))
           || card.enrollmentId !== session.identity.enrollmentId || card.conversation !== chosen
-          || (card.asked !== true && card.revision !== showing.revision) || showing.sensitive || time >= card.expiresAt) return false
+          || (!inCalendar && card.asked !== true && card.revision !== context.revision) || context.sensitive || time >= card.expiresAt) return false
         if (card.read !== undefined && (board.known(chosen)?.record.id !== card.read.origin.conversationId
           || (try chats.get()).page.ticket !== card.read.pageTicket
           || !board.page(card.read.pageTicket).some((line) => line.mine && line.id === card.read?.origin.inReplyTo))) return false
@@ -2068,7 +2074,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
             && (try card.spokenSms.current) && (try reviewContext(card.revision, conversation))
         }
         return (try sameReviewRequest(card, board.lastSentId))
-          && (card.reviewRequest === undefined || card.asked === true || (try reviewContext(card.revision, conversation)))
+          && (card.reviewRequest === undefined || card.asked === true || inCalendar || (try reviewContext(card.revision, conversation)))
       }
       effect function current(session: Session, approving = false): boolean!! {
         return (try matches(session)) && (try enrollmentIsCurrent(session)) && (try matches(session))
@@ -2089,6 +2095,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         return read.said
       }
       effect function canStage(session: Session): boolean!! {
+        if (opensCalendarForm(card.operation)) return try matches(session, true)
         const context = (try conversation.get()).context
         const where = try shell.get()
         return isLatest(session) && card.enrollmentId === session.identity.enrollmentId && card.conversation === (try chats.get()).chosen
@@ -2163,7 +2170,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const resolvedContactMode = card.operation.type === "contact_create"
           ? contactCreateMode ?? "edit"
           : undefined
-        scopes.set(card.id, { active: current(held, true), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
+        scopes.set(card.id, { active: current(held, true), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" || opensCalendarForm(card.operation) ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
           ...(voicemailDeletion === undefined ? {} : { voicemailDeletion }),
           ...(approvedText === undefined ? {} : { approvedText }),
           ...(card.composeLine === undefined ? {} : { composeLine: card.composeLine }),

@@ -825,6 +825,7 @@ export const phone: AreaFlows = {
     {
       id: "live-call",
       requiresLauncher: "Checks the call strip across Home and different apps.",
+      launcherRoute: ["Home", "Notes", "Calendar"],
       title: "A live call's strip over every view",
       stories: [strip, live],
       async run(capture) {
@@ -1080,6 +1081,7 @@ export const phone: AreaFlows = {
     {
       id: "comms-keep",
       requiresLauncher: "Checks a launcher Ask Alpha request over Messages across a restart or account change.",
+      launcherRoute: ["Messages"],
       title: "My request to Alpha kept apart from my text",
       stories: [keep, bar],
       phone: keepSecrets,
@@ -1131,6 +1133,7 @@ export const phone: AreaFlows = {
     {
       id: "comms-keep-subjects",
       requiresLauncher: "Moves the launcher Ask Alpha sheet between Phone, Messages and Contacts.",
+      launcherRoute: ["Messages", "Contacts", "Messages", "Contacts"],
       title: "Each conversation and contact keeps its own request to Alpha",
       stories: [keep, bar],
       async run(capture) {
@@ -1172,6 +1175,7 @@ export const phone: AreaFlows = {
     {
       id: "comms-end-elsewhere",
       requiresLauncher: "Moves the launcher Ask Alpha sheet between Phone, Messages and Contacts.",
+      launcherRoute: ["Messages", "Contacts"],
       title: "End over a Messages conversation and over a contact's card",
       stories: [end, strip],
       async run(capture) {
@@ -1200,6 +1204,7 @@ export const phone: AreaFlows = {
     {
       id: "comms-keep-damaged",
       requiresLauncher: "Checks a launcher Ask Alpha request over Messages across a restart or account change.",
+      launcherRoute: ["Messages"],
       title: "What I was asking Alpha, when its saved record can no longer be read",
       stories: [keep],
       async run(capture) {
@@ -1239,6 +1244,7 @@ export const phone: AreaFlows = {
     {
       id: "comms-keep-account",
       requiresLauncher: "Checks a launcher Ask Alpha request over Messages across a restart or account change.",
+      launcherRoute: ["Messages"],
       title: "What I was asking Alpha, signed out, then as the account that signs in, then as another account",
       stories: [keep],
       phone: accountPerUser,
@@ -1288,6 +1294,7 @@ export const phone: AreaFlows = {
     {
       id: "details",
       requiresLauncher: "Inspects Phone details on the Settings screen.",
+      launcherRoute: ["Settings"],
       title: "Settings → Phone: SIM, carrier and number",
       stories: [details, roles],
       async run(capture) {
@@ -1299,6 +1306,7 @@ export const phone: AreaFlows = {
     {
       id: "details-lines",
       requiresLauncher: "Inspects Phone details on the Settings screen.",
+      launcherRoute: ["Settings"],
       title: "Settings → Phone: access to the SIMs, two lines, an eSIM, roaming, no service, no SIM",
       stories: [details],
       async run(capture) {
@@ -1336,6 +1344,7 @@ export const phone: AreaFlows = {
     {
       id: "details-role",
       requiresLauncher: "Inspects Phone details on the Settings screen.",
+      launcherRoute: ["Settings"],
       title: "Make Alpha the phone app again",
       stories: [roles, details],
       phone: (world) => {

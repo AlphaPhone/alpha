@@ -130,7 +130,7 @@ const alerts: ReadonlyArray<{ minutes: number | undefined; label: string }> = [
 
 const saveOff: Readonly<Record<SaveBlock, string>> = {
   SaveAllowed: "", WaitLoading: "Loading…", WaitSaving: "Saving…", OtherAccount: "Wrong account",
-  CheckEvent: "Event changed", AddTitle: "", NoCalendar: "Calendar unavailable", NoAccess: "",
+  CheckEvent: "", AddTitle: "", NoCalendar: "Calendar unavailable", NoAccess: "",
 };
 
 const scopeWriting: Readonly<Record<Exclude<Editor.Scope, "Unchosen">, WritingOccurrences>> = {
@@ -758,7 +758,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
       {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} dateButton={dateButtonRef} /> : null}
       <Calendars runtime={runtime} dateButton={dateButtonRef} />
       {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
-      {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder}
+      {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder} inert={editor?.shown === true}
         returnDay={s.front && s.overlay === "NoOverlay" && !s.review && !editor?.shown ? returnDay : undefined} /> : null}
       {editor?.shown ? <Form key={editor.formKey} runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
       {s.front ? <DeleteReview runtime={runtime} /> : null}

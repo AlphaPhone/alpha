@@ -642,7 +642,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const today = startOfDay(runtime.runSync(Effect.flatMap(Time, (time) => time.latest())));
   const rows = state?.shown.rows && messagesThread === state.thread ? read : noMessages;
   const privateConversation = useMemo(() => standalone && rows.some(privatePhoneMessage), [standalone, rows]);
-  const chronological = rows.toReversed();
+  const chronological = useMemo(() => rows.toReversed(), [rows]);
   const oldest = chronological[0]?.id;
   const latest = rows[0]?.id;
   const anchor = useCallback((element: HTMLDivElement | null) => {
@@ -664,9 +664,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     nearEndRef.current = true;
     earlierAnchorRef.current = null;
     element.scrollTop = element.scrollHeight;
-    if (typeof ResizeObserver === "undefined") {
-      return () => { scrollRef.current = null; };
-    }
+    if (typeof ResizeObserver === "undefined") return () => { scrollRef.current = null; };
     const resize = new ResizeObserver(() => {
       const saved = earlierAnchorRef.current;
       if (saved && element.scrollHeight !== saved.height) {
@@ -782,7 +780,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   } : undefined;
   return (
     <div data-alpha-messages-conversation="" className="flex min-h-0 flex-1 flex-col"
-      data-screen-withheld={standalone && (privateConversation || several || actions?.copy || actions?.remove || state.page.status === "Failed") ? "" : undefined}
+      data-screen-withheld={standalone && removing(state) ? "pending-message-deletion"
+        : standalone && (privateConversation || several || actions?.copy || actions?.remove || state.page.status === "Failed") ? "" : undefined}
       data-alpha-thin-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-thin-describe={showsOrdinary ? "" : undefined}>
       <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back"
@@ -798,7 +797,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             {openTitle && <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
           </button>
         </h1>
-        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld={standalone ? "" : undefined}
+        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld=""
           aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
       </header>
       {unnamed && contactsOffered && !shortCode(addresses[0] ?? "") && can(person(0)) && (
@@ -1007,7 +1006,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
           if (files.length > 0) void runtime.runPromise(attachAll(files));
         }} />
       ))}
-      {offered && <Button size="icon" className="disabled:opacity-100" aria-label={sendLabel} data-alpha-bar-send disabled={!sendable} onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
+      {offered && <Button size="icon" className="disabled:opacity-100" aria-label={sendLabel} data-alpha-bar-send data-screen-withheld={checking ? undefined : ""} disabled={!sendable} onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
       {editable && !phone.live && voice.state?.dictate && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
     </div>
   );
@@ -1025,7 +1024,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
           <div className="sticky bottom-0 flex shrink-0 flex-wrap justify-end gap-2 bg-inherit">
             {can({ type: "undo" }) && <button type="button" className={`${draftAction} px-3`} onClick={() => void runtime.runPromise(discardMessageDraft(thread))}>Don’t send</button>}
             {editable && <button type="button" className={`${draftAction} px-4 inset-ring-[1.5px] inset-ring-muted-foreground`} data-alpha-draft-edit onClick={edit}>Edit</button>}
-            {dock.open && <button type="button" className={`${draftAction} bg-alpha px-4.5 font-semibold text-alpha-foreground disabled:opacity-50`} data-alpha-draft-send disabled={!sendable} onClick={submit}>{sendLabel}</button>}
+            {dock.open && <button type="button" className={`${draftAction} bg-alpha px-4.5 font-semibold text-alpha-foreground disabled:opacity-50`} data-alpha-draft-send data-screen-withheld={checking ? undefined : ""} disabled={!sendable} onClick={submit}>{sendLabel}</button>}
           </div>
         </div>
       )}

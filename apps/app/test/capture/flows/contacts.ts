@@ -70,7 +70,10 @@ export async function askFromHome({ page }: Capture, text: string) {
 }
 
 
-const fromChat = "Reviews an agent proposal in the launcher conversation, outside the standalone Contacts surface.";
+const fromChat = {
+  requiresLauncher: "Reviews an agent proposal in the launcher conversation, outside the standalone Contacts surface.",
+  launcherRoute: ["Home"],
+} as const;
 
 function twoNumbers(world: PhoneWorld) {
   for (const name of ["Maya Chen", "Priya Nair"]) {
@@ -363,7 +366,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-contact",
-      requiresLauncher: fromChat,
+      ...fromChat,
       phone: twoNumbers,
       title: "The agent asks to text a contact, I pick the number and approve",
       stories: [ask, approve, ended],
@@ -386,7 +389,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-nobody",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent asks to text a name no contact has",
       stories: [ask, approve],
       world(world) {
@@ -404,7 +407,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-number",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent proposes a long text to a number I wrote, and I decline",
       stories: [ask, approve, ended],
       world(world) {
@@ -423,7 +426,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-lost",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "An approved text whose answer was lost",
       stories: [ended, approve],
       world(world) {
@@ -447,7 +450,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-linked",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent proposes a text too long for one, and one with an emoji",
       stories: [ask, approve],
       world(world) {
@@ -471,7 +474,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-changed",
-      requiresLauncher: fromChat,
+      ...fromChat,
       phone: twoNumbers,
       title: "The contact changes on the phone while the agent's call is shown",
       stories: [approve, ended],
@@ -508,7 +511,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-lost",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "An approved call whose answer never came",
       stories: [ended],
       world(world) {
@@ -528,7 +531,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-working",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "An approved call while the phone has not answered",
       stories: [ended, approve],
       world(world) {
@@ -549,7 +552,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-maybe-emergency",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "Approving the agent's call while a call may be an emergency call",
       stories: [approve],
       world(world) {
@@ -570,7 +573,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-contact-emergency",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent asks to call Grandpa, a contact whose number is 911 (a name the owner wrote: names.vibe, request.vibe)",
       stories: [approve, ask],
       world(world) {
@@ -590,7 +593,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-many",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent asks to call a name more contacts share than are shown",
       stories: [ask],
       world(world) {
@@ -612,7 +615,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-unsettled",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "An approved text whose answer was lost and whose record never settles",
       stories: [ended],
       world(world) {
@@ -634,7 +637,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-failed",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "An approved text the radio failed to send",
       stories: [ended],
       world(world) {
@@ -657,7 +660,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-withdrawn",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent's request withdrawn while it is shown",
       stories: [approve],
       world(world) {
@@ -683,7 +686,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-asked-unoffered",
-      requiresLauncher: fromChat,
+      ...fromChat,
+      launcherRoute: ["Home", "Contacts"],
       title: "The agent is asked for a contact change, a picture text, a contact shown and the open contact read: Alpha offers it none of them (families/telephony.vibe:145-174, media-review.vibe:153), so it answers in words",
       stories: [ask, approve, ended, reads],
       async run(capture) {
@@ -719,7 +723,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-lost-read-back",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "Approved texts whose answers were lost: one read back as not sent, one as unknown",
       stories: [ended],
       world(world) {
@@ -751,7 +755,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-deciding",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "A text's review after unlock, during a decision and after a lost answer",
       stories: [approve, ask],
       world(world) {
@@ -815,7 +819,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-asked-twice",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent asks for a second thing while the first is still open",
       stories: [ask, approve],
       world(world) {
@@ -841,7 +845,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-contact",
-      requiresLauncher: fromChat,
+      ...fromChat,
       phone: twoNumbers,
       title: "The agent asks to call a contact, I pick the number and approve",
       stories: [ask, approve, ended],
@@ -864,7 +868,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-choice",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent asks to call Sam, a name two contacts share (a name the owner wrote: names.vibe)",
       stories: [ask, approve],
       world(world) {
@@ -886,7 +890,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-emergency",
-      requiresLauncher: fromChat,
+      ...fromChat,
+      launcherRoute: ["Home", "Phone"],
       title: "Asked to call 911, the agent offers only the empty keypad (grounding.vibe:230, families/telephony.vibe:196, 347)",
       stories: [approve, ended],
       world(world) {
@@ -906,7 +911,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-failed",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "An approved call the phone could not place",
       stories: [ended],
       world(world) {
@@ -925,7 +930,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-keypad",
-      requiresLauncher: fromChat,
+      ...fromChat,
+      launcherRoute: ["Home", "Phone"],
       title: "The agent opens the keypad with a number, and dials nothing",
       stories: [reads, approve],
       world(world) {
@@ -944,7 +950,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-search-failed",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent's search of my contacts fails",
       stories: [ask],
       world(world) {
@@ -961,7 +967,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-draft",
-      requiresLauncher: fromChat,
+      ...fromChat,
+      launcherRoute: ["Home", "Messages"],
       title: "The agent drafts a text to a contact; the draft waits in Messages",
       stories: [ask, approve, suggest],
       world(world) {
@@ -984,7 +991,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-open",
-      requiresLauncher: fromChat,
+      ...fromChat,
+      launcherRoute: ["Messages"],
       title: "The agent reads the conversation I have open, once I approve",
       stories: [reads, approve],
       world(world) {
@@ -1009,7 +1017,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-voicemail",
-      requiresLauncher: fromChat,
+      ...fromChat,
+      launcherRoute: ["Phone"],
       title: "The agent reads the voicemail I have open, once I approve",
       stories: [reads, approve],
       world(world) {
@@ -1034,7 +1043,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-nothing",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent asks to read my open conversation when none is open",
       stories: [reads],
       world(world) {
@@ -1050,7 +1059,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-unread",
-      requiresLauncher: fromChat,
+      ...fromChat,
+      launcherRoute: ["Messages"],
       title: "The agent asks to read a conversation that is open and not yet read",
       stories: [reads],
       world(world) {
@@ -1073,7 +1083,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-latest-sender",
-      requiresLauncher: fromChat,
+      ...fromChat,
       title: "The agent reads who texted me last, by number only",
       stories: [reads, approve],
       world(world) {
@@ -1098,7 +1108,7 @@ export const contacts: AreaFlows = {
       ["agent-sender-failed", "The agent asks who texted me last, and the phone cannot read it", "the read failed: what the owner is told", () => Promise.reject(new Error("The messages could not be read."))],
     ] as const).map(([id, title, ended, reply]) => ({
       id,
-      requiresLauncher: fromChat,
+      ...fromChat,
       title,
       stories: [reads] as const,
       world(world: Scene) {

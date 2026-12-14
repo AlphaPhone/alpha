@@ -8,7 +8,7 @@ import { type Plugin, build, createServer, createServerModuleRunner } from "vite
 import { loadSuiteRegistry } from "../../android/suite/generate-suite.ts";
 import type * as SceneModule from "../fakes/scene.ts";
 import type * as ServeModule from "../fakes/serve.ts";
-import { type AreaFlows, type Capture, type Citation, type ControlAudit, type Flow, verifiedSignInPrivacy } from "./flow.ts";
+import { type AreaFlows, type Capture, type Citation, type ControlAudit, type Flow, verifiedLauncherRoute, verifiedSignInPrivacy } from "./flow.ts";
 import { areaOf, stories } from "./stories.ts";
 
 process.env.ALPHA_FAKES = "1";
@@ -86,7 +86,7 @@ interface Coverage {
 }
 
 const out = path.resolve(flags.out ?? path.join(root, "captures"));
-type AuditTarget = { readonly mode: "launcher"; readonly requiresLauncher?: string } | { readonly mode: "overlay" } | { readonly mode: "app"; readonly view: string; readonly label: string };
+type AuditTarget = ({ readonly mode: "launcher" } & Pick<Flow, "requiresLauncher" | "launcherRoute">) | { readonly mode: "overlay" } | { readonly mode: "app"; readonly view: string; readonly label: string };
 const catalog = stories(root);
 const known = new Set<string>(catalog);
 
@@ -95,6 +95,10 @@ function wrongOf({ area, flows, unshown = [], unreachable = [] }: AreaFlows): re
   return [
     ...flows.filter((flow) => flow.requiresLauncher !== undefined && (!flow.requiresLauncher.trim() || flow.from === "overlay" || flow.from === "nowhere" || flow.page === "site" || flow.device === "browser" || (flags.controls && !suite.some((entry) => entry.id === area && entry.view))))
       .map((flow) => `${area}/${flow.id} needs a standalone app and a reason for walking only in the launcher`),
+    ...flows.filter(({ requiresLauncher, launcherRoute: route }) => route !== undefined && (!requiresLauncher || !Array.isArray(route)
+      || !route.length || route.some((view, at) => !view || view === route[at - 1]
+        || (flags.controls && view !== "Home" && !suite.some((entry) => entry.view === view)))))
+      .map((flow) => `${area}/${flow.id} needs an ordered route of known views and a reason for walking only in the launcher`),
     ...flows.flatMap((flow) => flow.stories.filter((story) => !known.has(story)).map((story) => `${area}/${flow.id} cites ${story}, which is no story of spec/`)),
     ...unshown.filter(({ story }) => !known.has(story)).map(({ story }) => `${area} leaves unshown ${story}, which is no story of spec/`),
     ...unreachable.filter(({ story }) => !known.has(story)).map(({ story }) => `${area} names unreachable ${story}, which is no story of spec/`),
@@ -544,7 +548,11 @@ async function walker(cache: string, size: number) {
       const picked = chosen(walkable, asked);
       const tasks = flags.controls ? picked.flatMap(({ area, flow }) => {
         if (flow.page === "site" || flow.device === "browser" || flow.from === "nowhere") return [];
-        const targets: AuditTarget[] = [flow.from === "overlay" ? { mode: "overlay" } : { mode: "launcher", ...(flow.requiresLauncher && { requiresLauncher: flow.requiresLauncher }) }];
+        const targets: AuditTarget[] = [flow.from === "overlay" ? { mode: "overlay" } : {
+          mode: "launcher",
+          ...(flow.requiresLauncher && { requiresLauncher: flow.requiresLauncher }),
+          ...(flow.launcherRoute && { launcherRoute: flow.launcherRoute }),
+        }];
         const standalone = suite.find((entry) => entry.id === area);
         if (standalone?.view && flow.from !== "overlay" && !flow.requiresLauncher) {
           targets.push({ mode: "app", view: standalone.view, label: standalone.label });
@@ -632,7 +640,7 @@ if (flags.controls) {
   try {
     const walks = await shape.walk(asked, false, told);
     const launcherOnly = walks.flatMap(({ target, area, id }) => target?.mode === "launcher" && target.requiresLauncher
-      ? [{ area, id, reason: target.requiresLauncher }] : []);
+      ? [{ area, id, reason: target.requiresLauncher, route: target.launcherRoute }] : []);
     const flows = walks.map(({ target, area, id, failure, shots }) => {
       const steps = shots.map(({ controls }, index) => ({ step: index + 1, controls: controls ?? null }));
       const expected = suite.find((entry) => entry.id === area)?.view;
@@ -641,12 +649,13 @@ if (flags.controls) {
         : target?.mode === "overlay" ? controls.surface === "overlay" : controls.surface === "monolith" || controls.surface === "launcher";
       const observed = steps.flatMap(({ controls }) => controls && onSurface(controls) && (!expected || controls.view === expected) ? [controls.status] : []);
       const reached = observed.includes("ok");
+      const verifiedRoute = target?.mode === "launcher" && target.launcherRoute ? verifiedLauncherRoute(target.launcherRoute, steps) : undefined;
       const protectedOnly = observed.length > 0 && observed.every((status) => status === "protected");
       const missing = steps.filter(({ controls }) => !controls || !onSurface(controls) || controls.status === "unavailable").length;
       const verifiedOverlay = target?.mode === "overlay" && protectedOnly && steps.every(({ controls }) => controls && controls.counts.protected > 0);
       const verifiedSignIn = target?.mode === "launcher" && area === "account" && id.startsWith("sign-in-")
         && failure === undefined && !missing && protectedOnly && verifiedSignInPrivacy(steps);
-      return { area, id, target: target?.mode, reached, protectedOnly, verifiedOverlay, verifiedSignIn, failed: failure !== undefined, missing, steps };
+      return { area, id, target: target?.mode, reached, verifiedRoute, protectedOnly, verifiedOverlay, verifiedSignIn, failed: failure !== undefined, missing, steps };
     });
     const unmatched = asked.flow?.split(",").filter((id) => !flows.some((one) => one.id === id || `${one.area}/${one.id}` === id)) ?? [];
     const requested = suite.filter(({ id }) => (!asked.area || asked.area.split(",").includes(id))
@@ -657,7 +666,7 @@ if (flags.controls) {
     const report = path.join(out, "control-inventory.json");
     written(report, JSON.stringify({ flows, launcherOnly, protectedOnly, unvisited, unmatched }, null, 2));
     const privateSignIns = flows.filter((one) => one.verifiedSignIn).length;
-    const incomplete = flows.filter((one) => one.failed || (one.target === "overlay" ? !one.verifiedOverlay : !one.reached && !one.verifiedSignIn) || one.missing > 0);
+    const incomplete = flows.filter((one) => one.failed || (one.target === "overlay" ? !one.verifiedOverlay : !(one.verifiedRoute ?? (one.reached || one.verifiedSignIn))) || one.missing > 0);
     const readings = flows.flatMap(({ steps }) => steps.flatMap(({ controls }) => controls ? [controls] : []));
     const missingControls = readings.flatMap((reading) => reading.gaps);
     const gaps = missingControls.length;

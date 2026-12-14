@@ -958,7 +958,6 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
   if (!standalone) holdHomeRole(world);
   world.camera.permission = "denied";
   const start = textReview(world.notes.owner, "open-files-scanner", { type: "screen_press", label: "Scan document" });
-  const close = textReview(world.notes.owner, "close-files-scanner", { type: "screen_press", label: "Close document" });
   world.telephony.textReview = start;
   const alpha = await openFilesSurface(world, standalone);
   try {
@@ -1017,6 +1016,7 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
       ] });
       pastClose = await press("Close document");
     } else {
+      const close = textReview(world.notes.owner, "close-files-scanner", { type: "screen_press", label: "Close document" });
       await ask(scanner, close, "Close document");
       await deviceReceipts(alpha, close).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-files-scanner" })]);
       expect(metadata.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: [
@@ -1064,17 +1064,8 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
   const world = { ...scene(), phone: true, image: true };
   if (!standalone) holdHomeRole(world);
   world.files.scanSaves = "confirmed";
-  const review = textReview(world.notes.owner, "cancel-searchable-pdf", { type: "screen_press", label: "Cancel searchable PDF" });
-  const start = textReview(world.notes.owner, "open-searchable-pdf", { type: "screen_press", label: "Searchable PDF" });
-  const edit = textReview(world.notes.owner, "fill-searchable-pdf-line", { type: "screen_fill", label: "Page 1 line 1", value: correction });
   const openEdges = textReview(world.notes.owner, "correct-scanned-page", { type: "screen_press", label: "Correct page 1" });
-  const rotateEdge = textReview(world.notes.owner, "rotate-scanned-page", { type: "screen_press", label: "Rotate 0°" });
-  const retryEdges = textReview(world.notes.owner, "retry-page-correction", { type: "screen_press", label: "Try again" });
-  const cancelEdges = textReview(world.notes.owner, "cancel-page-correction", { type: "screen_press", label: "Cancel correction" });
-  const openLinks = textReview(world.notes.owner, "open-scanned-links", { type: "screen_press", label: "Review links on page 1" });
-  const closeLinks = textReview(world.notes.owner, "close-scanned-links", { type: "screen_press", label: "Close links" });
-  const recognizePage = textReview(world.notes.owner, "read-exact-scan-page", { type: "screen_press", label: "Read text on page 2" });
-  world.telephony.textReview = start;
+  world.telephony.textReview = openEdges;
   const alpha = await openFilesSurface(world, standalone);
   try {
     const files = page.getByRole("button", { name: "Files tools", exact: true });
@@ -1095,7 +1086,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     const openReview = () => scanner.getByRole("button", { name: "Searchable PDF", exact: true }).click();
     await expect.element(scanner.getByRole("button", { name: "Searchable PDF", exact: true })).toBeEnabled();
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
-    const ask = async (scope: typeof scanner, words: string, proposed: typeof review, reveal?: () => void) => {
+    const ask = async (scope: typeof scanner, words: string, proposed: typeof openEdges, reveal?: () => void) => {
       world.telephony.textReview = proposed;
       const dock = scope.getByRole("region", { name: "Ask Alpha", exact: true });
       await expect.element(dock).toBeVisible();
@@ -1145,6 +1136,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       await nativePress("Rotate 90°");
       await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(180deg)");
     } else {
+      const rotateEdge = textReview(world.notes.owner, "rotate-scanned-page", { type: "screen_press", label: "Rotate 0°" });
       await ask(edges, "Press Rotate 0°", rotateEdge);
       await deviceReceipts(alpha, rotateEdge).toEqual([expect.objectContaining({ outcome: "applied", operationId: "rotate-scanned-page" })]);
       await expect.poll(() => cropPreview.element().parentElement?.style.transform).toBe("rotate(90deg)");
@@ -1166,6 +1158,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       await nativePress("Try again");
       expect(bridge?.perform(previous ?? "")).toBe("refused");
     } else {
+      const retryEdges = textReview(world.notes.owner, "retry-page-correction", { type: "screen_press", label: "Try again" });
       await ask(edges, "Press Try again", retryEdges);
       await deviceReceipts(alpha, retryEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "retry-page-correction" })]);
     }
@@ -1175,6 +1168,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
     if (standalone) {
       await nativePress("Cancel correction");
     } else {
+      const cancelEdges = textReview(world.notes.owner, "cancel-page-correction", { type: "screen_press", label: "Cancel correction" });
       await ask(edges, "Press Cancel correction", cancelEdges);
       await deviceReceipts(alpha, cancelEdges).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-page-correction" })]);
       expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Correct page edges", controls: [
@@ -1195,6 +1189,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       showLinks();
       await nativePress("Review links on page 1");
     } else {
+      const openLinks = textReview(world.notes.owner, "open-scanned-links", { type: "screen_press", label: "Review links on page 1" });
       await ask(scanner, "Press Review links on page 1", openLinks, showLinks);
       await deviceReceipts(alpha, openLinks).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-scanned-links" })]);
     }
@@ -1210,6 +1205,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       expect(bridge?.perform(previous ?? "")).toBe("refused");
       await nativePress("Close links");
     } else {
+      const closeLinks = textReview(world.notes.owner, "close-scanned-links", { type: "screen_press", label: "Close links" });
       await ask(links, "Press Close links", closeLinks);
       await deviceReceipts(alpha, closeLinks).toEqual([expect.objectContaining({ outcome: "applied", operationId: "close-scanned-links" })]);
       const metadata = world.ask.metadata?.at(-1);
@@ -1226,6 +1222,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       expect(nativeOffer()?.controls.map(({ label }) => label).filter((label) => label !== "Review links on page 1")).toEqual(["Correct page 1", "Searchable PDF"]);
       await nativePress("Searchable PDF");
     } else {
+      const start = textReview(world.notes.owner, "open-searchable-pdf", { type: "screen_press", label: "Searchable PDF" });
       await ask(scanner, "Press Searchable PDF", start);
       await deviceReceipts(alpha, start).toEqual([expect.objectContaining({ outcome: "applied", operationId: "open-searchable-pdf" })]);
       expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "files", layer: "Scan document", controls: expect.arrayContaining([
@@ -1265,6 +1262,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       showCrop();
       expect(offer()?.controls.map(({ label }) => label).filter((label) => label !== "Review links on page 1")).toEqual(["Correct page 1", "Searchable PDF"]);
     } else {
+      const edit = textReview(world.notes.owner, "fill-searchable-pdf-line", { type: "screen_fill", label: "Page 1 line 1", value: correction });
       await ask(dialog, "Fill Page 1 line 1 with Updated line", edit);
       await deviceReceipts(alpha, edit).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-searchable-pdf-line" })]);
       await expect.element(text).toHaveValue(correction);
@@ -1273,6 +1271,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
         expect.objectContaining({ label: "Page 1 line 1", role: "field" }),
       ] } });
       expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(/Private|Keep reviewed text|Save reviewed/u);
+      const review = textReview(world.notes.owner, "cancel-searchable-pdf", { type: "screen_press", label: "Cancel searchable PDF" });
       await ask(dialog, "Press Cancel searchable PDF", review);
       await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "cancel-searchable-pdf" })]);
       const metadata = world.ask.metadata?.at(-1);
@@ -1308,6 +1307,7 @@ it.each(["Launcher", "standalone Files"] as const)('Review a searchable PDF in %
       await nativePress(read);
       expect(bridge?.perform(previous ?? "")).toBe("refused");
     } else {
+      const recognizePage = textReview(world.notes.owner, "read-exact-scan-page", { type: "screen_press", label: "Read text on page 2" });
       await ask(scanner, `Press ${read}`, recognizePage, showRead);
       await deviceReceipts(alpha, recognizePage).toEqual([expect.objectContaining({ outcome: "applied", operationId: "read-exact-scan-page" })]);
       const metadata = world.ask.metadata?.at(-1);

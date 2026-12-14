@@ -367,20 +367,20 @@ effect function calendarForward(current: () => Promise<boolean>): boolean!!(Devi
 
 // spec/app/calendar/writing.md, "A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone"
 /** Bring Calendar to the front with the writable phone calendar selected when Android names one. */
-effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore | PhoneCalendar | OwnerReady) {
+effect function openDraft(fields: Fields, current: () => Promise<boolean>, continueDraft: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore | PhoneCalendar | OwnerReady) {
   if (!(try calendarForward(current))) return false
   const phone = try PhoneCalendar
   const source = phone.present ? (phone.prepareSource() catch () => undefined) : undefined
-  const still = tryPromise(current) catch () => false
-  return still && (try (try Device).showing())
+  const still = tryPromise(continueDraft) catch () => false
+  return still && Shell.showing(try (try Shell.Machine).get(), "Calendar") && (try (try Device).showing())
     && (try fromNote(source === undefined ? fields : { ...fields, calendar: "Phone" }, civilDay(fields.begin)))
 }
 
 // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
 /** The agent's new event: Calendar's new-event form opens holding what the owner gave, and the owner saves it there. */
-export effect function draftEvent(operation: NewEvent, current: () => Promise<boolean>) {
+export effect function draftEvent(operation: NewEvent, current: () => Promise<boolean>, continueDraft: () => Promise<boolean>) {
   const editor = try Editor.Machine
-  const opened = Editor.canFromNote(try editor.get()) && (try openDraft(draftFields(operation, try (try Time).latest()), current))
+  const opened = Editor.canFromNote(try editor.get()) && (try openDraft(draftFields(operation, try (try Time).latest()), current, continueDraft))
   const held = !opened && (tryPromise(current) catch () => false) && (try (try Device).showing()) && (try editor.get()).form !== "NoForm"
   const result = readResult(operation, { kind: "calendar-draft", status: opened ? "opened" : held ? "draft-open" : "unavailable" })
   if (result === undefined) return undefined
@@ -441,14 +441,17 @@ function formChanges(row: Row): boolean {
 }
 
 /** Open `row`'s form holding `fields` as its first edit, with Calendar in front beside Ask Alpha; whether it opened. */
-effect function openChange(row: Row, fields: Fields, owner: number, day: number, current: () => Promise<boolean>, sameTarget: boolean!!(View.Machine | Shown)) {
+effect function openChange(row: Row, fields: Fields, owner: number, day: number, current: () => Promise<boolean>, continueDraft: () => Promise<boolean>, sameTarget: boolean!!(View.Machine | Shown | Device | Shell.Machine)) {
   const editor = try Editor.Machine
   const edit: Event = { type: "editEvent", id: row.id, revision: row.revision, day: civilDay(row.begin), repeats: row.recurring }
   if (!Editor.enabled(try editor.get(), edit) || !(try calendarForward(current))) return false
   const view = try View.Machine
   const ready = timeout(Stream.runHead(Stream.filter(view.changes, (s) =>
     s.owner !== owner || s.anchor !== day || (s.front && !View.reading(s)))), readsSettleWithin) catch () => Option.none<View.Calendar>()
-  if (Option.isNone(ready) || ready.value.owner !== owner || ready.value.anchor !== day || !ready.value.front ||
+  if (Option.isNone(ready) || ready.value.owner !== owner || ready.value.anchor !== day || !ready.value.front) return false
+  const live = tryPromise(continueDraft) catch () => false
+  const screen = try view.get()
+  if (!live || screen.owner !== owner || screen.anchor !== day || !screen.front || View.reading(screen) ||
     !Shell.showing(try (try Shell.Machine).get(), "Calendar") || !(try (try Device).showing())) return false
   const gate = try OwnerReady
   const state = try editor.get()
@@ -476,7 +479,7 @@ effect function openChange(row: Row, fields: Fields, owner: number, day: number,
 
 // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"; spec/app/calendar/editor.md, "A new form opens for a day, and an event opens for editing at the revision read, only when no other draft is kept"
 /** The agent's change to an event the owner pointed at: Calendar finds it among the events it shows and opens its form holding the change, which the owner saves there; otherwise the agent is told why no form opened. */
-export effect function draftChange(operation: EventEdit, current: () => Promise<boolean>) {
+export effect function draftChange(operation: EventEdit, current: () => Promise<boolean>, continueDraft: () => Promise<boolean>) {
   const approved = tryPromise(current) catch () => false
   if (!approved || !(try (try Device).showing())) return unopened
   const gate = try OwnerReady
@@ -521,7 +524,8 @@ export effect function draftChange(operation: EventEdit, current: () => Promise<
         if (latest === undefined) return false
         const settled = timeout(Stream.runHead(Stream.filter(view.changes, (s) =>
           s.owner !== form.owner || !s.front || s.anchor !== day || !View.reading(s))), readsSettleWithin) catch () => Option.none<View.Calendar>()
-        if (Option.isNone(settled)) return false
+        if (Option.isNone(settled) || !(tryPromise(continueDraft) catch () => false) ||
+          !Shell.showing(try (try Shell.Machine).get(), "Calendar") || !(try (try Device).showing())) return false
         const active = try view.get()
         if (active.owner !== form.owner || !active.front || active.anchor !== day || !View.canRefresh(active) ||
           (allows(active.access) && active.phone.status !== "Loaded") ||
@@ -531,7 +535,7 @@ export effect function draftChange(operation: EventEdit, current: () => Promise<
         const [only] = matches
         return matches.length === 1 && only?.id === row.id && only.revision === row.revision && formChanges(only)
       }
-      return (try openChange(row, fields, form.owner, day, current, sameTarget)) ? answer("opened", [row], fields) : unopened
+      return (try openChange(row, fields, form.owner, day, current, continueDraft, sameTarget)) ? answer("opened", [row], fields) : unopened
     }
   }
 }

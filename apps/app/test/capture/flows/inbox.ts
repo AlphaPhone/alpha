@@ -2654,6 +2654,8 @@ const flows: Flow[] = [
       const addresses = page.locator("[aria-label='Contact addresses'] button");
       await openInbox(capture);
       await named(page, "Compose").click();
+      await named(page, "Choose contacts").waitFor();
+      await shot("the draft before choosing contacts");
       const answer = await holdNative(page, "ElizaContacts", "requestPermissions");
       await named(page, "Choose contacts").click();
       await seen(page, "Reading contacts…");
@@ -2695,6 +2697,8 @@ const flows: Flow[] = [
       const settings = () => page.evaluate(() => (globalThis as unknown as { alphaCapture: { world: { settings: { opened: string[] } } } }).alphaCapture.world.settings.opened);
       await openInbox(capture);
       await named(page, "Compose").click();
+      await named(page, "Choose contacts").waitFor();
+      await shot("the draft before choosing contacts");
       await named(page, "Choose contacts").click();
       await seen(page, "Allow Contacts in Settings");
       await shot("Android refused Contacts: Allow Contacts in Settings, no Settings button");

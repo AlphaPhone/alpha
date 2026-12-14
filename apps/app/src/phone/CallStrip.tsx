@@ -12,6 +12,7 @@ import type { Machine as CommsMachine } from "../../gen/app__phone__comms.effect
 import { endPlace } from "../../gen/app__phone__comms.ts";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import { isCommsView } from "../shell/views.tsx";
+import { isStandaloneAppSurface } from "../surface.ts";
 import { hangupButton } from "./icons.ts";
 import { From } from "../runtime/index.vibe";
 import { shallow } from "../runtime/ui.tsx";
@@ -86,7 +87,8 @@ export function CallStrip({ runtime, stage = false }: CallStripProps) {
   const end = { type: "endAsked", callId: call.id } as const;
   const ending = !stage || (comms !== undefined && endPlace(comms) === "EndInCard");
   return (
-    <div role="region" aria-label="Ongoing call" data-alpha-call-strip={stage ? "stage" : "over"} ref={stage ? undefined : pageMark("alpha-call-strip-over")} className={cn(
+    <div role="region" aria-label="Ongoing call" data-screen-withheld={stage && isStandaloneAppSurface() ? "" : undefined}
+      data-alpha-call-strip={stage ? "stage" : "over"} ref={stage ? undefined : pageMark("alpha-call-strip-over")} className={cn(
       "mx-auto flex h-13 shrink-0 items-center gap-1 rounded-full px-0.5 text-alpha-foreground shadow-bar dark:shadow-bar-dark",
       stage ? "w-[calc(100%_-_1.5rem)]" : "absolute inset-x-3 top-[calc(var(--alpha-call-inset-top)_+_0.375rem)] z-alert",
       stage && open && "max-w-[26.5rem]",

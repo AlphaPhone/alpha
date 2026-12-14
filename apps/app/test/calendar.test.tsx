@@ -605,6 +605,7 @@ describe("Calendar without a connected account", () => {
     await openReminder(running, /^Bring the blue notebook,/);
     await chooseEventAction("Edit event");
     await until(alpha, runtime, Editor, (state) => state.form === "EditReminder" && state.shown);
+    expect(document.querySelector("[data-alpha-subview=calendar-detail]")?.hasAttribute("inert")).toBe(true);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe(selected.title);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Reminder time"]')?.value).toBe("09:30");
     await fill("Notes", "Take the earlier draft.");
@@ -3046,6 +3047,9 @@ describe("in a browser", () => {
     serverStandup.metadata = { ...serverStandup.metadata, etag: "3" };
     await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
     await until(alpha, runtime, Editor, (e) => e.draft.sync === "Conflicted");
+    const notices = [...document.querySelectorAll('[role="status"]')].filter((node) => node.textContent?.includes("Event changed"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.textContent).toContain("Keep my changes");
     expect(title()).toBe("Standup draft");
     await press("Use the saved event");
     await until(alpha, runtime, Editor, (e) => e.draft.sync === "Kept");
@@ -3765,7 +3769,7 @@ describe("the agent on a phone", () => {
     }
   });
 
-  for (const by of ["time", "title", "expired"] as const) {
+  for (const by of ["time", "title", "expired", "expired on arrival"] as const) {
     // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
     it("waits for the first Calendar owner on an edit from Home (" + by + ")", async () => {
       const world = morning(true);
@@ -3777,10 +3781,13 @@ describe("the agent on a phone", () => {
       const reads = world.accountReads;
       world.accountAnswer = held.promise;
       let active = true;
-      const current = vi.fn(() => Promise.resolve(active));
+      const readShell = Shell.use((shell) => shell.get());
+      const inCalendar = async () => (await alpha.runtime.runPromise(readShell)).trail.at(-1) === "Calendar";
+      const current = vi.fn(async () => active && !(await inCalendar()));
+      const continueDraft = vi.fn(async () => active && (await inCalendar()) && by !== "expired on arrival");
       const event = by === "time" ? { date: "2026-11-24", time: "18:00" } : { title: "Gym" };
       const attempt = executeMedia(alpha, { type: "calendar_edit_local", event, change: { time: "19:00" } },
-        { proposalId: "cold-edit", operationId: "cold-edit", attemptId: 1 }, { current });
+        { proposalId: "cold-edit", operationId: "cold-edit", attemptId: 1 }, { current, continueDraft });
       try {
         await vi.waitFor(() => {
           expect(world.accountReads).toBeGreaterThan(reads);
@@ -3792,9 +3799,11 @@ describe("the agent on a phone", () => {
         await drawn(() => held.resolve());
       }
       const runtime = calendar.runtime(alpha);
-      if (by === "expired") {
+      if (by === "expired" || by === "expired on arrival") {
         expect(await attempt).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-        expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual([]);
+        expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual(by === "expired" ? [] : ["Calendar"]);
+        expect(continueDraft).toHaveBeenCalledTimes(by === "expired" ? 0 : 1);
+        expect(await runtime.runPromise(Editor.use((editor) => editor.get()))).toMatchObject({ form: "NoForm", issuedDraft: 0 });
         expect(localStorage.getItem("alpha.calendar.form.1")).toBeNull();
       } else {
         await vi.waitFor(async () => {
