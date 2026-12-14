@@ -33,6 +33,26 @@ const emptyMessage = (text: string, metadata?: Record<string, unknown>) =>
 
 const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
 
+function clockGuidance(action: AgentAction, role: "clock" | "timer", viewsAllowed: boolean) {
+  const agentId = stringToUuid(`${role}-agent`);
+  const owner = stringToUuid(`${role}-owner`);
+  const roomId = stringToUuid(`${role}-room`);
+  const runtime = { agentId, character: { name: "Alpha" }, adapter: {} } as unknown as AgentRuntime;
+  const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed, completesReads: true });
+  const read = async (text: string, observation: { view: string; sensitive: boolean; revision: number; timeZone?: string }, entityId = owner) => {
+    const id = stringToUuid(text);
+    const message = { id, roomId, agentId, entityId, content: { source: "device", text, metadata: { observation } } };
+    const session = await port.begin({ headers: new Map(), conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+    if (!session) throw new Error("Expected a live Clock turn");
+    try {
+      return await session.run(() => Promise.resolve(turnNotes.get(action)?.(runtime, message)));
+    } finally {
+      await session.end();
+    }
+  };
+  return { read, owner, runtime };
+}
+
 function settingsFake() {
   const settings = new Map<string, string | boolean | null>();
   return {
@@ -234,23 +254,9 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
   it("guides a single owner alarm in phone time without acting on quotes, questions or ambiguous times", async () => {
     const store = new AlphaAppsStore();
     const alarm = actionOf(createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin, "CLOCK_ALARM");
-    const agentId = stringToUuid("clock-agent");
-    const owner = stringToUuid("clock-owner");
-    const roomId = stringToUuid("clock-room");
-    const runtime = { agentId, character: { name: "Alpha" }, adapter: {} } as unknown as AgentRuntime;
-    const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed: false, completesReads: true });
+    const { read, owner } = clockGuidance(alarm, "clock", false);
     const observation = { view: "home", revision: 7, sensitive: false, timeZone: "America/Los_Angeles" };
-    const note = async (text: string, entityId = owner) => {
-      const id = stringToUuid(text);
-      const message = { id, roomId, agentId, entityId, content: { source: "device", text, metadata: { observation } } };
-      const session = await port.begin({ headers: new Map(), conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
-      if (!session) throw new Error("Expected a live Clock turn");
-      try {
-        return await session.run(() => Promise.resolve(turnNotes.get(alarm)?.(runtime, message)));
-      } finally {
-        await session.end();
-      }
-    };
+    const note = (text: string, entityId = owner) => read(text, observation, entityId);
     expect(await note("Create a new alarm for 3pm today")).toMatch(/CLOCK_ALARM.*hour=15, minute=0.*America\/Los_Angeles.*tomorrow/u);
     expect(await note("Wake me up at 12:05 AM")).toContain("hour=0, minute=5");
     expect(await note("Please set an alarm for 12 PM.")).toContain("hour=12, minute=0");
@@ -271,23 +277,9 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     let now = Date.UTC(2026, 11, 13, 16);
     const store = new AlphaAppsStore({ now: () => now });
     const timer = actionOf(createAlphaAppsPlugin({ store, timeZone: "UTC" }).plugin, "CLOCK_TIMER");
-    const agentId = stringToUuid("timer-agent");
-    const owner = stringToUuid("timer-owner");
-    const roomId = stringToUuid("timer-room");
-    const runtime = { agentId, character: { name: "Alpha" }, adapter: {} } as unknown as AgentRuntime;
-    const port = deviceTurnPort(runtime, () => Effect.succeed(deviceOwner(agentId, owner)), { viewsAllowed: true, completesReads: true });
-    const note = async (text: string, view = "home", entityId = owner, sensitive = false) => {
-      const id = stringToUuid(text);
-      const observation = { view, sensitive, revision: 3 };
-      const message = { id, roomId, agentId, entityId, content: { source: "device", text, metadata: { observation } } };
-      const session = await port.begin({ headers: new Map(), conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
-      if (!session) throw new Error("Expected a live Clock turn");
-      try {
-        return await session.run(() => Promise.resolve(turnNotes.get(timer)?.(runtime, message)));
-      } finally {
-        await session.end();
-      }
-    };
+    const { read, owner, runtime } = clockGuidance(timer, "timer", true);
+    const note = (text: string, view = "home", entityId = owner, sensitive = false) =>
+      read(text, { view, sensitive, revision: 3 }, entityId);
     const request = "Start a tea timer for three minutes and return to Home";
     expect(await note(request)).toMatch(/CLOCK_TIMER.*action=start.*durationSeconds.*label.*no navigation/u);
     expect(await note("Give me a 45-second countdown")).toContain("CLOCK_TIMER");
