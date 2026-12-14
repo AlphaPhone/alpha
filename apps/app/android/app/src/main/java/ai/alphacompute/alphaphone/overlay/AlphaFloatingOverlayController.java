@@ -1954,6 +1954,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void endAssist() {
+        chatClient.retireScreenSpeech();
         cancelAssistEntry();
         chatClient.carrySheetVoiceCapture(this::deliverAmbientVoice);
         externalScreenReveal = null;
@@ -2505,6 +2506,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void changeUnderlyingScreen(String pkg, boolean blocked, boolean eligible, boolean repeated) {
+        chatClient.retireScreenSpeech();
         var previous = capturedScreen;
         var visit = coreAssistVisit;
         boolean admitted = visit != null && visit.hasAdmittedOwnedApp();
@@ -10869,6 +10871,7 @@ public final class AlphaFloatingOverlayController implements
         if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) hideScreenOptions();
         if (!seeScreenEnabled) {
             screenConsent = new Object();
+            chatClient.retireScreenSpeech();
             AlphaControlRuntimeBridge.withdrawScreenContent();
             if (screenConsentHidden) AlphaScreenContextActivity.cancel();
             stopFollowingScreen();

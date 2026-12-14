@@ -2426,6 +2426,76 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    public void screenDescriptionNeedsItsOriginalVisitBeforeSynthesisAndPlayback() throws Exception {
+        for (String stage : List.of("current", "queued", "permission", "offer", "switched", "playing")) {
+            var listener = new RecordingListener();
+            var permitted = new AtomicBoolean(true);
+            var visible = new AtomicBoolean(true);
+            var ready = new AtomicReference<Consumer<JSONObject>>();
+            var calls = new ArrayList<String>();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                calls.add(method);
+                if ("synthesizeLocal".equals(method)) ready.set(resolve);
+                else resolve.accept(new JSONObject());
+                return true;
+            })) {
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(permitted::get, () -> true, () -> false,
+                    turn -> { throw new AssertionError("A description cannot start an action"); }, () -> null);
+                var source = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
+                client.sendPrompt("Describe the screen", source, true, true,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
+                        "Find in page is open.", visible::get)), access, () -> false, null);
+                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of("Find in page is open."), listener.assistantReplies);
+                if ("queued".equals(stage)) visible.set(false);
+                ShadowLooper.shadowMainLooper().idle();
+                if ("queued".equals(stage)) {
+                    assertTrue(calls.isEmpty());
+                    assertFalse(client.isVoicePlaybackActive());
+                    continue;
+                }
+                assertEquals(List.of("synthesizeLocal"), calls);
+                if ("permission".equals(stage)) permitted.set(false);
+                if ("offer".equals(stage)) visible.set(false);
+                if ("switched".equals(stage)) client.retireScreenSpeech();
+                var audio = new JSONObject().put("playbackId", "screen");
+                ready.get().accept(audio);
+                if ("playing".equals(stage)) client.retireScreenSpeech();
+                ready.get().accept(audio);
+                assertEquals(stage, switch (stage) {
+                    case "current" -> List.of("synthesizeLocal", "play");
+                    case "playing" -> List.of("synthesizeLocal", "play", "cancel", "stopPlayback");
+                    default -> List.of("synthesizeLocal", "cancel", "stopPlayback");
+                }, calls);
+                assertEquals(stage, "current".equals(stage), client.isVoicePlaybackActive());
+            }
+        }
+    }
+
+    @Test
+    public void retiringScreenAccessCannotStopAnOrdinaryReplyOrAManualReading() throws Exception {
+        for (boolean manual : List.of(false, true)) {
+            var ready = new AtomicReference<Consumer<JSONObject>>();
+            var calls = new ArrayList<String>();
+            try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), (plugin, method, id, options, resolve, reject) -> {
+                calls.add(method);
+                if ("synthesizeLocal".equals(method)) ready.set(resolve);
+                else resolve.accept(new JSONObject());
+                return true;
+            })) {
+                assertTrue(manual ? client.readMessageAloud("Earlier answer") : client.speakText("Ordinary reply"));
+                client.retireScreenSpeech();
+                ready.get().accept(new JSONObject().put("playbackId", "other"));
+                client.retireScreenSpeech();
+                assertEquals(List.of("synthesizeLocal", "play"), calls);
+                assertTrue(client.isVoicePlaybackActive());
+            }
+        }
+    }
+
     @Test
     public void synthesisFinishesOnceAndLatePlaybackFailureCannotEndANewerRequest() throws Exception {
         var listener = new RecordingListener();

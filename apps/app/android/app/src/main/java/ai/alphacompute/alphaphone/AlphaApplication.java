@@ -187,14 +187,7 @@ public final class AlphaApplication extends Application {
      unregisterReceiver(credentialWake);
      credentialWake = null;
     }
-    if (!main || !AlphaAgentService.isUnlockedForegroundUser(this)) return;
-    if (BuildConfig.ALPHA_CORE_HEADLESS || AlphaAgentService.shouldUseLocalRunner(this)) {
-     try {
-      AlphaAgentService.ensureAgentStarted(this);
-     } catch (IllegalStateException deferred) {
-      android.util.Log.w("AlphaApplication", "Resident start deferred after credential recovery");
-     }
-    }
+    resumeAfterCredentialRecovery(this, main);
    });
   credentialStartup = startup;
   startup.run();
@@ -204,6 +197,17 @@ public final class AlphaApplication extends Application {
     @Override public void onReceive(Context context, Intent intent) { startup.run(); }
    };
    registerWithUserPresent(this, credentialWake, actions);
+  }
+ }
+
+ // spec/agent/index.md, "An unreadable credential store pauses startup and preserves the current account"
+ static void resumeAfterCredentialRecovery(Context context, boolean main) {
+  if (!main || !AlphaAgentService.isUnlockedForegroundUser(context)) return;
+  try {
+   RuntimeUpdatePause.beforeStart();
+   AlphaAgentService.ensureAgentStarted(context);
+  } catch (IllegalStateException deferred) {
+   Log.w(TAG, "Resident start deferred after credential recovery");
   }
  }
 
