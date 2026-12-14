@@ -1038,6 +1038,65 @@ it('Reviews schedule choices in the current native workflow draft and cancels wi
   expect(await rows.count()).toBe(before);
 });
 
+it('Edits a stopped workflow in place and turns it off only on confirmation (spec/app/workflows/builder.md, "Story: Save a workflow on the agent once")', async () => {
+  const { action, phone, page } = await preview("index");
+  await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Workflows");
+  const rows = phone.locator('[data-act="wf-open-detail"]');
+  const before = await rows.count();
+  await phone.getByRole("button", { name: /^Daily Morning Brief/ }).click();
+  expect(await phone.getByRole("button", { name: "Edit steps" }).count()).toBe(0);
+  await action("stopRun").click();
+  await action("openBuilder").click();
+  const name = phone.getByLabel("Workflow name", { exact: true });
+  expect(await name.inputValue()).toBe("Daily Morning Brief");
+  expect(await phone.getByLabel("Schedule time").inputValue()).toBe("07:00");
+  await phone.getByText("Workflow steps (4)", { exact: true }).waitFor();
+  await name.fill("Morning review");
+  await phone.getByLabel("Step details").fill("Check tomorrow’s events");
+  await phone.getByRole("button", { name: "Add step", exact: true }).click();
+  await action("reviewSave").click();
+  await phone.getByText(/This updates the existing workflow. It will be off after saving./).waitFor();
+  await phone.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.keyboard.press("Escape");
+  expect(await phone.getByRole("switch", { name: "Toggle Daily Morning Brief" }).getAttribute("aria-checked")).toBe("true");
+  await action("openBuilder").click();
+  expect(await name.inputValue()).toBe("Morning review");
+  await action("reviewSave").click();
+  await action("confirmSave").and(phone.getByRole("button", { name: "Save workflow" })).click();
+  expect(await phone.getByRole("switch", { name: "Toggle Morning review" }).getAttribute("aria-checked")).toBe("false");
+  await phone.locator('[data-proto-id="wf-runs-list"]').getByText("Stopped", { exact: true }).waitFor();
+  await action("openBuilder").click();
+  await phone.getByText("Workflow steps (5)", { exact: true }).waitFor();
+  await phone.getByText("Check tomorrow’s events", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  expect(await rows.count()).toBe(before);
+  await rows.filter({ hasText: "Morning review" }).waitFor();
+});
+
+it('Leaves untouched steps without a draft and prevents stale edits (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
+  const { action, phone, page } = await preview("workflows");
+  const toggle = phone.getByRole("switch", { name: "Toggle Receipt Note Archiver" });
+  await phone.getByRole("button", { name: /^Receipt Note Archiver/ }).click();
+  await action("openBuilder").click();
+  await page.keyboard.press("Escape");
+  await toggle.click();
+  await action("openBuilder").click();
+  const name = phone.getByLabel("Workflow name", { exact: true });
+  await name.fill("Archive receipts");
+  await page.keyboard.press("Escape");
+  await toggle.click();
+  await action("openBuilder").click();
+  await phone.getByText("This workflow changed. Your draft is still on this phone.", { exact: true }).waitFor();
+  expect(await action("reviewSave").count()).toBe(0);
+  expect(await name.count()).toBe(0);
+  await phone.getByRole("button", { name: "Discard draft" }).click();
+  await phone.getByRole("button", { name: "Confirm discard" }).click();
+  await action("openBuilder").click();
+  expect(await name.inputValue()).toBe("Receipt Note Archiver");
+});
+
 it('Stops the pending run from Workflows (spec/app/workflows/runs.md, "Story: Stop a run")', async () => {
   const { action, phone, page } = await preview("index");
   await page.getByRole("link", { name: "Workflows" }).click();

@@ -35,7 +35,7 @@ import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, o
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { morningLoop, phoneSource } from "./fakes/digests.ts";
-import { nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
+import { editableStatement, nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
 
 underAct();
 afterEach(closeAll);
@@ -660,6 +660,307 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(world.workflows.created.map((flow) => flow.name)).toEqual([timed.name]);
   });
 
+  // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+  function statementWorld() {
+    const world = scene();
+    const original = editableStatement(world.workflows);
+    return { world, original };
+  }
+
+  async function selectRoutine(alpha: Alpha, area: ReturnType<typeof workflows.runtime>, name: string) {
+    await choose(name);
+    await until(alpha, area, Sheet, (state) => state.history.status === "Loaded");
+    await until(alpha, area, Runs, (state) => state.reading.status === "Loaded");
+    await until(alpha, area, Definition, (state) => state.detail.status === "Loaded");
+  }
+
+  async function statementPage(world: Scene, restart = false) {
+    const mounted = restart ? await open(world, only("home", "notice", "view:Workflows")) : await openWorkflowsMount(world);
+    const { alpha } = mounted;
+    const area = workflows.runtime(alpha);
+    await until(alpha, area, Listing, (state) => state.list.status === "Loaded" && state.complete);
+    await selectRoutine(alpha, area, world.workflows.statement.name);
+    const key = "alpha/workflows/draft/" + encodeURIComponent(await area.runPromise(ownerAt()));
+    return { ...mounted, world, area, key, store: area.runSync(KeyValueStore.KeyValueStore) };
+  }
+
+  type StatementPage = Awaited<ReturnType<typeof statementPage>>;
+  const revised = "Revised monthly statement";
+  const readSlot = ({ area, key, store }: StatementPage, suffix = "") => area.runPromise(store.get(key + suffix));
+
+  async function openStatementEditor({ alpha, area }: StatementPage, status: "Loaded" | "Failed" = "Loaded") {
+    await press("Edit steps");
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === status);
+  }
+
+  async function changedStatement() {
+    const { world, original } = statementWorld();
+    const page = await statementPage(world);
+    await openStatementEditor(page);
+    expect(page.area.runSync(DraftWords).snapshot()).toMatchObject({ name: original.name, steps: original.steps });
+    await write("Name", revised);
+    await until(page.alpha, page.area, Builder, (state) => state.name === revised.length && state.draft.sync === "Kept");
+    return page;
+  }
+
+  async function sendEdit({ alpha, area }: StatementPage) {
+    await press("Review workflow");
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain(revised);
+    await pressOnTop("Save workflow");
+    await until(alpha, area, Builder, (state) => state.save.attempt.id > 0 && !state.save.live);
+  }
+
+  it("updates only the reviewed routine and opens the edited version from the refreshed detail", async () => {
+    // spec/app/workflows/builder.md, "Confirming records the save of what was shown, on the version read, and sends it once"
+    const page = await changedStatement();
+    const host = page.world.workflows;
+    const neighbor = { ...host.statement, id: "neighbor", name: "Neighbor" };
+    host.created.push({ ...neighbor });
+    const { id, versionId } = host.statement;
+    await write("Text", "Second instruction");
+    await press("Add step");
+    await until(page.alpha, page.area, Builder, (state) => state.steps.length === 2 && state.draft.sync === "Kept");
+    await sendEdit(page);
+    expect(host.phoneWrites).toMatchObject([{ target: id, body: {
+      expectedVersionId: versionId, spec: { name: revised, steps: [{ id: "source", text: "Reviewed statement text" }, { text: "Second instruction" }] },
+    } }]);
+    expect(host.created).toEqual([neighbor]);
+    expect(host.statement).toMatchObject({ id, name: revised });
+    expect(host.statement.versionId).not.toBe(versionId);
+    expect([await readSlot(page), await readSlot(page, "/submit")]).toEqual([undefined, undefined]);
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(button("Edit steps")).toBeDefined();
+      expect(document.body.textContent).toContain(revised);
+    });
+    await openStatementEditor(page);
+    expect(page.area.runSync(DraftWords).snapshot().steps).toHaveLength(2);
+  });
+
+  it("backing out of untouched remote steps leaves Add to Workflows empty", async () => {
+    const page = await statementPage(statementWorld().world);
+    const { alpha, area } = page;
+    await openStatementEditor(page);
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    expect(button("Edit steps")).toBeDefined();
+    expect(await readSlot(page)).toBeUndefined();
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ name: "", steps: [] });
+  });
+
+  it("reserves an emptied edit for its original version until the owner discards it", async () => {
+    // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+    const { world, original } = statementWorld();
+    const { statement, created } = world.workflows;
+    const target = { workflowId: statement.id, versionId: statement.versionId };
+    const neighbor = { ...original, name: "Another statement" };
+    created.push({ ...statement, id: "another", versionId: "another-v1", name: neighbor.name,
+      metadata: { elizaPhoneWorkflowSpec: JSON.stringify(neighbor) } });
+    const page = await statementPage(world);
+    const { alpha, area } = page;
+    const leave = async () => {
+      await drawn(() => alpha.back());
+      await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    };
+    const addOptions = async () => {
+      await leave();
+      await press("Add to Workflows");
+      await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+      if (button("More options")) await press("More options");
+    };
+
+    await openStatementEditor(page);
+    await press("Remove last step");
+    await until(alpha, area, Builder, (state) => state.steps.length === 0 && state.draft.sync === "Kept");
+    await write("Name", "");
+    await until(alpha, area, Builder, (state) => state.name === 0 && state.when.preset === "Manual" && state.draft.sync === "Kept");
+    const blank = { target, name: "", steps: [] };
+    const saved = await readSlot(page);
+    if (saved === undefined) throw new Error("Empty edit lost its target");
+    expect(JSON.parse(saved)).toMatchObject({ ...blank, trigger: { kind: "manual" } });
+    await hardware("back");
+    await until(alpha, area, Builder, (state) => !state.open);
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject(blank);
+    await addOptions();
+    const blocked = "Save or discard your other draft first.";
+    expect(document.body.textContent).toContain(blocked);
+    expect(button(/^Steps/)).toBeUndefined();
+    await leave();
+    await selectRoutine(alpha, area, neighbor.name);
+    expect(document.body.textContent).toContain(blocked);
+    expect(button("Edit steps")).toBeUndefined();
+    expect(await readSlot(page)).toBe(saved);
+
+    await leave();
+    await area.runPromise(page.store.remove(page.key));
+    statement.versionId = "monthly-statement-v4";
+    await selectRoutine(alpha, area, statement.name);
+    await openStatementEditor(page, "Failed");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ ...blank, editProblem: "changed" });
+    expect(document.body.textContent).toContain("This workflow changed. Your draft is still on this phone.");
+    expect(button("Review workflow")).toBeUndefined();
+    expect(await readSlot(page)).toBeUndefined();
+
+    // spec/app/workflows/builder.md, "Discarding takes two taps, and clears the name, the steps, the schedule and which workflow the draft was for"
+    await press("Discard draft");
+    await until(alpha, area, Builder, (state) => state.discarding);
+    expect(area.runSync(DraftWords).snapshot().target).toEqual(target);
+    await press("Confirm discard");
+    await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Kept");
+    await addOptions();
+    await press(/^Steps/);
+    await until(alpha, area, Builder, (state) => state.open && state.workflow === 0 && state.offer.status === "Loaded");
+    expect(area.runSync(DraftWords).snapshot().target).toBeUndefined();
+    expect(world.workflows.phoneWrites).toEqual([]);
+  });
+
+  it("takes a newer edit after a discard conflict only on the original workflow", async () => {
+    // spec/app/workflows/builder.md, "When another window saved the draft meanwhile, the owner keeps theirs or takes the saved one"
+    const page = await changedStatement();
+    const { alpha, area, world, key, store } = page;
+    const { statement, created, phoneWrites } = world.workflows;
+    const target = { workflowId: statement.id, versionId: statement.versionId };
+    const toList = async () => {
+      await drawn(() => alpha.back());
+      await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    };
+    await press("Discard draft");
+    await until(alpha, area, Builder, (state) => state.discarding);
+    const prior = await readSlot(page);
+    if (prior === undefined) throw new Error("First discard tap lost the edited draft");
+    const original = JSON.parse(prior) as { held: number };
+    expect(original).toMatchObject({ name: revised, target });
+    const newer = { name: "Other window statement", held: original.held + 1, target,
+      steps: [{ id: "second", kind: "Read", operation: "supplied_text", text: "Other window instruction" }] };
+    const bytes = JSON.stringify({ ...original, ...newer });
+    await area.runPromise(store.set(key, bytes));
+    await press("Confirm discard");
+    await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Conflicted");
+    expect(await readSlot(page)).toBe(bytes);
+
+    await toList();
+    await openStepsBuilder(alpha, area);
+    await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded" && state.draft.sync === "Conflicted");
+    expect(button("Review workflow")).toBeUndefined();
+    await press("Take saved");
+    await until(alpha, area, Builder, (state) => !state.open && state.workflow === 0 && state.draft.sync === "Kept");
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject({ name: "", steps: [] });
+    expect(await readSlot(page)).toBe(bytes);
+    expect(await readSlot(page, "/submit")).toBeUndefined();
+
+    await toList();
+    await selectRoutine(alpha, area, statement.name);
+    await openStatementEditor(page);
+    expect(area.runSync(DraftWords).snapshot()).toMatchObject(newer);
+    expect(button("Review workflow")).toBeDefined();
+    expect(await readSlot(page)).toBe(bytes);
+    expect(phoneWrites).toEqual([]);
+    expect(created).toEqual([]);
+  });
+
+  it.each(["entry", "review", "confirmation", "handoff"])("does not replace steps during a run discovered at %s", async (gate) => {
+    // spec/app/workflows/builder.md, "Saving is reviewed on a named draft kept on the phone, with steps all offered, while no run of it is unfinished"
+    const page = gate === "entry" ? await statementPage(statementWorld().world) : await changedStatement();
+    const { alpha, area, world } = page;
+    if (gate === "confirmation") await press("Review workflow");
+    world.workflows.run = true;
+    world.workflows.stage = "Running";
+    if (gate === "handoff") {
+      await sendEdit(page);
+      expect(await readSlot(page)).toContain(revised);
+    } else {
+      await drawn(() => area.runPromise(Runs.use((machine) => machine.send({ type: "readLatest" }))));
+      await until(alpha, area, Runs, (state) => state.latest.status === "Running");
+      expect(button(gate === "entry" ? "Edit steps" : gate === "review" ? "Review workflow" : "Save workflow")).toBeUndefined();
+      if (gate === "confirmation") expect(button("Cancel")).toBeDefined();
+    }
+    expect(world.workflows.phoneWrites).toEqual([]);
+  });
+
+  it("preserves a rejected edit and offers discard instead of rebasing across a version change", async () => {
+    const page = await changedStatement();
+    const { world } = page;
+    const host = world.workflows;
+    const original = await readSlot(page);
+    const before = host.statement.versionId;
+    host.beforePhoneWrite = () => {
+      host.statement.versionId = "newer-version";
+      return undefined;
+    };
+    await sendEdit(page);
+    expect(host.phoneWrites).toMatchObject([{ target: host.statement.id, body: { expectedVersionId: before } }]);
+    expect(host.saves.size).toBe(0);
+    expect(await readSlot(page)).toBe(original);
+    await page.close();
+    const reopened = await statementPage(world, true);
+    await openStatementEditor(reopened, "Failed");
+    expect(button("Review workflow")).toBeUndefined();
+    expect(await readSlot(reopened)).toBe(original);
+    await press("Discard draft");
+    await press("Confirm discard");
+    await vi.waitFor(async () => expect(await readSlot(reopened)).not.toBe(original));
+    expect(host.phoneWrites).toHaveLength(1);
+  });
+
+  it.each(["applied", "missing"])("checks a pending step edit through restart and reuses only its reviewed mutation (%s)", async (answer) => {
+    // spec/app/workflows/builder.md, "A save with no answer stays kept, and is settled by the agent's record of it, or let go once checked"
+    const page = await changedStatement();
+    const host = page.world.workflows;
+    const unavailable = () => Response.json({}, { status: 503 });
+    if (answer === "applied") host.beforeSaveReply = (stage, reply) => Promise.resolve(stage === "save" ? unavailable() : reply);
+    else host.beforePhoneWrite = () => host.phoneWrites.length === 1 ? unavailable() : undefined;
+    await sendEdit(page);
+    const sent = host.phoneWrites[0];
+    expect(sent).toMatchObject({ target: host.statement.id, body: { expectedVersionId: "monthly-statement-v3" } });
+    const pending = await readSlot(page, "/submit");
+    if (!pending) throw new Error("Lost the submitted edit");
+    expect(JSON.parse(pending)).toMatchObject({ expected: { workflowId: host.statement.id, versionId: "monthly-statement-v3", mutationId: sent?.body.mutationId } });
+    await page.close();
+    const reopened = await statementPage(page.world, true);
+    const { alpha, area } = reopened;
+    await press("Edit steps");
+    await until(alpha, area, Builder, (state) => state.open && state.save.attempt.outcome === "Sent" && !state.save.live);
+    expect(host.phoneWrites).toHaveLength(1);
+    expect(button("Review workflow")).toBeUndefined();
+    await press("Check save");
+    if (answer === "missing") {
+      await until(alpha, area, Builder, (state) => state.save.offered);
+      await press("Review the same save");
+      expect(host.phoneWrites).toHaveLength(1);
+      await pressOnTop("Send again");
+    }
+    await until(alpha, area, Builder, (state) => state.saved === 1 && !state.open);
+    expect(host.phoneWrites).toEqual(answer === "missing" ? [sent, sent] : [sent]);
+    expect(host.created).toEqual([]);
+    expect(host.saves.size).toBe(1);
+    expect(await readSlot(reopened, "/submit")).toBeUndefined();
+  });
+
+  it("keeps a draft bound to another saved routine instead of redirecting it", async () => {
+    const page = await statementPage(statementWorld().world);
+    const raw = JSON.stringify({ ...editableStatement(page.world.workflows), held: 3, target: { workflowId: "other", versionId: "other-v1" } });
+    await page.area.runPromise(page.store.set(page.key, raw));
+    await openStatementEditor(page, "Failed");
+    expect(await readSlot(page)).toBe(raw);
+    expect(button("Review workflow")).toBeUndefined();
+    expect(page.world.workflows.phoneWrites).toHaveLength(0);
+  });
+
+  it("drops an in-flight saved routine read after the paired account changes", async () => {
+    const page = await statementPage(statementWorld().world);
+    page.world.workflows.beforeStatementRead = () => {
+      page.world.notes.ownerIdentity = "editor-other-account";
+      return Promise.resolve();
+    };
+    await openStatementEditor(page, "Failed");
+    expect(page.area.runSync(DraftWords).snapshot().steps).toHaveLength(0);
+    expect(await readSlot(page)).toBeUndefined();
+  });
+
   async function launchSteps() {
     const { world, alpha, area } = await launchWorkflows();
     await openStepsBuilder(alpha, area);
@@ -690,17 +991,22 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(button("Discard draft")).toBeUndefined();
   });
 
-  it.each(["account", "agent", "replaced", "missing"])("withholds a workflow save when the submission changes before dispatch (%s)", async (change) => {
+  it.each(["account", "agent", "replaced", "missing", "edit account", "edit replaced"])("withholds a workflow save when the submission changes before dispatch (%s)", async (change) => {
     // spec/app/workflows/builder.md, "Confirming records the save of what was shown, on the version read, and sends it once"
-    const { world, alpha, area, key, store } = await keptStep("Reviewed draft", "Private input");
+    const { world, alpha, area, key, store } = change.startsWith("edit ") ? await changedStatement() : await keptStep("Reviewed draft", "Private input");
     const submit = key + "/submit";
     const draft = await area.runPromise(store.get(key));
-    const foreign = JSON.stringify({ id: 1, expected: { mutationId: "other", specDigest: "another", compilerRevision: "new" } });
+    let foreign = JSON.stringify({ id: 1, expected: { mutationId: "other", specDigest: "another", compilerRevision: "new" } });
     const set = store.set;
     const writeReceipt = vi.spyOn(store, "set").mockImplementation((slot, value) => {
       if (slot !== submit) return set(slot, value);
       if (change === "missing") return Effect.void;
-      if (change === "replaced") return set(slot, foreign);
+      if (change === "edit replaced") {
+        if (typeof value !== "string") throw new Error("Expected a saved workflow submission");
+        const saved = JSON.parse(value) as { expected: Record<string, unknown> };
+        foreign = JSON.stringify({ ...saved, expected: { ...saved.expected, workflowId: "foreign-row" } });
+      }
+      if (change.endsWith("replaced")) return set(slot, foreign);
       return Effect.andThen(set(slot, value), Effect.sync(() => {
         if (change === "agent") world.notes.owner = "second-agent";
         else world.notes.ownerIdentity = "second-owner";
@@ -718,7 +1024,8 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(world.workflows.created).toEqual([]);
     expect(await area.runPromise(store.get(key))).toBe(draft);
     const receipt = await area.runPromise(store.get(submit));
-    if (change === "replaced") expect(receipt).toBe(foreign);
+    expect(world.workflows.phoneWrites).toEqual([]);
+    if (change.endsWith("replaced")) expect(receipt).toBe(foreign);
     else if (change === "missing") expect(receipt).toBeUndefined();
     else expect(receipt).toContain("mutationId");
     expect(button("Check save")).toBeDefined();
@@ -1086,7 +1393,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
         if (next.offer.status === "Loading") {
           yield* m.send({
             type: "offerRead", ticket: next.offer.ticket, ok: true, speaks: false, reminders: false, runDay: false, schedules: false, generates: false,
-            submitted: false, steps: [], name: 0, when: next.when,
+            submitted: false, stale: false, fromRemote: false, steps: [], name: 0, when: next.when,
           });
         }
       })));

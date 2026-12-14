@@ -308,6 +308,24 @@ function bindWorkflowClockClose(input: WorkflowClockBinding & {
   }, JSON.stringify([owner, listTicket, addLayer, clockState]));
 }
 
+function AutomationDetail({ runtime, row, owner, waiting }: {
+  readonly runtime: WorkflowsProps["runtime"];
+  readonly row: WorkflowRow;
+  readonly owner: number;
+  readonly waiting: boolean;
+}) {
+  return (
+    <div className="-mx-4 -mt-1 px-6 pt-2">
+      <p className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(row)} · {statusWord(row, waiting)}</p>
+      {row.line !== "" && <p className="my-3.75 leading-chat">{detailWhen(row)}</p>}
+      {row.summary !== "" && <p className="my-3.75 leading-chat whitespace-pre-wrap break-words">{row.summary}</p>}
+      <Automation runtime={runtime} row={row} owner={owner} />
+      {row.kind === "Prompt" && <RecapMessages runtime={runtime} row={row} owner={owner} />}
+      {row.kind === "Prompt" && <History runtime={runtime} row={row} owner={owner} />}
+    </div>
+  );
+}
+
 /** The owner's workflows, prompts, reminders and schedules, with the last filter choices kept while looking at a row. */
 export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const standalone = use(StandaloneView) === "Workflows";
@@ -315,6 +333,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const rowsSnapshot = useStore(runtime.runSync(Rows));
   const pendingApproval = useStore(runtime.runSync(ApprovalWords));
   const definitionSnapshot = useStore(runtime.runSync(DefinitionWords));
+  const seen = definitionSnapshot.seen;
   const clockOpenerRef = useRef<HTMLButtonElement>(null);
   const clockPanelRef = useRef<HTMLDivElement>(null);
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
@@ -461,7 +480,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       actions={<>
       {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-thin-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
       {selected?.kind === "Prompt" && state && <AutomationPower runtime={runtime} row={selected} owner={state.owner} />}
-      {selected?.kind === "Routine" && state && <WorkflowPower runtime={runtime} row={selected} owner={state.owner} />}
+      {selected?.kind === "Routine" && state && !editingWorkflow && <WorkflowPower runtime={runtime} row={selected} owner={state.owner} />}
     </>} {...(selected?.kind === "Routine" ? { titleControl: <span className="grow" /> } : {})}>
       {state === undefined && <Spinner aria-label="Refreshing workflows" />}
       {state !== undefined && place?.tag === "ListingRows" && <>
@@ -536,15 +555,13 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       {place?.tag === "ListingDetail" && (selected === undefined || state === undefined
         ? <EmptyState icon={<Workflow />} title="Not found" />
         : selected.kind === "Routine"
-          ? <History runtime={runtime} row={selected} owner={state.owner} />
-          : <div className="-mx-4 -mt-1 px-6 pt-2">
-            <p className="px-1 text-sm leading-chat text-muted-foreground">{automationSource(selected)} · {statusWord(selected, isWaiting(selected))}</p>
-            {selected.line !== "" && <p className="my-3.75 leading-chat">{detailWhen(selected)}</p>}
-            {selected.summary !== "" && <p className="my-3.75 leading-chat whitespace-pre-wrap break-words">{selected.summary}</p>}
-            <Automation runtime={runtime} row={selected} owner={state.owner} />
-            {selected.kind === "Prompt" && <RecapMessages runtime={runtime} row={selected} owner={state.owner} />}
-            {selected.kind === "Prompt" && <History runtime={runtime} row={selected} owner={state.owner} />}
-          </div>)}
+          ? <History runtime={runtime} row={selected} owner={state.owner} editing={editingWorkflow === true}
+              editSteps={(version, ready) => <Authoring runtime={runtime} owner={state.owner} standalone={standalone}
+                edit={{ row: selected.number, version, workflowId: selected.id, versionId: seen?.workflow.versionId }}
+                offered={ready && state.list.status === "Loaded" && !selected.removed && !definitionSnapshot.toggling.has(selected.number)
+                  && seen?.row === selected.number && seen.version === version && seen.workflow.id === selected.id
+                  && !seen.workflow.removed && !seen.workflow.hostedDigest && seen.workflow.phoneSpec !== undefined} />} />
+          : <AutomationDetail runtime={runtime} row={selected} owner={state.owner} waiting={isWaiting(selected)} />)}
     </Screen>
   );
   return (

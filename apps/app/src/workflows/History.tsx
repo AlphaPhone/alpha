@@ -1,7 +1,7 @@
 // spec/app/workflows/sheet.md, "Story: See a workflow's history"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
-import type { WorkflowRun } from "@elizaos/plugin-workflow-client";
+import type { RemoteWorkflow, WorkflowRun } from "@elizaos/plugin-workflow-client";
 import { Effect, Exit } from "effect";
-import { use, useMemo, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, use, useMemo, useRef, useSyncExternalStore } from "react";
 import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
 import { type Event, type Sheet, canRefreshRun, maxPage, newerVersion, openRun, readMore, refreshRun } from "../../gen/app__workflows__sheet.ts";
@@ -14,7 +14,8 @@ import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { Machine as ApprovalsMachine } from "../../gen/app__workflows__approvals.effect.vibe";
 import { useMachine as useApprovals } from "../../gen/app__workflows__approvals.react.ts";
 import type { ApprovalWords } from "./approvals.vibe";
-import type { Status } from "../../gen/app__workflows__runs.ts";
+import { changeable } from "../../gen/app__workflows.ts";
+import { type Status, unfinished as runPending } from "../../gen/app__workflows__runs.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { bindScreenControlVisit, claimScreenPress, seeScreen } from "../assistant/screen-dom.ts";
@@ -113,6 +114,8 @@ function RunActivity({ run, status }: { readonly run: WorkflowRun; readonly stat
 interface HistoryProps extends Pick<Shown<Resident | HistoryWordsPort | Machine | WorkflowMachine | DefinitionWords | RunsMachine | ApprovalsMachine | ApprovalWords>, "runtime"> {
   readonly row: WorkflowRow;
   readonly owner: number;
+  readonly editing?: boolean;
+  readonly editSteps?: (version: number, ready: boolean) => ReactNode;
 }
 
 type OpenRun = Extract<Event, { type: "openRun" }>;
@@ -195,8 +198,33 @@ export function WorkflowPower({ runtime, row, owner }: HistoryProps) {
     interrupted={history.all[0]?.status === "Interrupted"} />;
 }
 
+function WorkflowSteps({ items }: { readonly items: RemoteWorkflow["steps"] }) {
+  if (items.length === 0) return null;
+  const occurrences = new Map<string, number>();
+  const steps = items.map((step) => {
+    const key = JSON.stringify([step.label, step.description]);
+    const occurrence = (occurrences.get(key) ?? 0) + 1;
+    occurrences.set(key, occurrence);
+    return { ...step, key: `${key}/${String(occurrence)}` };
+  });
+  return (
+    <ol aria-label="Steps" className="mt-6.5 flex flex-col">
+      {steps.map((step, index) => <li key={step.key} className="flex gap-3.5">
+        <span className="flex w-8 shrink-0 flex-col items-center">
+          <span role="img" aria-label={step.label} className="mt-2.75 grid size-8 shrink-0 place-items-center rounded-full bg-secondary"><Check aria-hidden className="size-4" /></span>
+          <span aria-hidden className={cn("w-0.5 grow", index < steps.length - 1 && "bg-border")} />
+        </span>
+        <span className="mb-2.5 min-w-0 grow rounded-action bg-secondary p-4 text-prose leading-normal wrap-anywhere">
+          <span>{step.label}</span>
+          {step.description && <span className="block text-sm text-muted-foreground">{step.description}</span>}
+        </span>
+      </li>)}
+    </ol>
+  );
+}
+
 /** The run history and the sheet of an exact run, as the agent last read them. */
-export function History({ runtime, row, owner }: HistoryProps) {
+export function History({ runtime, row, owner, editing, editSteps }: HistoryProps) {
   const sheet = useMachine(runtime);
   const history = useHistorySnapshot(runtime, owner, row.number);
   const standalone = use(StandaloneView) === "Workflows";
@@ -366,14 +394,6 @@ export function History({ runtime, row, owner }: HistoryProps) {
       </section>
     );
   }
-  const description = row.kind === "Routine" ? history.workflow?.description ?? row.summary : "";
-  const occurrences = new Map<string, number>();
-  const steps = (history.workflow?.steps ?? (row.kind === "Routine" ? row.record.steps : [])).map((step) => {
-    const key = JSON.stringify([step.label, step.description]);
-    const occurrence = (occurrences.get(key) ?? 0) + 1;
-    occurrences.set(key, occurrence);
-    return { ...step, key: `${key}/${String(occurrence)}` };
-  });
   const unfinished = state.history.status !== "Loaded" || history.all.some((run) => run.status === "Running");
   const interrupted = history.all[0]?.status === "Interrupted";
   const routine = row.kind === "Routine";
@@ -417,27 +437,25 @@ export function History({ runtime, row, owner }: HistoryProps) {
     )}
   </section>;
   if (!routine) return runList || null;
+  const description = history.workflow?.description ?? row.summary;
+  // spec/app/workflows/builder.md, "A new workflow is opened with an empty slot or the owner's kept draft, and a saved one only while no run of it is unfinished"
+  const editor = editSteps?.(definition?.version ?? 0, history.owner === owner && !unfinished && sameWorkflow(definition, runs)
+    && definition !== undefined && changeable(definition) && !definition.removed
+    && runs?.reading.status === "Loaded" && !runPending(runs));
+  if (editing) return (
+    <section className="flex flex-col gap-4">
+      <h2 className="font-display text-headline font-light wrap-anywhere">Edit steps for {row.title}</h2>
+      {editor}
+    </section>
+  );
   return (
     <section {...thin} className="-mx-4 px-6">
       <h2 className="font-display text-display font-light wrap-anywhere">{row.title}</h2>
       {description !== "" && <p className="mt-3.5 text-lg leading-message text-pretty whitespace-pre-wrap break-words">{description}</p>}
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />
-      {steps.length > 0 && (
-        <ol aria-label="Steps" className="mt-6.5 flex flex-col">
-          {steps.map((step, index) => <li key={step.key} className="flex gap-3.5">
-            <span className="flex w-8 shrink-0 flex-col items-center">
-              <span role="img" aria-label={step.label} className="mt-2.75 grid size-8 shrink-0 place-items-center rounded-full bg-secondary"><Check aria-hidden className="size-4" /></span>
-              <span aria-hidden className={cn("w-0.5 grow", index < steps.length - 1 && "bg-border")} />
-            </span>
-            <span className="mb-2.5 min-w-0 grow rounded-action bg-secondary p-4 text-prose leading-normal wrap-anywhere">
-              <span>{step.label}</span>
-              {step.description && <span className="block text-sm text-muted-foreground">{step.description}</span>}
-            </span>
-          </li>)}
-        </ol>
-      )}
+      <WorkflowSteps items={history.workflow?.steps ?? row.record.steps} />
       <Lifecycle runtime={runtime} row={row.number} owner={owner} title={row.title} unfinished={unfinished} interrupted={interrupted}
-        status={status} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
+        status={status} editSteps={editor} run={!row.removed && <RunButton runtime={runtime} row={row.number} owner={owner} />} />
       <RunControls runtime={runtime} row={row.number} owner={owner} title={row.title} />
       {runList}
     </section>

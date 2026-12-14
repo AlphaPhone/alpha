@@ -29,7 +29,17 @@ const receipt = {
   status: "finished", startedAt, finished: true, output: "Your statement is ready.",
 };
 
-type Statement = typeof record & { triggerCleanup?: "complete" };
+type Statement = typeof record & { triggerCleanup?: "complete"; metadata?: { elizaPhoneWorkflowSpec: string } };
+
+/** The workflow endpoint stores the phone specification as JSON within its metadata. */
+export function editableStatement(world: WorkflowsScene) {
+  const spec: PhoneWorkflowSpec = {
+    version: 1, name: world.statement.name, description: world.statement.description, trigger: { kind: "manual" },
+    steps: [{ id: "source", kind: "Read", operation: "supplied_text", text: "Reviewed statement text" }],
+  };
+  world.statement.metadata = { elizaPhoneWorkflowSpec: JSON.stringify(spec) };
+  return spec;
+}
 
 /** The agent's manual and timed workflows, including Calendar when a device can read it. */
 const catalog = {
@@ -233,6 +243,9 @@ export interface WorkflowsScene {
   /** Workflows the typed builder saved, as the agent lists them, and each save's receipt by its mutation. */
   readonly created: Statement[];
   readonly saves: Map<string, Record<string, unknown>>;
+  readonly phoneWrites: Array<{ target: string | undefined; body: Record<string, unknown> }>;
+  beforeStatementRead?: () => Promise<void>;
+  beforePhoneWrite?: () => Response | undefined;
   beforeSaveReply?: (stage: "save" | "check", reply: Response) => Promise<Response>;
   readonly decisions: Array<{ version: string; digest: string; approved: boolean }>;
   run: boolean;
@@ -272,7 +285,7 @@ export const workflowsScene = (): WorkflowsScene => ({
   }],
   taskActions: [],
   promptEdits: [],
-  admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
+  phoneWrites: [], admissions: [], changes: [], stops: [], statement: { ...record }, created: [], saves: new Map(), decisions: [], run: false, stage: "Done", executionListReads: 0, receiptReads: 0, approvalTitle: "Review the statement preview", failingPrompts: false,
 });
 
 function execution(world: WorkflowsScene) {
@@ -359,7 +372,10 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           triggers: world.catalogManualOnly ? catalog.triggers.filter(({ kind }) => kind === "manual") : catalog.triggers,
         });
         case "/api/workflow/removed-workflows": return Response.json({ workflows: world.statement.removed ? [world.statement, removed] : [removed] });
-        case `/api/workflow/workflows/${record.id}`: return Response.json(world.statement);
+        case `/api/workflow/workflows/${record.id}`: {
+          const current = Response.json(world.statement);
+          return world.beforeStatementRead?.().then(() => current) ?? current;
+        }
         case `/api/workflow/workflows/${removed.id}`: return Response.json(removed);
         case `/api/workflow/workflows/${record.id}/executions`: {
           world.executionListReads += 1;
@@ -488,18 +504,31 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           return Response.json({ spec, specDigest: await digest(spec), catalogRevision: catalog.catalogRevision, compilerRevision: catalog.compilerRevision, active: false });
         });
       }
-      if (url.pathname === "/api/workflow/phone/workflows") {
+      const target = /^\/api\/workflow\/workflows\/([^/]+)\/phone-spec$/u.exec(url.pathname)?.[1];
+      if (target !== undefined || url.pathname === "/api/workflow/phone/workflows") {
         return readJsonBody(request).then(async (body) => {
-          const spec = body.spec as { name?: unknown; description?: unknown } | undefined;
+          world.phoneWrites.push({ target, body });
+          const interrupted = world.beforePhoneWrite?.();
+          if (interrupted) return interrupted;
+          const spec = body.spec as PhoneWorkflowSpec | undefined;
           if (typeof body.mutationId !== "string" || typeof spec?.name !== "string" || body.compilerRevision !== catalog.compilerRevision) return Response.json({}, { status: 400 });
           const specDigest = await digest(body.spec);
           const existing = world.saves.get(body.mutationId);
           if (existing !== undefined) return Response.json({ receipt: existing });
-          const id = `saved-${world.created.length + 1}`;
-          const versionId = `${id}-v1`;
-          world.created.push({ ...record, id, versionId, name: spec.name, description: typeof spec.description === "string" ? spec.description : "", active: false, removed: false });
+          const current = target === world.statement.id ? world.statement : world.created.find((row) => row.id === target);
+          if (target !== undefined && (!current || current.removed || current.versionId !== body.expectedVersionId ||
+            (current === world.statement && world.run && !execution(world).finished))) {
+            return Response.json({ code: "WORKFLOW_TYPED_NOT_APPLIED", workflowId: target, mutationId: body.mutationId,
+              expectedVersionId: body.expectedVersionId }, { status: 409 });
+          }
+          const id = target ?? `saved-${world.created.length + 1}`;
+          const versionId = current ? `${id}-edit-${world.saves.size + 1}` : `${id}-v1`;
+          const saved = { ...record, id, versionId, name: spec.name, description: spec.description,
+            metadata: { elizaPhoneWorkflowSpec: JSON.stringify(spec) } };
+          if (current) Object.assign(current, saved);
+          else world.created.push(saved);
           const receipt = {
-            mutationId: body.mutationId, workflowId: id, operation: "create", previousVersionId: null, versionId,
+            mutationId: body.mutationId, workflowId: id, operation: current ? "edit" : "create", previousVersionId: body.expectedVersionId ?? null, versionId,
             specDigest, compilerRevision: catalog.compilerRevision, appliedAt: "2026-11-24T09:00:00.000Z",
           };
           world.saves.set(body.mutationId, receipt);

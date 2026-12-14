@@ -80,10 +80,11 @@ interface LifecycleRowProps extends LifecycleProps {
   readonly status: string;
   /** The round run button, beside the actions. */
   readonly run?: ReactNode;
+  readonly editSteps?: ReactNode;
 }
 
 /** The workflow's standing, its run button and its further actions, with the change's progress under them. */
-export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted, status, run }: LifecycleRowProps) {
+export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted, status, run, editSteps }: LifecycleRowProps) {
   const { model, state, send } = useLifecycle({ runtime, row, owner });
   const [name, setName] = useState<string>();
   if (state === undefined) return null;
@@ -107,6 +108,7 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
           {model.can(restore) && <WorkflowAction icon={<Trash2 aria-hidden />} onSelect={() => send(restore)}>Restore workflow</WorkflowAction>}
         </WorkflowActions>}
       </div>
+      {name === undefined && editSteps}
       {name !== undefined && (
         <form className="mt-5 flex flex-col gap-3" onSubmit={(event) => {
           event.preventDefault();
