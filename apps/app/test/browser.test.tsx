@@ -521,7 +521,11 @@ describe("The Browser on a phone", () => {
     const world = { ...scene(), phone: true, image: true };
     world.browser.readingAvailable = false;
     const { alpha, runtime } = await onHydratedBrowser(world);
+    await goSecure(alpha, runtime, "https://example.test/article");
+    placeNative();
     await press("Menu");
+    await vi.waitFor(() => expect(document.querySelector('[role="note"][aria-label="Page reading unavailable"]')?.textContent).toContain("Android System WebView"));
+    expect(button("Read aloud")).toBeUndefined();
     await runtime.runPromise(reviewPage(selectedTab(runtime), "OnPhone"));
     await until(alpha, runtime, Reader, (state) => state.phase === "Unavailable");
     expect(world.voice.spokenPages).toEqual([]);
@@ -543,7 +547,7 @@ describe("The Browser on a phone", () => {
     const readPage = async () => {
       await press("Menu");
       await until(alpha, runtime, Tabs, (state) => state.layer === "Menu" && state.selected === tab);
-      await runtime.runPromise(reviewPage(tab, "OnPhone"));
+      await pressOnTop("Read aloud");
     };
     const speaking = assistant.runtime(alpha);
     const cancellations = () => world.browser.calls.filter((call) => call === "cancelReading").length;
@@ -608,6 +612,7 @@ describe("The Browser on a phone", () => {
       "Find in page",
       "Share",
       "Password manager",
+      "Read aloud",
       "Ask about page",
     ]);
     await pressOnTop("Ask about page");
