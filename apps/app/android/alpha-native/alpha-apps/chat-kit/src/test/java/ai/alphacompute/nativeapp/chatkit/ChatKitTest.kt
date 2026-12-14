@@ -161,6 +161,24 @@ class ChatKitTest {
         assertFalse(OtpRedactionGuard.containsCredential("See you 3:00pm on Friday."))
     }
 
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
+    @Test
+    fun financialParticipantsAndTurnsNeverReachTheReplyTransport() = runTest {
+        val probe = FakeProbe { error("No private body should cross Binder") }
+        val client = BinderResidentAgentClient(probe, "guard-test")
+        client.connect()
+        val ordinary = listOf(ReplyDraftTurn("in", 10L, "How are you?"))
+        for (alert in listOf("Payment received", "Charged $84.13", "Transfer of $1980")) {
+            assertTrue(OtpRedactionGuard.looksLikeSensitiveThread("work", listOf(alert)))
+            assertEquals("******", OtpRedactionGuard.redactCodes(alert))
+            val turns = listOf(ReplyDraftTurn("out", 1L, alert)) + ordinary
+            assertTrue(client.requestReplyDraft("Person", turns) is ReplyDraftResult.Failed)
+            assertTrue(client.requestReplyDraft(alert, ordinary) is ReplyDraftResult.Failed)
+        }
+        assertTrue(probe.requests.isEmpty())
+        assertFalse(OtpRedactionGuard.looksLikeSensitiveThread("work", listOf("Spent 45 minutes writing")))
+    }
+
     @Test
     fun binderClientCallsReplyDraftAndMapsErrors() = runTest {
         val probe = FakeProbe { frame ->
@@ -197,7 +215,7 @@ class ChatKitTest {
         assertEquals("out", sentTurns[0].stringOrNull("direction"))
         assertEquals("in", sentTurns[1].stringOrNull("direction"))
 
-        for (message in listOf("Use promo code 2026 for 20% off", "Your tracking code is 482910")) {
+        for (message in listOf("Use promo code 2026 for 20% off", "Your tracking code is 482910", "Spent 45 minutes writing")) {
             val reply = client.requestReplyDraft("Alex", listOf(ReplyDraftTurn("in", 1700000001000L, message)))
             assertEquals(ReplyDraftResult.Drafted("Sounds good, see you at 7."), reply)
         }

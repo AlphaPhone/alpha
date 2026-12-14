@@ -211,6 +211,13 @@ and Telegram apply the same protection before offering screen controls
 for an open conversation or sharing its context. A matching participant
 name or message prevents the phone from sending a reply suggestion
 request to the agent.
+Payment, withdrawal, deposit and balance alerts stay private, including
+multi-digit amounts, currency symbols and negative balances. Time spent
+on an activity does not by itself identify a payment. Native Messages,
+Signal, Slack and Telegram withhold the conversation's screen controls,
+context and reply requests when the sender or conversation contains
+one of these alerts. Messages keeps the alert out of notification titles
+and previews without counting it as a verification code.
 
 Settings edits the latest exclusions, including any saved in another
 window. Only the named app changes. A switch can change its app's

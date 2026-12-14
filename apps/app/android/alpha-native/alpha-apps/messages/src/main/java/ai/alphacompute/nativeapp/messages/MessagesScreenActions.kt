@@ -244,7 +244,7 @@ internal fun MessagesStore.messagesScreenSurface(
     if (anchors.readThread != null && anchors.readThread.mount.visit !== state.readConversationVisit) return null
     if (state.activeThreadId != null) {
         val thread = state.activeThread ?: return null
-        if (state.newChatDraft != null || MessagesOrganizer.looksLikeSensitiveOtp(thread)) return null
+        if (state.newChatDraft != null || thread.privateContent) return null
         val visit = state.attachmentVisit
         if (visit != null) {
             if (anchors.attachment !== visit || visit.threadId != thread.id) return null
@@ -325,7 +325,7 @@ private fun MessagesStore.eligibleReply(field: MountedMessageReply, state: Messa
     if (readVisit != null && (!canReadConversationRows(state) || !readVisit.accepts(thread))) return false
     return thread.id == field.threadId && thread.transport == field.transport && state.readConversationVisit === readVisit &&
         state.newChatDraft == null && state.attachmentVisit == null && anchors.newChat == null &&
-        anchors.attachment == null && !MessagesOrganizer.looksLikeSensitiveOtp(thread) &&
+        anchors.attachment == null && !thread.privateContent &&
         (readVisit == null || anchors.readThread?.let { it.mount.visit === readVisit && it.stillDrawn() } == true)
 }
 
@@ -492,7 +492,7 @@ private suspend fun MessagesStore.changeAttachmentView(
         val current = state.activeThread
         if (current == null || current.id != thread.id || current.transport != thread.transport ||
             state.composerText != before.composerText || state.attachmentVisit !== requested ||
-            state.newChatDraft != null || MessagesOrganizer.looksLikeSensitiveOtp(current)
+            state.newChatDraft != null || current.privateContent
         ) false
         else if (mounted.attachment === requested && (opening || mounted.composer == thread.id)) true
         else null

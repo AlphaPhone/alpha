@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.screenRowPositions
 import ai.alphacompute.notifications.NotificationPrivacyFilter
+import ai.alphacompute.notifications.NotificationPrivacyFilter.Sensitivity
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -60,9 +61,10 @@ data class MessageThread(
     val latestBody: String
         get() = messages.lastOrNull()?.body.orEmpty()
 
+    internal val privateContent: Boolean by lazy { MessagesOrganizer.hasPrivateContent(this, includeFinancial = true) }
+
     internal val canLoadHistory: Boolean by lazy {
-        val shortCode = phoneNumber.count(Char::isDigit) in 3..6
-        canOpenReadConversation() && messages.none { it.unread || MessagesOrganizer.containsCredential(it.body, shortCode) }
+        canOpenReadConversation() && messages.none { it.unread }
     }
 }
 
@@ -275,25 +277,25 @@ object MessagesOrganizer {
     /**
      * Fail-closed 2FA / OTP detector applied before any unread notification summary formatting.
      */
-    fun looksLikeSensitiveOtp(thread: MessageThread): Boolean {
-        if (thread.isVerificationOtp || containsCredential(thread.senderName) ||
-            thread.notificationDigestHint?.let { containsCredential(it) } == true
+    fun looksLikeSensitiveOtp(thread: MessageThread): Boolean = hasPrivateContent(thread, includeFinancial = false)
+
+    internal fun hasPrivateContent(thread: MessageThread, includeFinancial: Boolean): Boolean {
+        if (thread.isVerificationOtp || containsPrivateText(thread.senderName, includeFinancial = includeFinancial) ||
+            thread.notificationDigestHint?.let { containsPrivateText(it, includeFinancial = includeFinancial) } == true
         ) return true
         val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
-        return thread.messages.takeLast(MessagesReplyDraftCodec.MAX_TURNS).any {
-            containsCredential(it.body, shortCode)
+        return thread.messages.any {
+            containsPrivateText(it.body, shortCode, includeFinancial)
         }
     }
 
-    internal fun containsCredential(text: String, shortCode: Boolean = false): Boolean {
-        if (otpCodeRegex.containsMatchIn(text) && (shortCode || otpKeywords.any { text.contains(it, ignoreCase = true) })) {
-            return true
+    internal fun containsPrivateText(text: String, shortCode: Boolean = false, includeFinancial: Boolean = true): Boolean =
+        when (NotificationPrivacyFilter.classifyText(text)) {
+            Sensitivity.FINANCIAL -> includeFinancial
+            Sensitivity.CLEAR -> otpCodeRegex.containsMatchIn(text) &&
+                (shortCode || otpKeywords.any { text.contains(it, ignoreCase = true) })
+            else -> true
         }
-        return when (NotificationPrivacyFilter.classifyText(text)) {
-            NotificationPrivacyFilter.Sensitivity.OTP_CODE, NotificationPrivacyFilter.Sensitivity.CREDENTIAL -> true
-            else -> false
-        }
-    }
 
     fun redactSensitiveTokens(text: String): String =
         if (NotificationPrivacyFilter.isSensitiveText(text)) "Private message" else otpCodeRegex.replace(text, "••••••")
@@ -310,6 +312,7 @@ object MessagesOrganizer {
         val safeFragments = ordinaryThreads
             .take(2)
             .map { thread ->
+                if (thread.privateContent) return@map "Private message"
                 val firstName = redactSensitiveTokens(thread.senderName).substringBefore(" ")
                 val rawSnippet = thread.notificationDigestHint ?: thread.latestBody
                 "$firstName: ${redactSensitiveTokens(rawSnippet).take(36)}"
@@ -973,7 +976,7 @@ class MessagesStore(
 }
 
 internal fun MessageThread.canOpenReadConversation(): Boolean =
-    id.startsWith("sys-thread-") && unreadCount == 0 && !MessagesOrganizer.looksLikeSensitiveOtp(this)
+    id.startsWith("sys-thread-") && unreadCount == 0 && !this.privateContent
 
 private fun MessagePage.includesEarlierConversations(before: List<MessageThread>): Boolean {
     val next = threads.associateBy { it.id }
@@ -1000,14 +1003,14 @@ object MessagesContextBuilder {
     fun fromState(state: MessagesUiState): ForegroundContextSnapshot {
         val thread = state.activeThread
         return if (thread != null) {
-            val isOtp = MessagesOrganizer.looksLikeSensitiveOtp(thread)
+            val redacted = thread.privateContent
             if (state.readConversationVisit != null) {
                 return ForegroundContextSnapshot(
                     view = "messages",
                     route = "/messages/thread",
                     screen = "thread",
                     summary = "Conversation",
-                    sensitive = isOtp,
+                    sensitive = redacted,
                 )
             }
             val safeSender = thread.senderName
@@ -1016,19 +1019,19 @@ object MessagesContextBuilder {
                 ?: "Conversation"
             ForegroundContextSnapshot(
                 view = "messages",
-                route = if (isOtp) "/messages/thread/redacted" else "/messages/thread/${thread.id}",
+                route = if (redacted) "/messages/thread/redacted" else "/messages/thread/${thread.id}",
                 screen = "thread",
-                focusedEntityId = if (isOtp) null else thread.id,
-                summary = if (isOtp) {
-                    "Verification thread (redacted)"
-                } else {
-                    safeSender
+                focusedEntityId = if (redacted) null else thread.id,
+                summary = when {
+                    !redacted -> safeSender
+                    MessagesOrganizer.looksLikeSensitiveOtp(thread) -> "Verification thread (redacted)"
+                    else -> "Private conversation"
                 },
-                sensitive = isOtp,
+                sensitive = redacted,
                 metadata = mapOf(
                     "transport" to thread.transport.label,
                     "messageCount" to thread.messages.size.toString(),
-                    "redacted" to isOtp.toString(),
+                    "redacted" to redacted.toString(),
                 ),
             )
         } else {
