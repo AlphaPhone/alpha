@@ -1,5 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
-import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
+import { Alert, AppHeader, EmptyState, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
 import { Effect, Option, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
@@ -8,7 +8,7 @@ import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
 import { useMachine } from "../gen/app__shell.react.ts";
-import { type Shell, type View, adjacentAskSheet } from "../gen/app__shell.ts";
+import { type Shell, type View, adjacentAskSheet, available } from "../gen/app__shell.ts";
 import { useMachineSelector as useCanvas } from "../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useLayers } from "../gen/app__shell__layers.react.ts";
@@ -565,19 +565,22 @@ async function handleAppViewIntent(
   return { switched: true, result: { view, uri: detail.uri } };
 }
 
+// spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 /** Standalone single-view surface packaged inside a thin Alpha app APK. */
 function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: View }) {
   const { state, cause, send, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
-  const comms = isCommsView(view);
+  const unavailable = state !== undefined && !available(state, view);
+  const comms = !unavailable && isCommsView(view);
   const inert = cause !== undefined || (layers !== undefined && layers.pageInert);
   const hasStepBack = cause === undefined && layers !== undefined && layers.takesBack;
   const canGoBack = hasStepBack || (state !== undefined && cause === undefined && (state.trail.length > 1 || state.assistant !== "Bar"));
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
-    const entered = send({ type: "openView", view });
+    const entered = unavailable ? undefined : send({ type: "openView", view });
     const stopThinScreen = exposeThinWebScreen(node, view);
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
+      if (unavailable) return { switched: false, errorCode: "ViewUnavailable" };
       await entered;
       node.ownerDocument.defaultView?.dispatchEvent(new CustomEvent("alpha-view-intent", { detail }));
       return handleAppViewIntent(alpha, view, detail, node);
@@ -593,7 +596,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       });
       const syncSibling = Stream.runForEach(shell.changes, (state) => Effect.gen(function* () {
         const active = state.trail.at(-1);
-        if (active === undefined || active === view) return;
+        if (active === undefined || active === view || !available(state, view)) return;
         yield* launchSiblingApp(active);
         yield* Effect.exit(shell.send({ type: "openView", view }));
       }));
@@ -637,7 +640,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       stopApp();
       stopChrome();
     };
-  }, [alpha, phone, send, view]);
+  }, [alpha, phone, send, unavailable, view]);
   return (
     <ShellLayerHost alpha={alpha} portalContainer={portalNode}>
       <main
@@ -659,12 +662,16 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
           inert={inert}
         >
           {comms && alpha.slot("phone/stage")}
-          {!viewHasHeader(view) && <AppHeader
+          {(unavailable || !viewHasHeader(view)) && <AppHeader
             title={views[view].label}
             leading={hasStepBack && <AppBack alpha={alpha} />}
             className={launcherHeaderTop}
           />}
-          <StandaloneView value={view}>{alpha.slot(`view:${view}`)}</StandaloneView>
+          {unavailable ? <EmptyState role="status" title={`${views[view].label} unavailable on this device`}
+            data-alpha-thin-layer={`${view.toLowerCase()}-image-unavailable`} data-alpha-thin-describe="notice"
+            className="my-auto text-center">
+            <p className="text-sm text-muted-foreground">This app requires the Alpha Phone system image.</p>
+          </EmptyState> : <StandaloneView value={view}>{alpha.slot(`view:${view}`)}</StandaloneView>}
         </div>
         <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} canGoBack={canGoBack} />
       </main>

@@ -564,7 +564,12 @@ or another view covering that landing withdraws the description. Ordinary
 native Contacts and Camera can name **Contacts off** and **Allow camera
 access** respectively while the app's own notice is fully visible. These
 notices carry only the heading. No control or action handle goes with it.
-The owner signs in and grants permissions directly.
+On a phone without image admission, standalone Phone, Messages and
+Contacts can name their unavailable notice. Standalone Camera, Photos and
+Files can name **Camera off**, **Photos access needed** and **Allow all
+files access** while the matching notice is fully visible. Core accepts
+only the fixed heading for the app in front, without controls or action
+handles. The owner signs in and grants permissions directly.
 
 On the native Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers New note and Search notes

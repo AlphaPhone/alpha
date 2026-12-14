@@ -1026,6 +1026,29 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-options", "inbox-list").replace("Refresh", "Mail options")));
     }
 
+    @Test public void standaloneAccessNoticesHaveNoControlOrOwnerData() {
+        var policy = AlphaSuitePolicy.defaults();
+        for (String view : List.of("Phone", "Messages", "Contacts", "Camera", "Photos", "Files")) {
+            var app = policy.ruleForView(view);
+            var profile = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+            String layer = app.id() + (app.imageOnly() ? "-image-unavailable" : "-access");
+            String title = switch (view) {
+                case "Camera" -> "Camera off";
+                case "Photos" -> "Photos access needed";
+                case "Files" -> "Allow all files access";
+                default -> view + " unavailable on this device";
+            };
+            String offered = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":1,"controls":[]}
+                """.formatted(app.id(), layer);
+            assertEquals(new ThinNotesObservation.Offer(1, layer, List.of(), title), ThinNotesObservation.offer(profile, offered));
+            assertNull(ThinNotesObservation.offer(profile, offered.replace("[]", "[{\"role\":\"button\",\"label\":\"Allow\"}]")));
+            assertNull(ThinNotesObservation.offer(profile, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"private\"")));
+            assertNull(ThinNotesObservation.offer(profile, offered.replace(layer, view.equals("Files") ? "camera-access" : "files-access")));
+            assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION), offered));
+        }
+    }
+
     @Test public void describesOnlyTheSignedOutInboxLanding() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

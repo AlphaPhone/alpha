@@ -1206,6 +1206,8 @@ function PhotosReady({
     ? scanReturn : null;
   const photosLayer = cancelStage === undefined ? albumLayer ?? gridLayer ?? sectionsLayer
     ?? (clearFilterSurface ? photosGridLayer : scan.state?.open ? undefined : retainedScan?.layer) : selectionLayers[cancelStage];
+  const needsAccess = standalone && ordinaryLibrary && opened === 0 && photosLayer === undefined
+    && state.tab === "Library" && state.album === 0 && state.filter === "Everything" && !unlocked(state);
   const gridBack = gridLayer && origin && index >= 0 && origin.tab === state.tab && origin.album === state.album
     ? {
       layer: gridLayer,
@@ -1249,6 +1251,7 @@ function PhotosReady({
             start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
         {status === "Loaded" && !secure && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35"
+          data-alpha-thin-layer={needsAccess ? "photos-access" : undefined} data-alpha-thin-describe="notice"
           data-alpha-photos-empty={(clearFilterSurface && state.filter === "Everything") || (albumVisit !== undefined && albumLayer !== undefined) ? "" : undefined}
           icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={emptyTitle} />}
         {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title="Couldn’t load">

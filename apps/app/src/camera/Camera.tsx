@@ -251,6 +251,7 @@ function Access({ state, present, native, can, fire, takeSilent }: {
 }) {
   const video = state.mode === "Video";
   const noCamera = !allows(state.permission);
+  const standalone = useStandaloneAppSurface();
   const failed = state.phase === "Failed" || !present;
   const noMic = !noCamera && !failed && video && !allows(state.mic) && !recording(state);
   if (!state.showing || !noCamera && !failed && !noMic) return null;
@@ -259,7 +260,10 @@ function Access({ state, present, native, can, fire, takeSilent }: {
   const allow = failed ? undefined : can(ask) ? ask : native && can({ type: "openSettings" }) ? { type: "openSettings" } as const : undefined;
   const action = cn("min-h-11 rounded-tile bg-foreground/16 px-4 text-base font-normal text-foreground", focusRing);
   return (
-    <section role="alert" aria-label={title} data-alpha-camera-access="" className="absolute inset-x-4 top-[38%] z-50 flex max-h-[max(160px,calc(62%_-_var(--alpha-dock-clearance,108px)))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl bg-camera-panel p-4 text-center text-foreground landscape:right-37">
+    <section role="alert" aria-label={title} data-alpha-camera-access=""
+      data-alpha-thin-layer={standalone && noCamera && !failed && allow && state.agent.stage !== "Asked" ? "camera-access" : undefined}
+      data-alpha-thin-describe="notice"
+      className="absolute inset-x-4 top-[38%] z-50 flex max-h-[max(160px,calc(62%_-_var(--alpha-dock-clearance,108px)))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl bg-camera-panel p-4 text-center text-foreground landscape:right-37">
       <span aria-hidden className="relative flex self-center">
         {noMic ? <MicOff className="size-8" /> : <CameraIcon className="size-8" />}
         {!noMic && <span className="absolute -top-0.5 left-1/2 -ml-px h-9 w-[2.5px] -rotate-45 rounded-full bg-current ring-2 ring-camera-panel" />}
