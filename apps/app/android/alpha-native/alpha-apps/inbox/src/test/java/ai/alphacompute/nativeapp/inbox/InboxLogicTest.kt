@@ -106,11 +106,64 @@ class InboxLogicTest {
             assertTrue(search.isEmpty())
             assertNull(store.uiState.value.activeAccount)
             assertTrue(store.uiState.value.messages.isEmpty())
-            assertTrue(InboxJsonCodec.parseAccounts("[$refused,$legacy]").isEmpty())
+            assertNull(InboxJsonCodec.parseAccounts("[$refused,$legacy]"))
             roster = """[${refused.put("connectionId", "other")},$owner]"""
             assertTrue(store.refreshAll())
             assertEquals(listOf("mail"), search)
         }
+    }
+
+    // spec/app/inbox/index.md, "Story: See my last list when offline"
+    @Test
+    fun onlyCompleteReadbacksRetireMailAndOnlyForTheRemovedUnreadableOrReplacedGrant() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        val first = """{"connected":true,"connectionId":"a","linkedAt":"old","grantedCapabilities":["google.gmail.triage"]}"""
+        val second = first.replace("\"a\"", "\"b\"")
+        var list = "[$first,$second]"
+        var responseStatus = 200
+        val probe = FakeCloudProbe { frame ->
+            when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> CloudResponseFrame(frame.callId, responseStatus, list)
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH ->
+                    CloudResponseFrame(frame.callId, 200, """{"messages":[{"id":"m","subject":"Private"}]}""")
+                else -> error("Unexpected request to ${frame.path}")
+            }
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        assertTrue(store.refreshAll())
+        store.selectAccount("b")
+        for (id in listOf("a", "b")) cache.saveMessageBody(id, "m", id, emptyList())
+        for (broken in listOf("{}", "[null]", "[$first,$first]", "[$first,null]",
+            """{"ok":false,"accounts":[]}""", "[$first,${second.replace("\"b\"", "\"bad/id\"")}]",
+            "[$first,${second.replace("[\"google.gmail.triage\"]", "null")}]",
+        )) {
+            list = broken
+            assertFalse(store.refreshAll())
+            assertEquals("b", store.uiState.value.activeAccountId)
+            assertEquals(InboxConnectionStatus.OFFLINE_CACHE, store.uiState.value.connectionStatus)
+            assertEquals(2, cache.loadAccounts().size)
+            assertEquals("a", cache.loadMessageBody("a", "m")?.first)
+            assertEquals("b", cache.loadMessageBody("b", "m")?.first)
+        }
+        responseStatus = 404
+        assertFalse(store.refreshAll())
+        assertEquals(2, cache.loadAccounts().size)
+        responseStatus = 200
+        list = """{"data":{"accounts":[$first,${second.replace("google.gmail.triage", "google.gmail.send")}]}}"""
+        assertTrue(store.refreshAll())
+        assertEquals("a", store.uiState.value.activeAccountId)
+        assertNull(cache.loadMessageBody("b", "m"))
+        assertTrue(cache.loadFolderMessages("b", MailFolder.INBOX).isEmpty())
+        assertEquals("a", cache.loadMessageBody("a", "m")?.first)
+        list = "[${first.replace("old", "new")}]"
+        assertTrue(store.refreshAll())
+        assertNull(cache.loadMessageBody("a", "m"))
+        cache.saveMessageBody("a", "m", "new body", emptyList())
+        list = "[]"
+        assertTrue(store.refreshAll())
+        assertTrue(cache.loadAccounts().isEmpty())
+        assertNull(cache.loadMessageBody("a", "m"))
+        assertTrue(cache.loadFolderMessages("a", MailFolder.INBOX).isEmpty())
     }
 
     @Test
@@ -1687,7 +1740,19 @@ class InboxLogicTest {
         assertTrue(store.refreshAll())
         assertNull(store.uiState.value.composeDraft)
         assertTrue(store.openCompose(next))
+        // spec/app/inbox/index.md, "Story: See my last list when offline"
+        val reviewed = store.uiState.value
         accounts = "[$a,$a]"
+        assertFalse(store.refreshAll())
+        assertEquals(InboxConnectionStatus.OFFLINE_CACHE, store.uiState.value.connectionStatus)
+        assertEquals(reviewed.activeAccount, store.uiState.value.activeAccount)
+        assertEquals(reviewed.composeSender, store.uiState.value.composeSender)
+        assertEquals(next, store.uiState.value.composeDraft)
+        assertEquals(reviewed.accounts, cache.loadAccounts())
+        assertFalse(store.sendCurrentDraft(reviewed))
+        assertFalse(store.sendCurrentDraft())
+        assertTrue(probe.requests.none { it.method == "POST" })
+        accounts = "[]"
         assertTrue(store.refreshAll())
         assertNull(store.uiState.value.activeAccount)
         assertNull(store.uiState.value.composeDraft)

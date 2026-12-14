@@ -60,6 +60,15 @@ object InboxCacheSchema {
     """.trimIndent()
 }
 
+// spec/app/inbox/index.md, "Story: See my last list when offline"
+private fun retiredGrants(before: List<GoogleMailAccount>, after: List<GoogleMailAccount>): List<String> {
+    val readable = after.filter { it.canRead }.associateBy { it.connectionId }
+    return before.mapNotNull { previous ->
+        val next = readable[previous.connectionId]
+        if (next == null || next.email != previous.email || next.linkedAt != previous.linkedAt) previous.connectionId else null
+    }
+}
+
 interface InboxCachePersistence {
     fun loadAccounts(): List<GoogleMailAccount>
     fun saveAccounts(accounts: List<GoogleMailAccount>)
@@ -78,6 +87,10 @@ class InMemoryInboxCachePersistence : InboxCachePersistence {
     override fun loadAccounts(): List<GoogleMailAccount> = accounts
 
     override fun saveAccounts(accounts: List<GoogleMailAccount>) {
+        for (grant in retiredGrants(this.accounts, accounts)) {
+            folderCache.keys.removeAll { it.startsWith("$grant/") }
+            bodyCache.keys.removeAll { it.startsWith("$grant/") }
+        }
         this.accounts = accounts
     }
 
@@ -163,6 +176,10 @@ class SqliteInboxCachePersistence(
     override fun saveAccounts(accounts: List<GoogleMailAccount>) {
         val db = dbHelper.writableDatabase
         db.transaction {
+            for (grant in retiredGrants(loadAccounts(), accounts)) {
+                db.delete(InboxCacheSchema.TABLE_MESSAGES, "account_id=?", arrayOf(grant))
+                db.delete(InboxCacheSchema.TABLE_BODIES, "account_id=?", arrayOf(grant))
+            }
             db.delete(InboxCacheSchema.TABLE_ACCOUNTS, null, null)
             for (acc in accounts) {
                 val cv = ContentValues().apply {

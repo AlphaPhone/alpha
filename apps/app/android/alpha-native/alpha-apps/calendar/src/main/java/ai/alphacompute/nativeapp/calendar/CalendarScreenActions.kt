@@ -43,6 +43,10 @@ internal fun CalendarUiState.canOpenVisibleEventRows(): Boolean = draft == null 
     reopening == null && pendingDeletion == null && (panel is CalendarPanel.Search || (panel == CalendarPanel.Closed &&
         (viewMode == CalendarViewMode.DAY || viewMode == CalendarViewMode.AGENDA)))
 
+// spec/app/calendar/index.md, "An event opens from the rows shown, with what it offers"
+private fun CalendarEvent.ordinaryPhoneEvent(): Boolean =
+    source == CalendarSource.DEVICE && !backedByLifeOps && !repeating && cancellationMode != CalendarEvent.DECLINE_CANCELLATION_MODE
+
 internal fun CalendarStore.calendarScreenSurface(
     frame: CalendarScreenFrame,
     confirm: suspend ((CalendarScreenFrame) -> Boolean) -> Boolean?,
@@ -158,7 +162,9 @@ internal fun CalendarStore.calendarScreenSurface(
                 confirmState { it.selectedEventId == null && it.draft == null && it.panel == state.panel }
             })
             dismiss?.let(::add)
-            if (selected.supportsEditing && (!selected.fromProvider || state.permissions.writeCalendar)) {
+            if (selected.ordinaryPhoneEvent() && selected.supportsEditing &&
+                (!selected.fromProvider || state.permissions.writeCalendar)
+            ) {
                 add(ScreenControl.Button(EDIT_EVENT_LABEL) {
                     val visit = openEditEventDraft(selected.id) ?: return@Button false
                     confirmState { it.draft?.let { current -> current.visit == visit && current.editingEvent?.id == selected.id } == true }
@@ -293,12 +299,14 @@ internal fun CalendarStore.calendarScreenSurface(
                 })
             }
         }
-        if (state.canOpenVisibleEventRows()) {
+        // spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"
+        // Keep every row in the geometry and position counts, including rows only the owner can open.
+        if (state.canOpenVisibleEventRows() && state.syncStatus.readNotice == null) {
             val positions = frame.visibleEventRows.groupingBy { it.position }.eachCount()
             val events = state.events.groupBy { it.id }
             val limit = CALENDAR_SCREEN_CONTROL_LIMIT - size
             frame.visibleEventRows.asSequence().filter { it.position in screenRowPositions && positions[it.position] == 1 }
-                .mapNotNull { row -> events[row.event.id]?.singleOrNull()?.takeIf { it == row.event }?.let { row to it } }
+                .mapNotNull { row -> events[row.event.id]?.singleOrNull()?.takeIf { it == row.event && it.ordinaryPhoneEvent() }?.let { row to it } }
                 .take(limit).forEach { (row, event) ->
                     add(ScreenControl.Button(row.label) {
                         if (uiState.value !== state || !openEvent(event.id)) return@Button false
