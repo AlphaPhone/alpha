@@ -1578,6 +1578,12 @@ public final class AlphaFloatingOverlayController implements
         return coreAssistVisit == visit && isSheetExpanded() && seeScreenEnabled && !isDeviceLocked() && !isSensitiveHidden();
     }
 
+    void onAssistScreenStateChanged(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        mainHandler.post(() -> {
+            if (coreAssistVisit == visit) updateAttachScreenshotTileState();
+        });
+    }
+
     boolean isSheetDismissing() {
         return sheetDismissing;
     }
@@ -8934,12 +8940,53 @@ public final class AlphaFloatingOverlayController implements
         long turn = uiTurnEpoch.get();
         if (directAssist) {
             AlphaVoiceInteractionSession.CoreAssistVisit assistVisit = coreAssistVisit;
+            Object consent = screenConsent;
             BooleanSupplier current = () -> request == screenshotRequest && mode == Mode.SHEET
                 && assistVisit != null && assistVisit == coreAssistVisit && assistVisit.open()
                 && generation == interactionGeneration.get() && turn == uiTurnEpoch.get()
                 && sheetPresentation == visit.presentation()
                 && java.util.Objects.equals(binding, currentDraftBinding())
-                && !isDeviceLocked() && !isSensitiveHidden() && seeScreenEnabled;
+                && consent == screenConsent
+                && !isDeviceLocked() && !isSensitiveHidden() && seeScreenEnabled
+                && AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext)
+                && isAssistScreenshotEnabled();
+            if (chatClient.isVerifiedControlBridgeInstalled()) {
+                BooleanSupplier targetClear = () -> assistVisit != null
+                    && assistVisit.canCaptureVerifiedScreen()
+                    && !chatClient.isScreenProtectedOrBlocked(capturedScreen);
+                if (!current.getAsBoolean() || !targetClear.getAsBoolean()) {
+                    finishScreenshot(request, false);
+                    if (!isScreenshotTileBlockedOrFull()) showScreenCaptureFailedNotice();
+                    return;
+                }
+                boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+                Runnable capture = () -> {
+                    if (!current.getAsBoolean() || !targetClear.getAsBoolean()) {
+                        finishScreenshot(request, wholeDisplay);
+                        return;
+                    }
+                    chatClient.captureVerifiedBridgeScreenshotAttachment(current, targetClear, item -> mainHandler.post(() -> {
+                        boolean accept = current.getAsBoolean() && targetClear.getAsBoolean()
+                            && !isScreenshotTileBlockedOrFull()
+                            && (wholeDisplay || currentComposer(visit));
+                        finishScreenshot(request, wholeDisplay);
+                        if (accept) {
+                            if (item != null) addPendingAttachment(item);
+                            else showScreenCaptureFailedNotice();
+                        }
+                    }));
+                };
+                if (wholeDisplay) {
+                    hideSoftKeyboard();
+                    pickerHidden = true;
+                    screenshotHidOverlay = true;
+                    applyVisibilityState();
+                    mainHandler.postDelayed(capture, SCREENSHOT_SETTLE_MS);
+                } else {
+                    capture.run();
+                }
+                return;
+            }
             Runnable capture = () -> {
                 if (!current.getAsBoolean() || !canCaptureAssistScreenshotNow()) {
                     finishScreenshot(request, true);

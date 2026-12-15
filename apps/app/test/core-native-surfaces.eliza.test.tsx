@@ -97,7 +97,7 @@ describe("Native screen controls", () => {
     expect(search).toBe("Alpha Fixture");
   }, 120_000);
 
-  it('Works native Camera photo flash and lens controls with public selection state (069-072)', async () => {
+  it('Works native Camera photo flash and lens controls with public selection state (069-072) (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const mine = nativeOwner();
     let lease: string = crypto.randomUUID();
     let lens: "back" | "front" = "back";

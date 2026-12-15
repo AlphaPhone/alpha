@@ -67,7 +67,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     AlphaNetworkLocation: alphaNetworkLocation(world.platform, () => world.now),
     ...(world.voice.onDevice ? { AlphaVoiceCloud: alphaVoiceCloud(world.voice) } : {}),
     ...(world.voice.cloudSpeech ? { ElizaCloudSpeech: elizaCloudSpeech(world.voice) } : {}),
-    ElizaSignIn: elizaSignIn(world.voice, () => world.signedIn, world.mailLease),
+    ElizaSignIn: elizaSignIn(world.voice, world, world.mailLease),
     AlphaSlackOAuth: slackConsent(world.slack),
     AlphaAgentNotices: agentNotices(world.noticeTaps),
     AlphaBrowser: alphaBrowser(world.browser),

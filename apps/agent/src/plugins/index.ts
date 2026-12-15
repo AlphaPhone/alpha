@@ -28,7 +28,7 @@ import { decidePendingReviewAction, formatPendingReviewsNote, pendingReviewsProv
 import { guardPhoneDialFallback } from "./phone-dial.ts";
 import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
-import { guardFilesPlaces } from "./screen-premodel.ts";
+import { guardFilesPlaces, guardSettingsViews } from "./screen-premodel.ts";
 import { guardSlackHistory } from "./slack.vibe";
 import { AlphaAppsStore } from "./store.ts";
 import type { AgentRuntimeLike } from "./types.ts";
@@ -108,6 +108,7 @@ export function createAlphaAppsPlugin(options: {
     init: async (_config, runtime) => {
       guardSlackHistory(runtime);
       guardFilesPlaces(runtime);
+      guardSettingsViews(runtime);
       guardPhoneDialFallback(runtime);
       void localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);

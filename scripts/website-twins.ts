@@ -35,10 +35,11 @@ if (import.meta.main) {
   const root = stageWebsiteBrowser(encoded, parent);
   try {
     mkdirSync(join(root, "android-user"));
-    execFileSync("./gradlew", [
+    const native = join(import.meta.dirname, "../apps/app/android/alpha-native");
+    execFileSync(join(native, "gradlew"), [
       "--no-daemon", "--max-workers=1", "--no-parallel", "-Pkotlin.compiler.execution.strategy=in-process",
       "-I", join(import.meta.dirname, "website-twins.gradle"), ":alpha-apps:browser:assembleDebug",
-    ], { cwd: join(import.meta.dirname, "../apps/app/android/alpha-native"), stdio: "inherit",
+    ], { cwd: native, stdio: "inherit",
       env: {
         HOME: process.env.HOME, PATH: process.env.PATH, JAVA_HOME: process.env.JAVA_HOME,
         ANDROID_HOME: process.env.ANDROID_HOME, ANDROID_SDK_ROOT: process.env.ANDROID_SDK_ROOT,
