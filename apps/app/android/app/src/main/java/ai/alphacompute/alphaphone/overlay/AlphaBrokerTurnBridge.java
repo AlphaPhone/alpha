@@ -347,6 +347,7 @@ public final class AlphaBrokerTurnBridge {
             sensitive = isMetadataSensitive(metadata) || sensitiveCheck.test(metadata);
             boolean modified = metadata != null && metadata.remove("pendingReviews") != null;
             if (metadata != null && metadata.remove("driveReviewTurn") != null) modified = true;
+            if (metadata != null && metadata.remove("calendarAvailabilityUnverified") != null) modified = true;
             if (reviewCoordinator != null && !sensitive && live.getAsBoolean()) {
                 preTurnReviews = reviewCoordinator.captureSnapshot(false);
                 if (preTurnReviews != null && !preTurnReviews.isEmpty()) {
@@ -390,6 +391,25 @@ public final class AlphaBrokerTurnBridge {
                     modified = true;
                 }
                 calendarRequest = offered;
+                if (offered != null) {
+                    boolean availabilityVerified = false;
+                    if (calendarSource != null) {
+                        try {
+                            availabilityVerified = calendarSource.current().getAsBoolean()
+                                && calendarSource.availability().getAsBoolean();
+                        } catch (RuntimeException unavailable) {
+                            availabilityVerified = false;
+                        }
+                    }
+                    if (!availabilityVerified) {
+                        if (metadata == null) {
+                            metadata = new JSONObject();
+                            payload.put("metadata", metadata);
+                        }
+                        metadata.put("calendarAvailabilityUnverified", true);
+                        modified = true;
+                    }
+                }
             }
             if (modified) {
                 outgoingBody = payload.toString().getBytes(StandardCharsets.UTF_8);

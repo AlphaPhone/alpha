@@ -1742,6 +1742,25 @@ public final class AlphaFloatingOverlayController implements
     }
 
     // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    private BooleanSupplier signedCalendarAvailability(BooleanSupplier current) {
+        final String calendarPkg = "ai.alphacompute.native.calendar";
+        if (AlphaContextRegistryService.currentSignedCalendarVisit() <= 0L
+            || !AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")) {
+            return null;
+        }
+        var sameVisit = sameSignedCalendarVisit(AlphaContextRegistryService::currentSignedCalendarVisit);
+        BooleanSupplier available = () -> sameVisit.getAsBoolean()
+            && current.getAsBoolean()
+            && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")
+            && sameVisit.getAsBoolean();
+        try {
+            return available.getAsBoolean() ? available : null;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
     AlphaHeadlessDeviceActionClient.CalendarReadSource captureBrokerCalendarRead(String caller) {
         if (NATIVE_ASSISTANT_PACKAGE.equals(caller)) {
             return new AlphaHeadlessDeviceActionClient.CalendarReadSource(captureBrokerDirectOpenSource(), () -> false);
@@ -1751,7 +1770,14 @@ public final class AlphaFloatingOverlayController implements
         String underlay = service == null ? null : service.currentForegroundPackage();
         BooleanSupplier sheet = service == null ? () -> AlphaAccessibilityService.live() == null
             : captureBrokerCalendarSheet(() -> service.clearAskSheetWindow(underlay));
-        return calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay, null);
+        var visit = calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay, null);
+        if (visit != null && service == null) {
+            BooleanSupplier signed = signedCalendarAvailability(visit.current());
+            if (signed != null) {
+                return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), signed);
+            }
+        }
+        return visit;
     }
 
     @Override public AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() {
@@ -1763,21 +1789,24 @@ public final class AlphaFloatingOverlayController implements
         var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay, surface);
         if (visit == null) return null;
         if (service == null) {
-            // Without Accessibility, only a live signed Calendar foreground visit from AlphaContextRegistryService
-            // can prove Calendar is in front and non-sensitive for availability checks.
-            final String calendarPkg = "ai.alphacompute.native.calendar";
-            if (AlphaContextRegistryService.currentSignedCalendarVisit() <= 0L
-                || !AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")) {
-                return visit;
+            // Without Accessibility, only a live signed Calendar foreground visit or a verified sole-visible
+            // Assist Home/Calendar visit can prove Home or Calendar is in front and non-sensitive.
+            BooleanSupplier signed = signedCalendarAvailability(visit.current());
+            if (signed != null) {
+                return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), signed);
             }
-            var sameVisit = sameSignedCalendarVisit(AlphaContextRegistryService::currentSignedCalendarVisit);
-            BooleanSupplier available = () -> sameVisit.getAsBoolean()
-                && visit.current().getAsBoolean()
-                && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")
-                && sameVisit.getAsBoolean();
-            try {
-                if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
-            } catch (RuntimeException unavailable) {
+            AlphaVoiceInteractionSession.CoreAssistVisit assist = coreAssistVisit;
+            if (assist != null && assist.isVerifiedAvailabilitySurface(appContext)) {
+                BooleanSupplier available = () -> assist == coreAssistVisit
+                    && visit.current().getAsBoolean()
+                    && assist.isVerifiedAvailabilitySurface(appContext)
+                    && assist == coreAssistVisit;
+                try {
+                    if (available.getAsBoolean()) {
+                        return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
+                    }
+                } catch (RuntimeException unavailable) {
+                }
             }
             return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), () -> false);
         }

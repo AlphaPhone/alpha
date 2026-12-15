@@ -129,6 +129,28 @@ public final class AlphaBrokerTurnBridgeTest {
         }
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void availabilitySurfaceMetadataMarksUnverifiedSurfacesAndStripsSpoofedFlags() throws Exception {
+        var payload = new JSONObject().put("text", "Am I free tomorrow?");
+        AlphaOverlayChatClient.attachCalendarAvailabilitySurfaceMetadata(payload, null);
+        assertTrue(payload.getJSONObject("metadata").getBoolean("calendarAvailabilityUnverified"));
+
+        var unverified = new AlphaHeadlessDeviceActionClient.CalendarReadSource(() -> true, () -> false);
+        payload = new JSONObject().put("text", "Am I free?").put("metadata", new JSONObject().put("calendarAvailabilityUnverified", false));
+        AlphaOverlayChatClient.attachCalendarAvailabilitySurfaceMetadata(payload, unverified);
+        assertTrue(payload.getJSONObject("metadata").getBoolean("calendarAvailabilityUnverified"));
+
+        var verified = new AlphaHeadlessDeviceActionClient.CalendarReadSource(() -> true, () -> true);
+        AlphaOverlayChatClient.attachCalendarAvailabilitySurfaceMetadata(payload, verified);
+        assertFalse(payload.getJSONObject("metadata").has("calendarAvailabilityUnverified"));
+
+        var throwing = new AlphaHeadlessDeviceActionClient.CalendarReadSource(() -> true, () -> {
+            throw new IllegalStateException("unavailable");
+        });
+        AlphaOverlayChatClient.attachCalendarAvailabilitySurfaceMetadata(payload, throwing);
+        assertTrue(payload.getJSONObject("metadata").getBoolean("calendarAvailabilityUnverified"));
+    }
+
     // spec/app/calendar/sharing.md, "A late answer belongs to the message that asked for the edit"
     @Test public void onlyAnOwnerMarkedPlainRequestFromItsOwnClientCanOpenCalendarDirectly() throws Exception {
         for (String caller : List.of(ASSISTANT_CALLER, "ai.alphacompute.os.overlay")) {

@@ -112,11 +112,12 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         resumed: Boolean,
         snapshot: ForegroundContextSnapshot?,
         source: Any? = null,
+        force: Boolean = false,
         current: () -> Boolean = { true },
     ) {
         val visit = screenContext.visit ?: return
         LaunchedEffect(visit, publisher, resumed, snapshot, source) {
-            screenContext.publish(visit, publisher, snapshot?.takeIf { resumed && current() })
+            screenContext.publish(visit, publisher, snapshot?.takeIf { resumed && current() }, force = force)
         }
     }
 

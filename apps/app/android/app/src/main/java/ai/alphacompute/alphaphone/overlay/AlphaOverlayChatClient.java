@@ -2828,6 +2828,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         reply.calendarRequest = offer.forResident(reply.calendarSession, payload.optString("text", ""),
                             listener.captureCalendarAnswer(reply.calendarSession, convId, prompt));
                     }
+                    attachCalendarAvailabilitySurfaceMetadata(payload, calendarRead);
                 }
                 byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
                 StreamTurnResult result = streamTurnInternal(
@@ -2966,6 +2967,32 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             metadata.put("askBeforeActing", true);
         } else if (metadata != null) {
             metadata.remove("askBeforeActing");
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    static void attachCalendarAvailabilitySurfaceMetadata(
+        JSONObject payload,
+        AlphaHeadlessDeviceActionClient.CalendarReadSource calendarRead
+    ) throws JSONException {
+        if (payload == null) return;
+        boolean verified = false;
+        if (calendarRead != null) {
+            try {
+                verified = calendarRead.current().getAsBoolean() && calendarRead.availability().getAsBoolean();
+            } catch (RuntimeException unavailable) {
+                verified = false;
+            }
+        }
+        JSONObject metadata = payload.optJSONObject("metadata");
+        if (!verified) {
+            if (metadata == null) {
+                metadata = new JSONObject();
+                payload.put("metadata", metadata);
+            }
+            metadata.put("calendarAvailabilityUnverified", true);
+        } else if (metadata != null) {
+            metadata.remove("calendarAvailabilityUnverified");
         }
     }
 
