@@ -10466,7 +10466,10 @@ describe("Browser hit-test", () => {
     localStorage.setItem(slot, kept);
     const stale = handle();
     if (!stale) throw new Error("Missing restored offer");
-    await page.getByRole("button", { name: "Discard event draft", exact: true }).click();
+    const discard = page.getByRole("button", { name: "Discard event draft", exact: true });
+    const target = discard.element().getBoundingClientRect();
+    expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44);
+    await discard.click();
     const keep = page.getByRole("button", { name: "Keep it", exact: true });
     await expect.element(keep).toBeVisible();
     expect(thinBridge()?.perform(stale)).toBe("refused");
@@ -10834,9 +10837,36 @@ describe("Browser hit-test", () => {
     await page.getByRole("menuitem", { name: "Edit event", exact: true }).click();
     await expect.element(titleField).toHaveValue(title);
     expect(thinBridge()?.perform(staleTitle, "Obsolete title")).toBe("refused");
+    // spec/app/calendar/writing.md, "Times are minutes of the day; the start stays within the day and nudges by fifteen minutes"
+    // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
+    const start = form.getByLabelText("Start time", { exact: true });
+    const end = form.getByLabelText("End time", { exact: true });
+    const timing = thinOffer();
+    const staleTime = timing?.controls.find(({ label }) => label === "Start later")?.id ?? "";
+    expect(staleTime).not.toBe("");
+    expect(JSON.stringify(timing)).not.toMatch(/Private|Today 25|10:00|11:00|2026-11|Save event/);
+    await titleField.fill("Owner edited the draft");
+    expect(thinBridge()?.perform(staleTime)).toBe("refused");
     const changedTitle = "New private event draft";
     await actThin("Title", changedTitle);
     await expect.element(titleField).toHaveValue(changedTitle);
+    const beforeTiming = activity();
+    await actThin("Start later");
+    await expect.element(start).toHaveValue("10:15");
+    await expect.element(end).toHaveValue("11:15");
+    await actThin("End earlier");
+    await expect.element(start).toHaveValue("10:15");
+    await expect.element(end).toHaveValue("11:00");
+    await actThin("Thu 26");
+    await expect.element(form.getByLabelText("Calendar date", { exact: true })).toHaveValue("2026-11-26");
+    await expect.element(form.getByLabelText("End date", { exact: true })).toHaveValue("2026-11-26");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/New private|Thu 26|10:15|11:00|2026-11|Save event/);
+    await actThin("Today 25");
+    await actThin("End later");
+    await actThin("Start earlier");
+    await expect.element(start).toHaveValue("10:00");
+    await expect.element(end).toHaveValue("11:00");
+    expect(activity()).toEqual(beforeTiming);
     await actThin("Start time", "10:30");
     await expect.element(form.getByLabelText("Start time", { exact: true })).toHaveValue("10:30");
     const location = form.getByRole("textbox", { name: "Location", exact: true });

@@ -1954,7 +1954,7 @@ class AccountBillingController(
         if (reviewed.availableSubscriptionControl != control || !beginBilling(reviewed) || !sameReview()) return
         launchAction("${action.wireName}-subscription", reviewed.signIn) {
             suspend fun current() = matchesReviewedAccount(owner) && sameReview()
-            if (!current()) return@launchAction
+            if (!current() || billingVisit !== visit) return@launchAction
             val quoteId = when {
                 switch != null -> {
                     if (clockMs() >= switch.expiresAt) return@launchAction finishPlanReview(REVIEW_AGAIN)
@@ -1969,7 +1969,7 @@ class AccountBillingController(
                         path = PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW,
                         expectedCredentialId = owner.credentialId,
                     )
-                    if (!current()) return@launchAction
+                    if (!current() || billingVisit !== visit) return@launchAction
                     if (!review.isSuccess) return@launchAction planRefused(review, action)
                     renewalQuote(review.body, plan, clockMs())
                         ?: return@launchAction finishPlanReview("Renewal details changed. Review your plan again.")

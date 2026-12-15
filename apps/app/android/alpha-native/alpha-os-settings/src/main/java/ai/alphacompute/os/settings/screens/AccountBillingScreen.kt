@@ -107,6 +107,32 @@ internal fun PlanSwitchDialog(
     )
 }
 
+// spec/app/account/change.md, "Cancelling is reviewed with the date the plan stays until, and a plan set to end can be kept"
+internal class CancellationReview {
+    class Question
+
+    private var resumed = false
+    var shown by mutableStateOf<Question?>(null)
+        private set
+
+    fun enter() { resumed = true }
+
+    fun leave() {
+        resumed = false
+        shown = null
+    }
+
+    fun ask() {
+        if (resumed && shown == null) shown = Question()
+    }
+
+    fun take(question: Question): Boolean {
+        if (shown !== question) return false
+        shown = null
+        return true
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountBillingScreen(
@@ -152,7 +178,13 @@ fun AccountBillingScreen(
     }
     val anyBusy = state.loading || state.busyAction != null
     var showSignOutConfirm by remember(state.signIn, anyBusy) { mutableStateOf(false) }
-    var showCancelSubConfirm by remember(state.signIn, state.plan, anyBusy) { mutableStateOf(false) }
+    val cancellation = remember(state.signIn, state.plan, state.availableSubscriptionControl, state.planSwitch, anyBusy) {
+        CancellationReview()
+    }
+    LifecycleResumeEffect(cancellation) {
+        cancellation.enter()
+        onPauseOrDispose { cancellation.leave() }
+    }
     var disconnectTarget by remember(state.signIn, state.googleAccounts, anyBusy) { mutableStateOf<GoogleAccountLink?>(null) }
     var redeemInput by remember(state.signIn) { mutableStateOf("") }
     var referralInput by remember(state.signIn) { mutableStateOf("") }
@@ -192,9 +224,10 @@ fun AccountBillingScreen(
         )
     }
 
-    if (showCancelSubConfirm && state.availableSubscriptionControl == SubscriptionControl.CANCEL) {
+    val question = cancellation.shown
+    if (question != null && state.availableSubscriptionControl == SubscriptionControl.CANCEL) {
         AlertDialog(
-            onDismissRequest = { showCancelSubConfirm = false },
+            onDismissRequest = { cancellation.take(question) },
             title = { Text("Cancel subscription at period end?") },
             text = {
                 val end = formatShortDate(state.plan?.subscriptionPeriodEndMs)
@@ -203,15 +236,14 @@ fun AccountBillingScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showCancelSubConfirm = false
-                        onCancelSubscription()
+                        if (cancellation.take(question)) onCancelSubscription()
                     },
                 ) {
                     Text("Cancel subscription", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCancelSubConfirm = false }) {
+                TextButton(onClick = { cancellation.take(question) }) {
                     Text("Keep subscription")
                 }
             },
@@ -822,7 +854,7 @@ fun AccountBillingScreen(
                                 state.availableSubscriptionControl?.let { action ->
                                     val cancel = action == SubscriptionControl.CANCEL
                                     OutlinedButton(
-                                        onClick = { if (cancel) showCancelSubConfirm = true else onKeepSubscription() },
+                                        onClick = { if (cancel) cancellation.ask() else onKeepSubscription() },
                                         enabled = !anyBusy,
                                         modifier = Modifier.weight(1f),
                                     ) {

@@ -651,9 +651,77 @@ class FilesLogicTest {
         }
     }
 
+    // spec/app/files/index.md, "The owner selects items of the place showing, all of them, or none, and a changed selection closes the sheets, telling the owner a share sheet sent nothing, and voids the delete confirmation"
+    @Test
+    fun aCompleteVolumeRootOffersOnlySelectAndCancelAndRetiresEachPreviousHandle() = runTest {
+        val root = "/storage/emulated/0"
+        val rows = sampleEntries.map { it.copy(path = "$root/${it.name}") }
+        val caller = Any()
+        for (layout in FilesLayoutMode.entries) {
+            val initial = FilesUiState(
+                rootPath = root, currentDirectoryPath = root, section = FilesSection.BROWSE, layoutMode = layout,
+                hasAllFilesAccess = true, isHomeScreen = false, entries = rows, menu = FilesMenu.LIBRARY,
+            )
+            val store = FilesStore(initial)
+            val visit = MutableStateFlow<FilesVisit?>(FilesVisit())
+            fun frame(): FilesScreenFrame {
+                val state = store.uiState.value
+                val targets = when {
+                    state.menu == FilesMenu.LIBRARY -> setOf(FILES_SELECT_LABEL)
+                    state.selection == null -> setOf(FILES_OPTIONS_LABEL)
+                    else -> setOf(FILES_CANCEL_SELECTION_LABEL, FILES_SELECT_ALL_LABEL, FILES_DELETE_LABEL, FILES_SHARE_LABEL)
+                }
+                return FilesScreenFrame(state, targets, visit = requireNotNull(visit.value))
+            }
+            var remount = false
+            val actions = ScreenActions<Any, FilesScreenFrame> { from ->
+                store.filesScreenSurface(from, store.screenHandlers()) { confirm ->
+                    val shown = frame()
+                    if (remount) visit.value = FilesVisit()
+                    store.confirmFilesFrame(from.visit, visit, shown.state, MutableStateFlow(shown), { shown }, confirm)
+                }
+            }
+            fun handle(from: FilesScreenFrame, label: String): String {
+                val offer = requireNotNull(actions.offer(caller, from))
+                assertEquals(listOf("button" to label), offer.targets.map { it.role to it.label })
+                assertTrue(FilesContextBuilder.fromState(from.state).metadata.isEmpty())
+                assertFalse(offer.toString().contains(root))
+                for (entry in rows) assertFalse(offer.toString().contains(entry.name))
+                return offer.targets.single().id
+            }
+            val menu = frame()
+            val select = handle(menu, FILES_SELECT_LABEL)
+            assertEquals(true, actions.perform(caller, menu, select, ScreenInput.Press))
+            val first = frame()
+            assertEquals(emptySet<FileEntry>(), first.state.selection)
+            assertTrue(first.state.canSelectAll)
+            val cancel = handle(first, FILES_CANCEL_SELECTION_LABEL)
+            assertEquals(true, actions.perform(caller, first, cancel, ScreenInput.Press))
+            assertEquals(initial.copy(menu = null), store.uiState.value)
+            assertTrue(store.uiState.value.entries === rows)
+
+            store.setMenu(FilesMenu.LIBRARY)
+            val again = frame()
+            val freshSelect = handle(again, FILES_SELECT_LABEL)
+            assertEquals(false, actions.perform(caller, again, select, ScreenInput.Press))
+            assertEquals(true, actions.perform(caller, again, freshSelect, ScreenInput.Press))
+            val second = frame()
+            val freshCancel = handle(second, FILES_CANCEL_SELECTION_LABEL)
+            assertEquals(false, actions.perform(caller, second, cancel, ScreenInput.Press))
+            assertTrue(store.selectAll()) // Only the owner's toolbar can mark every root row.
+            assertEquals(false, actions.perform(caller, second, freshCancel, ScreenInput.Press))
+            assertEquals(rows.toSet(), store.uiState.value.selection)
+            val marked = frame()
+            val clear = handle(marked, FILES_CANCEL_SELECTION_LABEL)
+            remount = true
+            assertNull(actions.perform(caller, marked, clear, ScreenInput.Press))
+            assertTrue(store.uiState.value.entries === rows)
+        }
+    }
+
     // spec/app/files/index.md, "Story: Change my files"
     @Test
-    fun onlyReadyNestedListingsOfferSelectionAndChangesRetirePickedRows() {
+    fun onlyReadyListingsOfferSelectionAndChangesRetirePickedRows() {
         val folder = FilesUiState(
             section = FilesSection.BROWSE, currentDirectoryPath = "/storage/emulated/0/Documents",
             isHomeScreen = false, hasAllFilesAccess = true, entries = sampleEntries,
@@ -663,8 +731,16 @@ class FilesLogicTest {
             val store = FilesStore(state)
             assertNull(store.filesScreenSurface(FilesScreenFrame(state, targets), store.screenHandlers()) { null })
         }
+        val root = folder.copy(
+            currentDirectoryPath = folder.rootPath,
+            entries = sampleEntries.map { it.copy(path = "${folder.rootPath}/${it.name}") },
+        )
         for (blocked in listOf(
-            folder.copy(currentDirectoryPath = folder.rootPath), folder.copy(isOpenDocumentMode = true),
+            folder.copy(currentDirectoryPath = folder.rootPath), // Root path with the old nested rows.
+            root.copy(listing = FilesListing.LOADING), root.copy(listing = FilesListing.UNAVAILABLE),
+            root.copy(entries = emptyList()), root.copy(filterOpen = true), root.copy(isHomeScreen = true),
+            root.copy(entries = root.entries + sampleEntries.first()), root.copy(hasAllFilesAccess = false),
+            folder.copy(isOpenDocumentMode = true),
             folder.copy(hasAllFilesAccess = false), folder.copy(entries = emptyList()), folder.copy(filterOpen = true),
             folder.copy(kindFilter = FileKind.IMAGE), folder.copy(section = FilesSection.DOWNLOADS),
             folder.copy(section = FilesSection.TRASH), folder.copy(selectedInfoEntry = sampleEntries.first()),
