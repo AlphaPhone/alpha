@@ -1,0 +1,34 @@
+{
+  "schema": "alpha-pixel-historical-qualification/v1",
+  "signer": {
+    "run": "49569757120",
+    "attempt": "1",
+    "signAttempt": "1",
+    "controllerCommit": "3cf0bd903e3c55ae6554fbb12f054c5889105785",
+    "receipt": {
+      "stored": {
+        "bucket": "alpha-aosp-lab-20261024-private-apks",
+        "object": "pixel-builds/49569757120/1/sign/receipt.json",
+        "generation": "1797348402569018",
+        "bytes": 4423,
+        "sha256": "655f5fad751f6b1330fe350e41c14fd4773a9bf25638a7b62d77d049eb18ea91"
+      },
+      "review": {
+        "file": "aosp/release-evidence/bridge-signer-49569757120.json",
+        "sha256": "655f5fad751f6b1330fe350e41c14fd4773a9bf25638a7b62d77d049eb18ea91"
+      }
+    }
+  },
+  "incrementalRecord": {
+    "file": "aosp/release-evidence/retained-incremental.json",
+    "sha256": "f8aaf0005ae81bb6b5f9d14ae5d8404afe6b8a54a094e6351e1e33d056d29b4f"
+  },
+  "verification": {
+    "file": "aosp/release-evidence/retained-partitions.json",
+    "sha256": "b8a05256dbbf1ad0bdfb6d876bf842ab41c1079860f8b1c855a2a5f9a272b51d"
+  },
+  "publishedRelease": {
+    "file": "aosp/release-evidence/release-v1532.json",
+    "sha256": "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813"
+  }
+}

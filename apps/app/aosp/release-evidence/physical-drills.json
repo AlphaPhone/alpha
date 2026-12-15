@@ -1,0 +1,157 @@
+{
+  "state": {
+    "staged": true,
+    "enabled": false,
+    "gates": {
+      "signedImage": false,
+      "channel": false,
+      "trust": false,
+      "selinux": false,
+      "engine": false,
+      "recovery": false,
+      "cacheRetention": false,
+      "candidateRecovery": false
+    },
+    "installed": 1796900135,
+    "target": {
+      "build": 1796985458,
+      "product": "alpha_stallion_phone",
+      "device": "stallion",
+      "certificate": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+      "avb": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+      "wipe": false
+    },
+    "apply": "Steady",
+    "resumed": true,
+    "knownGood": 1796900135,
+    "applied": [
+      1796900135,
+      1796985458
+    ],
+    "seen": {
+      "signedRan": true,
+      "interruptedRan": true,
+      "rollbackRan": true,
+      "stockRan": true
+    },
+    "drills": {
+      "signedUpdate": "Passed",
+      "interruptedUpdate": "Passed",
+      "compatibleRollback": "Passed",
+      "stockRecovery": "Passed"
+    },
+    "channel": {
+      "stage": "OsIdle",
+      "candidateTimestamp": 0,
+      "pointerTimestamp": 0,
+      "verified": false,
+      "pointerRead": false,
+      "reused": false
+    }
+  },
+  "taken": [
+    {
+      "type": "stage",
+      "profile": {
+        "manifest": "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json",
+        "hosts": "github.com release-assets.githubusercontent.com objects.githubusercontent.com",
+        "product": "alpha_stallion_phone",
+        "device": "stallion",
+        "certificate": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+        "avb": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+        "rotate": false,
+        "wipe": false,
+        "downgrade": false
+      }
+    },
+    {
+      "type": "fallback",
+      "toStock": true,
+      "image": "d1d2550268de9fd4bfdd4ff0910cc4471fec6ba361506278c25f34f312106675"
+    },
+    {
+      "type": "recordDrill",
+      "drill": "StockRecovery",
+      "passed": true
+    },
+    {
+      "type": "check",
+      "base": {
+        "build": 0,
+        "product": "",
+        "device": "",
+        "certificate": "",
+        "avb": "",
+        "wipe": false
+      },
+      "goal": {
+        "build": 1796900135,
+        "product": "alpha_stallion_phone",
+        "device": "stallion",
+        "certificate": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+        "avb": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+        "wipe": false
+      }
+    },
+    {
+      "type": "startApply"
+    },
+    {
+      "type": "finish"
+    },
+    {
+      "type": "retainKnownGood"
+    },
+    {
+      "type": "check",
+      "base": {
+        "build": 1796900135,
+        "product": "alpha_stallion_phone",
+        "device": "stallion",
+        "certificate": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+        "avb": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+        "wipe": false
+      },
+      "goal": {
+        "build": 1796985458,
+        "product": "alpha_stallion_phone",
+        "device": "stallion",
+        "certificate": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+        "avb": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+        "wipe": false
+      }
+    },
+    {
+      "type": "startApply"
+    },
+    {
+      "type": "interrupt"
+    },
+    {
+      "type": "resume"
+    },
+    {
+      "type": "finish"
+    },
+    {
+      "type": "recordDrill",
+      "drill": "SignedUpdate",
+      "passed": true
+    },
+    {
+      "type": "recordDrill",
+      "drill": "InterruptedUpdate",
+      "passed": true
+    },
+    {
+      "type": "fallback",
+      "toStock": false,
+      "image": ""
+    },
+    {
+      "type": "recordDrill",
+      "drill": "CompatibleRollback",
+      "passed": true
+    }
+  ]
+}

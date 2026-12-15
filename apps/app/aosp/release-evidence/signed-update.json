@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "drill": "signed-update",
+  "result": "passed",
+  "journal": {
+    "file": "aosp/release-evidence/reviewed-journal.json",
+    "sha256": "88862465fb4542110d0ae4955403baaac81fbc60d3c720e9aa17da5e194b10a7"
+  },
+  "device": {
+    "before": {
+      "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "markerSha256": "0e37de197273f1617cd4b93a7f3e6852fee5d9602cae2ad64b71f982119d6673",
+      "at": "1797367334437",
+      "boot": {
+        "tag": "OnAndroid",
+        "device": "stallion",
+        "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+        "slot": "SlotA",
+        "selinux": "Enforcing",
+        "flashLocked": false,
+        "verifiedBoot": {
+          "tag": "BootRead",
+          "booted": "Orange"
+        }
+      }
+    },
+    "after": {
+      "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "markerSha256": "0e37de197273f1617cd4b93a7f3e6852fee5d9602cae2ad64b71f982119d6673",
+      "at": "1797367686637",
+      "boot": {
+        "tag": "OnAndroid",
+        "device": "stallion",
+        "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48757063906.1:user/release-keys",
+        "slot": "SlotB",
+        "selinux": "Enforcing",
+        "flashLocked": false,
+        "verifiedBoot": {
+          "tag": "BootRead",
+          "booted": "Orange"
+        }
+      }
+    }
+  }
+}
