@@ -7592,18 +7592,18 @@ describe("Browser hit-test", () => {
         expect(JSON.stringify(metadata)).not.toMatch(/OpenFreeMap|OpenMapTiles|OpenStreetMap|Map data from the test provider|Test search|receive searches and route points|Routes share selected points/u);
       };
       const activity = mapActivity();
+      const applied = (step: string): unknown => expect.objectContaining({ outcome: "applied", operationId: `launcher-${step}` });
+      const creditsReceipts = [applied("map-credits-close"), applied("map-credits-open")];
+      const resultReceipts = [...creditsReceipts, applied("map-current-result")];
       await request("launcher-map-credits-close");
       await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", layer: "maps-credits", text: "Map credits",
         controls: [{ role: "button", label: "Map credits" }] } });
       expectPrivateCredits();
-      await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" })]);
+      await deviceReceipts(alpha, review).toEqual([applied("map-credits-close")]);
       expect(original.isConnected).toBe(false);
       await expect.element(credits).toHaveAttribute("aria-expanded", "false");
       await request("launcher-map-credits-open");
-      await deviceReceipts(alpha, review).toEqual([
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" }),
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-open" }),
-      ]);
+      await deviceReceipts(alpha, review).toEqual(creditsReceipts);
       await expect.element(panel).toBeVisible();
       expect(panel.element()).not.toBe(original);
       expectPrivateCredits();
@@ -7655,18 +7655,14 @@ describe("Browser hit-test", () => {
       await expect.element(place).not.toBeInTheDocument();
       await expect.element(mapsSearch).toHaveValue("harbour");
       await request("launcher-map-current-result", result);
-      await deviceReceipts(alpha, review).toEqual([
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" }),
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-open" }),
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-current-result" }),
-      ]);
+      await deviceReceipts(alpha, review).toEqual(resultReceipts);
       expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
       await expect.element(place.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
       await expect.element(searchSheet).not.toBeInTheDocument();
       const card = place.element();
       await expect.element(credits).toBeEnabled();
       await request("launcher-place-credits-open");
-      await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-open" }));
+      await deviceReceipts(alpha, review).toContainEqual(applied("place-credits-open"));
       expectPrivateCredits();
       expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { controls: expect.arrayContaining([
         { role: "button", label: "Close place" },
@@ -7674,13 +7670,7 @@ describe("Browser hit-test", () => {
       expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
       await expect.element(panel).toBeVisible();
       await request("launcher-place-credits-close");
-      await deviceReceipts(alpha, review).toEqual([
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" }),
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-open" }),
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-current-result" }),
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-open" }),
-        expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-close" }),
-      ]);
+      await deviceReceipts(alpha, review).toEqual([...resultReceipts, applied("place-credits-open"), applied("place-credits-close")]);
       await expect.element(panel).not.toBeInTheDocument();
       expect(place.element()).toBe(card);
       expect(drawn.querySelector("canvas.maplibregl-canvas")).toBe(canvas);
