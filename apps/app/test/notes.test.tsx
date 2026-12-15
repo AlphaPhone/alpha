@@ -981,6 +981,7 @@ describe("Notes", () => {
     const { alpha, runtime, askAboutTranscript } = await openDesignTranscript(world);
     await askAboutTranscript();
     await until(alpha, runtime, Conversation, (state) => state.ready && state.support.status === "Failed");
+    await until(alpha, runtime, Composer, (state) => state.editor.transcript && state.away === "Free");
     await rendered(() => expect(button("Send")?.disabled).toBe(false));
     const reads = world.ask.statusReads;
     await press("Send");
@@ -988,10 +989,10 @@ describe("Notes", () => {
     await until(alpha, runtime, Composer, (state) => state.away === "Free");
     expect(world.ask.statusReads).toBeGreaterThan(reads);
     expect([world.ask.said, world.ask.metadata]).toEqual([[], []]);
-    await rendered(() => expect(button("Send")?.disabled).toBe(false));
     expect(button("Remove Design sync")).toBeDefined();
     expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("Summarize this for me");
     world.ask.failStatus = false;
+    await rendered(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
     await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual(["Summarize this for me"])));
     expect(world.ask.metadata[0]).toMatchObject({
