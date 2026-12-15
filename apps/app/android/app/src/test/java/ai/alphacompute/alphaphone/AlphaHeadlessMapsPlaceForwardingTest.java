@@ -305,4 +305,38 @@ public final class AlphaHeadlessMapsPlaceForwardingTest {
 
         assertNull(AlphaHeadlessViewOpenHandler.extractPreparedView(normalSuccess, clientId, "turn-6"));
     }
+
+    @Test public void mapsNavigationAndSelectHandoffsForwardProviderAndRoundTripCleanly() throws Exception {
+        String clientId = "client-maps-provider";
+        JSONObject dest = new JSONObject()
+            .put("name", "Stanford University")
+            .put("address", "450 Jane Stanford Way")
+            .put("providerPlaceId", "ChIJ_xkgOm3kj4AR-1h3v2x2lE0")
+            .put("providerId", "eliza-cloud-google")
+            .put("latitude", 37.4274745)
+            .put("longitude", -122.169719);
+        JSONArray navActions = new JSONArray().put(new JSONObject()
+            .put("action", "MAPS_NAVIGATION_START")
+            .put("data", new JSONObject()
+                .put("state", "handoff")
+                .put("travelMode", "drive")
+                .put("destination", dest)));
+
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff handoff =
+            AlphaHeadlessViewOpenHandler.extractPreparedMapsHandoff(navActions, clientId, "turn-nav-1");
+        assertNotNull(handoff);
+        assertEquals("eliza-cloud-google", handoff.provider());
+        String uri = handoff.buildAlphaUri();
+        assertTrue(uri.contains("providerPlaceId=ChIJ_xkgOm3kj4AR-1h3v2x2lE0"));
+        assertTrue(uri.contains("provider=eliza-cloud-google"));
+        JSONObject payload = new JSONObject(handoff.toPayloadJson());
+        assertEquals("eliza-cloud-google", payload.getString("provider"));
+        assertEquals("ChIJ_xkgOm3kj4AR-1h3v2x2lE0", payload.getString("providerPlaceId"));
+
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff restored =
+            AlphaHeadlessViewOpenHandler.PreparedMapsHandoff.deserialize(handoff.serialize());
+        assertNotNull(restored);
+        assertEquals("eliza-cloud-google", restored.provider());
+        assertEquals(uri, restored.buildAlphaUri());
+    }
 }

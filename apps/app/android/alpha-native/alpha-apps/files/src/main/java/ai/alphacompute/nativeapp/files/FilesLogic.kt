@@ -738,6 +738,7 @@ class FilesStore(
                 reviewingErase = false,
                 trashMarked = emptySet(),
                 isHomeScreen = false,
+                currentDirectoryPath = if (section == FilesSection.BROWSE) state.rootPath else state.currentDirectoryPath,
                 filterOpen = state.searchQuery.isNotEmpty(),
                 kindFilter = null,
                 selection = null, selectionOperation = null,
@@ -753,6 +754,9 @@ class FilesStore(
         _uiState.update {
             it.copy(
                 section = FilesSection.BROWSE,
+                entries = if (it.section == FilesSection.TRASH) emptyList() else it.entries,
+                reviewingErase = false,
+                trashMarked = emptySet(),
                 isHomeScreen = false,
                 currentDirectoryPath = clean,
                 searchQuery = "",
@@ -1113,7 +1117,11 @@ object FilesAgentOpenHandler {
         routeSection?.let { section ->
             store.closePreview()
             store.closeInfo()
-            store.selectSection(section)
+            if (section == FilesSection.BROWSE) {
+                store.navigateToDirectory(store.uiState.value.rootPath)
+            } else {
+                store.selectSection(section)
+            }
         }
         target.queryOrPayload("sort")?.let { rawSort ->
             FileSortField.fromWire(rawSort)?.let { sort ->

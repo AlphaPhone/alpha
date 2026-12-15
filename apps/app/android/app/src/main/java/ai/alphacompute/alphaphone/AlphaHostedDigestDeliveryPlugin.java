@@ -13,17 +13,17 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.util.function.BiConsumer;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AlphaHostedDigestDelivery",
  permissions = @Permission(alias = "notifications", strings = Manifest.permission.POST_NOTIFICATIONS))
 public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
- private HostedDigestDelivery delivery;
+ private static final String UNAVAILABLE = "Hosted digest delivery is unavailable";
  private AutoCloseable watching;
 
  @Override public void load() {
-  delivery = HostedDigestDelivery.get();
-  watching = delivery.subscribe(() -> notifyListeners("changed", new JSObject()));
+  watching = HostedDigestDelivery.subscribe(() -> notifyListeners("changed", new JSObject()));
  }
 
  @Override protected void handleOnDestroy() {
@@ -35,20 +35,28 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
   super.handleOnDestroy();
  }
 
- interface Operation { JSObject run(HostedDigestDelivery.Visit visit) throws Exception; }
+ private interface Operation { JSObject run(HostedDigestDelivery delivery, HostedDigestDelivery.Visit visit) throws Exception; }
 
- private Runnable guarded(PluginCall call, Operation action) {
+ private static HostedDigestDelivery current(PluginCall call) {
+  var delivery = HostedDigestDelivery.running();
+  if (delivery == null) call.reject(UNAVAILABLE);
+  return delivery;
+ }
+
+ private static void guarded(PluginCall call, BiConsumer<HostedDigestDelivery, Runnable> queue, Operation action) {
+  var delivery = current(call);
+  if (delivery == null) return;
   var visit = delivery.visit();
-  return () -> {
+  queue.accept(delivery, () -> {
    try {
     visit.check();
-    JSObject result = action.run(visit);
+    JSObject result = action.run(delivery, visit);
     visit.check();
     call.resolve(result);
    } catch (Exception unavailable) {
-    call.reject("Hosted digest delivery is unavailable");
+    call.reject(UNAVAILABLE);
    }
-  };
+  });
  }
 
  private static JSObject with(String key, JSONObject value) {
@@ -58,7 +66,7 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
  }
 
  @PluginMethod public void read(PluginCall call) {
-  delivery.executeRead(guarded(call, visit -> with("snapshot", delivery.read())));
+  guarded(call, HostedDigestDelivery::executeRead, (delivery, visit) -> with("snapshot", delivery.read()));
  }
 
  private static String viewLease(PluginCall call) {
@@ -68,10 +76,10 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
  }
 
  @PluginMethod public void syncManual(PluginCall call) {
-  delivery.execute(guarded(call, visit -> {
+  guarded(call, HostedDigestDelivery::execute, (delivery, visit) -> {
    delivery.syncManual(viewLease(call), visit);
    return new JSObject();
-  }));
+  });
  }
 
  @PluginMethod public void setBackground(PluginCall call) {
@@ -80,13 +88,15 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
    call.reject("Choose whether to enable background delivery");
    return;
   }
-  delivery.execute(guarded(call, visit -> {
+  guarded(call, HostedDigestDelivery::execute, (delivery, visit) -> {
    delivery.setBackground(enabled, viewLease(call), visit);
    return new JSObject();
-  }));
+  });
  }
 
  @PluginMethod public void enableNotifications(PluginCall call) {
+  var delivery = current(call);
+  if (delivery == null) return;
   var visit = delivery.visit();
   delivery.executeRead(() -> {
    try {
@@ -115,18 +125,18 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
      }
     });
    } catch (Exception unavailable) {
-    call.reject("Hosted digest delivery is unavailable");
+    call.reject(UNAVAILABLE);
    }
   });
  }
 
  @PermissionCallback private void notificationPermission(PluginCall call) {
-  delivery.refreshNotices();
+  HostedDigestDelivery.refreshNotices();
   call.resolve();
  }
 
  @PluginMethod public void peekNotice(PluginCall call) {
-  delivery.executeRead(guarded(call, visit -> with("notice", delivery.peekNotice())));
+  guarded(call, HostedDigestDelivery::executeRead, (delivery, visit) -> with("notice", delivery.peekNotice()));
  }
 
  @PluginMethod public void settleNotice(PluginCall call) {
@@ -135,9 +145,9 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
    call.reject("Invalid digest notice or view");
    return;
   }
-  delivery.execute(guarded(call, visit -> {
+  guarded(call, HostedDigestDelivery::execute, (delivery, visit) -> {
    delivery.settleNotice(receipt, visit);
    return new JSObject();
-  }));
+  });
  }
 }

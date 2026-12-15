@@ -37,6 +37,16 @@ public final class AlphaRecognitionServiceTest {
         @Override public void cancel() { cancelled++; }
     }
 
+    private static String unexpectedDecode() {
+        throw new AssertionError("Unexpected recognition backend");
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test public void ordinaryDictationUsesSharedInferenceAndNeverOpensAPrivateModel() throws Exception {
+        assertEquals("dictation", AlphaRecognitionService.finishRecording(null, new float[] {0f, 0.5f},
+            () -> "dictation", AlphaRecognitionServiceTest::unexpectedDecode));
+    }
+
     @Test public void slowPartialCoalescesFramesAndFinishesOnTheSameDecoderOnce() {
         var queued = new java.util.ArrayDeque<Runnable>();
         var emitted = new java.util.ArrayList<String>();
@@ -74,7 +84,7 @@ public final class AlphaRecognitionServiceTest {
             assertTrue(AlphaRecognitionService.hasSignal(audio));
             var stream = new AssistantPartials(Runnable::run, () -> decoder, () -> true, previews::add);
             stream.offer(audio, 12_000);
-            String finalWords = stream.finishOrBatch(audio, () -> {
+            String finalWords = AlphaRecognitionService.finishRecording(stream, audio, AlphaRecognitionServiceTest::unexpectedDecode, () -> {
                 assertEquals(1, decoder.closed);
                 assertEquals(0.4f, audio[0], 0f);
                 assertEquals(-0.3f, audio[15_999], 0f);
@@ -125,12 +135,13 @@ public final class AlphaRecognitionServiceTest {
                 stream.offer(audio, 12_000);
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
                 session.requestStop();
-                var words = new FutureTask<>(() -> stream.finishOrBatch(audio, () -> {
-                    attempts.incrementAndGet();
-                    assertEquals(0.4f, audio[0], 0f);
-                    assertEquals(-0.3f, audio[15_999], 0f);
-                    return "complete recording";
-                }));
+                var words = new FutureTask<>(() -> AlphaRecognitionService.finishRecording(
+                    stream, audio, AlphaRecognitionServiceTest::unexpectedDecode, () -> {
+                        attempts.incrementAndGet();
+                        assertEquals(0.4f, audio[0], 0f);
+                        assertEquals(-0.3f, audio[15_999], 0f);
+                        return "complete recording";
+                    }));
                 new Thread(words).start();
                 assertEquals("complete recording", words.get(5, TimeUnit.SECONDS));
                 assertEquals(1, attempts.get());
@@ -187,7 +198,8 @@ public final class AlphaRecognitionServiceTest {
             session.requestStop();
             if (cancel) decoder.duringDecode = stream::cancel;
             else decoder.onClose = () -> owner.set(false);
-            assertNull(stream.finishOrBatch(audio, () -> { throw new AssertionError("Retired clip"); }));
+            assertNull(AlphaRecognitionService.finishRecording(stream, audio,
+                AlphaRecognitionServiceTest::unexpectedDecode, AlphaRecognitionServiceTest::unexpectedDecode));
             assertEquals(1, decoder.closed);
         }
     }
@@ -332,6 +344,7 @@ public final class AlphaRecognitionServiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
     @Test public void cancelledOrStoppedRequestsCannotOpenTheMicWhenDequeued() {
         var starts = new AtomicInteger();
         var cancelled = new AlphaRecognitionService.CaptureSession(null);
@@ -340,6 +353,11 @@ public final class AlphaRecognitionServiceTest {
         var stopped = new AlphaRecognitionService.CaptureSession(null);
         stopped.requestStop();
         assertFalse(stopped.startIfWanted(starts::incrementAndGet));
+        assertEquals(SpeechRecognizer.ERROR_NO_MATCH, stopped.noSignalError(0));
+        var assistant = new AlphaRecognitionService.CaptureSession(null, () -> true);
+        assistant.requestStop();
+        assertFalse(assistant.startIfWanted(starts::incrementAndGet));
+        assertEquals(SpeechRecognizer.ERROR_CLIENT, assistant.noSignalError(0));
         var live = new AlphaRecognitionService.CaptureSession(null);
         assertTrue(live.startIfWanted(starts::incrementAndGet));
         live.cancel();
@@ -456,7 +474,10 @@ public final class AlphaRecognitionServiceTest {
     @Test public void mutedAndStuckMicrophonesDoNotInvokeInference() {
         assertFalse(AlphaRecognitionService.hasSignal(new float[0]));
         assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0.5f }));
-        assertFalse(AlphaRecognitionService.hasSignal(new float[16_000 * 30]));
+        var silence = new float[16_000 * 30];
+        assertFalse(AlphaRecognitionService.hasSignal(silence));
+        var assistant = new AlphaRecognitionService.CaptureSession(null, () -> true);
+        assertEquals(SpeechRecognizer.ERROR_NO_MATCH, assistant.noSignalError(silence.length));
         assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0.002f, 0.002f, 0.002f }));
         assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0f, 0.0001f, -0.0001f }));
     }
@@ -492,7 +513,8 @@ public final class AlphaRecognitionServiceTest {
         var assistant = new AlphaRecognitionService.CaptureSession(null, () -> true);
         try (var stream = new AssistantPartials(Runnable::run, Decode::new, assistant::current,
                 ignored -> { throw new AssertionError("Unexpected preview"); })) {
-            assertEquals("", stream.finishOrBatch(audio, () -> ""));
+            assertEquals("", AlphaRecognitionService.finishRecording(stream, audio,
+                AlphaRecognitionServiceTest::unexpectedDecode, () -> ""));
         }
         assertEquals(SpeechRecognizer.ERROR_CLIENT, assistant.unresolvedSignalError());
         var other = new AlphaRecognitionService.CaptureSession(null);

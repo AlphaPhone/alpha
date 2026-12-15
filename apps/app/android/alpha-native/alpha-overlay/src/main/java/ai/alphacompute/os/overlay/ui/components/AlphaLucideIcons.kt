@@ -549,8 +549,8 @@ object AlphaLucideIcons {
 /** Circular Alpha Blue badge framing the canonical white Alpha Compute starburst scaled 1.18x. */
 @Composable
 fun AlphaStarburstBadge(
-    size: Dp = 44.dp,
     modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
     Box(

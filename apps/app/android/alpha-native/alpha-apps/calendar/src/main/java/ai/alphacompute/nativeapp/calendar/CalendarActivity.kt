@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.calendar
 
 import ai.alphacompute.ipc.AlphaCalendarAvailability
+import ai.alphacompute.ipc.AlphaCalendarDelete
 import ai.alphacompute.ipc.AlphaCalendarEdit
 import ai.alphacompute.nativeapp.common.ipc.CalendarCreateRequest
 import ai.alphacompute.nativeapp.common.ipc.CalendarReminderRequest
@@ -112,6 +113,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var feedRead: Job? = null
     private var agentOpen: Job? = null
+    private var agentFeedBlock: Any? = null
     private var availability by mutableStateOf<AvailabilityReview?>(null)
     private var savingDraft = false
     private var displayedCalendar: Pair<CalendarUiState, LocalDate>? = null
@@ -487,9 +489,9 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
     private fun refreshRemote() {
         val cloud = cloudProbe ?: return
-        if (!isActivityResumed) return
+        if (!isActivityResumed || agentFeedBlock != null) return
         fun readFeed() {
-            if (cloud !== cloudProbe || !isActivityResumed || store.uiState.value.reminderBusy) return
+            if (cloud !== cloudProbe || !isActivityResumed || agentFeedBlock != null || store.uiState.value.reminderBusy) return
             feedRead?.cancel()
             feedRead = lifecycleScope.launch { store.syncRemoteSources() }
         }
@@ -503,6 +505,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         currentScreen()
         agentOpen?.cancel()
         agentOpen = null
+        agentFeedBlock = null
         feedRead?.cancel()
         feedRead = null
         store.leaveCalendar()
@@ -677,17 +680,29 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
 
     private fun handleIntent(intent: Intent?) {
         agentOpen?.cancel()
+        agentOpen = null
+        agentFeedBlock = null
         retireAvailability()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeLiveHandoff(intent)?.let { verified ->
             val initial = store.uiState.value
+            val feedBlock = if (verified.uri == AlphaCalendarEdit.URI
+                || verified.uri == AlphaCalendarAvailability.URI
+                || verified.uri == AlphaCalendarDelete.URI
+            ) {
+                Any().also {
+                    agentFeedBlock = it
+                    feedRead?.cancel()
+                    feedRead = null
+                }
+            } else null
             agentOpen = lifecycleScope.launch {
                 try {
                     if (initial.reminderBusy) {
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                         return@launch
                     }
-                    val visit = if (verified.uri == AlphaCalendarAvailability.URI) {
+                    val visit = if (verified.uri == AlphaCalendarAvailability.URI || verified.uri == AlphaCalendarDelete.URI) {
                         withTimeoutOrNull(CalendarStore.COLD_OPEN_BROKER_WAIT_MS) {
                             foregroundVisit.first { it != null }
                         }
@@ -707,6 +722,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     if (verified.uri == AlphaCalendarAvailability.URI) {
                         val window = AlphaCalendarAvailability.parse(verified.payload)
                         val zone = ZoneId.systemDefault()
+                        val settled = store.uiState.value
                         fun canRead() = checkSelfPermission(Manifest.permission.READ_CALENDAR) ==
                             android.content.pm.PackageManager.PERMISSION_GRANTED
                         val readable = canRead()
@@ -714,8 +730,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                             !isFinishing && !isDestroyed && readable == canRead() &&
                             task.isCurrent() && task.agentProbe.ownerSession.value === session &&
                             verified.admissionCurrent(30_000L) && AlphaCrossAppIntents.isUnlocked(this@CalendarActivity) &&
-                            store.uiState.value.navigationRevision == initial.navigationRevision &&
-                            !store.uiState.value.reminderBusy && store.stillOnPage(initial) && ZoneId.systemDefault() == zone
+                            store.uiState.value.navigationRevision == settled.navigationRevision &&
+                            !store.uiState.value.reminderBusy && store.stillOnPage(settled) && ZoneId.systemDefault() == zone
                         if (window == null || !verified.expectsReceipt || !current() ||
                             ZoneId.of(window.timeZone()).rules != zone.rules
                         ) {
@@ -749,6 +765,31 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         }
                         return@launch
                     }
+                    if (verified.uri == AlphaCalendarDelete.URI) {
+                        if (verified.admissionCurrent(30_000L)) cloudProbe?.connectIfNeeded()
+                        val expiry = launch {
+                            verified.awaitAdmissionLost(30_000L)
+                            if (store.uiState.value.pendingDeletion != null) {
+                                store.cancelDeleteEvent()
+                            }
+                        }
+                        try {
+                            CalendarAgentDelete.openAndAwaitConfirmation(
+                                store = store,
+                                verified = verified,
+                                zone = ZoneId.systemDefault(),
+                                syncTimeoutMs = CalendarStore.COLD_OPEN_SYNC_TIMEOUT_MS,
+                            ) {
+                                visit != null && foregroundVisit.value === visit && isActivityResumed &&
+                                    !isFinishing && !isDestroyed && !store.uiState.value.reminderBusy &&
+                                    task.isCurrent() && task.agentProbe.ownerSession.value === session &&
+                                    verified.admissionCurrent(30_000L) && AlphaCrossAppIntents.isUnlocked(this@CalendarActivity)
+                            }
+                        } finally {
+                            expiry.cancel()
+                        }
+                        return@launch
+                    }
                     if (verified.uri == AlphaCalendarEdit.URI && verified.admissionCurrent()) cloudProbe?.connectIfNeeded()
                     CalendarAgentOpenHandler.apply(store, verified, confirmDraft = ::confirmDraft) {
                         isActivityResumed && !store.uiState.value.reminderBusy && task.agentProbe.ownerSession.value === session &&
@@ -757,6 +798,16 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                 } catch (e: CancellationException) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                     throw e
+                } finally {
+                    if (feedBlock != null && agentFeedBlock === feedBlock) {
+                        agentFeedBlock = null
+                        if (isActivityResumed && availability == null && store.uiState.value.draft == null &&
+                            store.uiState.value.pendingDeletion == null &&
+                            (verified.uri == AlphaCalendarAvailability.URI || verified.uri == AlphaCalendarDelete.URI)
+                        ) {
+                            refreshRemote()
+                        }
+                    }
                 }
             }
             return

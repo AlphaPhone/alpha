@@ -1077,6 +1077,7 @@ public final class AlphaAgentService extends AgentService {
     TextSelection selected = textSelection(appContext);
     if (selected.missingKey()) return false;
     boolean useLocal = selected.usesLocalRunner(appContext);
+    if (useLocal && exhaustedForOwner(appContext)) return false;
     boolean hasCloud = !useLocal && hasCloudCredentials(appContext);
     String state = status(appContext).optString("state", "");
     if (!shouldAutoStartOnEnsure(state, true, false, false, useLocal, hasCloud)) {
@@ -1113,7 +1114,7 @@ public final class AlphaAgentService extends AgentService {
     if (AlphaRecordsRecovery.pending(context)) return;
     Context appContext = context.getApplicationContext();
     if (!isUnlockedForegroundUser(appContext)) {
-      stopRuntime(appContext);
+      suspendForBackground(appContext);
       return;
     }
     TextSelection selected = textSelection(appContext);
@@ -1138,9 +1139,15 @@ public final class AlphaAgentService extends AgentService {
   }
 
   static void stopRuntime(Context context) {
-    Context appContext = context.getApplicationContext();
-    teardownLocalRuntime(appContext);
-    AgentService.stop(appContext);
+    teardownLocalRuntime(context, false);
+    AgentService.stop(context.getApplicationContext());
+  }
+
+  static void suspendForBackground(Context context) {
+    synchronized (AI_MODE_LOCK) {
+      teardownLocalRuntime(context, true);
+      AgentService.stop(context.getApplicationContext());
+    }
   }
 
   /** Restarts the resident agent in the currently active AI mode. */
@@ -1192,15 +1199,16 @@ public final class AlphaAgentService extends AgentService {
   private boolean routeServiceStart() {
     boolean paused = pausedForUpdate();
     synchronized (AI_MODE_LOCK) {
-      if (!isUnlockedForegroundUser(this) || held(this)) {
-        teardownLocalRuntime(this);
+      boolean background = !isUnlockedForegroundUser(this);
+      if (background || held(this)) {
+        teardownLocalRuntime(this, background);
         return false;
       }
       if (paused) return false;
       TextSelection selected = textSelection(this);
       if (selected.missingKey()) {
         holdServingInference(true);
-        teardownLocalRuntime(this);
+        teardownLocalRuntime(this, false);
         return false;
       }
       if (selected.usesLocalRunner(this)) {
@@ -1401,8 +1409,7 @@ public final class AlphaAgentService extends AgentService {
         }
       }
       if (!isUnlockedForegroundUser(appContext)) {
-        cancelPendingStartModeSyncLocked();
-        stopRuntime(appContext);
+        suspendForBackground(appContext);
         return;
       }
       if (pausedForUpdate()) {
@@ -1481,7 +1488,7 @@ public final class AlphaAgentService extends AgentService {
 
   private static void applyCloudCredentialNotice(Context appContext, boolean announced) {
     if (!isUnlockedForegroundUser(appContext)) {
-      stopRuntime(appContext);
+      suspendForBackground(appContext);
       return;
     }
     TextSelection selected = textSelection(appContext);
@@ -1811,7 +1818,12 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  private static void teardownLocalRuntime(Context context) {
+  // spec/agent/index.md, "Retired overlay bindings cannot reconnect or complete work for a later visit"
+  private static void teardownLocalRuntime(Context context, boolean background) {
+    if (background) {
+      pendingSettingsStart = null;
+      cancelPendingStartModeSyncLocked();
+    }
     Context appContext = context.getApplicationContext();
     AlphaLinuxLoopbackBridge.stopIfRunning();
     signalLaunch.set(null);
@@ -1819,7 +1831,8 @@ public final class AlphaAgentService extends AgentService {
     AlphaContactsBridge.stopIfRunning();
     AlphaPasswordsBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();
-    AlphaLocalAgentRunner.shared(appContext).stop();
+    var runner = AlphaLocalAgentRunner.shared(appContext);
+    if (!background || !runner.exhausted() || !runner.idleForSignOut()) runner.stop();
     SpeechHost stopped;
     synchronized (SHARED_SPEECH_LOCK) {
       speechGeneration++;
@@ -1837,9 +1850,7 @@ public final class AlphaAgentService extends AgentService {
   @Override public void onDestroy() {
     synchronized (AI_MODE_LOCK) {
       cancelPendingStartModeSyncLocked();
-    }
-    if (!AlphaLocalAgentRunner.shared(this).isActive()) {
-      teardownLocalRuntime(this);
+      if (!AlphaLocalAgentRunner.shared(this).isActive()) teardownLocalRuntime(this, false);
     }
     super.onDestroy();
   }

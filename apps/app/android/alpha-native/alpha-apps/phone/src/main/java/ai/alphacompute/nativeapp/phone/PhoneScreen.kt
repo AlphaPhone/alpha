@@ -1883,9 +1883,8 @@ private fun VoicemailTab(
     }
 }
 
-internal fun phoneBlockedNumbersSheetContentModifier(scrollState: ScrollState): Modifier =
-    Modifier
-        .fillMaxWidth()
+internal fun Modifier.blockedNumbersSheetContent(scrollState: ScrollState): Modifier =
+    fillMaxWidth()
         .verticalScroll(scrollState)
         .navigationBarsPadding()
         .padding(horizontal = 20.dp, vertical = 8.dp)
@@ -1908,7 +1907,7 @@ private fun BlockedNumbersBottomSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
-            modifier = phoneBlockedNumbersSheetContentModifier(rememberScrollState()),
+            modifier = Modifier.blockedNumbersSheetContent(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(

@@ -135,7 +135,7 @@ public final class AlphaRecognitionService extends RecognitionService {
         try {
             if (session.cancelled) return;
             if (session.stopRequested) {
-                session.error(SpeechRecognizer.ERROR_NO_MATCH);
+                session.error(session.noSignalError(0));
                 return;
             }
             if (!session.current()) {
@@ -151,7 +151,7 @@ public final class AlphaRecognitionService extends RecognitionService {
             if (session.partials != null) session.requestStop();
             deliverEndOfSpeech(session.listener);
             if (!hasSignal(audio)) {
-                session.error(SpeechRecognizer.ERROR_NO_MATCH);
+                session.error(session.noSignalError(audio.length));
                 return;
             }
             transcribe(session, audio);
@@ -280,7 +280,11 @@ public final class AlphaRecognitionService extends RecognitionService {
                 InferenceSession.Client client = VoiceAssets.sharedInference(getApplicationContext()).client();
                 return session.recognize(() -> client.transcribe(audio), client::cancel, client::release);
             };
-            String transcript = session.partials == null ? wholeClip.call() : session.partials.finishOrBatch(audio, wholeClip);
+            String transcript = finishRecording(session.partials, audio, wholeClip, () -> {
+                if (!session.current()) return null;
+                var model = VoiceAssets.install(getApplicationContext()).openAsr();
+                return session.recognize(() -> model.transcribe(audio), model::cancel, model::close);
+            });
             String cleaned = transcript == null || transcript.isBlank() ? "" : SpokenDomainNormalizer.normalize(transcript.trim());
             synchronized (session) {
                 if (!session.current()) session.error(SpeechRecognizer.ERROR_CLIENT);
@@ -290,6 +294,12 @@ public final class AlphaRecognitionService extends RecognitionService {
         } catch (Exception | LinkageError failed) {
             session.error(SpeechRecognizer.ERROR_CLIENT);
         }
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    static String finishRecording(AssistantPartials partials, float[] audio,
+            Callable<String> sharedClip, Callable<String> privateClip) throws Exception {
+        return partials == null ? sharedClip.call() : partials.finishOrBatch(audio, privateClip);
     }
 
     private static Bundle words(String text) {
@@ -432,6 +442,10 @@ public final class AlphaRecognitionService extends RecognitionService {
         }
 
         // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+        int noSignalError(int samples) {
+            return samples > 0 ? SpeechRecognizer.ERROR_NO_MATCH : unresolvedSignalError();
+        }
+
         int unresolvedSignalError() {
             return owner == null ? SpeechRecognizer.ERROR_NO_MATCH : SpeechRecognizer.ERROR_CLIENT;
         }

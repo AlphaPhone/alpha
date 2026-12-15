@@ -137,6 +137,7 @@ internal class CancellationReview {
 @Composable
 fun AccountBillingScreen(
     state: AccountBillingUiState,
+    ownerReviewReady: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSignIn: () -> Unit,
@@ -571,7 +572,7 @@ fun AccountBillingScreen(
                                         canStart -> onStartResidentAgent
                                         else -> onReconnectResidentAgent
                                     },
-                                    enabled = !anyBusy,
+                                    enabled = !anyBusy && (!canStart || ownerReviewReady),
                                 ) {
                                     Text(decision?.label ?: "Reconnect")
                                 }

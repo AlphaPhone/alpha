@@ -1539,11 +1539,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
         expiry.run();
         assertEquals(0L, retired.get());
         now.addAndGet(1000L);
-        expiry.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
+        var receiver = AlphaApplication.userTransitions(() -> {}, expiry::refresh, () -> {});
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1L, retired.get());
         assertEquals(signedIn, expired.get());
-        expiry.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
+        receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1L, retired.get());
     }
@@ -1785,6 +1786,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
         var retired = new AtomicBoolean();
         var checked = new AtomicBoolean();
         var timeChanges = new AtomicLong();
+        var actions = AlphaApplication.userTransitionActions();
+        assertTrue(actions.hasAction(Intent.ACTION_USER_BACKGROUND));
+        assertTrue(actions.hasAction(Intent.ACTION_USER_FOREGROUND));
+        assertTrue(actions.hasAction(Intent.ACTION_TIME_CHANGED));
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, actions.hasAction(Intent.ACTION_TIMEZONE_CHANGED));
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, actions.hasAction(Intent.ACTION_DATE_CHANGED));
         var receiver = AlphaApplication.userTransitions(() -> retired.set(true), () -> checked.set(true), timeChanges::incrementAndGet);
         receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
         assertTrue(checked.get());
@@ -1983,6 +1990,40 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void returningToTheSameAndroidUserRequiresFreshReviewOfARefusedLocalLaunch() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var receiver = AlphaApplication.userTransitions(() -> {}, () -> {}, () -> {});
+        var service = Robolectric.buildService(AlphaAgentService.class).create();
+        var settings = "ai.alphacompute.os.settings";
+        try {
+            long epoch = refuseLocalPayload(runner);
+            var stale = AlphaAgentService.suiteStatus(app, settings).getString("agentStartReview");
+            setUserForeground(false);
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_BACKGROUND));
+            AlphaAgentService.onAiPreferenceChanged(app);
+            AlphaAgentService.onCloudCredentialNotice(app, false);
+            assertEquals(Service.START_NOT_STICKY, service.get().onStartCommand(null, 0, 1));
+            setUserForeground(true);
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_FOREGROUND));
+            assertFalse(AlphaAgentService.ensureStartedIfEligible(app, "reconnect"));
+            assertFalse(AlphaAgentService.startSettingsAgent(app, stale, ""));
+            var review = AlphaAgentService.suiteStatus(app, settings);
+            assertEquals(epoch, review.getLong("epoch"));
+            assertEquals("payload", review.getString("failure"));
+            var ticket = review.getString("agentStartReview");
+            assertNotEquals(stale, ticket);
+            assertTrue(AlphaAgentService.startSettingsAgent(app, ticket, ""));
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            setUserForeground(true);
+            service.destroy();
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     // spec/agent/index.md, "Retired overlay bindings cannot reconnect or complete work for a later visit"
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
@@ -2032,6 +2073,9 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertEquals(epoch, runner.statusJson().getLong("epoch"));
             assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
 
+            runner.requestLaunch(Map.of(), null, next, AlphaLocalAgentRunner.LaunchReason.HANDOFF);
+            assertTrue(runner.exhausted());
+            assertEquals(epoch, runner.statusJson().getLong("epoch"));
             runner.requestLaunch(Map.of(), null, next, AlphaLocalAgentRunner.LaunchReason.PREFERENCES);
             assertTrue(runner.statusJson().getLong("epoch") > epoch);
             assertTrue(runner.matchesDirect(next));
@@ -2184,6 +2228,52 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/agent/index.md, "An unreadable credential store pauses startup and preserves the current account"; spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE, shadows = DigestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void digestBridgeLoadsWhileCredentialsAreUnavailableAndRecoversWithoutRecreatingTheActivity() throws Exception {
+        try (var process = new DigestProcess(); var isolation = process.isolate()) {
+            var journal = new Journal();
+            var unavailable = new AtomicBoolean(true);
+            var startup = new AlphaApplication.CredentialStartup(() -> {
+                if (unavailable.getAndSet(false)) throw new IllegalStateException("Journal unavailable");
+                return journal.open(System::currentTimeMillis);
+            }, (reader, initial) -> HostedDigestDelivery.start(app, reader), () -> {});
+            startup.run();
+            assertNull(HostedDigestDelivery.running());
+            HostedDigestDelivery.capture(new Intent(Intent.ACTION_MAIN));
+            HostedDigestDelivery.refreshNotices();
+            var bridge = new AlphaHostedDigestDeliveryPlugin();
+            bridge.load();
+            var changed = new CountDownLatch(1);
+            try (var observer = HostedDigestDelivery.subscribe(changed::countDown)) {
+                for (boolean ready : new boolean[] {false, true}) {
+                    if (ready) {
+                        Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+                        Shadows.shadowOf(app.getSystemService(UserManager.class)).setUserUnlocked(true);
+                        var lock = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+                        lock.setIsDeviceLocked(false);
+                        lock.setKeyguardLocked(false);
+                        startup.run();
+                        assertTrue(changed.await(5, TimeUnit.SECONDS));
+                    }
+                    var response = new CompletableFuture<JSObject>();
+                    bridge.read(new PluginCall(null, "AlphaHostedDigestDelivery", "test", "read", new JSObject()) {
+                        @Override public void reject(String message, String code, Exception cause, JSObject details) {
+                            response.complete(null);
+                        }
+                        @Override public void resolve(JSObject data) { response.complete(data); }
+                    });
+                    var reply = response.get(5, TimeUnit.SECONDS);
+                    if (ready) assertTrue(reply != null && reply.has("snapshot") && reply.isNull("snapshot"));
+                    else assertNull(reply);
+                }
+            } finally {
+                bridge.handleOnDestroy();
+            }
+        }
+    }
+
     // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
     @Test
     @Config(application = Application.class, manifest = Config.NONE, shadows = DigestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
@@ -2202,15 +2292,20 @@ public final class AlphaAgentServiceLocalHandoffTest {
         store.setEnabled(scope, true);
         store.setActivation(activation);
         notices.authorise(scope);
-        String key = "b".repeat(64);
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        var manager = app.getSystemService(android.app.NotificationManager.class);
+        assertTrue(notices.publish(scope, new JSONObject().put("runId", "run").put("workflowId", "workflow")
+            .put("workflowVersionId", "version").put("cursor", 1).put("status", "finished")));
+        var posted = java.util.Arrays.stream(manager.getActiveNotifications())
+            .filter(row -> HostedDigestNotices.CHANNEL.equals(row.getNotification().getChannelId())).findFirst().orElseThrow();
+        var notice = posted.getNotification();
+        assertEquals(0, notice.flags & android.app.Notification.FLAG_AUTO_CANCEL);
+        var tap = Shadows.shadowOf(notice.contentIntent).getSavedIntent();
+        assertTrue(notices.capture(tap));
+        String key = posted.getTag();
         String ledger = "hosted-notices:v1";
         String pending = "hosted-notices:pending:v1";
-        var entry = new JSONObject().put("origin", ResidentDigestChannel.ORIGIN).put("ownerId", "alice")
-            .put("agentId", "agent").put("scope", digest).put("key", key).put("opaqueVersion", 2)
-            .put("createdAt", System.currentTimeMillis()).put("phase", "posted")
-            .put("dispatchId", "b76db9b0-57a3-44d3-8718-40a5ecb043e5");
-        store.writeNotice(ledger, new JSONObject().put(key, entry).toString());
-        store.writeNotice(pending, new JSONObject().put("key", key).toString());
+        var entry = new JSONObject(store.readNotice(ledger)).getJSONObject(key);
         var current = credentials.current();
         String firstVisit = AlphaAgentNoticesPlugin.presentation(credentials);
         delivery.custodyChanged(new CredentialPolicy.Notice.Announce(current.version(), current.account()));
@@ -2229,13 +2324,16 @@ public final class AlphaAgentServiceLocalHandoffTest {
             ));
             assertEquals("INVALID", reply.getString("error"));
         }
-        String token = "9e05f021-c9fb-41bf-8940-3e7775a559c5";
+        String token = new JSONObject(store.readNotice(pending)).getString("token");
         String lease = "a2f96063-9bbd-4468-bed1-81d16c2e8ad3";
         var input = new JSONObject().put("token", token);
         var unbound = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
             app, AlphaSuitePolicy.defaults(), "ai.alphacompute.workflows", "AlphaHostedDigestDelivery", "settleNotice", input.toString()
         ));
         assertEquals("INVALID", unbound.getString("error"));
+        assertTrue(java.util.Arrays.stream(manager.getActiveNotifications()).anyMatch(row -> key.equals(row.getTag())));
+        assertTrue(notices.capture(tap));
+        assertEquals(token, new JSONObject(store.readNotice(pending)).getString("token"));
         assertEquals(new HostedDigestDelivery.Settlement(token, lease, false),
             HostedDigestDelivery.Settlement.parse(input.put("lease", lease)));
         assertNull(HostedDigestDelivery.Settlement.parse(input.put("questionLease", lease)));
@@ -2269,6 +2367,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(store.enabled(scope));
         assertEquals(0, new JSONObject(store.readNotice(pending)).length());
         assertEquals("owner-withdrawn", new JSONObject(store.readNotice(ledger)).getJSONObject(key).getString("phase"));
+        assertFalse(java.util.Arrays.stream(manager.getActiveNotifications()).anyMatch(row -> key.equals(row.getTag())));
+        assertFalse(notices.capture(tap));
 
         notices.authorise(scope);
         store.setActivation(activation);
@@ -2434,6 +2534,19 @@ public final class AlphaAgentServiceLocalHandoffTest {
     private final class DigestProcess implements AutoCloseable {
         private HostedDigestDelivery delivery;
 
+        AutoCloseable isolate() {
+            var previous = HostedDigestDelivery.running();
+            ReflectionHelpers.setStaticField(HostedDigestDelivery.class, "process", null);
+            return () -> {
+                delivery = HostedDigestDelivery.running();
+                ReflectionHelpers.setStaticField(HostedDigestDelivery.class, "process", previous);
+                if (delivery != null) {
+                    AutoCloseable readiness = ReflectionHelpers.getField(delivery, "readiness");
+                    if (readiness != null) readiness.close();
+                }
+            };
+        }
+
         HostedDigestDelivery open(DeviceCredentialStore credentials) throws Exception {
             close();
             delivery = ReflectionHelpers.callConstructor(HostedDigestDelivery.class,
@@ -2469,7 +2582,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
         var shown = app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE);
         var refreshed = new AtomicLong();
-        try (var subscription = delivery.subscribe(refreshed::incrementAndGet)) {
+        try (var subscription = HostedDigestDelivery.subscribe(refreshed::incrementAndGet)) {
             for (int launch = 1; launch <= 2; launch++) {
                 assertTrue(shown.edit().putString("owner", "a".repeat(64)).commit());
                 ReflectionHelpers.callStaticMethod(AlphaLocalAgentRunner.class, "notifyReadyObservers");

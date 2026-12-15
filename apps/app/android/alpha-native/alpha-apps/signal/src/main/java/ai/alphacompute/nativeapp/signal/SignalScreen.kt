@@ -144,6 +144,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -1600,7 +1601,7 @@ private fun rememberSignalDisplay(chat: SignalChat, owner: String?, loader: Alph
         chat.signalPattern(owner)
     } ?: return SignalDisplay(title, null)
     val icon = remember(pattern) {
-        val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(96, 96)
         bitmap.eraseColor(pattern.color)
         val canvas = android.graphics.Canvas(bitmap)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }

@@ -25,23 +25,22 @@ import org.json.JSONObject;
 final class HostedDigestDelivery {
  private static final String TAG = "AlphaHostedDigests";
  private static volatile HostedDigestDelivery process;
+ private static final CopyOnWriteArrayList<Runnable> changed = new CopyOnWriteArrayList<>();
 
  static HostedDigestDelivery start(Context context, CredentialReader credentials) {
   if (process != null) return process;
   HostedDigestDelivery delivery = new HostedDigestDelivery(context, credentials);
   delivery.refresh(false);
   process = delivery;
-  AlphaAgentService.onReady(delivery::onReady);
+  delivery.execute(delivery::publishChange);
+  delivery.readiness = AlphaAgentService.onReady(delivery::onReady);
   return delivery;
  }
 
  static HostedDigestDelivery running() { return process; }
 
- static HostedDigestDelivery get() {
-  return Objects.requireNonNull(process, "Digest delivery is unavailable in this process");
- }
-
  private final Context context;
+ private AutoCloseable readiness;
  private final AtomicInteger pendingChanges = new AtomicInteger();
  private final AtomicLong ownerGeneration = new AtomicLong();
  private final ResidentDigestChannel channel;
@@ -50,7 +49,6 @@ final class HostedDigestDelivery {
  private final HostedInbox inbox;
  private final ExecutorService io = Executors.newSingleThreadExecutor();
  private final ExecutorService reads = Executors.newSingleThreadExecutor();
- private final CopyOnWriteArrayList<Runnable> changed = new CopyOnWriteArrayList<>();
  private record View(ResidentDigestChannel.Session session, String lease) {}
 
  private View verified;
@@ -89,13 +87,14 @@ final class HostedDigestDelivery {
 
  Visit visit() { return new Visit(); }
 
- AutoCloseable subscribe(Runnable observer) {
+ static AutoCloseable subscribe(Runnable observer) {
   changed.add(observer);
   return () -> changed.remove(observer);
  }
 
  private void publishChange() {
   for (Runnable observer : changed) {
+   if (running() != this) return;
    try { observer.run(); }
    catch (RuntimeException unavailable) { Log.w(TAG, "A digest observer is unavailable"); }
   }
@@ -177,6 +176,7 @@ final class HostedDigestDelivery {
  }
 
  private void onReady() {
+  if (running() != this) return;
   io.execute(() -> {
    try {
     if (pendingChanges.get() == 0) reconcile();
@@ -200,7 +200,10 @@ final class HostedDigestDelivery {
 
  void executeRead(Runnable task) { reads.execute(task); }
 
- void refreshNotices() { reads.execute(this::publishChange); }
+ static void refreshNotices() {
+  var delivery = running();
+  if (delivery != null) delivery.reads.execute(delivery::publishChange);
+ }
 
  private synchronized View view() throws Exception {
   long generation = ownerGeneration.get();
@@ -286,12 +289,13 @@ final class HostedDigestDelivery {
   finally { publishChange(); }
  }
 
- void capture(Intent intent) {
-  if (!HostedDigestNotices.accepts(intent)) return;
-  Intent exact = new Intent(intent);
-  execute(() -> {
+ static void capture(Intent intent) {
+  var delivery = running();
+  if (delivery == null || !HostedDigestNotices.accepts(intent)) return;
+  Intent exact = intent.cloneFilter();
+  delivery.execute(() -> {
    try {
-    if (notices.capture(exact)) publishChange();
+    if (delivery.notices.capture(exact)) delivery.publishChange();
    } catch (Exception unavailable) {
     Log.w(TAG, "Digest notice tap could not be retained");
    }

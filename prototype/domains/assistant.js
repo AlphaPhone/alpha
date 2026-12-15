@@ -236,6 +236,8 @@ function defaultVoiceState() {
     waveTick: 0,
     phaseTicks: 0,
     replyChat: null,
+    draftOnly: false,
+    conversation: null,
   };
 }
 
@@ -247,6 +249,14 @@ function defaultDictationState() {
     text: "",
     playingAudio: false,
   };
+}
+
+function localChat(S) {
+  S.assistant.conversations = [{ id: "local", title: "New conversation", messages: [], updated: "Now" }];
+  S.assistant.conversationId = "local";
+  S.assistant.attachments = [];
+  S.assistant.attachedPhoto = null;
+  S.assistant.emailDraftReview = null;
 }
 
 function activeConv(S) {
@@ -633,9 +643,37 @@ function fillComposer(S, el, { app, literal }) {
   activeConv(S).messages.push({ id: `fill-${Date.now()}`, role: "assistant", text, screen: true, time: "Now" });
 }
 
+function agentReady(S) {
+  return S.account?.records.agentState === "Ready" && S.assistant.composerMode === "ready";
+}
+
+function turnBusy(A) {
+  return ["sending", "thinking", "working", "speaking"].includes(A.turnStatus);
+}
+
+function stopTalk(S) {
+  const { speakerMuted, cloudMode } = S.voice;
+  S.voice = { ...defaultVoiceState(), speakerMuted, cloudMode };
+}
+
+function talkCurrent(S) {
+  if (!S.voice.active) return false;
+  if (agentReady(S) && S.voice.conversation === activeConv(S)) return true;
+  stopTalk(S);
+  return false;
+}
+
 function sendVoiceTurn(S) {
   const V = S.voice;
-  if (!V.active || V.phase !== "listening" || V.micMuted || !V.interimUser.trim()) return false;
+  if (!talkCurrent(S) || V.phase !== "listening" || V.micMuted || !V.interimUser.trim()) return false;
+  if (V.draftOnly) {
+    stopTalk(S);
+    if (!S.assistant.draftText && !S.assistant.attachments.length) {
+      S.assistant.draftText = V.interimUser.trim();
+      S.assistantDetent = "Sheet";
+    }
+    return;
+  }
   if (S.scenario !== "split-sheet" && nativeFill(V.interimUser)) {
     V.interimUser = "";
     return;
@@ -649,6 +687,7 @@ function sendVoiceTurn(S) {
 }
 
 function advanceVoiceReply(S) {
+  if (!talkCurrent(S)) return;
   const V = S.voice;
   const conv = activeConv(S);
   V.phaseTicks = 0;
@@ -701,9 +740,12 @@ function renderTalkControls(S, compact = false) {
         ${P.voiceStopIcon("ico")}
       </button>`;
 
+  const voiceAction = V.draftOnly
+    ? `data-story='spec/app/voice/index.md, "Story: Go where the conversation takes me"' data-quint="handoffDraftOnly" aria-label="Review voice draft"`
+    : `data-story='spec/app/voice/index.md, "Story: Hold a spoken conversation"' data-quint="sendTurn" aria-label="Send voice message"`;
   const sendBtn = (id) => showSend
-    ? `<button type="button" class="icon-btn primary voice-send-btn" data-act="voice-send" data-story='spec/app/voice/index.md, "Story: Hold a spoken conversation"' data-quint="sendTurn" aria-label="Send voice message"${!canSend ? " disabled" : ""} data-proto-id="${id}">
-        ${ui.icon("arrowUp")}
+    ? `<button type="button" class="icon-btn primary voice-send-btn" data-act="voice-send" ${voiceAction}${!canSend ? " disabled" : ""} data-proto-id="${id}">
+        ${ui.icon(V.draftOnly ? "pencil" : "arrowUp")}
       </button>`
     : "";
 
@@ -797,18 +839,18 @@ function renderDictationControls(S) {
 function renderComposerAction(S) {
   const A = S.assistant;
   const canSend = (A.draftText || "").trim().length > 0 || A.attachments.length > 0;
-  const busy = A.turnStatus === "sending" || A.turnStatus === "thinking" || A.turnStatus === "working";
+  const busy = turnBusy(A);
   const local = !busy && nativeFill(A.draftText)
     ? ` data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="nativeDraftFillAllowed"` : "";
   if (canSend || busy) return `
-    <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn"${local}>
+    <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn"${local}${busy || agentReady(S) ? "" : " disabled"}>
       ${busy ? P.voiceStopIcon("ico-sm") : ui.icon("arrowUp")}
     </button>`;
   if (S.scenario === "dictation") return ui.iconBtn({
     icon: "mic", ariaLabel: "Dictate message", act: "dictation-open", id: "asst-dictation-btn",
     attrs: { "data-story": 'spec/app/voice/index.md, "Story: Dictate into a field"', "data-quint": "openRecorder" },
   });
-  return ui.iconBtn({ icon: "mic", ariaLabel: "Talk to Alpha", act: "voice-start", id: "asst-talk-btn" });
+  return ui.iconBtn({ icon: "mic", ariaLabel: "Talk to Alpha", act: "voice-start", id: "asst-talk-btn", disabled: !agentReady(S) });
 }
 
 function inferenceNotice(S) {
@@ -834,7 +876,9 @@ function renderComposerFooter(S) {
   if (S.voice.active) return notice + renderTalkControls(S, false);
   if (S.dictation.active) return notice + renderDictationControls(S);
 
-  const awayNotice = A.composerMode === "away"
+  const awayNotice = S.account?.records.agentState !== "Ready"
+    ? `<div class="asst-composer-note" role="status" data-proto-id="asst-composer-unavailable">${ui.icon("wifiOff", "ico-xs")}<span>Alpha is unavailable. You can still edit your draft.</span></div>`
+    : A.composerMode === "away"
     ? `<div class="asst-composer-note" data-proto-id="asst-composer-away">${ui.icon("wifiOff", "ico-xs")}<span>Assistant is away — replies resume when connected.</span></div>`
     : A.composerMode === "sensitive"
       ? `<div class="asst-composer-note" data-proto-id="asst-composer-sensitive">${ui.icon("lock", "ico-xs")}<span>Private screen — page content is not shared with Alpha.</span></div>`
@@ -1078,7 +1122,7 @@ function renderAttachmentSourcesSheet(S) {
 function renderSearchSheet(S) {
   const SS = S.assistant.searchSheet;
   if (!SS.open) return "";
-  const busy = S.assistant.turnStatus === "sending" || S.assistant.turnStatus === "thinking" || S.assistant.turnStatus === "working";
+  const busy = turnBusy(S.assistant);
   const q = (SS.query || "").trim().toLowerCase();
 
   let bodyInner = "";
@@ -1246,6 +1290,7 @@ function renderQuestion(S, reviews) {
 }
 
 function renderAssistantSlot(S, ctx) {
+  if (S.voice.active) talkCurrent(S);
   const A = S.assistant;
   const V = S.voice;
   const detent = S.assistantDetent || "Bar";
@@ -1268,7 +1313,7 @@ function renderAssistantSlot(S, ctx) {
         <div class="asst-dock-pill">
           <button type="button" class="asst-pill-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-pill-open">${ui.alphaMark()}</button>
           <button type="button" class="asst-pill-type" data-act="asst-open-typing" data-proto-id="asst-pill-type">Type</button>
-          <button type="button" class="icon-btn asst-pill-mic" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-pill-mic">${ui.icon("mic", "ico-sm")}</button>
+          <button type="button" class="icon-btn asst-pill-mic" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-pill-mic"${agentReady(S) && !turnBusy(A) ? "" : " disabled"}>${ui.icon("mic", "ico-sm")}</button>
         </div>
       </div>`;
     }
@@ -1278,7 +1323,7 @@ function renderAssistantSlot(S, ctx) {
         <button type="button" class="asst-dock-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-dock-mark">${ui.alphaMark()}</button>
         ${chatActionsButton()}
         <button type="button" class="asst-dock-prompt" data-act="asst-open-typing" data-proto-id="asst-dock-prompt">Ask Alpha…</button>
-        <button type="button" class="icon-btn asst-dock-talk" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-dock-talk">${ui.icon("mic")}</button>
+        <button type="button" class="icon-btn asst-dock-talk" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-dock-talk"${agentReady(S) && !turnBusy(A) ? "" : " disabled"}>${ui.icon("mic")}</button>
       </div>
     </div>`;
   }
@@ -1314,7 +1359,7 @@ function renderAssistantSlot(S, ctx) {
 
   const voiceInterimHtml = V.active && (V.interimUser || V.interimAlpha || V.phase === "processing")
     ? `<div class="asst-voice-interim-group" data-proto-id="asst-voice-interim">
-        ${V.interimUser ? `<div class="asst-msg-wrap user"><div class="asst-bubble user interim"><div class="asst-bubble-text">${esc(V.interimUser)}</div><span class="asst-interim-note">Heard so far, not sent</span></div></div>` : ""}
+        ${V.interimUser ? `<div class="asst-msg-wrap user"><div class="asst-bubble user interim"><div class="asst-bubble-text">${esc(V.interimUser)}</div><span class="asst-interim-note">${V.draftOnly ? "First part unclear. Review before sending." : "Heard so far, not sent"}</span></div></div>` : ""}
         ${V.phase === "processing" ? `<div class="asst-msg-wrap alpha"><div class="asst-alpha-row"><span class="asst-alpha-mark" aria-hidden="true">${ui.alphaMark()}</span><div class="asst-working-dots" aria-label="Alpha is thinking"><span></span><span></span><span></span></div></div></div>` : ""}
         ${V.interimAlpha ? `<div class="asst-msg-wrap alpha"><div class="asst-alpha-row"><span class="asst-alpha-mark" aria-hidden="true">${ui.alphaMark()}</span><div class="asst-bubble alpha">${renderMarkdown(V.interimAlpha)}</div></div></div>` : ""}
       </div>`
@@ -1588,7 +1633,7 @@ P.registerDomain("assistant", {
     "asst-send": (S, el, ctx, event) => {
       if (!el.isConnected || event.repeat || event.isComposing) return false;
       const A = S.assistant;
-      if (A.mailShareDialog) return false;
+      if (A.mailShareDialog || !agentReady(S) || turnBusy(A) || S.voice.active || S.dictation.active) return false;
       const fill = nativeFill(A.draftText);
       if (fill) return fillComposer(S, el, fill);
       const text = (A.draftText || "").trim();
@@ -1975,26 +2020,16 @@ P.registerDomain("assistant", {
 
     /* Voice TalkControls actions */
     "voice-start": (S) => {
+      if (!agentReady(S) || turnBusy(S.assistant) || S.voice.active) return false;
       S.assistant.readingMessageId = null;
       S.dictation.active = false;
-      S.voice.active = true;
-      S.voice.phase = "starting";
-      S.voice.phaseTicks = 0;
-      S.voice.replyChat = null;
-      S.voice.micMuted = false;
-      S.voice.interimUser = "";
-      S.voice.interimAlpha = "";
+      stopTalk(S);
+      Object.assign(S.voice, { active: true, conversation: activeConv(S), phase: "starting" });
       if (S.assistantDetent === "Bar" || S.assistantDetent === "Typing") {
         S.assistantDetent = "Sheet";
       }
     },
-    "voice-stop": (S) => {
-      S.voice.active = false;
-      S.voice.phase = "idle";
-      S.voice.interimUser = "";
-      S.voice.interimAlpha = "";
-      S.voice.phaseTicks = 0;
-    },
+    "voice-stop": stopTalk,
     "voice-send": sendVoiceTurn,
     "voice-toggle-mic": (S) => {
       const V = S.voice;
@@ -2007,7 +2042,7 @@ P.registerDomain("assistant", {
     },
     "voice-simulate-turn": (S) => {
       const V = S.voice;
-      if (!V.active) return false;
+      if (!talkCurrent(S)) return false;
       if (V.phase === "processing" || V.phase === "speaking") return advanceVoiceReply(S);
       if (V.micMuted) return false;
       if (V.interimUser) return sendVoiceTurn(S);
@@ -2138,6 +2173,7 @@ P.registerDomain("assistant", {
 
   tick: (S) => {
     let dirty = false;
+    if (S.voice.active && !talkCurrent(S)) return true;
     if (S.voice.active) {
       S.voice.waveTick = (S.voice.waveTick + 1) % 7;
       if (S.voice.phase === "starting" && ++S.voice.phaseTicks >= 2) {
@@ -2158,8 +2194,15 @@ P.registerDomain("assistant", {
 
   scenarios: {
     "split-sheet": (S) => { S.assistantDetent = "Sheet"; },
+    "voice-handoff": (S) => {
+      Object.assign(S.voice, {
+        active: true, conversation: activeConv(S), phase: "listening", draftOnly: true,
+        interimUser: "my calendar",
+      });
+      S.assistantDetent = "Sheet";
+    },
     "spoken-fill": (S) => {
-      S.voice = { ...defaultVoiceState(), active: true, phase: "listening", interimUser: "Fill Message Alpha with my private note" };
+      S.voice = { ...defaultVoiceState(), active: true, conversation: activeConv(S), phase: "listening", interimUser: "Fill Message Alpha with my private note" };
       S.assistantDetent = "Sheet";
     },
     "assistant-only": (S) => { openInvocation(S, true); },
@@ -2170,6 +2213,7 @@ P.registerDomain("assistant", {
       S.voice = {
         ...defaultVoiceState(),
         active: true,
+        conversation: activeConv(S),
         phase: "listening",
         interimUser: "Move my 2 PM review to 3 PM and let Maya know",
         waveTick: 2,
@@ -2218,13 +2262,9 @@ P.registerDomain("assistant", {
         text: "Send Jordan the revised agenda for 3 PM.",
       };
     },
-    "signed-out": (S) => {
-      S.assistant.conversations = [{ id: "local", title: "New conversation", messages: [], updated: "Now" }];
-      S.assistant.conversationId = "local";
-      S.assistant.attachments = [];
-      S.assistant.attachedPhoto = null;
-      S.assistant.emailDraftReview = null;
-    },
+    "signed-out": localChat,
+    "signed-out-local": localChat,
+    "agent-local": localChat,
     empty: (S) => {
       S.assistant = defaultAssistantState();
       S.assistant.conversations[0].messages = [];
@@ -2278,7 +2318,6 @@ P.registerDomain("assistant", {
     if (A.searchSheet.open) { A.searchSheet.open = false; return true; }
     if (A.chatActionsOpen) { A.chatActionsOpen = false; return true; }
     if (S.dictation.active) { S.dictation.active = false; return true; }
-    if (S.voice.active) { S.voice.active = false; S.voice.phase = "idle"; return true; }
     if (A.invocation?.view === S.view && S.assistantDetent === "Full") {
       A.invocation = null;
       S.assistantDetent = "Bar";

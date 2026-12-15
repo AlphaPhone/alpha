@@ -262,10 +262,13 @@ public final class AlphaControlPolicy {
         return false;
     }
 
-    /** Files and secure Drive share one package. Only the actual Files activity can be observed. */
+    /** An activity-specific exclusion cannot be checked from a package or widget alone. */
     public static boolean isBlockedObservation(String packageName, String activityName) {
-        return isBlockedTarget(packageName, activityName)
-            || (FILES_PACKAGE.equals(packageName.trim()) && !FILES_ACTIVITY.equals(activityName));
+        if (isBlockedTarget(packageName, activityName)) return true;
+        String pkg = packageName.trim();
+        if (FILES_PACKAGE.equals(pkg)) return !FILES_ACTIVITY.equals(activityName);
+        return BLOCKED_ACTIVITY_SUBSTRINGS.containsKey(pkg)
+            && (activityName == null || activityName.isBlank() || activityName.trim().startsWith("android."));
     }
 
     /** A known activity is part of the original source even when Android reuses the window ID. */

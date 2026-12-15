@@ -2060,7 +2060,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer"
     @Test
     public void offlineRecorderWaitsForItsOwnFullDecoderAndNeverStartsAfterRetirement() {
-        for (var test : List.of("ready", "tts", "foreign", "coerced", "missing", "refused", "late", "timeout", "owner")) {
+        for (var test : List.of("ready", "tts", "foreign", "coerced", "missing", "refused", "late", "timeout", "owner",
+            "before-deadline", "stalled-main")) {
             var listener = new RecordingListener();
             var allowed = new AtomicBoolean(true);
             var pending = new AtomicReference<Consumer<JSONObject>>();
@@ -2096,14 +2097,22 @@ public final class AlphaOverlayChatClientVoiceTest {
                 assertNotNull(test, pending.get());
                 assertEquals(test, 0, starts.get());
                 if (test.equals("late")) client.stopActiveVoiceSession();
-                if (test.equals("timeout")) ShadowLooper.shadowMainLooper().idleFor(java.time.Duration.ofSeconds(16));
+                if (test.equals("timeout")) ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(16));
+                if (test.equals("before-deadline")) ShadowSystemClock.advanceBy(Duration.ofMillis(14_999));
+                if (test.equals("stalled-main")) {
+                    ShadowSystemClock.advanceBy(Duration.ofSeconds(15));
+                    assertTrue(test, client.isVoiceActivityActive());
+                }
                 if (test.equals("owner")) allowed.set(false);
                 JSONObject answer = new JSONObject(java.util.Map.of(
                     "ready", test.equals("coerced") ? "true" : Boolean.TRUE,
                     "execution", test.equals("foreign") ? "remote" : "device", "ttsOnly", test.equals("tts")));
                 pending.get().accept(test.equals("missing") ? new JSONObject() : answer);
                 answerDeviceDecoder("localSpeechStatus", pending.get());
-                assertEquals(test, test.equals("ready") ? 1 : 0, starts.get());
+                boolean admitted = test.equals("ready") || test.equals("before-deadline");
+                assertEquals(test, admitted ? 1 : 0, starts.get());
+                assertEquals(test, admitted, client.recorderStarted());
+                if (test.equals("stalled-main")) assertFalse(test, client.isVoiceActivityActive());
                 if (test.equals("late") || test.equals("timeout")) assertEquals(1, cancellations.get());
                 client.stopActiveVoiceSession();
                 assertTrue(test, client.recorderReleased());
@@ -3129,9 +3138,9 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
-    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlayStowsOverSignedCommsAppBarsWithoutAccessibility() throws Exception {
+    public void ambientPillFollowsTheHostAndLeavesActiveConversationsVisible() {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
             true, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
         ));
@@ -3159,7 +3168,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
             false, true, true, false, false, AlphaFloatingOverlayController.Mode.HIDDEN
         ));
+    }
 
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    @Test
+    public void floatingOverlayStowsOverSignedCommsAppBarsWithoutAccessibility() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         ShadowChoreographer.setPaused(true);

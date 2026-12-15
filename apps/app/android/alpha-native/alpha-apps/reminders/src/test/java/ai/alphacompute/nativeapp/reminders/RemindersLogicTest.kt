@@ -32,6 +32,12 @@ class RemindersLogicTest {
     private class RecordingAlarmScheduler : ReminderAlarmScheduler {
         val scheduled = LinkedHashMap<String, Long>()
         val cancelled = mutableListOf<String>()
+        val retired = mutableListOf<ReminderItem>()
+
+        override fun cancel(item: ReminderItem) {
+            retired += item
+            cancel(item.id)
+        }
 
         override fun schedule(item: ReminderItem, triggerAtMs: Long) {
             scheduled[item.id] = triggerAtMs
@@ -783,6 +789,95 @@ class RemindersLogicTest {
         assertTrue(store.syncWithAgent())
         assertEquals(listOf(banner.id), scheduler.cancelled)
         assertTrue(scheduler.scheduled.isEmpty())
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun agentRenameRetiresTheBannerWithoutReplayingItAndReschedulingStillRings() = runTest {
+        val disk = bannerDisk()
+        val scheduler = RecordingAlarmScheduler()
+        var item = banner.copy(revision = 5, title = "Call Sam", notifiedAtMs = null)
+        val probe = FakeRemindersProbe { request ->
+            if (request.path == RemindersApiRoutes.BASE) bannerReply(request, item) else null
+        }
+        val store = newStore(disk, probe, scheduler)
+        assertTrue(store.syncWithAgent())
+        val saved = disk.loadItems().single()
+        assertEquals(item.copy(notifiedAtMs = fixedNowMs), saved)
+        assertFalse(ReminderAlarmContract.matchesBanner(saved, banner.revision, fixedNowMs))
+        assertEquals(listOf(saved), scheduler.retired)
+        assertEquals(listOf(banner.id), scheduler.cancelled)
+        val restarted = newStore(disk, probe, scheduler)
+        assertTrue(restarted.syncWithAgent())
+        assertTrue(scheduler.scheduled.isEmpty())
+
+        item = item.copy(revision = 6, dueMinute = 855)
+        assertTrue(restarted.syncWithAgent())
+        assertNull(disk.loadItems().single().notifiedAtMs)
+        assertEquals(mapOf(banner.id to fixedNowMs + 900_000L), scheduler.scheduled)
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun firstCreateReceiptKeepsAnAlertThatRangDuringThePostButANewOccurrenceStillRings() = runTest {
+        val disk = InMemoryRemindersPersistence()
+        val scheduler = RecordingAlarmScheduler()
+        val probe = FakeRemindersProbe { frame ->
+            val saved = disk.loadItems().single()
+            when (frame.path) {
+                RemindersApiRoutes.ITEMS -> {
+                    assertEquals(fixedNowMs, scheduler.scheduled.remove(saved.id))
+                    assertTrue(disk.replaceCurrentItem(saved, saved.copy(notifiedAtMs = fixedNowMs)))
+                    val linked = saved.copy(revision = 2, agentTaskId = "first",
+                        createdAtMs = fixedNowMs + 1, updatedAtMs = fixedNowMs + 2)
+                    calendarReply(frame, linked).copy(status = 201)
+                }
+                RemindersApiRoutes.BASE -> calendarReply(frame, saved.copy(revision = 3, agentTaskId = "replacement",
+                    createdAtMs = fixedNowMs + 3, updatedAtMs = fixedNowMs + 4, notifiedAtMs = null), version = 4)
+                else -> null
+            }
+        }
+        val store = newStore(disk, probe, scheduler)
+        val linked = store.createReminder(title = "Call", dueDate = banner.dueDate, dueMinute = 839)
+        assertEquals("first", linked.agentTaskId)
+        assertEquals(fixedNowMs, linked.notifiedAtMs)
+        assertEquals(2, disk.loadRevisions().items[linked.id])
+        assertEquals(listOf(linked), scheduler.retired)
+        assertTrue(scheduler.scheduled.isEmpty())
+        assertTrue(store.syncWithAgent())
+        assertEquals("replacement", disk.loadItems().single().agentTaskId)
+        assertNull(disk.loadItems().single().notifiedAtMs)
+        assertEquals(mapOf(linked.id to fixedNowMs), scheduler.scheduled)
+    }
+
+    // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+    @Test
+    fun delayedCreateCannotRetireAReplacementOrTrustAnotherCallsReceipt() = runTest {
+        for (outcome in listOf("replaced", "other-call", "replayed", "different-row", "acknowledged")) {
+            val disk = InMemoryRemindersPersistence()
+            val scheduler = RecordingAlarmScheduler()
+            val probe = FakeRemindersProbe { frame ->
+                val item = disk.loadItems().single()
+                assertEquals(fixedNowMs, scheduler.scheduled.remove(item.id))
+                val ringing = item.copy(notifiedAtMs = fixedNowMs)
+                val saved = if (outcome == "replaced") ringing.copy(title = "Another", createdAtMs = fixedNowMs + 3) else ringing
+                if (outcome == "acknowledged") {
+                    disk.commitSnapshot(emptyList(), listOf(saved), ReminderRevisions(2, mapOf(item.id to 1)))
+                } else disk.upsertItem(saved)
+                val remote = item.copy(revision = 2, agentTaskId = "first", createdAtMs = fixedNowMs + 1,
+                    updatedAtMs = fixedNowMs + 2, dueMinute = if (outcome == "different-row") 900 else item.dueMinute)
+                calendarReply(frame, remote).copy(
+                    callId = if (outcome == "other-call") "other" else frame.callId,
+                    status = if (outcome == "replayed") 200 else 201,
+                )
+            }
+            newStore(disk, probe, scheduler).createReminder(title = "Call", dueDate = banner.dueDate, dueMinute = 839)
+            val saved = disk.loadItems().single()
+            assertEquals(if (outcome == "replaced") "Another" else "Call", saved.title)
+            assertEquals(1, saved.revision)
+            assertEquals(fixedNowMs, saved.notifiedAtMs)
+            assertTrue(scheduler.scheduled.isEmpty() && scheduler.cancelled.isEmpty())
+        }
     }
 
     // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"

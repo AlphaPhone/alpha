@@ -213,6 +213,7 @@ internal fun AssistantScreen(
     onSelectChoice: (AssistantTurn, String, Int) -> Unit = { _, _, _ -> },
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
+    onOpenThreadsHandled: (Long) -> Unit = {},
     onRetryLastPrompt: () -> Unit,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -317,6 +318,15 @@ internal fun AssistantScreen(
         if (page != null) {
             drawerState.close()
             if (page.anchor >= 0) listState.scrollToItem(page.anchor)
+        }
+    }
+
+    LaunchedEffect(uiState.openThreadsRequestNonce) {
+        val nonce = uiState.openThreadsRequestNonce
+        if (nonce > 0L) {
+            onOpenThreadsHandled(nonce)
+            changeSearch(null)
+            drawerState.open()
         }
     }
 
@@ -1155,11 +1165,10 @@ private fun MessageActionsPillRow(
 @Composable
 private fun ActionPillItem(
     icon: ImageVector,
-    label: String?,
-    contentDescription: String? = label,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
+    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Row(
         modifier = modifier
@@ -1172,19 +1181,17 @@ private fun ActionPillItem(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = if (label == null) contentDescription else null,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier.size(16.dp),
         )
-        if (!label.isNullOrBlank()) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = tint,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
 

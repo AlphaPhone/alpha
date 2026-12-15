@@ -722,6 +722,10 @@ public final class AlphaOverlayErrorUxTest {
             drainFrame();
             assertFalse(controller.isTurnInFlight());
             assertEquals("", input.getText().toString());
+            // A fresh owner must not inherit the earlier handoff when this test supplies the choice reply.
+            assertEquals("replacement", client.draftRoute().handed());
+            client.invalidateResident();
+            assertEquals("", client.draftRoute().handed());
             serving.set(owner);
 
             input.setText("Find coffee");

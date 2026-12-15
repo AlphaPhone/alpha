@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
+import ai.alphacompute.alphaphone.AlphaHeadlessPhoneStatus;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaWorkflowNotices;
 import ai.alphacompute.alphaphone.BillingReturn;
@@ -696,6 +697,18 @@ public final class AlphaPlatformBrokerService extends Service {
             rejectStaleCloud(cb, callId);
             return;
         }
+        if ("GET".equalsIgnoreCase(method)
+            && AlphaHeadlessPhoneStatus.isUserProfileTarget(target)
+            && answered.status() == 200
+            && scope.owner instanceof CredentialPolicy.Custody.Active active) {
+            AlphaHeadlessPhoneStatus.recordAccountContactFromUserReply(
+                this,
+                active.account().userId(),
+                active.account().organizationId(),
+                active.credentialId(),
+                replyBytes
+            );
+        }
         if (isGoogleDisconnect(method, target) && answered.status() >= 200 && answered.status() < 300) {
             try {
                 InboxNoticeDelivery.disconnectSucceeded(this, scope.expectedCredential, requestBytes, replyBytes);
@@ -1065,12 +1078,13 @@ public final class AlphaPlatformBrokerService extends Service {
         return map;
     }
 
-    private static String encodeCloudHeaders(CloudRequests.Answered answered) {
+    static String encodeCloudHeaders(CloudRequests.Answered answered) {
         JSONObject headers = new JSONObject();
         try {
             if (answered.etag() != null) headers.put("etag", answered.etag());
             if (answered.contentType() != null) headers.put("contentType", answered.contentType());
             if (answered.retryAfter() != null) headers.put("retryAfter", answered.retryAfter());
+            if (answered.cacheControl() != null) headers.put("cacheControl", answered.cacheControl());
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }
