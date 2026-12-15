@@ -55,6 +55,18 @@ const preparedReview = Schema.decodeUnknownOption(Schema.Struct({
   detail: Schema.NonEmptyString.check(Schema.isMaxLength(4_200)),
 }))
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+const photoWordsMaxUnits = 512
+const photoCamera = "front|front-facing|selfie|back|rear|rear-facing|main"
+const photoRequest = new RegExp(String.raw`^(?:(?:hey|hi|ok|okay)[,.!]?\s+)?(?:alpha[,.!]?\s+)?(?:please,?\s+)?`
+  + String.raw`(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:take|snap|shoot|capture)\s+(?:a|an|one)\s+(?:quick\s+)?`
+  + String.raw`(?:picture|photo|photograph|pic|snapshot|selfie)(?:\s+of\s+(?:me|myself))?`
+  + String.raw`(?:\s+(?:with|using|on|from)\s+(?:the|my)\s+(?:${photoCamera})(?:\s+(?:and|or)\s+(?:the\s+)?(?:${photoCamera}))?\s+cameras?)?`
+  + String.raw`(?:\s+now)?(?:,?\s+(?:please|for\s+me|thanks|thank\s+you))?[?.!]*$`, "iu")
+
+/** A whole request for a still photo needs the capture the screen worker never offers, so the ordinary turn takes it. */
+function asksForPhoto(words: string): boolean {
+  return words.length <= photoWordsMaxUnits && photoRequest.test(words.trim())
+}
 const screenNoLongerCurrent = { kind: "finished", text: "I couldn’t start that action because the screen changed or expired." } as const
 const screenControlUnavailable = { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const
 const screenReviewUnavailable = { kind: "finished", text: "I couldn’t show the approval card, so the screen action didn’t run." } as const
@@ -99,6 +111,8 @@ function failedTurn(result: TurnResult) {
 }
 
 effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
+  // spec/app/camera/agent.md, "Story: Take a photo for Alpha"
+  if (asksForPhoto(input.text)) return { kind: "unavailable" } as const
   const { runtime } = try Agent
   const offer = try getNativeScreen()
   if (offer === undefined) return { kind: "unavailable" } as const
