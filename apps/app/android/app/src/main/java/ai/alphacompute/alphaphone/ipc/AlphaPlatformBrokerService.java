@@ -30,6 +30,7 @@ import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.ExchangeOutcome;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlots;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
+import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
@@ -145,16 +146,17 @@ public final class AlphaPlatformBrokerService extends Service {
             boolean drive = DriveCloudRequest.CALLER.equals(callingPkg);
             try {
                 var custody = DeviceCustody.cloud(AlphaPlatformBrokerService.this, BuildConfig.CLOUD_API_ORIGIN);
-                var resident = drive ? AlphaAgentService.servingSession(AlphaPlatformBrokerService.this) : null;
+                boolean bound = residentBound(callingPkg, expectedCredentialId);
+                var resident = bound ? AlphaAgentService.servingSession(AlphaPlatformBrokerService.this) : null;
                 String expected = expectedCredentialId;
-                if (drive) {
+                if (bound) {
                     if (expectedSessionCredentialId != null) throw new SecurityException("Unexpected billing session");
-                    expected = DriveCloudRequest.credential(resident, expected, custody.credentials().state().custody());
+                    expected = residentCredential(resident, expected, custody.credentials().state().custody());
                 } else if (isGoogleDisconnect(verb, target)) {
                     expected = InboxNoticeDelivery.disconnectCredential(AlphaPlatformBrokerService.this, expected);
                 }
                 scope = new CloudScope(custody, () -> cloudCallerCurrent(uid, callingPkg, cb)
-                    && (!drive || resident.equals(AlphaAgentService.servingSession(AlphaPlatformBrokerService.this))),
+                    && (!bound || resident.equals(AlphaAgentService.servingSession(AlphaPlatformBrokerService.this))),
                     expected, expectedSessionCredentialId);
             } catch (RuntimeException unavailable) {
                 closeQuietly(bodyFd);
@@ -448,6 +450,24 @@ public final class AlphaPlatformBrokerService extends Service {
 
     private static boolean isGoogleDisconnect(String method, String target) {
         return "POST".equalsIgnoreCase(method) && "/api/v1/eliza/google/disconnect".equals(target);
+    }
+
+    static boolean residentBound(String caller, String reference) {
+        return DriveCloudRequest.CALLER.equals(caller)
+            || ("ai.alphacompute.native.maps".equals(caller) && reference != null);
+    }
+
+    static String residentCredential(AlphaAgentService.Session session, String reference, CredentialPolicy.Custody owner) {
+        if (session == null || session.epoch() <= 0
+            || !("resident:" + session.epoch() + ":" + session.ownerScope()).equals(reference)
+            || !(owner instanceof CredentialPolicy.Custody.Active active)
+            || !active.account().complete()
+            || !AgentDirectories.accountDigest(active.account().userId(), active.account().organizationId())
+                .equals(session.ownerScope())
+            || active.credentialId() == null || active.credentialId().isBlank()) {
+            throw new SecurityException("Resident account changed");
+        }
+        return active.credentialId();
     }
 
     static final class CloudScope {

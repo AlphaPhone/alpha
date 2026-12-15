@@ -4181,11 +4181,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             retireVoiceCapture();
             return;
         }
-        if (isSpokenTurnPending()) {
-            cancelActiveTurn();
-            listener.onSpokenTurnInterrupted();
-        }
-        if (currentVoiceCapture(capture)) stopActiveVoiceSession();
+        interruptVoiceForCall();
+    }
+
+    void interruptVoiceForCall() {
+        if (closed.get()) return;
+        boolean spoken = isSpokenTurnPending();
+        if (spoken) cancelActiveTurn();
+        stopActiveVoiceSession();
+        if (spoken) listener.onSpokenTurnInterrupted();
     }
 
     private boolean canAcquireRecorder(VoiceCapture capture) {

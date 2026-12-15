@@ -1,9 +1,6 @@
 package ai.alphacompute.alphaphone.ipc;
 
-import ai.alphacompute.alphaphone.AlphaAgentService;
-import ai.eliza.os.agent.AgentDirectories;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
-import ai.eliza.plugins.signin.CredentialPolicy;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -45,19 +42,6 @@ final class DriveCloudRequest {
 
     private static boolean matches(JSONObject route, String method, String path) {
         return route != null && route.length() == 2 && method.equals(route.opt("method")) && path.equals(route.opt("path"));
-    }
-
-    static String credential(AlphaAgentService.Session session, String reference, CredentialPolicy.Custody owner) {
-        if (session == null || session.epoch() <= 0
-            || !("resident:" + session.epoch() + ":" + session.ownerScope()).equals(reference)
-            || !(owner instanceof CredentialPolicy.Custody.Active active)
-            || !active.account().complete()
-            || !AgentDirectories.accountDigest(active.account().userId(), active.account().organizationId())
-                .equals(session.ownerScope())
-            || active.credentialId() == null || active.credentialId().isBlank()) {
-            throw new SecurityException("Drive account changed");
-        }
-        return active.credentialId();
     }
 
     static AlphaPlatformBrokerService.CloudBinding binding(String method, CloudRequestPolicy.Auth auth, String id) {

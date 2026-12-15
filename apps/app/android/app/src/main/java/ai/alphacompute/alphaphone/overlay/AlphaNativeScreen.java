@@ -212,7 +212,15 @@ final class AlphaNativeScreen {
     private static final String MAPS_RESULTS = "maps-results";
     private static final String MAPS_PLACE_NAME = "maps-place-name";
     private static final Set<Control> MAPS_NAME_DRAFT = Set.of(new Control("field", "Place name"), new Control("button", "Cancel"));
-    private static final Set<Control> MAPS_SEARCH = Set.of(new Control("field", "Search"), CLEAR_SEARCH);
+    private static final Control MAPS_FIELD = new Control("field", "Search");
+    private static final Set<Control> MAPS_SEARCH = Set.of(MAPS_FIELD, CLEAR_SEARCH);
+    private static final String MAPS_PANE = "maps-search";
+    private static final String MAPS_CREDITS = "maps-credits";
+    private static final Control MAPS_OPEN = new Control("button", "Search Maps");
+    private static final Control MAPS_INFO = new Control("button", "Map credits");
+    private static final Control MAPS_HALF = new Control("button", "Show half the search");
+    private static final Set<Control> MAPS_RESIZE = withButtons(Set.of(MAPS_HALF), "Raise the search", "Lower the search");
+    private static final Set<Control> MAPS_CATEGORIES = withButtons(Set.of(), "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym");
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
         "ai.alphacompute.nativeapp.camera.CameraActivity");
@@ -544,7 +552,10 @@ final class AlphaNativeScreen {
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
                 new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
-            "maps-main", withButtons(MAPS_SEARCH, "Zoom in", "Zoom out", "Light map", "Dark map"),
+            "maps-main", withButtons(Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO),
+                "Zoom in", "Zoom out", "Light map", "Dark map"),
+            MAPS_PANE, mapsSearchControls(),
+            MAPS_CREDITS, Set.of(MAPS_INFO),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
             "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail", "Rename"),
             MAPS_PLACE_NAME, MAPS_NAME_DRAFT,
@@ -658,6 +669,14 @@ final class AlphaNativeScreen {
         for (int day = 1; day <= 31; day++) days.add(new Control("button", "Choose day " + day));
         days.add(CALENDAR_DISMISS);
         return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events", "Refresh");
+    }
+
+    private static Set<Control> mapsSearchControls() {
+        var controls = new HashSet<>(MAPS_SEARCH);
+        controls.add(MAPS_INFO);
+        controls.addAll(MAPS_RESIZE);
+        controls.addAll(MAPS_CATEGORIES);
+        return Set.copyOf(controls);
     }
 
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
@@ -1041,6 +1060,16 @@ final class AlphaNativeScreen {
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (MAPS_PLACE_NAME.equals(layer) && !byControl.keySet().equals(MAPS_NAME_DRAFT)) return null;
+            if (NATIVE_MAPS.equals(activity)) {
+                if ((MAPS_PANE.equals(layer) || byControl.containsKey(MAPS_OPEN)
+                    || ("maps-main".equals(layer) && byControl.containsKey(MAPS_INFO))) && !byControl.containsKey(MAPS_FIELD)) return null;
+                if (byControl.containsKey(MAPS_OPEN) && byControl.containsKey(CLEAR_SEARCH)) return null;
+                if (MAPS_PANE.equals(layer)) {
+                    long resize = MAPS_RESIZE.stream().filter(byControl::containsKey).count();
+                    if (resize > 1 || (MAPS_CATEGORIES.stream().anyMatch(byControl::containsKey)
+                        && (resize != 1 || byControl.containsKey(CLEAR_SEARCH) || byControl.containsKey(MAPS_HALF)))) return null;
+                }
+            }
             if (ASSISTANT_SEARCH.equals(layer)
                 && (byControl.containsKey(AssistantNavigation.PREVIOUS_MATCH.control()) || byControl.containsKey(AssistantNavigation.NEXT_MATCH.control()))
                 && !byControl.keySet().equals(app.layers().get(layer))) return null;
@@ -1144,6 +1173,8 @@ final class AlphaNativeScreen {
                 case "browser-history" -> "History";
                 case BROWSER_FIND -> "Find in page";
                 case "maps-main" -> "Maps";
+                case MAPS_PANE -> "Search Maps";
+                case MAPS_CREDITS -> "Map credits";
                 case MAPS_RESULTS -> "Map search results";
                 case "maps-place-detail" -> "Place details";
                 case MAPS_PLACE_NAME -> "Rename place";

@@ -407,8 +407,10 @@ export service VoiceBridge {
   release(): boolean!!
   readonly events: Stream.Stream<VoiceEvent>
   account(): CloudSignIn!!
-  /** Recheck the account when the listener attaches and on each later sign-in. */
+  /** Only a phone receipt for an actual sign-in can trigger work such as agent warm-up. */
   readonly signIns: Stream.Stream<void>
+  /** Voice must also reconcile the account once the listener covers the end of its first read. */
+  readonly accountChecks: Stream.Stream<void>
   startRecording(ticket: number): RecordedClip!VoiceBridgeFailed
   dictationForeground(): boolean!!
   transcribe(ticket: number, automatic: boolean): DictationAnswer!!
@@ -758,8 +760,8 @@ function signedInAccount(localVoiceActive: boolean!!): CloudSignIn!! {
   }
 }
 
-/** Reconcile sign-ins that settled during the initial status read, then follow subsequent changes. */
-function settledSignIns(): Stream.Stream<void> {
+/** Listener attachment closes a read race for voice. It is never a sign-in receipt. */
+function signInEvents(when: "settled" | "attachAndSettled"): Stream.Stream<void> {
   return Stream.callback<void>((queue) => effect {
     if (!registered(SIGN_IN_PLUGIN)) return
     uninterruptible {
@@ -768,7 +770,7 @@ function settledSignIns(): Stream.Stream<void> {
       })), () => undefined)
       if (handle === undefined) return
       try addFinalizer(() => ignore(tryPromise(() => handle.remove())))
-      Queue.offerUnsafe(queue, undefined)
+      if (when === "attachAndSettled") Queue.offerUnsafe(queue, undefined)
     }
   })
 }
@@ -2984,7 +2986,9 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     shut,
     release: unconfirmed.release,
     events: makeNativeEvents(eventSubscribers, nativeCap.current, stoppedRecording, reference),
-    account: () => signedInAccount(localVoiceMode.active), signIns: settledSignIns(),
+    account: () => signedInAccount(localVoiceMode.active),
+    signIns: signInEvents("settled"),
+    accountChecks: signInEvents("attachAndSettled"),
     ...dictation,
   }
 })
@@ -3327,6 +3331,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     events: makeNativeEvents(eventSubscribers, () => undefined, () => undefined, reference),
     account: () => succeed<CloudSignIn>(relay === undefined ? { kind: "unknown" } : { kind: "signedIn", credential: PAGE_CREDENTIAL }),
     signIns: Stream.empty,
+    accountChecks: Stream.empty,
     startRecording: () => Effect.fail(new VoiceBridgeFailed({ method: "startRecording", cause: "browser-no-native-voice" })),
     dictationForeground: () => succeed(false),
     transcribe: () => succeed<DictationAnswer>({ kind: "lost" }),

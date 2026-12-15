@@ -1691,24 +1691,38 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void aCallRetiresOnlyTheSpokenTurnAndLeavesTypedWorkAlone() throws Exception {
         for (boolean spoken : List.of(false, true)) {
-            var listener = new RecordingListener();
-            var channel = voiceChannel();
-            try (var client = continuingClient(listener)) {
-                client.configureAgentForTest(() -> channel, () -> {}, ready -> () -> {}, 30_000L, 20L);
-                client.sendPrompt("Show my day", null, false, spoken, null, null);
-                var turn = client.draftRoute().turn();
+            checkCallInterruption(spoken, true);
+            checkCallInterruption(spoken, false);
+        }
+    }
+
+    private void checkCallInterruption(boolean spoken, boolean recording) throws Exception {
+        var listener = new RecordingListener();
+        var channel = voiceChannel();
+        try (var client = continuingClient(listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, ready -> () -> {}, 30_000L, 20L);
+            client.sendPrompt("Show my day", null, false, spoken, null, null);
+            var turn = client.draftRoute().turn();
+            if (recording) {
                 client.toggleAmbientVoiceInput(listener.transcripts::add);
                 client.onSheetCollapsed(true);
                 assertTrue(client.recorderStarted());
                 client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", "second-part")
                     .put("status", "failed").put("interrupted", "call-active"), 1);
-                assertEquals(spoken, turn != client.draftRoute().turn());
-                assertEquals(spoken ? 1 : 0, listener.spokenInterruptions);
-                assertFalse(client.isVoiceActivityActive());
                 assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
-                assertTrue(listener.drafts.isEmpty());
-                assertTrue(listener.transcripts.isEmpty());
+            } else {
+                assertFalse(client.recorderStarted());
+                assertEquals(spoken, client.isSpokenTurnPending());
+                client.interruptVoiceForCall();
+                assertTrue(listener.statusTexts.isEmpty());
             }
+            assertEquals(spoken, turn != client.draftRoute().turn());
+            assertEquals(spoken ? 1 : 0, listener.spokenInterruptions);
+            assertFalse(client.isVoiceActivityActive());
+            client.interruptVoiceForCall();
+            assertEquals(spoken ? 1 : 0, listener.spokenInterruptions);
+            assertTrue(listener.drafts.isEmpty());
+            assertTrue(listener.transcripts.isEmpty());
         }
     }
 

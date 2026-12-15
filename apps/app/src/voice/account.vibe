@@ -82,8 +82,8 @@ export const signedIn = started(effect {
   }
   const owners = Stream.scan(Stream.merge(sessionChanges, voiceModeChanges), () => owner,
     (last, reported) => typeof reported === "string" ? reported : last)
-  const refresh = Option.isSome(session) ? bridge.signIns
-    : Stream.merge(bridge.signIns, Stream.as(Stream.filter(device.visible, (shown) => shown), undefined))
+  const refresh = Option.isSome(session) ? bridge.accountChecks
+    : Stream.merge(bridge.accountChecks, Stream.as(Stream.filter(device.visible, (shown) => shown), undefined))
   const checks = Stream.concat(Stream.succeed(undefined), refresh)
   try Stream.runDrain(Stream.switchMap(owners, (reported) => Stream.mapEffect(checks, () => read(reported))))
 }, "voice following the account")

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -82,10 +84,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -93,6 +97,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -114,6 +119,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -135,6 +141,13 @@ private val FloatingDarkSurface = Color(0xFF141414)
 internal fun MapsScreen(
     uiState: MapsUiState,
     cloudWait: MapsCloudWait?,
+    credits: MapsCredits?,
+    categories: Boolean,
+    onOpenCredits: (MapsPlacement.Credits) -> Unit,
+    onCloseCredits: (MapsCredits) -> Unit,
+    onOpenSearch: () -> Unit,
+    onResizeSearch: (MapsPlacement.Resize) -> Unit,
+    onCategory: (MapsPlacement.Category) -> Boolean,
     announceStatus: Boolean,
     tileLoader: AndroidMapsTileLoader,
     placements: MapsPlacements,
@@ -172,6 +185,17 @@ internal fun MapsScreen(
     val floatingSurface = if (isDark) FloatingDarkSurface else Color.White
     val tileStyle = uiState.mapStyle ?: if (isDark) MapTileStyle.DARK else MapTileStyle.LIGHT
     SideEffect { onScreenRendered(tileStyle) }
+    val pane = uiState.searchPane?.takeIf { uiState.activeSheet == MapsSheet.NONE }
+    val plane = remember(tileStyle, uiState.cameraCenter, uiState.zoom, uiState.googleMapMissing, uiState.selectedPlace) { Any() }
+    var drawn by remember(plane) { mutableStateOf(false) }
+    val info = if (drawn && uiState.activeSheet == MapsSheet.NONE) MapsPlacement.Credits(plane) else null
+    if (credits != null) {
+        if (credits.button != info || credits.from.state !== uiState) {
+            LaunchedEffect(credits) { onCloseCredits(credits) }
+        } else {
+            MapCreditsPanel(tileStyle, uiState, credits, placements) { onCloseCredits(credits) }
+        }
+    }
     val density = LocalDensity.current
     var topHeight by remember { mutableIntStateOf(0) }
     var bottomHeight by remember { mutableIntStateOf(0) }
@@ -197,6 +221,7 @@ internal fun MapsScreen(
             uiState = uiState,
             tileStyle = tileStyle,
             tileLoader = tileLoader,
+            onDrawn = { drawn = it },
             renderTileSize = renderTileSize,
             onPanAndZoom = { dx, dy, zoomFactor -> onPanAndZoom(dx, dy, zoomFactor, renderTileSize) },
             onZoomIn = onZoomIn,
@@ -250,6 +275,8 @@ internal fun MapsScreen(
                     onSubmit = onSubmitSearch,
                     onClear = onClearSearch,
                     onPlaced = onSearchPillPlaced,
+                    placements = placements,
+                    onOpen = onOpenSearch.takeIf { pane == null && uiState.emptyMapSearch },
                 )
 
                 if (uiState.activeSheet == MapsSheet.NONE && uiState.savedPlaces.isNotEmpty()) {
@@ -290,6 +317,7 @@ internal fun MapsScreen(
                 .align(Alignment.BottomCenter)
                 .onSizeChanged { bottomHeight = it.height }
                 .windowInsetsPadding(rememberOwnerIme(placements))
+                .padding(top = if (pane == null) 0.dp else with(density) { topHeight.toDp() })
                 .then(if (uiState.activeSheet == MapsSheet.NONE) Modifier.mapsDockPadding() else Modifier)
                 .trackMapsPlacement(placements, MapsPlacement.Bottom),
         ) {
@@ -302,7 +330,13 @@ internal fun MapsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Surface(
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f, fill = false).then(
+                            if (info == null) Modifier else Modifier
+                                .trackMapsPlacement(placements, info)
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = MAP_CREDITS }
+                                .clickable(role = Role.Button) { onOpenCredits(info) },
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         color = floatingSurface.copy(alpha = 0.92f),
                         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
@@ -315,7 +349,7 @@ internal fun MapsScreen(
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.wrapContentHeight().padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
 
@@ -360,6 +394,9 @@ internal fun MapsScreen(
                         onClick = onRecenterGps,
                     )
                 }
+                if (pane != null) {
+                    MapsSearchSheet(uiState, pane, placements, categories, onResizeSearch, onCategory)
+                }
             } else {
                 if (!uiState.isNavigating && uiState.activeSheet != MapsSheet.DIRECTIONS) {
                     Box(
@@ -400,10 +437,103 @@ internal fun MapsScreen(
 }
 
 @Composable
+private fun MapCreditsPanel(
+    style: MapTileStyle,
+    state: MapsUiState,
+    panel: MapsCredits,
+    placements: MapsPlacements,
+    onClose: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(MAP_CREDITS) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(style.attribution)
+                Text("© OpenStreetMap contributors · ODbL")
+                if (state.searchAttribution.isNotBlank() && state.searchResults.none { it.google }) {
+                    Text(state.searchAttribution)
+                }
+            }
+        },
+        confirmButton = {
+            CloseMapCredits(Modifier.trackMapsPlacement(placements, MapsPlacement.CloseCredits(panel)), onClose)
+        },
+    )
+}
+
+// spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+@Composable
+internal fun CloseMapCredits(modifier: Modifier, onClose: () -> Unit) {
+    IconButton(onClick = onClose, modifier = modifier) {
+        Icon(Icons.Rounded.Close, contentDescription = "Close map credits")
+    }
+}
+
+// spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+@Composable
+internal fun MapsSearchSheet(
+    state: MapsUiState,
+    pane: MapsSearchPane,
+    placements: MapsPlacements,
+    categories: Boolean,
+    onResize: (MapsPlacement.Resize) -> Unit,
+    onCategory: (MapsPlacement.Category) -> Boolean,
+) {
+    val height = when (pane.size) {
+        MapsPlacement.Resize.PEEK -> Modifier.height(64.dp)
+        MapsPlacement.Resize.HALF -> Modifier.fillMaxHeight(0.5f)
+        MapsPlacement.Resize.FULL -> Modifier.fillMaxHeight()
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().then(height),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = 6.dp,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val next = pane.size.next
+            TextButton(
+                onClick = { onResize(next) },
+                enabled = state.canOfferMapControls(),
+                modifier = Modifier.trackMapsPlacement(placements, next),
+            ) { Text(next.label) }
+            if (pane.size != MapsPlacement.Resize.PEEK) {
+                Text(
+                    when {
+                        state.isSearching -> "Searching…"
+                        state.searchQuery.isEmpty() -> "Search for a place"
+                        state.searchSource != null -> "No places found"
+                        else -> "Use Search on the keyboard"
+                    },
+                    modifier = Modifier.padding(12.dp),
+                )
+                if (state.emptyMapSearch && categories) {
+                    val list = rememberLazyListState()
+                    val focus = LocalFocusManager.current
+                    LazyRow(state = list, horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        items(MapsPlacement.Category.entries, key = { it.label }) { category ->
+                            OutlinedButton(
+                                onClick = { if (onCategory(category)) focus.clearFocus() },
+                                modifier = Modifier.trackMapsPlacement(placements, category) { list.showsItem(category.label) },
+                            ) { Text(category.label) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MapsSlippyCanvas(
     uiState: MapsUiState,
     tileStyle: MapTileStyle,
     tileLoader: AndroidMapsTileLoader,
+    onDrawn: (Boolean) -> Unit,
     renderTileSize: Double,
     onPanAndZoom: (dx: Float, dy: Float, zoomFactor: Float) -> Unit,
     onZoomIn: () -> Unit,
@@ -501,6 +631,7 @@ private fun MapsSlippyCanvas(
             }
         }
 
+        onDrawn(placements.isNotEmpty() && missing.isEmpty())
         tileLoader.requestVisible(missing)
         val route = uiState.activeRoute
         if (route != null && route.geometry.size >= 2) {
@@ -662,7 +793,7 @@ private class MapSearchPlacement {
 }
 
 @Composable
-private fun FloatingSearchBar(
+internal fun FloatingSearchBar(
     query: String,
     isSearching: Boolean,
     surfaceColor: Color,
@@ -670,9 +801,12 @@ private fun FloatingSearchBar(
     onSubmit: () -> Unit,
     onClear: () -> Unit,
     onPlaced: (MountedSearchPill, Boolean) -> Unit,
+    placements: MapsPlacements,
+    onOpen: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     val focusManager = LocalFocusManager.current
+    val openSearch by rememberUpdatedState(onOpen)
     val renderedQuery by rememberUpdatedState(query)
     val reportPlacement by rememberUpdatedState(onPlaced)
     val placement = remember { MapSearchPlacement() }
@@ -702,6 +836,11 @@ private fun FloatingSearchBar(
                     strokeWidth = 2.dp,
                     color = colors.onSurface,
                 )
+            } else if (onOpen != null) {
+                val open = MapsPlacement.Button.OPEN_SEARCH
+                IconButton(onClick = onOpen, modifier = Modifier.trackMapsPlacement(placements, open)) {
+                    Icon(Icons.Rounded.Search, contentDescription = open.label)
+                }
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Search,
@@ -746,6 +885,7 @@ private fun FloatingSearchBar(
                         },
                     ),
                     modifier = Modifier.fillMaxWidth()
+                        .onFocusChanged { if (it.isFocused) openSearch?.invoke() }
                         .ownerTextField(MAPS_SEARCH_LABEL)
                         .onGloballyPositioned {
                             placement.field = it
@@ -1144,6 +1284,8 @@ private fun PlaceRow(
 }
 
 // spec/app/maps/index.md, "Story: Search for a place"
+internal fun mapResultKey(index: Int, place: MapPlace) = "$index:${place.id}"
+
 @Composable
 private fun SearchResultsSheet(
     placements: MapsPlacements,
@@ -1167,14 +1309,15 @@ private fun SearchResultsSheet(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 256.dp)
                 .trackMapsPlacement(placements, MapsPlacement.ResultsViewport),
         ) {
-            itemsIndexed(results, key = { _, place -> place.id }) { index, place ->
+            itemsIndexed(results, key = ::mapResultKey) { index, place ->
+                val key = mapResultKey(index, place)
                 PlaceRow(
                     name = place.name,
                     address = place.address,
                     onOpen = { onSelectPlace(place) },
                     modifier = Modifier.trackMapsPlacement(
                         placements, MapsPlacement.Result(index + 1, place.id),
-                    ) { list.showsItem(place.id, index) },
+                    ) { list.showsItem(key, index) },
                 )
             }
         }

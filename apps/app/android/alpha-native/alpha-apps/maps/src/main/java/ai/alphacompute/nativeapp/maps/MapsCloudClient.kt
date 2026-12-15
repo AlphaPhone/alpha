@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.requestPlatformCloud
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.PfdStreams
@@ -29,7 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -53,6 +56,7 @@ data class CloudProxyRequest(
     val queryJson: String = "{}",
     val headersJson: String = """{"content-type":"application/json"}""",
     val bodyJson: String? = null,
+    val resident: ResidentSession? = null,
 )
 
 data class CloudProxyResponse(
@@ -69,6 +73,7 @@ data class CloudProxyResponse(
 
 interface MapsCloudBrokerProbe {
     val isConnected: Boolean
+    val bindingIdentity: Any? get() = if (isConnected) this else null
     fun connect()
     fun disconnect()
     suspend fun awaitConnected(timeoutMs: Long = MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS): Boolean = isConnected
@@ -84,6 +89,8 @@ class AndroidMapsPlatformBrokerProbe(
 ) : MapsCloudBrokerProbe {
     private val lock = Any()
     private var connection: Binding? = null
+    private val attached = MutableStateFlow<Any?>(null)
+    internal val bindings = attached.asStateFlow()
 
     private inner class Binding : ServiceConnection {
         val signal = CompletableDeferred<Boolean>()
@@ -95,6 +102,7 @@ class AndroidMapsPlatformBrokerProbe(
             synchronized(lock) {
                 if (connection !== this) return
                 binder = service.takeIf { trusted }
+                attached.value = binder?.let { Any() }
                 signal.complete(trusted)
             }
         }
@@ -104,6 +112,7 @@ class AndroidMapsPlatformBrokerProbe(
                 if (connection !== this) return
                 binder = null
                 signal.complete(false)
+                attached.value = null
             }
         }
 
@@ -111,14 +120,18 @@ class AndroidMapsPlatformBrokerProbe(
         override fun onNullBinding(name: ComponentName?) = onServiceDisconnected(name)
     }
 
-    override val isConnected: Boolean
-        get() = synchronized(lock) { connection?.binder?.isBinderAlive == true }
+    override val isConnected: Boolean get() = bindingIdentity != null
+    override val bindingIdentity: Any?
+        get() = synchronized(lock) { attached.value?.takeIf { connection?.binder?.isBinderAlive == true } }
 
     override fun connect() {
         val next = Binding()
         val previous = synchronized(lock) {
             if (isConnected || connection?.signal?.isActive == true) return
-            connection.also { connection = next }
+            connection.also {
+                connection = next
+                attached.value = null
+            }
         }
         previous?.let(::release)
         val intent = Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER).setPackage(AlphaBinderContract.CORE_PACKAGE)
@@ -143,7 +156,12 @@ class AndroidMapsPlatformBrokerProbe(
     }
 
     override fun disconnect() {
-        val previous = synchronized(lock) { connection.also { connection = null } }
+        val previous = synchronized(lock) {
+            connection.also {
+                connection = null
+                attached.value = null
+            }
+        }
         previous?.let(::release)
     }
 
@@ -155,16 +173,20 @@ class AndroidMapsPlatformBrokerProbe(
     override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse? {
         val binding: Binding
         val binder: IBinder
+        val token: Any
         synchronized(lock) {
             binding = connection ?: return null
             binder = binding.binder ?: return null
+            token = attached.value ?: return null
         }
         fun current() = synchronized(lock) {
-            connection === binding && binding.binder === binder && binder.isBinderAlive && isCurrent()
+            attached.value === token && connection === binding && binding.binder === binder && binder.isBinderAlive && isCurrent()
         }
 
         val frame = BrokerRequestFrame(request.callId, request.method, request.path, request.bodyJson, request.headersJson)
-        val response = frame.requestPlatformCloud(binder, request.queryJson, timeoutMs, MapsCloudContract.MAX_BYTES, ::current)
+        val response = frame.requestPlatformCloud(
+            binder, request.queryJson, timeoutMs, MapsCloudContract.MAX_BYTES, request.resident, ::current,
+        )
             ?: return null
         return CloudProxyResponse(
             response.callId, if (response.errorCode == null) response.status else 502,
@@ -374,6 +396,12 @@ internal fun CloudProxyResponse.cloudWait(now: Long, elapsed: Long): MapsCloudWa
     return MapsCloudWait(elapsed + 60_000L, "Limit reached · retry later")
 }
 
+internal class MapsCategoryProvider(
+    val owner: MapsVisits.Visit,
+    val available: () -> Boolean,
+    val lookup: suspend (String, GeoPoint?) -> MapsSearchOutcome,
+)
+
 class HybridMapsRemoteService(
     private val cloudProbe: MapsCloudBrokerProbe,
     private val httpGateway: MapsHttpGateway = AndroidMapsHttpGateway(),
@@ -416,16 +444,18 @@ class HybridMapsRemoteService(
         if (visit !== started || !isCurrent()) throw CancellationException("Maps visit ended")
     }
 
-    private suspend fun requestCloud(started: Any, prefix: String, path: String, body: String): String? {
+    private suspend fun requestCloud(
+        started: Any, prefix: String, path: String, body: String?, resident: ResidentSession? = null,
+    ): String? {
         requireCurrent(started)
         requireAvailable()
         val response = try {
-            if (cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
+            if (cloudProbe.isConnected || (resident == null || body == null) && cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
                 requireCurrent(started)
                 requireAvailable()
                 val key = UUID.randomUUID()
-                val request = CloudProxyRequest(
-                    "$prefix-$key", "POST", path, bodyJson = body,
+                val request = if (body == null) CloudProxyRequest("$prefix-$key", "GET", path, resident = resident) else CloudProxyRequest(
+                    "$prefix-$key", "POST", path, bodyJson = body, resident = resident,
                     headersJson = """{"content-type":"application/json","Idempotency-Key":"$key"}""",
                 )
                 cloudProbe.request(request)?.takeIf { it.callId == request.callId }
@@ -454,6 +484,47 @@ class HybridMapsRemoteService(
         if (!placeIdPattern.matches(id) || selectionHandle.matches(id) || id.startsWith("coordinates:")) return null
         val body = requestCloud(visit, "maps-details", MapsCloudContract.PATH_PLACES_DETAILS, """{"id":"$id"}""") ?: return null
         return MapsJsonCodec.parseCloudPlace(body)
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    internal suspend fun watchCategories(
+        owner: MapsVisits.Visit, bindings: StateFlow<Any?>, show: (MapsCategoryProvider?) -> Unit,
+    ) {
+        if (owner.session == null) return
+        val started = visit
+        bindings.collectLatest { binding ->
+            show(null)
+            if (started !== visit || !isCurrent() || waiting.value != null) return@collectLatest
+            if (binding == null) {
+                cloudProbe.connect()
+            } else if (binding === cloudProbe.bindingIdentity) {
+                val provider = categories(owner) ?: return@collectLatest
+                if (binding === cloudProbe.bindingIdentity && provider.available()) show(provider)
+            }
+        }
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    internal suspend fun categories(owner: MapsVisits.Visit): MapsCategoryProvider? {
+        if (owner.session == null || waiting.value != null) return null
+        val started = visit
+        val body = try {
+            requestCloud(started, "maps-coverage", MapsCloudContract.PATH_CAPABILITIES, null, owner.session)
+        } catch (_: MapsCloudWaiting) {
+            null
+        } ?: return null
+        val provider = MapsJsonCodec.searchProvider(body) ?: return null
+        val binding = cloudProbe.bindingIdentity ?: return null
+        fun ready() = started === visit && isCurrent() && cloudProbe.bindingIdentity === binding && waiting.value == null
+        if (!ready()) return null
+        return MapsCategoryProvider(owner, ::ready) { query, near ->
+            if (!ready()) throw IOException()
+            val answer = requestCloud(started, "maps-search", MapsCloudContract.PATH_PLACES_SEARCH,
+                MapsJsonCodec.buildCloudSearchBody(query, near), owner.session) ?: throw IOException()
+            if (!ready()) throw IOException()
+            val result = MapsJsonCodec.parseCloudSearchResponse(answer, provider) ?: throw IOException()
+            if (near == null) result else MapsSearchArea(near, query).constrain(result)
+        }
     }
 
     override suspend fun searchPlaces(query: String, near: GeoPoint?) = search(query, near, area = null)
@@ -576,6 +647,11 @@ object MapsJsonCodec {
     private fun JSONObject.googleData() = text("providerId").orEmpty().isGoogleProvider() ||
         text("provider").orEmpty().isGoogleProvider() || text("attribution")?.contains("Google Maps", ignoreCase = true) == true
 
+    private fun JSONObject.openSource(provider: String): Boolean =
+        provider in openPlaceProviders && opt("providerId") == provider &&
+            (!has("provider") || opt("provider") == provider) &&
+            text("attribution")?.contains("Google", ignoreCase = true) == false
+
     private fun JSONObject.point(): GeoPoint? {
         val lat = number("latitude") ?: return null
         val lng = number("longitude") ?: return null
@@ -586,17 +662,19 @@ object MapsJsonCodec {
         val envelope = cloudObject(json) ?: return null
         val row = envelope.optJSONObject("place") ?: return null
         val provider = envelope.opt("providerId") as? String ?: return null
-        if (provider !in openPlaceProviders || row.opt("providerId") != provider) return null
-        for (part in listOf(envelope, row)) {
-            if (part.has("provider") && part.opt("provider") != provider) return null
-            if (part.text("attribution")?.contains("Google", ignoreCase = true) != false) return null
-        }
+        if (!envelope.openSource(provider)) return null
+        return openPlace(row, provider)
+    }
+
+    private fun openPlace(row: JSONObject, provider: String): MapPlace? {
+        if (!row.openSource(provider)) return null
         val id = row.opt("id") as? String ?: return null
         if (listOf("placeId", "providerPlaceId").any { row.has(it) && row.opt(it) != id }) return null
         return MapPlace(
             id = id,
             name = row.text("name")?.takeIf(::validPlaceName) ?: return null,
             address = row.text("address").orEmpty(),
+            category = (row.optJSONArray("categories")?.opt(0) as? String).orEmpty(),
             point = row.optJSONObject("coordinate")?.point() ?: return null,
             providerId = provider,
             phone = row.text("phone"),
@@ -606,9 +684,38 @@ object MapsJsonCodec {
         )
     }
 
-    fun parseCloudSearchResponse(json: String): MapsSearchOutcome? {
+    private val osmId = Regex("[NWR][1-9][0-9]{0,18}")
+
+    private fun validSearchId(place: MapPlace): Boolean {
+        if (place.providerId == "osm") return osmId.matches(place.id)
+        return placeIdPattern.matches(place.id) && !selectionHandle.matches(place.id) && !place.id.startsWith("coordinates:")
+    }
+
+    internal fun searchProvider(json: String): String? {
+        val coverage = cloudObject(json) ?: return null
+        if (coverage.opt("available") != true || coverage.optJSONObject("capabilities")?.opt("search") != true) return null
+        return (coverage.opt("providerId") as? String)?.takeIf { coverage.openSource(it) }
+    }
+
+    fun parseCloudSearchResponse(json: String): MapsSearchOutcome? = parseCloudSearchResponse(json, null)
+
+    internal fun parseCloudSearchResponse(json: String, expectedProvider: String?): MapsSearchOutcome? {
         val envelope = cloudObject(json) ?: return null
         val rows = envelope.optJSONArray("places") ?: return null
+        if (expectedProvider != null) {
+            if (!envelope.openSource(expectedProvider)) return null
+            val attribution = envelope.text("attribution") ?: return null
+            val places = linkedMapOf<String, MapPlace>()
+            for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: return null
+                if (row.text("attribution") != attribution) return null
+                val place = openPlace(row, expectedProvider) ?: return null
+                if (!validSearchId(place)) return null
+                val previous = places.put(place.id, place)
+                if (previous != null && previous != place) return null
+            }
+            return MapsSearchOutcome(places.values.toList(), MapsDataSource.ALPHA_CLOUD, attribution)
+        }
         val attribution = envelope.text("attribution") ?: "Alpha Cloud Maps"
         val defaultProvider = envelope.text("providerId") ?: envelope.text("provider")
         val google = envelope.googleData()
