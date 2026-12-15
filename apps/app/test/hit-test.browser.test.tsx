@@ -2927,9 +2927,6 @@ describe("Browser hit-test", () => {
     await expect.element(rows.getByText("Desk check", { exact: true })).toBeVisible();
     expect(rows.element()).toBe(appliedList);
     expect([listReads.length, runWrites.length]).toEqual(beforeDismiss);
-    const resumed = listReads.length;
-    await later(opened.alpha, 30_001);
-    await expect.poll(() => listReads.slice(resumed).sort()).toEqual([...listEndpoints].sort());
     await actThin("Filter workflows");
     await expect.element(filters.getByRole("radio", { name: "Prompts", exact: true })).toBeChecked();
     await actThin("All types");
@@ -3099,6 +3096,14 @@ describe("Browser hit-test", () => {
     await expect.element(runDetails.getByRole("region", { name: "Workflow approval", exact: true })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
     expect([workflows.workflows.admissions, workflows.workflows.changes, workflows.workflows.decisions]).toEqual([[], [], []]);
+    await done.click();
+    await expect.element(runDetails).not.toBeInTheDocument();
+    await back.click();
+    await expect.element(monthly).toBeVisible();
+    const resumed = listReads.length;
+    await later(opened.alpha, 30_001);
+    await expect.poll(() => listReads.slice(resumed).sort()).toEqual([...listEndpoints].sort());
+    expect(runWrites).toEqual(beforeWrites);
     await opened.close();
 
     const inbox = { ...scene(), phone: true };
