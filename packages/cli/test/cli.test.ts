@@ -809,7 +809,8 @@ sys.exit(2)
       put("build-receipt.json", { ...build, launcherSha256: "f".repeat(64) });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       const headlessCoreSha = digest(Buffer.from("headless-core-apk"));
-      const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n`;
+      const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n` +
+        PIXEL_NATIVE_SUITE_ENTRIES.map(({ signedAsset }) => `${digest(Buffer.from(signedAsset))}  ${signedAsset}\n`).join("");
       const suiteChecksumsSha256 = digest(Buffer.from(suiteChecksums));
       const suiteManifestSha256 = digest(Buffer.from("staged suite"));
       put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha, suiteChecksums, suiteManifestSha256 });
@@ -817,7 +818,8 @@ sys.exit(2)
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       put("suite-receipt.json", {
         schema: "alpha-pixel-suite/v1", run: "48099492775", attempt: "1", sourceSha: pixel,
-        signerSha256: digest(Buffer.from("alpha-release-signer")), headlessCoreApk: "alpha-core-headless-release.apk",
+        versionCode: "1009", headlessCoreApk: "alpha-core-headless-release.apk",
+        signerSha256: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/signing/release-signer.json"), "utf8")).signerSha256,
         headlessCoreSha256: headlessCoreSha, apkCount: 22, suiteChecksumsSha256,
       });
       expect((await execute("--check")).code).toBe(0);

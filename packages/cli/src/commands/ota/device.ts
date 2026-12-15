@@ -254,7 +254,7 @@ function osSummary(installed: InstalledOs, verdict: OsVerdict): { readonly stand
   }
 }
 
-/** Legacy Core builds still read the original endpoint. Reporting the new offer there would promise an unreachable update. */
+/** Select the endpoint pinned inside the installed Core so older phones see only offers they can reach. */
 export function installedManifestUrl(installed: InstalledLauncher): string {
   return installed.variant === "core" && installed.updateManifestSha256 === coreManifestPin ? coreManifestUrl : launcherManifestUrl;
 }

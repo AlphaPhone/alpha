@@ -1,5 +1,7 @@
 // spec/app/update/index.md, "Each installed flavor selects only the well-formed release matching its own flavor and signing root"
 // spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"
+import type * as Android from "@elizaos/os";
+
 const PACKAGE = "ai.alphacompute.alphaphone";
 
 export interface AlphaApkIdentity {
@@ -10,7 +12,7 @@ export interface AlphaApkIdentity {
 
 export const unknownApk: AlphaApkIdentity = { variant: "unknown", home: false, updateManifestSha256: null };
 
-type AndroidParser = Pick<typeof import("@elizaos/os"), "parseXmlTree" | "parseAaptAttributeValue">;
+type AndroidParser = Pick<typeof Android, "parseXmlTree" | "parseAaptAttributeValue">;
 
 /** Read Android's LauncherApkVariant component identities. Release admission also needs a Home intent. */
 export function alphaApkIdentity(tree: string, { parseXmlTree, parseAaptAttributeValue }: AndroidParser): AlphaApkIdentity {

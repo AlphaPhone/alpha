@@ -12,7 +12,6 @@ export const signInCallbackPath = "/alphaphone/auth/callback";
 export const production = deployments.production;
 export const updateManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
 
-// Keep the existing flat launcher response readable by older installed launchers.
 export const coreUpdateManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute-core/alpha-update-stable.json";
 
 const testMocks = process.env.ELIZA_DEV_ALLOW_TEST_MOCKS === "1";
