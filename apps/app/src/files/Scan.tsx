@@ -13,6 +13,7 @@ import { Machine } from "../../gen/app__files__scan.effect.vibe";
 import { bindScreenControlVisit, claimScreenPress, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
+import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import { scanNoteLimit } from "./entries.vibe";
 import { ScanCorrection } from "./ScanCorrection.tsx";
 import { ScanSearchable } from "./ScanSearchable.tsx";
@@ -26,6 +27,7 @@ const pageAction = "rounded-sm [&_svg]:size-5";
 const closeScanner = { type: "close" } as const;
 const closeLinks = { type: "closeLinks" } as const;
 const scanLinksLayer = "files-scan-links";
+const discardLayer = "files-scan-discard-review";
 
 type ScanLinksOrigin = {
   readonly scanner: HTMLDivElement;
@@ -423,6 +425,7 @@ function createScanOverlayActions(input: {
 
 /** Arrange the images of a scanned document before saving the draft, the PDF or a photo. @model spec/app/files/scan.md */
 export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> & { readonly returnToPhotos?: ScanPhotosReturn | null; readonly returnToFiles?: RefObject<ScanLibraryReturn | undefined> }) {
+  const standalone = useStandaloneAppSurface();
   const { state, can, send } = useMachine(runtime);
   const correction = useCorrection(runtime);
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
@@ -469,6 +472,25 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
     allowed({ type: "discardDraft" }), allowed({ type: "startSearch" }),
   ];
   const offersSearch = visibleToAgent && searchable;
+  const offersKeep = standalone && visibleToAgent && documentScan && canDeleteDraft;
+  const bindKeep = (button: HTMLButtonElement | null) => {
+    if (!offersKeep) return;
+    return bindScanControl(button, moveVisit, (target) => {
+      const question = target.closest(`[role="dialog"][data-alpha-thin-layer="${discardLayer}"]`);
+      const scanner = scannerRef.current;
+      const saved = scanPageVersions(state.keeping.saved);
+      const unchanged = () => {
+        const latest = runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
+        return scannerRef.current === scanner && latest.open && latest.origin === "Document"
+          && latest.keeping.loading.ticket === moveVisit.ticket && latest.keeping.draft.base === moveVisit.base
+          && latest.keeping.draft.edits === moveVisit.edits && latest.keeping.discard.id === state.keeping.discard.id
+          && latest.keeping.discard.outcome === state.keeping.discard.outcome && latest.keeping.stored === state.keeping.stored
+          && scanPageVersions(latest.keeping.saved) === saved && scanPageVersions(latest.pages) === moveVisit.pageVersions;
+      };
+      if (!question || !scanner || !unchanged() || seeScreen(target.ownerDocument)?.root !== question) return undefined;
+      return (anchor) => !question.isConnected && anchor === scanner && unchanged();
+    });
+  };
   const offersMoves = documentScan && state.pages.length > 1 && keptDocument(state) && scanPageVersions(state.keeping.saved) === pageVersions;
   const moveButton = createScanMoveAction({ runtime, state, scannerRef, pendingMoveRef, offersMoves, pageVersions, moveVisit, allowed, fire });
   const offersCorrection = documentScan && correction.state?.image === 0;
@@ -624,11 +646,15 @@ export function Scan({ runtime, returnToFiles, returnToPhotos }: Shown<Runtime> 
                 {canDeleteDraft && (
                   <Dialog>
                     <DialogTrigger asChild><Button variant="ghost" size="sm"><Trash2 />Delete draft</Button></DialogTrigger>
-                    <DialogContent aria-describedby={undefined}>
+                    <DialogContent aria-describedby={undefined} withAskAlpha={offersKeep}
+                      data-alpha-thin-layer={offersKeep ? discardLayer : undefined}
+                      aria-label={offersKeep ? "Delete scan draft" : undefined}>
                       <DialogTitle>Delete this draft?</DialogTitle>
                       <div className="flex justify-end gap-2">
-                        <DialogClose asChild><Button variant="secondary" size="sm">Cancel</Button></DialogClose>
-                        <DialogClose asChild><Button variant="destructive" size="sm" onClick={() => fire({ type: "discardDraft" })}>Delete draft</Button></DialogClose>
+                        <DialogClose asChild><Button variant="secondary" size="sm" ref={bindKeep} data-consequence="none"
+                          data-alpha-thin-control={offersKeep ? scanDocumentLayer : undefined}>Cancel</Button></DialogClose>
+                        <DialogClose asChild><Button variant="destructive" size="sm" data-screen-withheld={offersKeep ? "" : undefined}
+                          onClick={() => fire({ type: "discardDraft" })}>Delete draft</Button></DialogClose>
                       </div>
                     </DialogContent>
                   </Dialog>

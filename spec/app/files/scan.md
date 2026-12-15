@@ -484,6 +484,13 @@ pure def stepASaveCarriesThePagesShown(before: Scan, after: Scan, out: List[Effe
 
 ### Only the owner deletes a saved draft, and it clears the pages with it; an export, closing the scan or a restart never deletes it
 
+When the owner opens the deletion question in standalone Files, Ask Alpha
+can see **Delete scan draft** and press **Cancel**. The pages, their text
+and the destructive button stay private. Cancel returns to the same open
+document scanner with the same draft and pages, including when a saved
+draft is still waiting to be resumed. An earlier question cannot dismiss
+a later one.
+
 ```quint
 pure def canDiscardDraft(s: Scan, by: Actor): bool = by == Owner and not(exporting(s)) and K::canDiscard(s.keeping)
 

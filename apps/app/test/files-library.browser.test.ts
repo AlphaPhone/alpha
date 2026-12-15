@@ -1033,7 +1033,7 @@ it.each(["Launcher", "standalone Files"] as const)('Reviews scan order in %s (sp
   }
 }, 45_000);
 
-// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Leave the scan and come back"
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/scan.md, "Story: Leave the scan and come back"; spec/app/files/scan.md, "Story: Keep the scan as I work"
 it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] as const)('Scan and close from Files tools in %s (spec/app/files/scan.md, "Story: Leave the scan and come back")', async (surface) => {
   await page.viewport(390, 844);
   const standalone = surface !== "Launcher";
@@ -1103,7 +1103,34 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
     await expect.element(scanner).toBeVisible();
     await expect.element(scanner.getByText("No pages", { exact: true })).toBeVisible();
     await until(alpha, filesArea.runtime(alpha), Scan, (state) => state.keeping.loading.status === "Loaded");
-    if (withSavedDraft) await expect.element(scanner.getByRole("button", { name: "Resume draft", exact: true })).toBeVisible();
+    const resume = scanner.getByRole("button", { name: "Resume draft", exact: true });
+    const cancelDiscard = async (expected: typeof draftBefore) => {
+      const originalScanner = scanner.element();
+      await scanner.getByText("Draft options", { exact: true }).click();
+      const discard = scanner.getByRole("button", { name: "Delete draft", exact: true });
+      const review = page.getByRole("dialog", { name: "Delete this draft?", exact: true });
+      await discard.click();
+      await expect.element(review).toBeVisible();
+      const read = bridge?.read();
+      expect(read?.offer?.layer).toBe("files-scan-discard-review");
+      expect(read?.offer?.controls).toEqual([{ role: "button", label: "Cancel", id: expect.any(String) as unknown }]);
+      expect(read?.reviewOffer).toBeUndefined();
+      expect(JSON.stringify(read)).not.toMatch(/Delete draft|Resume draft|blob:|Document page/u);
+      await review.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect.element(review).not.toBeInTheDocument();
+      await discard.click();
+      await expect.element(review).toBeVisible();
+      expect(bridge?.perform(read?.offer?.controls[0]?.id ?? "")).toBe("refused");
+      await press("Cancel");
+      await expect.element(review).not.toBeInTheDocument();
+      expect(scanner.element()).toBe(originalScanner);
+      expect(await Effect.runPromise(readDraft())).toEqual(expected);
+    };
+    if (withSavedDraft) {
+      await expect.element(resume).toBeVisible();
+      await cancelDiscard(draftBefore);
+      await expect.element(resume).toBeVisible();
+    }
     let pastClose: string | undefined;
     if (standalone) {
       expect(offer()).toMatchObject({ layer: "files-scan-document", controls: [
@@ -1130,6 +1157,24 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
       await scanner.getByRole("button", { name: "Close document", exact: true }).click();
     }
     expect(await Effect.runPromise(readDraft())).toEqual(draftBefore);
+    if (withSavedDraft) {
+      if (!draftBefore || draftBefore === "damaged") throw new Error("Expected the saved page");
+      await expect.element(scanner).not.toBeInTheDocument();
+      await press("Files tools");
+      await press("Scan document");
+      await resume.click();
+      await until(alpha, filesArea.runtime(alpha), Scan, (current) => current.pages.length === 1 && current.keeping.draft.sync === "Kept");
+      const resumed = { ...draftBefore, revision: draftBefore.revision + 1 };
+      expect(await Effect.runPromise(readDraft())).toEqual(resumed);
+      const image = scanner.getByRole("img", { name: "Document page 1", exact: true });
+      await expect.element(image).toBeVisible();
+      const source = image.element().getAttribute("src");
+      if (!source) throw new Error("The saved page did not load");
+      await cancelDiscard(resumed);
+      await expect.element(image).toHaveAttribute("src", source);
+      await scanner.getByRole("button", { name: "Close document", exact: true }).click();
+      expect(await Effect.runPromise(readDraft())).toEqual(resumed);
+    }
     expect([world.files.stored, world.camera.photos, world.camera.preview]).toEqual([storage, [], undefined]);
     expect(world.files.calls.slice(since)).not.toEqual(expect.arrayContaining([expect.stringMatching(/picker|write|capture|openExternal/i)]));
   } finally {
