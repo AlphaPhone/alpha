@@ -2152,6 +2152,39 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("caller-1", kept.getJSONObject(0).getString("id"));
     }
 
+    @Test public void telegramSavedMessagesDedicatedViewResolvesExtractsAndLaunchesSavedUri() throws Exception {
+        var directRoute = AlphaHeadlessViewOpenHandler.resolveViewRoute("telegram-saved-messages");
+        assertNotNull(directRoute);
+        assertEquals("telegram-saved-messages", directRoute.canonicalViewId());
+        assertEquals("telegram", directRoute.appKey());
+        assertEquals("alpha://telegram/saved", AlphaHeadlessViewOpenHandler.buildLaunchUri(directRoute, null));
+        assertEquals(directRoute, AlphaHeadlessViewOpenHandler.resolveViewRoute("saved messages"));
+        assertEquals(directRoute, AlphaHeadlessViewOpenHandler.resolveViewRoute("saved-messages"));
+
+        String clientId = "alpha-headless-tg-dedicated";
+        JSONArray actionResults = new JSONArray()
+            .put(viewsResult("req-tg-dedicated", clientId, "telegram-saved-messages", null));
+        AlphaHeadlessViewOpenHandler.PreparedView prepared = AlphaHeadlessViewOpenHandler.extractPreparedView(
+            actionResults,
+            clientId,
+            "turn-tg-dedicated",
+            "Take me there"
+        );
+        assertNotNull(prepared);
+        assertTrue(prepared.isTelegramSavedMessages());
+        assertEquals("telegram", prepared.viewId());
+
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor tgExec = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
+        AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> CompletableFuture.completedFuture(
+            new AgentChannel.Response(200, "{\"claimId\":\"claim-tg-dedicated\"}".getBytes(StandardCharsets.UTF_8))
+        );
+        tgExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true, "{\"view\":\"telegram\",\"target\":\"saved-messages\"}", null);
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(prepared, policy, tgExec, rpc));
+        assertEquals(List.of("alpha://telegram/saved"), tgExec.agentOpenUris);
+    }
+
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {
         JSONObject binding = new JSONObject()
             .put("requestId", requestId)

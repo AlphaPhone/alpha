@@ -12,6 +12,7 @@ import {
   ALPHA_LAYER0_CORE_TOOLS,
   ALPHA_LAYER0_DOMAIN_TOOLS,
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS,
+  ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW,
   createAlphaAppsPlugin,
   registerAlphaHybridConfig,
   searchAlphaAppGuide,
@@ -99,12 +100,12 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("DRIVE_STORAGE_QUOTA");
   });
 
-  it("declares the GUI back view via withBackNavigationView on a plugin loaded before @elizaos/agent/views", () => {
+  it("declares the GUI back and Telegram Saved Messages views via withBackNavigationView on a plugin loaded before @elizaos/agent/views", () => {
     const { plugin } = createAlphaAppsPlugin({ timeZone: "America/Los_Angeles" });
     expect(plugin.views).toBeUndefined();
 
     const wrapped = withBackNavigationView({ name: "@elizaos/plugin-files", description: "files" });
-    expect(wrapped.views).toEqual([ALPHA_BACK_NAVIGATION_VIEW]);
+    expect(wrapped.views).toEqual([ALPHA_BACK_NAVIGATION_VIEW, ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW]);
     expect(withBackNavigationView(wrapped)).toBe(wrapped);
     expect(ALPHA_BACK_NAVIGATION_VIEW.id).toBe("back");
     expect(ALPHA_BACK_NAVIGATION_VIEW.label).toBe("Previous screen");
@@ -112,6 +113,9 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_BACK_NAVIGATION_VIEW.modalities).toEqual(["gui"]);
     expect(ALPHA_BACK_NAVIGATION_VIEW.navigationAliases).toContain("go back");
     expect(ALPHA_BACK_NAVIGATION_VIEW.navigationAliases).toContain("previous screen");
+    expect(ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW.id).toBe("telegram-saved-messages");
+    expect(ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW.modalities).toEqual(["gui"]);
+    expect(ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW.navigationAliases).toContain("saved messages");
 
     const source = entrySource(bundledPlugins, [], { name: productPluginName, module: "alphaAppsModuleWith" });
     expect(source).toContain("withBackNavigationView");
@@ -120,17 +124,29 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(source).toContain(`withBackNavigationView(plugin${filesIndex}.default ?? plugin${filesIndex}.plugin)`);
   });
 
-  it("freezes the ASCII-sorted Layer-0 core tool set, 33 direct device ops, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(24);
+  it("freezes the ASCII-sorted Layer-0 core tool set, 36 direct device ops, and macOS core parity", () => {
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(32);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("CLOCK_WORLD");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
-    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toEqual(expect.arrayContaining(["OWNER_GOALS", "OWNER_ROUTINES"]));
+    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("NOTES_DELETE");
+    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toEqual(expect.arrayContaining([
+      "OWNER_GOALS",
+      "OWNER_ROUTINES",
+      "SIGNAL_GET_SAFETY_NUMBER",
+      "SIGNAL_LIST_CHATS",
+      "SIGNAL_LIST_DEVICES",
+      "SIGNAL_READ_MESSAGES",
+      "SIGNAL_SEARCH_MESSAGES",
+      "SIGNAL_STATUS",
+      "SIGNAL_SUMMARIZE_THREAD",
+    ]));
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("CLOCK_WORLD");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_COMPOSE_EMAIL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_READ");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_DELETE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_GET");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_LIST");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("OWNER_GOALS");
@@ -139,13 +155,16 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_SELECT");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_WHERE_AM_I");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("PROPOSE_DEVICE_ACTION");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("SIGNAL_LIST_CHATS");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("SIGNAL_READ_MESSAGES");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("SIGNAL_STATUS");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("VIEWS");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WEB_SEARCH");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WORKFLOW");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("tool_search");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("run_action");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("get_live_context");
-    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(33);
+    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(36);
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("camera_capture_photo");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("photos_filter");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("photos_open");
@@ -157,6 +176,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("system_volume");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("phone_call");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("phone_dial");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toEqual(expect.arrayContaining(["contact_create", "contact_show", "contact_update", "contact_delete"]));
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_availability");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_create_local");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_named");

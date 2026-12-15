@@ -3,6 +3,7 @@ import type { AgentPlugin } from "@elizaos/agent-host";
 import { describe, expect, it } from "vitest";
 import {
   AlphaAppsStore,
+  DestructiveActionGate,
   askBeforeActingOf,
   createAlphaAppsPlugin,
   withNotesAskFirst,
@@ -403,5 +404,164 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
       id: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10",
       notesRevision: 5,
     });
+  });
+
+  it("matches NOTES_DELETE confirmation across content and noteId via sibling NOTES_LIST while staying one-shot", async () => {
+    const deleted: string[] = [];
+    const notesListAction: AgentAction = {
+      name: "NOTES_LIST",
+      description: "List notes",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({
+        success: true,
+        data: {
+          notes: [
+            { id: "note-uuid-42", title: "Alpha QA Temp Note" },
+            { id: "note-uuid-99", title: "Shopping List" },
+          ],
+        },
+      }),
+    };
+    const notesDeleteAction: AgentAction = {
+      name: "NOTES_DELETE",
+      description: "Delete one note",
+      validate: () => Promise.resolve(true),
+      handler: (_runtime, _message, _state, options) => {
+        const params = (options as { parameters?: { noteId?: string; content?: string } } | undefined)?.parameters;
+        const target = params?.noteId ?? params?.content ?? "";
+        deleted.push(target);
+        return Promise.resolve({ success: true, text: `Deleted ${target}` });
+      },
+    };
+    const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [notesListAction, notesDeleteAction] };
+    withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
+
+    // Turn 1 asks by quoted title; summary should include the clean title and block same-turn delete.
+    const turn1 = await notesDeleteAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "nc-t1", askBeforeActing: true }),
+      emptyState,
+      { parameters: { content: '  "Alpha  QA  Temp  Note" ' } },
+    );
+    expect(turn1?.success).toBe(false);
+    expect(turn1?.text).toContain("Alpha QA Temp Note");
+    expect(turn1?.data).toMatchObject({ op: "delete", approvalRequired: true, awaitingUserInput: true });
+    expect(deleted).toEqual([]);
+
+    // Same-turn replay with noteId must still be refused.
+    const sameTurn = await notesDeleteAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "nc-t1", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-uuid-42", confirmed: true } },
+    );
+    expect(sameTurn?.success).toBe(false);
+    expect(deleted).toEqual([]);
+
+    // Turn 2 confirms using resolved noteId -> succeeds and consumes both id and content alias keys.
+    const turn2 = await notesDeleteAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "nc-t2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-uuid-42", confirmed: true } },
+    );
+    expect(turn2?.success).toBe(true);
+    expect(deleted).toEqual(["note-uuid-42"]);
+
+    // Turn 3 replay by content must require a fresh confirmation (one-shot across linked aliases).
+    const turn3 = await notesDeleteAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "nc-t3", askBeforeActing: true }),
+      emptyState,
+      { parameters: { content: "Alpha QA Temp Note", confirmed: true } },
+    );
+    expect(turn3?.success).toBe(false);
+    expect(deleted).toEqual(["note-uuid-42"]);
+  });
+
+  it("refuses cross-note confirmation collisions when two notes share a title or alias key with distinct IDs", async () => {
+    const gate = new DestructiveActionGate();
+    const nowMs = Date.UTC(2026, 11, 15, 12, 0);
+    const gateTurn1 = gate.requireConfirmation({
+      message: turnMessage({ id: "col-g1", askBeforeActing: true }),
+      params: {},
+      action: "NOTES_DELETE",
+      op: "delete",
+      targetKey: "id:note-1",
+      aliasKeys: ["content:shopping"],
+      summary: 'deleting the note "Shopping"',
+      nowMs,
+    });
+    expect(gateTurn1?.success).toBe(false);
+
+    // Different id:note-2 sharing content:shopping alias MUST NOT reuse note-1's confirmation.
+    const gateTurn2Mismatch = gate.requireConfirmation({
+      message: turnMessage({ id: "col-g2", askBeforeActing: true }),
+      params: { confirmed: true },
+      action: "NOTES_DELETE",
+      op: "delete",
+      targetKey: "id:note-2",
+      aliasKeys: ["content:shopping"],
+      summary: 'deleting the note "Shopping"',
+      nowMs: nowMs + 1000,
+    });
+    expect(gateTurn2Mismatch?.success).toBe(false);
+
+    // End-to-end withNotesAskFirst when two notes share the title "Shopping".
+    const deleted: string[] = [];
+    const notesListAction: AgentAction = {
+      name: "NOTES_LIST",
+      description: "List notes",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({
+        success: true,
+        data: {
+          notes: [
+            { id: "note-dup-1", title: "Shopping" },
+            { id: "note-dup-2", title: "Shopping" },
+          ],
+        },
+      }),
+    };
+    const notesDeleteAction: AgentAction = {
+      name: "NOTES_DELETE",
+      description: "Delete one note",
+      validate: () => Promise.resolve(true),
+      handler: (_runtime, _message, _state, options) => {
+        const params = (options as { parameters?: { noteId?: string; content?: string } } | undefined)?.parameters;
+        deleted.push(params?.noteId ?? params?.content ?? "");
+        return Promise.resolve({ success: true, text: "Deleted." });
+      },
+    };
+    withNotesAskFirst({
+      name: "@elizaos/plugin-notes",
+      plugin: { name: "@elizaos/plugin-notes", description: "Notes", actions: [notesListAction, notesDeleteAction] },
+    });
+
+    const dupTurn1 = await notesDeleteAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "dup-t1", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-dup-1" } },
+    );
+    expect(dupTurn1?.success).toBe(false);
+
+    const dupTurn2WrongId = await notesDeleteAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "dup-t2", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-dup-2", confirmed: true } },
+    );
+    expect(dupTurn2WrongId?.success).toBe(false);
+    expect(deleted).toEqual([]);
+
+    const dupTurn3RightId = await notesDeleteAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "dup-t3", askBeforeActing: true }),
+      emptyState,
+      { parameters: { noteId: "note-dup-1", confirmed: true } },
+    );
+    expect(dupTurn3RightId?.success).toBe(true);
+    expect(deleted).toEqual(["note-dup-1"]);
   });
 });

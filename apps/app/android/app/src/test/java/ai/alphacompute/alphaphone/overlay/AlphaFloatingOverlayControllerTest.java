@@ -14,15 +14,21 @@ import static org.robolectric.util.ReflectionHelpers.callConstructor;
 import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
 import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
+import static org.robolectric.util.ReflectionHelpers.getStaticField;
 import static org.robolectric.util.ReflectionHelpers.setField;
+import static org.robolectric.util.ReflectionHelpers.setStaticField;
 
 import android.app.Activity;
 import android.app.Application;
 import android.app.DirectAction;
+import android.app.assist.AssistContent;
+import android.app.assist.AssistStructure;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.ClipData;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.CancellationSignal;
 import android.os.SystemClock;
@@ -4562,5 +4568,178 @@ public final class AlphaFloatingOverlayControllerTest {
             }
         }
         return "";
+    }
+
+    private static VoiceInteractionSession.AssistState fakeAssistState(
+        VoiceInteractionSession.ActivityId activityId,
+        ComponentName component,
+        long startMs,
+        long endMs,
+        int count,
+        boolean assistBlocked
+    ) {
+        AssistStructure.ViewNode root = callConstructor(AssistStructure.ViewNode.class);
+        if (assistBlocked) {
+            int blockedFlag = getStaticField(AssistStructure.ViewNode.class, "FLAGS_ASSIST_BLOCKED");
+            setField(root, "mFlags", blockedFlag);
+        }
+        AssistStructure.WindowNode window = callConstructor(AssistStructure.WindowNode.class);
+        setField(window, "mRoot", root);
+        AssistStructure structure = new AssistStructure();
+        setField(structure, "mActivityComponent", component);
+        setField(structure, "mAcquisitionStartTime", startMs);
+        setField(structure, "mAcquisitionEndTime", endMs);
+        List<AssistStructure.WindowNode> windows = getField(structure, "mWindowNodes");
+        windows.add(window);
+        return callConstructor(
+            VoiceInteractionSession.AssistState.class,
+            from(VoiceInteractionSession.ActivityId.class, activityId),
+            from(Bundle.class, new Bundle()),
+            from(AssistStructure.class, structure),
+            from(AssistContent.class, null),
+            from(int.class, 0),
+            from(int.class, count)
+        );
+    }
+
+    @Test public void assistScreenshotCapturesWithoutAccessibilityAndFailsClosedOnProtectedOrBlockedTargets() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var host = Robolectric.buildActivity(Activity.class).setup().get();
+        shadowOf(host.getApplication().getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        shadowOf(host.getApplication().getSystemService(android.os.UserManager.class)).setUserUnlocked(true);
+        shadowOf(host.getApplication().getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(host.getApplication().getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+        Settings.Secure.putInt(host.getContentResolver(), "assist_structure_enabled", 1);
+        Settings.Secure.putInt(host.getContentResolver(), "assist_screenshot_enabled", 1);
+
+        AlphaFloatingOverlayController previousShared = getStaticField(AlphaFloatingOverlayController.class, "instance");
+        var overlay = new AlphaFloatingOverlayController(host, () -> null);
+        setStaticField(AlphaFloatingOverlayController.class, "instance", overlay);
+        var session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
+        var visit = session.new CoreAssistVisit();
+        setField(session, "coreAssistVisit", visit);
+        setField(overlay, "coreAssistVisit", visit);
+        setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+        setField(overlay, "sheetPresentation", new Object());
+        setField(overlay, "rootView", new View(host));
+        overlay.setSeeScreenEnabledForTest(true);
+        var notesComponent = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.native.notes.NotesActivity");
+        var initialId = activityId();
+        try {
+            assertNull(AlphaAccessibilityService.live());
+            assertTrue(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+
+            // Setting either assist_screenshot_enabled=0 or assist_structure_enabled=0 disables the Assist screenshot path.
+            Settings.Secure.putInt(host.getContentResolver(), "assist_screenshot_enabled", 0);
+            assertFalse(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+            Settings.Secure.putInt(host.getContentResolver(), "assist_screenshot_enabled", 1);
+            Settings.Secure.putInt(host.getContentResolver(), "assist_structure_enabled", 0);
+            assertFalse(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+            Settings.Secure.putInt(host.getContentResolver(), "assist_structure_enabled", 1);
+            assertTrue(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+
+            // Unrequested onHandleScreenshot outside explicit tap is ignored cleanly.
+            Bitmap stray = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+            session.onHandleScreenshot(stray);
+            stray.recycle();
+
+            // Happy path: explicit capture -> SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT -> verified assist + bitmap -> JPEG attachment.
+            List<Integer> showFlagsSeen = new ArrayList<>();
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                showFlagsSeen.add(flags);
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888);
+                sample.eraseColor(Color.BLUE);
+                // Deliver screenshot before assist to verify arrival-order independence.
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 1, false));
+            };
+            AtomicReference<Bitmap> captured = new AtomicReference<>();
+            visit.captureAssistScreenshot(() -> true, captured::set);
+            assertEquals(1, showFlagsSeen.size());
+            int expectedFlags = VoiceInteractionSession.SHOW_WITH_ASSIST | VoiceInteractionSession.SHOW_WITH_SCREENSHOT;
+            assertEquals(expectedFlags, showFlagsSeen.get(0).intValue());
+            Bitmap delivered = captured.get();
+            assertNotNull(delivered);
+            assertFalse(delivered.isRecycled());
+
+            AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
+            var encodedLatch = new java.util.concurrent.CountDownLatch(1);
+            AtomicReference<AlphaOverlayAttachments.AttachmentItem> encodedItem = new AtomicReference<>();
+            chatClient.encodeScreenshotBitmapAttachment(delivered, () -> true, item -> {
+                encodedItem.set(item);
+                encodedLatch.countDown();
+            });
+            assertTrue(encodedLatch.await(5, TimeUnit.SECONDS));
+            assertNotNull(encodedItem.get());
+            assertEquals("screenshot.jpg", encodedItem.get().name());
+            assertEquals("image/jpeg", encodedItem.get().mimeType());
+            assertTrue(encodedItem.get().isImage());
+            assertTrue(delivered.isRecycled());
+
+            // Fail-closed: FLAG_SECURE (null bitmap from Android) returns null.
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 1, false));
+                session.onHandleScreenshot(null);
+            };
+            AtomicReference<Bitmap> secureResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, secureResult::set);
+            assertNull(secureResult.get());
+
+            // Fail-closed: assist-blocked view hierarchy rejects even when bitmap arrived first.
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 1, true));
+            };
+            AtomicReference<Bitmap> blockedHierarchyResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, blockedHierarchyResult::set);
+            assertNull(blockedHierarchyResult.get());
+
+            // Fail-closed: blocked target (Wallet) rejects screenshot.
+            var walletComponent = new ComponentName("ai.alphacompute.native.wallet", "ai.alphacompute.native.wallet.WalletActivity");
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, walletComponent, now, now, 1, false));
+            };
+            AtomicReference<Bitmap> walletResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, walletResult::set);
+            assertNull(walletResult.get());
+
+            // Fail-closed: multi-window (count == 2) rejects screenshot.
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 2, false));
+            };
+            AtomicReference<Bitmap> multiWindowResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, multiWindowResult::set);
+            assertNull(multiWindowResult.get());
+        } finally {
+            setStaticField(AlphaFloatingOverlayController.class, "instance", previousShared);
+            AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
+            if (chatClient != null) chatClient.close();
+        }
     }
 }
