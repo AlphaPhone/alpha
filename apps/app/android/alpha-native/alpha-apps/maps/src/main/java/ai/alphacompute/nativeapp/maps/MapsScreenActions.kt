@@ -23,9 +23,6 @@ internal sealed interface MapsPlacement {
 
     enum class Button(val label: String) : Target {
         OPEN_SEARCH("Search Maps"),
-        ZOOM_IN("Zoom in"),
-        ZOOM_OUT("Zoom out"),
-        STYLE(""),
         CLOSE_RESULTS("Close results"),
         CLOSE_PLACE("Close place detail"),
         RENAME("Rename"),
@@ -226,10 +223,6 @@ internal class MapsScreenFrames(private val changed: () -> Unit = {}) {
     }
 }
 
-internal fun MapTileStyle.alternate(): MapTileStyle = if (this == MapTileStyle.DARK) MapTileStyle.LIGHT else MapTileStyle.DARK
-
-internal fun MapTileStyle.buttonLabel(): String = if (this == MapTileStyle.DARK) "Dark map" else "Light map"
-
 internal fun MapsUiState.canOfferMapControls(): Boolean =
     !isNavigating && !isSearching && !isLoadingRoute
 
@@ -341,22 +334,6 @@ internal fun MapsStore.mapsScreenSurface(
                             }
                         }
                     }
-                }
-                if (pane != null) return@buildList
-                for ((button, delta) in listOf(MapsPlacement.Button.ZOOM_IN to 1.0, MapsPlacement.Button.ZOOM_OUT to -1.0)) {
-                    val zoom = MapsProjection.clampZoom(state.zoom + delta)
-                    if (button !in frame.targets || zoom == state.zoom) continue
-                    add(ScreenControl.Button(button.label) {
-                        zoomBy(delta)
-                        confirmChange { ordinaryMapRendered(it) && it.state.zoom == zoom && it.state.cameraCenter == state.cameraCenter }
-                    })
-                }
-                if (MapsPlacement.Button.STYLE in frame.targets) {
-                    val style = frame.style.alternate()
-                    add(ScreenControl.Button(style.buttonLabel()) {
-                        setMapStyle(style)
-                        confirmChange { ordinaryMapRendered(it) && it.style == style && MapsPlacement.Button.STYLE in it.targets }
-                    })
                 }
             }
             MapsSheet.SEARCH_RESULTS -> {

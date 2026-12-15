@@ -664,8 +664,6 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         if (active()) store.panAndZoom(dx, dy, zoomFactor, tileSize)
                     },
                     onZoomIn = { if (active()) store.zoomBy(1.0) },
-                    onZoomOut = { if (active()) store.zoomBy(-1.0) },
-                    onSetMapStyle = { if (active()) store.setMapStyle(it) },
                     onRecenterGps = { if (active()) handleGpsRecenterTap(visit) },
                     onLongPressMap = { if (active()) store.dropPin(it) },
                     onSelectPlace = { place ->

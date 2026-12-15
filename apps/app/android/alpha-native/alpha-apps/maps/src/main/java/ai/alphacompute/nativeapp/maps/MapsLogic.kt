@@ -57,7 +57,6 @@ data class MapsUiState(
     val autoCenterOnFirstFix: Boolean = true,
     val routeFromFix: Boolean = false,
     val beyondTurn: Boolean = false,
-    val mapStyle: MapTileStyle? = null,
     val isFollowingUser: Boolean = false,
     val isLocatingUser: Boolean = false,
     val locationPermissionGranted: Boolean = false,
@@ -228,7 +227,7 @@ class MapsStore(
     internal fun forgetVisit() {
         invalidateRequest()
         _uiState.update {
-            MapsUiState(savedPlaces = it.savedPlaces, savedReadable = it.savedReadable, mapStyle = it.mapStyle,
+            MapsUiState(savedPlaces = it.savedPlaces, savedReadable = it.savedReadable,
                 statusMessage = if (it.savedReadable) null else UNREADABLE)
         }
     }
@@ -1087,10 +1086,6 @@ class MapsStore(
         _uiState.update { state ->
             state.copy(zoom = MapsProjection.clampZoom(state.zoom + delta))
         }
-    }
-
-    fun setMapStyle(style: MapTileStyle) {
-        _uiState.update { it.copy(mapStyle = style) }
     }
 
     fun focusCamera(point: GeoPoint, zoom: Double? = null) {
