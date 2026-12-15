@@ -3263,7 +3263,9 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const unknown = registered("AlphaProviderKeys") && state.report.status !== "Loaded";
   const checking = state.report.status === "Loading";
   const pendingLabel = checking ? "Checking…" : "Unconfirmed";
-  const missingTextKey = aiMode === "own-key" && !state.text && !shelf.otherTextKey;
+  const directEngine = aiMode === "own-key";
+  const saveOnly = { type: "saveOnly", directEngine } as const;
+  const missingTextKey = directEngine && !state.text && !shelf.otherTextKey;
   const llmDotStatus: "ok" | "warn" = unknown || llmNeedsSignIn || missingTextKey || (aiMode === "local" && selectedNeedsRam) ? "warn" : "ok";
   const llmDotLabel = unknown ? pendingLabel : missingTextKey ? "Key needed" : aiMode === "local"
     ? selectedNeedsRam ? "Needs more RAM" : "On-device"
@@ -3431,8 +3433,8 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       >
         <div className="space-y-2">
           <p>{offerDescription(state.offer)}</p>
-          {provider.can({ type: "saveOnly" }) ? (
-            <Button size="sm" variant="secondary" onClick={() => { void provider.send({ type: "saveOnly" }); }}>
+          {provider.can(saveOnly) ? (
+            <Button size="sm" variant="secondary" onClick={() => { void provider.send(saveOnly); }}>
               Save without switching
             </Button>
           ) : null}

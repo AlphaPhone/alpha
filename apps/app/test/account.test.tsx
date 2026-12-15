@@ -658,7 +658,8 @@ describe("Account", () => {
     await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
     await submitInput("#account-provider-key", "csk-example");
     await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
-    await runtime.runPromise(provider.send({ type: "saveOnly" }));
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Save without switching"));
+    await runtime.runPromise(provider.send({ type: "saveOnly", directEngine: false }));
     await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Keep your current language model"));
     const confirmed = await runtime.runPromise(provider.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed }));
     await waitFor(runtime, Provider.Machine, (p) => p.text && !p.candidate && p.revision === 2);
@@ -666,6 +667,40 @@ describe("Account", () => {
     expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasTextKey: true, providerMode: "CloudAi" });
     expect(JSON.stringify(localStorage)).not.toContain("csk-example");
     expect(scene.agentStopCalls).toBe(stops);
+  });
+
+  it('requires an explicit decision to resume a paused Classic engine after key removal (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    localStorage.setItem(LLM_MODE_KEY, "own-key");
+    localStorage.setItem(LLM_MODE_CHOSEN_KEY, "true");
+    onTestFinished(() => {
+      localStorage.removeItem(LLM_MODE_KEY);
+      localStorage.removeItem(LLM_MODE_CHOSEN_KEY);
+    });
+    const changes: unknown[] = [];
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, mode: "Undecided", text: false, voice: false, revision: 3 }),
+        check: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, verdict: "Accepted" }),
+        drop: () => Promise.resolve(),
+        apply: (request: unknown) => { changes.push(request); return Promise.resolve({}); },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "csk-replacement");
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Cerebras receives your key"));
+    const review = await runtime.runPromise(provider.get());
+    expect(review).toMatchObject({ mode: "Undecided", text: false, offer: "UseText", candidate: true });
+    expect(Provider.canSaveOnly(review, true)).toBe(false);
+    expect(Provider.canSaveOnly(review, false)).toBe(true);
+    expect(Provider.canChoose(review, false, "ByOwner", 0)).toBe(true);
+    expect(document.querySelector("[role=alertdialog]")?.textContent).not.toContain("Save without switching");
+    await runtime.runPromise(provider.send({ type: "decline" }));
+    expect(changes).toEqual([]);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ aiMode: "own-key", hasTextKey: false });
   });
 
   it('refuses missing, mismatched or regressing status receipts (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
@@ -776,11 +811,11 @@ describe("Account", () => {
       ({ ticket }) => Promise.resolve({ ticket, verdict: "Accepted" }));
     await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
     const checked = await runtime.runPromise(machine.get());
-    expect(Provider.canSaveOnly(checked)).toBe(true);
+    expect(Provider.canSaveOnly(checked, false)).toBe(true);
     const reading = Provider.askReport(checked).state;
-    expect(Provider.canSaveOnly(reading)).toBe(false);
+    expect(Provider.canSaveOnly(reading, false)).toBe(false);
     const changed = Provider.reported(reading, reading.report.ticket, true, "CloudAi", false, true, 2);
-    expect(Provider.canSaveOnly(changed)).toBe(false);
+    expect(Provider.canSaveOnly(changed, false)).toBe(false);
     expect(Provider.canChoose(changed, false, "ByOwner", 0)).toBe(false);
     expect(Provider.decline(changed).out).toEqual([{ tag: "DropKey", ticket: checked.ticket + 1 }]);
 

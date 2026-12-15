@@ -847,6 +847,16 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
 
   const clear = page.getByRole("button", { name: "Clear filter", exact: true });
   await expect.element(clear).toBeEnabled();
+  await options.click();
+  await rename.click();
+  await field.fill("Unsubmitted private rename");
+  await pick(firstFolder).click();
+  await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect.element(field).toHaveAttribute("data-screen-value-withheld", "");
+  expect(JSON.stringify(read()) ?? "").not.toContain("Unsubmitted private rename");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await pick(otherFolder).click();
+  await expect.element(page.getByRole("status").filter({ hasText: otherFolder })).toBeVisible();
   const fromOtherFolder = clear.element();
   const initialClear = read()?.offer?.controls.find(({ label }) => label === "Clear filter");
   expect(initialClear).toMatchObject({ id: expect.any(String) as unknown, role: "button" });

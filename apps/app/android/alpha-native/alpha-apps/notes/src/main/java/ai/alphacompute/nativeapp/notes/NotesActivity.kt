@@ -609,7 +609,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
         NotesRecording(
-            applicationContext, NoteTake(store, voiceRecorder, visit, recovered?.recoveredClip ?: "voice-${UUID.randomUUID()}"),
+            application, NoteTake(store, voiceRecorder, visit, recovered?.recoveredClip ?: "voice-${UUID.randomUUID()}"),
             activeSession, brokerProbe, transport, database, recordingWindow,
         ).start()
     }

@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.Manifest
+import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -38,7 +39,7 @@ internal class RecordingWindow {
 
 // spec/app/notes/recording.md, "A native recording stays under its own notification when Notes leaves the foreground"
 internal class NotesRecording(
-    private val app: Context,
+    private val app: Application,
     val take: NoteTake,
     val session: ResidentSession?,
     val probe: AndroidBinderBrokerProbe,

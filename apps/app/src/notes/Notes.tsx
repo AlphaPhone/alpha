@@ -58,7 +58,7 @@ type Runtime = Alpha["runtime"];
 const notesOption = cn(noteMenuItem, "[&_svg:not([class*='size-'])]:size-5.5");
 
 type RenameFolder = { readonly op: "RenameFolder"; readonly folder: Notes.Folder; readonly owner: number; readonly shelf: number; readonly ticket: number };
-type Form = { readonly op: "AddFolder" } | RenameFolder;
+type Form = { readonly op: "AddFolder"; readonly owner: number } | RenameFolder;
 const renameFolderLayer = "notes-folder-rename";
 const emptySelectionLayer = "notes-selection-empty";
 const editorActionsLayer = "notes-editor-actions";
@@ -136,10 +136,13 @@ function showsNoteActions(trigger: HTMLButtonElement, menu: Element): boolean {
     && trigger.getAttribute("aria-controls") === menu.id && trigger.getAttribute("aria-expanded") === "true";
 }
 
-function sameRenameFolder(current: Notes.Notes, draft: RenameFolder): boolean {
-  return Notes.readyForNew(current) && !Notes.writing(current) && current.owner === draft.owner
-    && current.shelf === draft.shelf && current.read.ticket === draft.ticket && current.filter === draft.folder.id
+function sameRenameTarget(current: Notes.Notes, draft: RenameFolder): boolean {
+  return current.owner === draft.owner && current.shelf === draft.shelf && current.filter === draft.folder.id
     && current.folders.some((folder) => folder.id === draft.folder.id && folder.name === draft.folder.name);
+}
+
+function sameRenameFolder(current: Notes.Notes, draft: RenameFolder): boolean {
+  return Notes.readyForNew(current) && !Notes.writing(current) && current.read.ticket === draft.ticket && sameRenameTarget(current, draft);
 }
 
 const transferNotices = {
@@ -2055,9 +2058,12 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const collection = useSyncExternalStore(content.subscribe, collectionNow, collectionNow);
   const creation = useSyncExternalStore(content.subscribe, creationNow, creationNow);
   const waitingTitle = useSyncExternalStore(content.subscribe, waitingTitleNow, waitingTitleNow);
-  const [form, setForm] = useState<Form>();
-  const [folderName, setFolderName] = useState("");
-  const [renameRevision, setRenameRevision] = useState(0);
+  const [edit, setEdit] = useState<{ readonly target: Form; readonly name: string; readonly revision: number }>();
+  const current = edit?.target.owner === list.state?.owner ? edit : undefined;
+  if (edit && !current) setEdit(undefined);
+  const form = current?.target;
+  const folderName = current?.name ?? "";
+  const renameRevision = current?.revision ?? 0;
   const optionsRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -2129,13 +2135,13 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const duplicateFolder = form !== undefined && state.folders.some((item) =>
     (form.op !== "RenameFolder" || item.id !== form.folder.id) && item.name.normalize("NFKC").toLowerCase() === normalizedTarget);
   const pendingFolderEvent = form === undefined ? undefined : folderChange(form.op, form.op === "RenameFolder" ? form.folder.id : 0, trimmedFolder);
-  const canSubmitFolder = pendingFolderEvent !== undefined && !duplicateFolder && can(pendingFolderEvent);
+  const currentFolder = (live: Notes.Notes) => live.owner === state.owner && (form?.op !== "RenameFolder" || sameRenameTarget(live, form));
+  const canSubmitFolder = pendingFolderEvent !== undefined && currentFolder(state) && !duplicateFolder && can(pendingFolderEvent);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (pendingFolderEvent === undefined || !canSubmitFolder) return;
-    listEvent(pendingFolderEvent);
-    setForm(undefined);
-    setFolderName("");
+    void runtime.runPromiseExit(Effect.flatMap(NotesMachine, (machine) => machine.send(pendingFolderEvent, From.owner, currentFolder)));
+    setEdit(undefined);
     optionsRef.current?.focus({ preventScroll: true });
   };
   const canSelect = can(startSelection);
@@ -2160,11 +2166,10 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const canOfferRename = over === undefined && !draftWaiting && form === undefined && rename !== undefined && sameRenameFolder(state, rename);
   const renameDraft = over === undefined && !draftWaiting && form?.op === "RenameFolder" && sameRenameFolder(state, form) ? form : undefined;
   const editFolderName = (value: string) => {
-    setFolderName(value);
-    if (form?.op === "RenameFolder") setRenameRevision((current) => current + 1);
+    setEdit((draft) => draft && draft.target === form ? { ...draft, name: value, revision: draft.revision + 1 } : draft);
   };
   const cancelFolder = () => {
-    setForm(undefined);
+    setEdit(undefined);
     optionsRef.current?.focus({ preventScroll: true });
   };
   const bindRename = (item: HTMLDivElement | null) => bindNotesRename({ item, listRef, optionsRef, formRef, read, rename: canOfferRename ? rename : undefined });
@@ -2210,9 +2215,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
             {canImport && <MenuItem className={notesOption} data-screen-observe-only=""
               data-story='spec/app/notes/transfer.md, "Story: Import and export a text file"' data-quint="importText"
               onSelect={() => void transfer.send(importing, From.owner)}><FileUp /> Import text note</MenuItem>}
-            {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
+            {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setEdit({ target: { op: "AddFolder", owner: state.owner }, name: "", revision: 0 }); }}><Folder /> New folder</MenuItem>}
             {rename && <MenuItem className={notesOption} data-alpha-thin-control={canOfferRename ? renameFolderLayer : undefined}
-              ref={canOfferRename ? bindRename : undefined} onSelect={() => { setForm(rename); setFolderName(rename.folder.name); }}>Rename folder</MenuItem>}
+              ref={canOfferRename ? bindRename : undefined} onSelect={() => { setEdit({ target: rename, name: rename.folder.name, revision: 0 }); }}>Rename folder</MenuItem>}
             {canRemoveFolder && folder && <MenuItem className={notesOption} onSelect={() => listEvent(folderChange("RemoveFolder", folder.id, ""))}>Delete folder</MenuItem>}
           </MenuContent>
         </Menu>}
@@ -2233,7 +2238,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           data-alpha-thin-describe={renameDraft ? "" : undefined} data-alpha-draft-revision={renameDraft ? renameRevision : undefined}
           onSubmit={submit} className="flex flex-wrap items-center gap-2 pb-2">
           <Input aria-label="Folder name" placeholder="Folder name" data-alpha-thin-control={form.op === "AddFolder" || renameDraft ? "" : undefined}
-            data-screen-value-withheld={renameDraft ? "" : undefined} ref={renameDraft ? bindRenameName : undefined}
+            data-screen-value-withheld={form.op === "RenameFolder" ? "" : undefined} ref={renameDraft ? bindRenameName : undefined}
             className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => editFolderName(event.currentTarget.value)} autoFocus />
           <Button type="submit" disabled={!canSubmitFolder}>Save</Button>
           <Button type="button" variant="ghost" data-alpha-thin-control={form.op === "AddFolder" || renameDraft ? "notes-list" : undefined}
