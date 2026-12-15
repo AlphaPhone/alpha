@@ -194,6 +194,7 @@ class BrowserWebViewPool(
     private val onNavigationError: (tabId: String, description: String, load: BrowserLoad?) -> Unit,
     private val onFindMatches: (tabId: String, commandSeq: Long, activeOrdinal: Int, totalMatches: Int) -> Unit,
     private val onExternalScheme: (tabId: String, uri: Uri) -> Boolean,
+    private val onReleaseDownload: (tabId: String, url: String, name: String, current: () -> Boolean) -> Unit,
     private val isCurrentSearch: (String, Long) -> Boolean,
     private val onSearchForm: (String, Long, String?, String?) -> Unit,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
@@ -469,7 +470,19 @@ class BrowserWebViewPool(
                         entries[tab.id]?.takeIf { it.webView === view }?.pendingSearch = false
                     }
                     return when (BrowserUrlEngine.classifyNavigationUrl(rawUrl)) {
-                        WebNavigationPolicy.ALLOW_IN_WEBVIEW -> false
+                        WebNavigationPolicy.ALLOW_IN_WEBVIEW -> {
+                            val name = BrowserUrlEngine.releaseDownloadName(rawUrl) ?: return false
+                            if (view == null || request?.isForMainFrame != true || request.isRedirect ||
+                                !request.hasGesture() || request.method != "GET"
+                            ) return true
+                            val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return true
+                            val address = managed.committedAddress ?: return true
+                            val generation = managed.navigationGen
+                            fun current() = entries[tab.id] === managed && managed.navigationGen == generation &&
+                                managed.committedAddress == address && view.url == address && view.isShown
+                            if (current()) onReleaseDownload(tab.id, rawUrl, name, ::current)
+                            true
+                        }
                         WebNavigationPolicy.EXTERNAL_HANDOFF -> {
                             val uri = request?.url ?: return true
                             if (request.isForMainFrame == false) return true

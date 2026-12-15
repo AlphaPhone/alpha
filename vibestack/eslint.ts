@@ -2329,7 +2329,8 @@ function createCodePlugin(root: string, settings: CodeSettings) {
       const inTest = /(^|[\\/])test[\\/]/.test(relative(root, context.filename))
       const flow = valueFlow(context)
       const stubMsg = "A stub is left: implement it, or remove what calls it."
-      const appSource = /(^|[\\/])apps[\\/][^\\/]+[\\/]src[\\/]/.test(relative(root, context.filename))
+      const rel = relative(root, context.filename)
+      const appSource = /(^|[\\/])apps[\\/][^\\/]+[\\/]src[\\/]/.test(rel) && !/(^|[\\/])apps[\\/]cli[\\/]src[\\/]/.test(rel)
       const sql = sqlCheck(context)
       return {
         ImportExpression(node: any) {
@@ -3667,10 +3668,11 @@ export function vibestackConfig(options: VibestackConfigOptions): FlatConfig[] {
   const noEmulator = { regex: "^vibestack/emulate(?:/|$)", message: `An emulator stands in for a service in tests and the project CLI; an application's src/ talks to the real service (${TESTS_REF}).` }
   const shellFiles = ["**/*.{schema,contract}.ts", "**/test/drivers/**", "**/*.vibe"]
   const appSource = ["apps/*/src/**", "**/apps/*/src/**"]
+  const cliSource = ["apps/cli/src/**", "**/apps/cli/src/**"]
   entries.push(
     { files: shellFiles, rules: { "no-restricted-imports": ["error", { patterns: [...STACK_IMPORT_PATTERNS, noReact] }] } },
-    { files: appSource, ignores: shellFiles, rules: { "no-restricted-imports": ["error", { patterns: [...STACK_IMPORT_PATTERNS, noEmulator] }] } },
-    { files: appSource.flatMap((dir) => shellFiles.filter((glob) => !glob.includes("test/")).map((glob) => `${dir.slice(0, -2)}${glob}`)), rules: { "no-restricted-imports": ["error", { patterns: [...STACK_IMPORT_PATTERNS, noReact, noEmulator] }] } },
+    { files: appSource, ignores: [...shellFiles, ...cliSource], rules: { "no-restricted-imports": ["error", { patterns: [...STACK_IMPORT_PATTERNS, noEmulator] }] } },
+    { files: appSource.flatMap((dir) => shellFiles.filter((glob) => !glob.includes("test/")).map((glob) => `${dir.slice(0, -2)}${glob}`)), ignores: cliSource, rules: { "no-restricted-imports": ["error", { patterns: [...STACK_IMPORT_PATTERNS, noReact, noEmulator] }] } },
   )
 
   if (plugins.react || plugins.reactHooks) {

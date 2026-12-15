@@ -66,7 +66,7 @@ function storedHelperLines(name: string, state: string, storageCodec: boolean, u
     `    effect function keep(next: ${state}) {`,
     `      const cached = cache.get(key)`,
     `      if (loadedRaw !== undefined && cached !== undefined && cached.raw === loadedRaw && Object.is(cached.state, next)) return`,
-    `      const raw = ${storageCodec ? "encodeStoredState(next)" : usesBigInt ? `${stringify}(next)` : `JSON.stringify(next)`}`,
+    `      const raw = ${storageCodec ? "encodeStoredState(next)" : `${stringify}(next)`}`,
     `      if (loadedRaw !== undefined && loadedRaw === raw) {`,
     `        ${cacheSet}(cache, key, raw, next)`,
     `        return`,
@@ -114,7 +114,7 @@ function buildVibeTemplate(name: string, source: string, text: string): CachedTe
 
   const schemas = schemaLines(name, declared, foreignTypes, { foreignSuffix: ".effect.vibe" });
   const usesBigInt = schemas.hasBigInt || /\bbigint\b/.test(text);
-  const pureHelpers = step ? [freeze, capture, cacheSet, prove, ...(usesBigInt ? [stringify] : [])] : [];
+  const pureHelpers = step ? [freeze, capture, cacheSet, prove, ...(!storageCodec ? [stringify] : [])] : [];
   const body = names.length || instances.length ? [
     `module pure {`,
     `  import * as M from "./${name}.ts"`,
@@ -128,9 +128,11 @@ function buildVibeTemplate(name: string, source: string, text: string): CachedTe
       ...snapshotHelperLines(name, "  "),
       `  /** @throws {never} */`,
       `  export function ${prove}<A, B extends { readonly type: string }>(state: A, event: B): ${RUNTIME}.Proven<A, ${JSON.stringify(name)}, B> { return ${RUNTIME}.prove(${JSON.stringify(name)}, state, event) }`,
-      ...(usesBigInt ? [
+      ...(!storageCodec ? [
         `  /** @throws {never} */`,
-        `  export function ${stringify}(value: unknown): string { return JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) }`,
+        usesBigInt
+          ? `  export function ${stringify}(value: unknown): string { return JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) }`
+          : `  export function ${stringify}(value: unknown): string { return JSON.stringify(value) }`,
       ] : []),
     ] : []),
     `}`,

@@ -480,7 +480,9 @@ async function verifyOsChannel(options: {
   });
 }
 
-/** The public launcher manifest every release build of Alpha reads. */
+/** Core and launcher share their application id and signing root. Only the manifest pinned into an APK applies. */
+export const coreManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute-core/alpha-update-stable.json";
+export const coreManifestPin = `sha256:${createHash("sha256").update(coreManifestUrl).digest("hex")}`;
 export const launcherManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
 
 /** Selects the existing pilot only for a handset that is enrolled in that channel. */
