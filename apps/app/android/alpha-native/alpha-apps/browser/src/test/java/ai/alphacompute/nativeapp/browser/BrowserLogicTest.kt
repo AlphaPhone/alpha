@@ -4065,5 +4065,61 @@ class BrowserLogicTest {
         assertFalse(sharing.permitsTabTarget(stillSensitive))
     }
 
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    @Test
+    fun acceptedFragmentDoesNotBlockLaterAddressReplacements() {
+        val store = createStore()
+        val pending = PendingMainAddress()
+        val start = "https://example.org/a"
+        val tab = requireNotNull(store.openUrlInNewTab(start))
+        val load = requireNotNull(store.onWebPageStarted(tab, start))
+        assertTrue(store.onWebPageFinished(load, start, "A", false, false, true))
+        val history = store.uiState.value.history
+
+        fun replace(url: String) {
+            val base = requireNotNull(store.uiState.value.activeTab).url
+            val accepted = pending.commitReplacement(url, base, start) { address ->
+                store.onWebAddressReplaced(load, address, "Article", true, false)
+            }
+            assertEquals(url, accepted)
+            assertEquals(url, store.uiState.value.omniboxText)
+        }
+        replace("https://example.org/b")
+        val section = "https://example.org/b#section"
+        pending.set(section)
+        replace(section)
+        replace("https://example.org/c")
+        replace("https://example.org/d")
+        assertTrue(load.matches(requireNotNull(store.uiState.value.activeTab)))
+        assertEquals(history, store.uiState.value.history)
+    }
+
+    // spec/app/browser/address.md, "Another origin, or another document, is never taken as the same load"
+    @Test
+    fun onlyTheAcceptedRequestIsClearedEvenWhenItsUrlIsReused() {
+        val pending = PendingMainAddress()
+        val start = "https://example.org/a"
+        val base = "https://example.org/b"
+        val next = "https://example.org/c"
+        val later = "https://example.org/d"
+        val section = "$base#section"
+        pending.set(section)
+        assertEquals(section, pending.commitReplacement(section, base, start) {
+            pending.set(section)
+            true
+        })
+        assertEquals(next, pending.commitReplacement(next, section, start) { true })
+        assertNull(pending.commitReplacement(later, next, start) { true })
+
+        pending.set(start)
+        assertEquals(start, pending.commitFinish(start, start, start) {
+            pending.set(next)
+            true
+        })
+        assertNull(pending.commitReplacement(next, start, start) { true })
+        assertNull(pending.commitReplacement(later, next, start) { false })
+        assertNull(pending.commitReplacement(next, start, start) { true })
+    }
+
     private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()
 }

@@ -36,17 +36,16 @@ kotlin {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2025.05.00")
-    api(composeBom)
-    api("androidx.compose.ui:ui")
-    api("androidx.compose.ui:ui-graphics")
-    api("androidx.compose.ui:ui-tooling-preview")
-    api("androidx.compose.foundation:foundation")
-    api("androidx.compose.material3:material3")
-    api("androidx.compose.material:material-icons-extended")
-    implementation("androidx.core:core-ktx:1.16.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
+    api(platform(libs.compose.bom))
+    api(libs.compose.ui)
+    api(libs.compose.graphics)
+    api(libs.compose.preview)
+    api(libs.compose.foundation)
+    api(libs.compose.material3)
+    api(libs.compose.icons.extended)
+    implementation(libs.core.ktx)
+    implementation(libs.lifecycle.runtime.compose)
 
-    debugImplementation("androidx.compose.ui:ui-tooling")
-    testImplementation("junit:junit:4.13.2")
+    debugImplementation(libs.compose.tooling)
+    testImplementation(libs.junit)
 }

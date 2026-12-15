@@ -132,7 +132,7 @@ jobs:
         run: python3 -m unittest apps/app/aosp/native-suite/test_native_suite_plan.py -v
       - uses: ./.github/actions/native-messages
       - name: Prepare verified Robolectric Android frameworks
-        run: bash scripts/ci/prepare-robolectric-android.sh "${HOME}/.m2/repository"
+        run: bash scripts/ci/prepare-robolectric-android.sh "${HOME}/.m2/repository" native
       - name: Build and test pure-native Alpha suite APKs
         working-directory: apps/app/android/alpha-native
         env:

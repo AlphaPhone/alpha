@@ -647,7 +647,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         ) {
             if (store.uiState.value.activeTab !== page || !current()) return@reviewBrowserChange pageChanged()
             val queued = runCatching {
-                val request = DownloadManager.Request(Uri.parse(url))
+                val request = DownloadManager.Request(url.toUri())
                     .setTitle(name)
                     .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)

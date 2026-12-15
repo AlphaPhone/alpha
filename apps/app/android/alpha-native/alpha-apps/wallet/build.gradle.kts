@@ -40,9 +40,9 @@ kotlin {
 
 dependencies {
     implementation(project(":alpha-apps:common"))
-    implementation("com.google.zxing:core:3.5.3")
+    implementation(libs.zxing)
 
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20250517")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation(libs.junit)
+    testImplementation(libs.json)
+    testImplementation(libs.coroutines.test)
 }

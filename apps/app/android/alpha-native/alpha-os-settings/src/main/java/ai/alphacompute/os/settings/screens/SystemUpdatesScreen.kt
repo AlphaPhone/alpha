@@ -66,6 +66,7 @@ fun SystemUpdatesScreen(
     onRequestReboot: () -> Unit,
     onDismissReboot: () -> Unit,
     onConfirmReboot: () -> Unit,
+    modifier: Modifier = Modifier,
     refreshModifier: Modifier = Modifier,
 ) {
     val isChecking = state.checkStatus == UpdateCheckStatus.CHECKING
@@ -129,6 +130,7 @@ fun SystemUpdatesScreen(
 
     AndroidSettingsScaffold(
         title = "System updates",
+        modifier = modifier,
         onNavigateBack = onBack,
         actions = {
             IconButton(onClick = onRefresh, enabled = !anyBusy, modifier = refreshModifier) {

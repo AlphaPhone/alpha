@@ -1530,8 +1530,11 @@ internal fun NewConversationSheetContent(
             .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
     ) {
         AlphaEntryHeader(
-            "New conversation", onCancel, Modifier.onGloballyPositioned(onTitlePlaced),
-            controlModifier(null), MESSAGES_CANCEL_NEW_CHAT_LABEL,
+            title = "New conversation",
+            onCancel = onCancel,
+            titleModifier = Modifier.onGloballyPositioned(onTitlePlaced),
+            cancelModifier = controlModifier(null),
+            cancelLabel = MESSAGES_CANCEL_NEW_CHAT_LABEL,
         )
         Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerHigh) {
             Column {

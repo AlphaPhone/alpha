@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-maven_repo="${1:?Usage: prepare-robolectric-android.sh MAVEN_REPOSITORY}"
+maven_repo="${1:?Usage: prepare-robolectric-android.sh MAVEN_REPOSITORY [native]}"
+if [[ $# -gt 2 || ( $# -eq 2 && $2 != native ) ]]; then
+  printf 'Usage: %s MAVEN_REPOSITORY [native]\n' "$0" >&2
+  exit 2
+fi
 prepare_framework() (
   version=$1
   sha256=$2
@@ -34,5 +38,10 @@ prepare_framework() (
 
 prepare_framework 10-robolectric-5803371-i7 700fb3bb88ff346969b955241b86d2f55d395488bf5df1e8eddfbd003980c78a
 prepare_framework 14-robolectric-10818077-i7 3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701
+if [[ ${2:-} == native ]]; then
+  # The standalone suite uses Robolectric 4.18.1 and exercises SDKs 29, 34 and 35.
+  prepare_framework 15-robolectric-14663667-2-i7 725bfeef52877008fda3ee2ab764577f50d4195ac8954ee54b937f1266bf48bb
+  exit 0
+fi
 prepare_framework 15-robolectric-13954326-i7 06c4c8602d6db7486266a982bc55834ed6dfebd62a0b88daca204139ecf142cb
 prepare_framework 16-robolectric-13921718-i7 16f1f751643d1d3d5592008846bbdfc1e57cff15e6ec303d26584de3b6ac25ec

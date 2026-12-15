@@ -543,9 +543,9 @@ private fun MapsSlippyCanvas(
     onPanAndZoom: (dx: Float, dy: Float, zoomFactor: Float) -> Unit,
     onZoomIn: () -> Unit,
     onLongPressMap: (GeoPoint) -> Unit,
+    modifier: Modifier = Modifier,
     onViewportCleared: (() -> Unit)? = null,
     onViewportChanged: ((zoom: Int, north: Double, south: Double, east: Double, west: Double) -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val tileRevision by tileLoader.revision.collectAsState()
     val holdMap by rememberUpdatedState(onLongPressMap)
