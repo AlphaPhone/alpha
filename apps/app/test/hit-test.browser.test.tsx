@@ -4487,6 +4487,7 @@ describe("Browser hit-test", () => {
       ownerCancel, ownerSelect, ownerSelectAll, checkDraft,
     } = await openThinFiles();
     for (const category of ["Downloads", "Images", "Videos", "Audio", "Documents"]) {
+      if (category === "Videos") library.files.stored.push({ volume: "primary", path: "Documents/Old/Private clip.mp4", directory: false, mimeType: "video/mp4", size: 6, modified: 9 });
       await actThin(category);
       await expect.element(page.getByRole("heading", { name: category, exact: true })).toBeVisible();
       if (category === "Downloads") await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
@@ -4517,6 +4518,58 @@ describe("Browser hit-test", () => {
         await actThin("Files options");
         await actThin("List view");
         expect([sameRows(), getComputedStyle(originalListing).display, library.files.calls.slice(callsBeforeLayout)]).toEqual([true, "block", []]);
+      }
+      if (category === "Images" || category === "Videos") {
+        const images = category === "Images";
+        const groups = page.getByRole("group", { name: "Folders", exact: true });
+        const row = groups.getByRole("button", { name: images ? "Open Download" : "Open Old", exact: true });
+        await expect.element(row).toBeEnabled();
+        const label = "Open folder in position 1";
+        const held = () => thinOffer()?.controls.find((control) => control.label === label);
+        await expect.poll(held).toEqual({ role: "button", label, id: expect.any(String) as unknown });
+        expect(JSON.stringify(thinOffer())).not.toMatch(/Download|Documents|Old|Private clip|beach\.jpg|Internal storage/u);
+        const old = held()?.id ?? "";
+        expect(old).not.toBe("");
+        const reads = library.files.calls.filter((call) => call === "storageList").length;
+        if (images) {
+          const viewport = row.element().closest<HTMLElement>("[data-screen-scrollport]");
+          if (!viewport) throw new Error("Missing folder group scrollport");
+          const { maxHeight, paddingBlock } = viewport.style;
+          try {
+            viewport.style.paddingBlock = "0px";
+            viewport.style.maxHeight = `${row.element().getBoundingClientRect().bottom - viewport.getBoundingClientRect().top - 2}px`;
+            expect(row.element().getBoundingClientRect().bottom).toBeGreaterThan(viewport.getBoundingClientRect().bottom);
+            expect(thinBridge()?.perform(old)).toBe("refused");
+            expect(held()).toBeUndefined();
+          } finally {
+            viewport.style.maxHeight = maxHeight;
+            viewport.style.paddingBlock = paddingBlock;
+          }
+          const replaced = held()?.id ?? "";
+          expect(replaced).not.toBe("");
+          const before = library.files.calls.length;
+          library.files.changed();
+          await expect.poll(() => library.files.calls.slice(before)).toContain("storageCategory");
+          await expect.element(row).toBeEnabled();
+          expect(thinBridge()?.perform(replaced)).toBe("refused");
+        } else {
+          await ownerSortFolderRows("Grid view");
+          await expect.element(row).toBeEnabled();
+          expect(thinBridge()?.perform(old)).toBe("refused");
+          library.files.stored.pop();
+        }
+        expect(library.files.calls.filter((call) => call === "storageList")).toHaveLength(reads);
+        await expect.poll(held).toBeDefined();
+        await pressBeforeRead(label);
+        await expect.poll(() => library.files.watching).toBe(images ? "primary:Download" : "primary:Documents/Old");
+        if (images) {
+          await expect.element(browseRows.getByRole("button", { name: "lease.pdf", exact: true })).toBeVisible();
+        } else {
+          await expect.element(page.getByText("Empty folder", { exact: true })).toBeVisible();
+          await actThin("Back");
+          await ownerSortFolderRows("List view");
+        }
+        await actThin("Back");
       }
       await actThin("Back");
       await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();

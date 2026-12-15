@@ -453,6 +453,14 @@ the entries that answer actually read. The owner opens a group from that
 answer's ticket. The group opens the full folder at its path, and the
 filter, when used, still shows individual results.
 
+In Launcher and standalone Files, Ask Alpha can press Open folder in
+position N on a fully visible group in a complete, unfiltered Images or
+Videos listing. Positions count every group in display order from one,
+including groups outside the viewport. Names, paths and counts stay out of
+the offer. The button must still show that same group at that position in
+the same read and layout. Confirmation waits for the full folder at its
+exact path to finish loading, including when it is empty.
+
 ```quint
 pure def grouped(s: Files): bool =
   s.inCategory and (s.category == F::Image or s.category == F::Video) and not(s.search.searching)
