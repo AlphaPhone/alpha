@@ -2287,34 +2287,45 @@ export const account: AreaFlows = {
         const says = await openStripe(capture, "Plus");
         const asked = latch();
         says.answerHeld = asked.held;
-        let confirmations = 0;
+        const confirmations: string[] = [];
         page.on("request", (request) => {
-          if (cloud("subscriptions/checkout/confirm").test(request.url())) confirmations += 1;
+          if (cloud("subscriptions/checkout/confirm").test(request.url())) {
+            const { sessionId } = request.postDataJSON() as { sessionId: string };
+            confirmations.push(sessionId);
+          }
         });
+        const expectChecks = (count: number, step: string) => {
+          if (confirmations.length !== count || confirmations.some((session) => session !== says.session)) {
+            throw new Error(`${step}: expected ${count} checks of the original checkout, saw ${confirmations.length}`);
+          }
+        };
         await awayAndBack(page, 500);
         await page.waitForTimeout(2500);
         await shotSheet(capture, "back with Stripe's page open: the payment being confirmed");
         asked.open();
         await billing(page).getByText("Not yet paid").waitFor();
-        await shotSheet(capture, "not paid yet, Stripe's page still open: Stop waiting");
+        await shotSheet(capture, "not paid yet, Stripe's page still open: Check status");
         await awayAndBack(page, 500);
         await page.waitForTimeout(2500);
-        if (confirmations !== 1) throw new Error("The same visit was checked again");
+        expectChecks(1, "Returning to the same visit twice");
         await shotSheet(capture, "back again: nothing asked twice for the same visit");
         await page.clock.fastForward(31 * 60_000);
         await page.waitForTimeout(3000);
         const check = planAction(page, "Check payment status");
         await check.waitFor();
+        // spec/app/account/billing.md, "Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing"
+        expectChecks(2, "Timing out the visit");
         await shotSheet(capture, "over half an hour: no longer waiting, Check payment status");
         says.answer = "completed";
         says.plan = "plus_monthly";
         await backFromStripe(capture, says.session);
         await check.waitFor();
-        if (confirmations !== 1) throw new Error("A late return checked the expired visit");
+        expectChecks(2, "Ignoring a late return");
         await shotSheet(capture, "the return after Alpha stopped waiting is not taken");
         await check.click();
         await billing(page).getByText("Plan active").waitFor();
         await planName(page, "Plus").waitFor();
+        expectChecks(3, "Checking payment manually");
         await shotSheet(capture, "checked by the owner: Payment confirmed");
       },
     },
