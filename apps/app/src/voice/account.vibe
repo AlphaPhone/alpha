@@ -1,4 +1,5 @@
 // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/route.md, "Story: Choose where speech is processed"
+import { authorityOf } from "../account/bridge.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Device, type CloudSignIn, VoiceBridge, subscribeSharedPreferences } from "../platform/index.vibe"
@@ -14,14 +15,22 @@ module pure {
 }
 import { keyNumber } from pure
 
-/** What voice is told where the phone's sign-in names another Cloud account or key than its route holds; nothing where the sign-in is unknown or an own key routes speech. */
-function changed(voice: Voice.Voice, account: CloudSignIn): Voice.Event | undefined {
-  if (account.kind === "unknown") return undefined
-  if (voice.route.account !== "SignedOut" && voice.route.account !== "CloudAccount") return undefined
+function changed(voice: Voice.Voice, account: CloudSignIn, previous: CloudSignIn | undefined, handoff: boolean): Voice.Event | undefined {
+  if (account.kind === "unknown" && !handoff) return undefined
+  const provider = voice.route.account === "OwnKey" || voice.route.account === "OwnKeyWithoutVoice"
+  const changedOwner = handoff || (previous !== undefined && (account.kind !== previous.kind
+    || (account.kind === "signedIn" && previous.kind === "signedIn" && (account.credential !== previous.credential
+      || account.native?.organizationId !== previous.native?.organizationId || account.native?.userId !== previous.native?.userId))))
+  if (provider) {
+    if (!changedOwner) return undefined
+    return voice.route.key > 0
+      ? { type: "accountChanged", account: voice.route.account, key: voice.route.key }
+      : { type: "accountChanged", account: "SignedOut", key: 0 }
+  }
   const told: Voice.Event = account.kind === "signedIn"
     ? { type: "accountChanged", account: "CloudAccount", key: keyNumber(account.credential) }
     : { type: "accountChanged", account: "SignedOut", key: 0 }
-  return told.account === voice.route.account && told.key === voice.route.key ? undefined : told
+  return !changedOwner && told.account === voice.route.account && told.key === voice.route.key ? undefined : told
 }
 
 /** Voice told the phone's Cloud account: at launch, on each return to the foreground, when AI mode changes, and when a sign-in settles. */
@@ -37,26 +46,44 @@ export const signedIn = started(effect {
   ))
   const ctx = try Effect.context<never>()
   const session = Context.getOption(ctx, Session.Machine)
+  const identity = (state: Session.Session) => `${state.account}:${state.signIn}:${state.authority}`
   const sessionChanges = Option.isSome(session)
-    ? Stream.as(
-      Stream.changes(Stream.map(session.value.changes, (state) => `${state.account}:${state.authority}`)),
-      undefined,
-    )
+    ? Stream.changes(Stream.map(Stream.filter(session.value.changes, (state) => state.known), identity))
     : Stream.empty
-  const read = effect {
-    const event = changed(try voice.get(), try bridge.account())
+  const initial = Option.isSome(session) ? try session.value.get() : undefined
+  let owner = initial === undefined || (!initial.known && initial.authority === "") ? undefined : identity(initial)
+  let previous: CloudSignIn | undefined
+  const applyAccount = effect (account: CloudSignIn, handoff: boolean) => {
+    const event = changed(try voice.get(), account, previous, handoff)
+    if (account.kind !== "unknown") previous = account
     if (event === undefined) return
     try bridge.forgetAccount()
     try contained(voice.send(event), "voice hearing the account")
   }
-  try read
-  try Stream.runForEach(
-    Stream.mergeAll([
-      ...(Option.isSome(session) ? [] : [Stream.as(Stream.filter(device.visible, (shown) => shown), undefined)]),
-      bridge.signIns,
-      voiceModeChanges,
-      sessionChanges,
-    ], { concurrency: "unbounded" }),
-    () => read,
-  )
+  const read = effect (reported: string | undefined) => {
+    uninterruptible {
+      if (owner !== undefined && owner !== reported) {
+        try applyAccount({ kind: "unknown" }, true)
+        previous = undefined
+      }
+      owner = reported
+    }
+    const account = try bridge.account()
+    uninterruptible {
+      if (account.kind === "signedIn" && account.native !== undefined && Option.isSome(session)) {
+        const current = try session.value.get()
+        if (current.known && current.signIn > 0 && (current.account === 0 || current.authority !== authorityOf(account.native))) {
+          try applyAccount({ kind: "signedOut" }, false)
+          return
+        }
+      }
+      try applyAccount(account, false)
+    }
+  }
+  const owners = Stream.scan(Stream.merge(sessionChanges, voiceModeChanges), () => owner,
+    (last, reported) => typeof reported === "string" ? reported : last)
+  const refresh = Option.isSome(session) ? bridge.signIns
+    : Stream.merge(bridge.signIns, Stream.as(Stream.filter(device.visible, (shown) => shown), undefined))
+  const checks = Stream.concat(Stream.succeed(undefined), refresh)
+  try Stream.runDrain(Stream.switchMap(owners, (reported) => Stream.mapEffect(checks, () => read(reported))))
 }, "voice following the account")

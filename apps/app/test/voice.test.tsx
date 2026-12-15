@@ -8,6 +8,8 @@ import * as Plan from "../gen/app__account__plan.effect.vibe";
 import * as Session from "../gen/app__account__session.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
+import { authorityOf } from "../src/account/bridge.vibe";
+import { notifyLocalSharedPreference } from "../src/platform/sharedStore.vibe";
 import { VoiceBridge } from "../src/platform/voice.vibe";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { together, untimed, whole } from "../src/runtime/reactor.vibe";
@@ -42,7 +44,7 @@ import { calendarThenReminders, untoldStep } from "./fakes/ask.ts";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { cloudRoute } from "./fakes/maps.ts";
 import { publish } from "./fakes/platform.ts";
-import { rejection } from "./fakes/phone.ts";
+import { listenerCount, rejection } from "./fakes/phone.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { note, prepared } from "./fakes/notes.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
@@ -58,9 +60,9 @@ type VoiceRuntime = ManagedRuntime.ManagedRuntime<
 
 const opened: VoiceRuntime[] = [];
 
-function bootVoice(world: Scene, saved?: string): VoiceRuntime {
+function bootVoice(world: Scene, saved?: string, version: 2 | 3 = 2): VoiceRuntime {
   localStorage.clear();
-  if (saved !== undefined) localStorage.setItem("alpha/app/voice/index@2", saved);
+  if (saved !== undefined) localStorage.setItem(`alpha/app/voice/index@${version}`, saved);
   const appLayer = Layer.provideMerge(
     whole(together(shell, voicing)),
     fakeWorld(world),
@@ -119,19 +121,63 @@ async function startListening(world: Scene): Promise<VoiceRuntime> {
   await drawnUntil(alpha, runtime, Composer, (s) => s.slot === "Open" && s.binding.owner > 0);
   await until(runtime, Voice.Machine, (s) => s.warmed);
   await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
-  await sendVoice(runtime, { type: "startTalking", now: untimed });
-  await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+  await startLiveTurn(runtime);
   return runtime;
 }
 
-async function startComposerRecording(world: Scene): Promise<VoiceRuntime> {
-  const runtime = bootVoice(world);
-  await until(runtime, Voice.Machine, (s) => s.warmed);
-  await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
+function gateAccountReads(world: Scene, gate: (read: number) => Promise<void> | undefined) {
+  let reads = 0;
+  world.voice.startupSignIn = {
+    status: async ({ environment }) => {
+      const { credentialId, userId, organizationId } = world.voice;
+      const wait = gate(++reads);
+      if (wait) await wait;
+      return {
+        environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
+        account: { signedIn: true, userId, organizationId, credentialId, keyExpiresAt: 4_102_444_800_000 },
+      };
+    },
+  };
+  return () => reads;
+}
+
+async function restoredProvider(world: Scene): Promise<VoiceRuntime> {
+  const runtime = bootVoice(world, JSON.stringify({
+    ...Voice.initial,
+    permission: { grant: "Granted", asked: true },
+    route: { ...Voice.initial.route, account: "OwnKey", key: 7, consent: true },
+  }));
+  await until(runtime, Voice.Machine, (s) => s.warmed && s.route.account === "OwnKey");
+  return runtime;
+}
+
+async function startLiveTurn(runtime: VoiceRuntime): Promise<void> {
+  await sendVoice(runtime, { type: "startTalking", now: untimed });
+  await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+}
+
+function waitForRecorder(runtime: VoiceRuntime, expected: Voice.Voice["recorder"]["stage"] | "Prepared") {
+  const read = () => runtime.runSync(Effect.flatMap(Voice.Machine, (m) => m.get()));
+  return untilCondition(runtime, () => expected === "Prepared" ? readyToRecord(read()) : read().recorder.stage === expected, () => {
+    const { recorder, route, prompting, latched } = read();
+    return { expected, recorder, account: route.account, prompting, latched };
+  });
+}
+
+async function recordInComposer(runtime: VoiceRuntime, stage: "Starting" | "Recording" = "Recording"): Promise<void> {
   await sendVoice(runtime, { type: "openRecorder", target: "ComposerField" });
-  await until(runtime, Voice.Machine, readyToRecord);
+  await waitForRecorder(runtime, "Prepared");
   await sendVoice(runtime, { type: "startRecording" });
-  await until(runtime, Voice.Machine, (s) => s.recorder.stage === "Recording");
+  await waitForRecorder(runtime, stage);
+}
+
+async function startComposerRecording(world: Scene, stage: "Starting" | "Recording" = "Recording"): Promise<VoiceRuntime> {
+  const runtime = bootVoice(world);
+  await until(runtime, Voice.Machine, (s) => s.warmed && (world.signedIn
+    ? s.route.account === "CloudAccount" && s.route.key > 0 && s.route.consent
+    : s.route.account === "SignedOut"));
+  await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
+  await recordInComposer(runtime, stage);
   return runtime;
 }
 
@@ -158,7 +204,8 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
       route: { ...Voice.initial.route, account: "OwnKey", key: 7 },
     }));
     const { alpha, area } = await talkingOnComposer(world, (state) => state.disclosing);
-    for (const label of ["Use on-device speech", "Use cloud speech"]) {
+    expect(button("Use cloud speech")).toBeUndefined();
+    for (const label of ["Use on-device speech", "Cancel Talk"]) {
       const words = `Press ${label}`;
       const offer = screenShown("home", 1, false, true, false, words);
       expect(offer?.description.controls.find((one) => one.label === label)).toMatchObject({ disabled: true });
@@ -170,6 +217,21 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.voice.startLiveCaptureCalls).toBe(0);
     await press("Use on-device speech");
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.route.declined && !state.disclosing);
+  });
+
+  // spec/app/voice/index.md, "After a restart only the account and the owner's answer to the disclosure remain"
+  it("retires a saved network conversation that had provider consent but no Cloud relay grant", async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    const route = { ...Voice.initial.route, account: "OwnKey", key: 7, consent: true };
+    const permission = { grant: "Granted", asked: true };
+    const old = { ...Voice.initial, phase: "Listening", session: 1, turn: 1, heard: true, network: true, mic: "On", engineHeld: true, permission, route };
+    expect(Voice.parseState(old)).toBeUndefined();
+    expect(Voice.parseState({ ...old, network: false })).toBeDefined();
+    const runtime = bootVoice(world, JSON.stringify(old), 3);
+    await until(runtime, Voice.Machine, (s) => s.warmed);
+    expect(await getVoice(runtime)).toMatchObject({ phase: "Idle", mic: "Off", network: false, permission, route });
+    expect(localStorage.getItem("alpha/app/voice/index@3.unreadable")).toBeNull();
+    expect([world.voice.startLiveCaptureCalls, world.voice.startCloudSpeechCalls, world.voice.relayWarmups]).toEqual([0, 0, []]);
   });
 
   // spec/app/voice/index.md, "After a restart only the account and the owner's answer to the disclosure remain"
@@ -221,8 +283,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([world.voice.localSpeechStatusCalls, world.voice.liveCaptureStatusCalls]).toEqual([1, 1]);
 
     await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
-    await sendVoice(runtime, { type: "startTalking", now: untimed });
-    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+    await startLiveTurn(runtime);
     const listening = await getVoice(runtime);
     // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer": opening the microphone checks the resident route again, beside the warm-up's cached probe.
     expect([listening.engineHeld, world.voice.engineHeld, world.voice.holdEngineCalls, world.voice.liveCaptureStatusCalls, world.voice.startLiveCaptureCalls]).toEqual([
@@ -248,19 +309,181 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   });
 
   // spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"
-  it("warms the Cloud speech relay for an own-key account that agreed to network speech, as talking on it uses the relay", async () => {
-    const world = { ...scene(), phone: true };
-    const runtime = bootVoice(world);
-    await until(runtime, Voice.Machine, (s) => s.warmed);
-    await untilCondition(runtime, () => world.voice.warmSpeechOutputCalls === 1);
-    expect(world.voice.relayWarmups).toEqual([]);
+  it("keeps a restored provider grant on the phone even with a signed-in Cloud relay", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const runtime = await restoredProvider(world);
+    await untilCondition(runtime, () => world.voice.warmSpeechOutputCalls > 0);
+    expect([world.voice.startLiveCaptureCalls, world.voice.relayWarmups]).toEqual([0, []]);
+    await startLiveTurn(runtime);
+    const listening = await getVoice(runtime);
+    expect([listening.network, world.voice.startLiveCaptureCalls, world.voice.startCloudSpeechCalls]).toEqual([false, 1, 0]);
+    expect([world.voice.unifiedStarts, world.voice.unifiedContexts, world.voice.relayWarmups]).toEqual([[], [], []]);
+    await sendVoice(runtime, { type: "stop", keyboard: false });
+    await until(runtime, Voice.Machine, (s) => s.phase === "Idle");
+    await recordInComposer(runtime);
+    const recording = await getVoice(runtime);
+    const ticket = recording.recorder.ticket;
+    expect(Voice.stopRecording(recording, 0).out).toEqual([{ tag: "Transcribe", ticket, network: false, automatic: false }]);
+    expect(Voice.recordingStopped(recording, ticket, true, 0).out).toEqual([{ tag: "Transcribe", ticket, network: false, automatic: true }]);
+    const parked = Voice.recordingStopped(recording, ticket, false, 0).state;
+    expect(Voice.canTranscribeAgain(parked, 0)).toBe(true);
+    expect(Voice.transcribeAgain(parked, 0).out).toEqual([{ tag: "Transcribe", ticket: ticket + 1, network: false, automatic: false }]);
+    world.voice.dictationTranscript = "Keep this here";
+    await sendVoice(runtime, { type: "stopRecording", now: untimed });
+    await until(runtime, Voice.Machine, (s) => s.recorder.stage === "Review");
+    expect(world.voice.dictationClips).toHaveLength(1);
+    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
+  });
 
-    await sendVoice(runtime, { type: "accountChanged", account: "OwnKey", key: 2 });
-    await sendVoice(runtime, { type: "chooseNetworkSpeech", agree: true });
-    await sendVoice(runtime, { type: "returned" });
-    await untilCondition(runtime, () => world.voice.relayWarmups.length >= 1, () => world.voice.relayWarmups);
-    const warm = await getVoice(runtime);
-    expect([[...new Set(world.voice.relayWarmups)], warm.mic, world.voice.startCloudSpeechCalls, world.voice.startLiveCaptureCalls]).toEqual([["production"], "Off", 0, 0]);
+  // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"
+  it("retires a restored provider conversation on owner switch without adopting the Cloud relay", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.credentialId = "cred-first";
+    const runtime = await restoredProvider(world);
+    const observed = () => {
+      const { phase, mic, latched, disclosing, route } = runtime.runSync(Effect.flatMap(Voice.Machine, (m) => m.get()));
+      return { phase, mic, latched, disclosing, consent: route.consent, subscribed: listenerCount("ElizaSignIn", "signInSettled") };
+    };
+    await untilCondition(runtime, () => world.voice.signedInHere !== undefined && observed().subscribed > 0, observed);
+    await startLiveTurn(runtime);
+    expect(world.voice.activeMicSession).toBeDefined();
+    world.voice.credentialId = "cred-second";
+    world.voice.signedInHere?.();
+    await untilCondition(runtime, () => {
+      const { phase, mic } = observed();
+      return phase === "Idle" && mic === "Off";
+    }, observed);
+    const retired = await getVoice(runtime);
+    expect(retired.route).toMatchObject({ account: "OwnKey", key: 7, consent: false, declined: false });
+    expect([world.voice.activeMicSession, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([undefined, [], []]);
+    expect(Voice.canStartTalking(retired, untimed)).toBe(true);
+    await sendVoice(runtime, { type: "startTalking", now: untimed });
+    await untilCondition(runtime, () => observed().disclosing, observed);
+    expect([world.voice.startLiveCaptureCalls, world.voice.startCloudSpeechCalls]).toEqual([1, 0]);
+  });
+
+  // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"
+  it("retires provider Talk when sign-in settles during the first account read", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const first = Promise.withResolvers<void>();
+    const reads = gateAccountReads(world, (read) => read === 1 ? first.promise : undefined);
+    const runtime = await restoredProvider(world);
+    try {
+      await untilCondition(runtime, () => reads() > 0);
+      await startLiveTurn(runtime);
+      expect(world.voice.activeMicSession).toBeDefined();
+      world.voice.credentialId = "cred-replaced";
+      world.voice.signedInHere?.();
+    } finally {
+      first.resolve();
+    }
+    await untilCondition(runtime, () => reads() > 1 && world.voice.activeMicSession === undefined, () => ({ reads: reads() }));
+    await until(runtime, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
+    expect((await getVoice(runtime)).route).toMatchObject({ account: "OwnKey", key: 7, consent: false, declined: false });
+    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
+  });
+
+  // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"
+  it.each(["Starting", "Recording", "Transcribing", "Recorded", "Review"] as const)("discards the previous owner's %s dictation on account change", async (stage) => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.voice.dictationInFront = stage !== "Recorded";
+    world.voice.dictationTranscript = "Previous owner's words";
+    let cancelled = 0;
+    world.voice.recordingCancelGate = () => { cancelled += 1; return Promise.resolve(); };
+    const reply = Promise.withResolvers<void>();
+    let pending = false;
+    const hold = () => { pending = true; return reply.promise; };
+    if (stage === "Starting") world.voice.recordingStartGate = hold;
+    if (stage === "Transcribing") world.voice.transcriptionGate = hold;
+    let runtime: VoiceRuntime;
+    let before: Voice.Voice;
+    try {
+      runtime = await startComposerRecording(world, stage === "Starting" ? "Starting" : "Recording");
+      await untilCondition(runtime, () => listenerCount("ElizaSignIn", "signInSettled") > 0);
+      if (stage !== "Starting" && stage !== "Recording") world.voice.finishRecording?.();
+      if (stage === "Starting" || stage === "Transcribing") await untilCondition(runtime, () => pending);
+      await waitForRecorder(runtime, stage);
+      before = await getVoice(runtime);
+      expect(before.route.account).toBe("SignedOut");
+      if (stage === "Review") expect(runtime.runSync(VoiceWords).memory.dictatedText).toBe("Previous owner's words");
+      world.signedIn = true;
+      world.voice.signedInHere?.();
+      await waitForRecorder(runtime, "Closed");
+    } finally {
+      world.voice.recordingStartGate = undefined;
+      world.voice.transcriptionGate = undefined;
+      reply.resolve();
+    }
+    const { memory } = runtime.runSync(VoiceWords);
+    const { ticket } = before.recorder;
+    const { route } = await getVoice(runtime);
+    expect(route.account).toBe("CloudAccount");
+    expect(route.key).toBeGreaterThan(0);
+    const changed = Voice.accountChanged(before, "CloudAccount", route.key);
+    expect(changed.out).toEqual([{ tag: "Abandon", recording: ticket }]);
+    expect(Voice.stepChangingAccountsDiscardsDictation(before, "accountChanged", changed.state, changed.out)).toBe(true);
+    expect(Voice.stepChangingAccountsDiscardsDictation(before, "accountChanged", changed.state, [])).toBe(false);
+    await untilCondition(runtime, () => cancelled === 1 && memory.dictatedText === "");
+    const after = await getVoice(runtime);
+    expect(after.recorder).toMatchObject({ ticket: ticket + 1, clip: false, words: false, filled: before.recorder.filled });
+    expect(Voice.canRecordingStopped(after, ticket, true, 0)).toBe(false);
+    expect(Voice.canTranscribed(after, ticket, "NoFailure")).toBe(false);
+    expect(Voice.canTranscribeAgain(after, 0)).toBe(false);
+    expect(Voice.canFill(after)).toBe(false);
+    expect(memory.dictatedDurationMs).toBeUndefined();
+    if (pending) {
+      await recordInComposer(runtime);
+      expect([memory.dictatedText, memory.dictatedDurationMs]).toEqual(["", undefined]);
+      world.voice.dictationTranscript = "New owner's words";
+      await sendVoice(runtime, { type: "stopRecording", now: untimed });
+      await waitForRecorder(runtime, "Review");
+      expect((await getVoice(runtime)).route).toEqual(route);
+      expect(memory.dictatedText).toBe("New owner's words");
+    }
+  });
+
+  // spec/app/voice/route.md, "A hold belongs to the account or key it was placed for"
+  it("clears the old Cloud limit and service hold on a new sign-in even with the same numeric routing key", () => {
+    const route = { ...Voice.initial.route, account: "CloudAccount" as const, key: 7, consent: true, limited: true, holdKey: 7, holdUntil: 60_000 };
+    const previous = { ...Voice.initial, route };
+    expect(Voice.onNetwork(route, 0)).toBe(false);
+    for (const key of [7, 8]) {
+      const fresh = Voice.accountChanged(previous, "CloudAccount", key).state;
+      expect(fresh.route).toEqual({ ...Voice.initial.route, account: "CloudAccount", key, consent: true });
+      expect(Voice.onNetwork(fresh.route, 0)).toBe(true);
+    }
+    expect(Voice.accountChanged(previous, "SignedOut", 0).state.route).toEqual(Voice.initial.route);
+  });
+
+  // spec/app/voice/index.md, "Audio leaves the phone only on a route the owner agreed to"
+  it("requires a Cloud grant for every relay effect, including a grant recovered after restart", () => {
+    const cloud: Voice.Voice = { ...Voice.initial, route: { ...Voice.initial.route, account: "CloudAccount", key: 7, consent: true } };
+    const direct: Voice.Voice = { ...cloud, route: { ...cloud.route, account: "OwnKey" } };
+    const effects: Voice.Effect[] = [
+      { tag: "Prewarm", network: true },
+      { tag: "Listen", session: 1, network: true },
+      { tag: "Send", session: 1, turn: 1, network: true },
+    ];
+    for (const effect of effects) {
+      expect(Voice.stepAudioLeavesOnlyWithConsent(cloud, cloud, [effect])).toBe(true);
+      expect(Voice.stepAudioLeavesOnlyWithConsent(cloud, direct, [effect])).toBe(false);
+      expect(Voice.stepAudioLeavesOnlyWithConsent(direct, cloud, [effect])).toBe(false);
+      expect(Voice.stepAudioLeavesOnlyWithConsent({ ...cloud, route: { ...cloud.route, key: 8 } }, cloud, [effect])).toBe(false);
+    }
+    const forbidden: Voice.Effect = { tag: "Transcribe", ticket: 1, network: true, automatic: false };
+    expect(Voice.stepAudioLeavesOnlyWithConsent(cloud, cloud, [forbidden])).toBe(false);
+    expect(Voice.stepAudioLeavesOnlyWithConsent(direct, direct, [forbidden])).toBe(false);
+    expect(Voice.onNetwork(cloud.route, 0)).toBe(true);
+    expect(Voice.onNetwork({ ...cloud.route, key: 0 }, 0)).toBe(false);
+    expect(Voice.onNetwork({ ...cloud.route, declined: true }, 0)).toBe(false);
+    expect(Voice.onNetwork({ ...cloud.route, consent: false }, 0)).toBe(false);
+    expect(Voice.onNetwork(direct.route, 0)).toBe(false);
+    expect(Voice.onNetwork({ ...direct.route, account: "OwnKeyWithoutVoice" }, 0)).toBe(false);
+    expect(Voice.alwaysANetworkConversationHasConsent({ ...direct, phase: "Listening", network: true })).toBe(false);
+    expect(Voice.canChooseNetworkSpeech(direct, true)).toBe(false);
+    const waiting = Voice.startTalking({ ...direct, route: { ...direct.route, consent: false } }, 0).state;
+    expect(Voice.canAnswerDisclosure(waiting, true, 0)).toBe(false);
+    expect(Voice.canAnswerDisclosure(waiting, false, 0)).toBe(true);
   });
 
   it('returns quietly to idle when local Talk is unavailable before opening the microphone (spec/app/voice/index.md, "The microphone opens for the current session only, and a microphone that cannot open fails the conversation"; spec/app/voice/index.md, "A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown")', async () => {
@@ -277,20 +500,30 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   });
 
   it('recognizes the same recorded clip after a failed attempt (spec/app/voice/index.md, "Story: Dictate into a field")', async () => {
-    const world = { ...scene(), phone: true };
+    const world = { ...scene(), phone: true, signedIn: true };
     world.voice.transcriptionFailures = 1;
     const runtime = await startComposerRecording(world);
+    const recording = await getVoice(runtime);
+    const ticket = recording.recorder.ticket;
+    expect(Voice.onNetwork(recording.route, 0)).toBe(true);
+    expect(Voice.stopRecording(recording, 0).out).toEqual([{ tag: "Transcribe", ticket, network: false, automatic: false }]);
+    expect(Voice.recordingStopped(recording, ticket, true, 0).out).toEqual([{ tag: "Transcribe", ticket, network: false, automatic: true }]);
     await sendVoice(runtime, { type: "stopRecording", now: untimed });
     await until(runtime, Voice.Machine, (s) => s.recorder.stage === "Recorded");
-    expect((await getVoice(runtime)).recorder.failure).toBe("Recognition");
+    const failed = await getVoice(runtime);
+    expect(failed.recorder.failure).toBe("Recognition");
+    expect(Voice.transcribeAgain(failed, 0).out).toEqual([{ tag: "Transcribe", ticket: ticket + 1, network: false, automatic: false }]);
     await sendVoice(runtime, { type: "transcribeAgain", now: untimed });
     await until(runtime, Voice.Machine, (s) => s.recorder.stage === "Review");
     const reviewed = await getVoice(runtime);
     expect([reviewed.recorder.words, reviewed.sent]).toEqual([true, 0]);
+    expect(world.voice.dictationClips).toHaveLength(2);
+    expect(world.voice.dictationClips[0]).toBe(world.voice.dictationClips[1]);
+    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts]).toEqual([0, []]);
     expect(runtime.runSync(VoiceWords).memory.dictatedDurationMs).toBe(59_000);
   });
 
-  // spec/app/voice/index.md, "A clip is transcribed on the route speech takes now"
+  // spec/app/voice/index.md, "The phone transcribes dictation clips locally, including retries"
   it("recognizes one native completion even when a stale recording ID follows it before Start returns", async () => {
     const world = { ...scene(), phone: true };
     const runtime = await startComposerRecording(world);
@@ -309,7 +542,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect((await getVoice(runtime)).sent).toBe(0);
   });
 
-  // spec/app/voice/index.md, "A clip is transcribed on the route speech takes now"
+  // spec/app/voice/index.md, "The phone transcribes dictation clips locally, including retries"
   it("keeps a confirmed clip when obscured and never offers a recognition retry for a refused stop", async () => {
     const world = { ...scene(), phone: true };
     world.voice.dictationInFront = false;
@@ -885,8 +1118,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     const toasts = await getToasts(runtime);
     expect([fundingRows(), button("Manage plan") !== undefined, toasts.issued, toasts.showing, (await getShell(runtime)).assistant]).toEqual([1, true, 0, false, "Sheet"]);
 
-    await sendVoice(runtime, { type: "startTalking", now: untimed });
-    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+    await startLiveTurn(runtime);
     world.ask.refusal = undefined;
     speakUtterance(world, "And Saturday");
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 5);
@@ -3947,10 +4179,10 @@ describe('Rejoin spoken domains in dictation (spec/app/voice/dictation.md, "Stor
 });
 
 describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation")', () => {
-  function withAccount(world: Scene) {
+  function withAccount(world: Scene, current = Session.initial) {
     localStorage.clear();
     const appLayer = Layer.provideMerge(
-      whole(together(shell, Session.machine(), Plan.machine(), voicing)),
+      whole(together(shell, Session.machine(current), Plan.machine(), voicing)),
       fakeWorld(world),
     ) as unknown as Layer.Layer<Voice.Machine | VoiceWords | VoiceBridge | Shell.Machine | Session.Machine | Plan.Machine>;
     const runtime = ManagedRuntime.make(appLayer);
@@ -3964,7 +4196,7 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
     world.voice.onDevice = false;
     world.voice.localReady = false;
     world.voice.liveCaptureAvailable = false;
-    const runtime = withAccount(world);
+    const runtime = withAccount(world, { ...Session.initial, account: 1, signIn: 1, authority: authorityOf(world.voice) });
     const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));
     const plan = () => runtime.runPromise(Plan.Machine.use((m) => m.get()));
     const start = async () => {
@@ -3979,16 +4211,114 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
       expect((await getVoice(runtime)).failure).toBe("NoFailure");
     };
     await sendSession({ type: "restart" });
-    await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 1, authority: "org:u1:cred1", endsAt: world.now + 86_400_000 });
+    await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 1, authority: authorityOf(world.voice), endsAt: world.now + 86_400_000 });
     await until(runtime, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.consent && s.warmed);
+    await untilCondition(runtime, () => listenerCount("ElizaSignIn", "signInSettled") > 0);
     const original = await start();
     await sendSession({ type: "adopt" });
-    await sendSession({ type: "signInRead", ticket: 2, ok: true, account: 1, authority: "org:u1:cred2", endsAt: world.now + 86_400_000 });
+    const replacement = { ...world.voice, credentialId: "cred-replaced" };
+    await sendSession({ type: "signInRead", ticket: 2, ok: true, account: 1, authority: authorityOf(replacement), endsAt: world.now + 86_400_000 });
     const before = await plan();
     await refuse(original);
     expect(await plan()).toEqual(before);
+    await until(runtime, Voice.Machine, (s) => s.route.account === "SignedOut" && !s.route.consent);
+    world.voice.credentialId = replacement.credentialId;
+    world.voice.signedInHere?.();
+    await until(runtime, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.consent && s.warmed);
     await refuse(await start());
     expect(await plan()).toMatchObject({ standing: "Declined", refusal: "AllowanceUsed" });
+  });
+
+  it.each([
+    ["Talk", true], ["dictation", true], ["Talk", false], ["dictation", false],
+  ] as const)("ends local %s when Session replaces a credential without changing the speech route (initially known %s)", async (mode, known) => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const runtime = withAccount(world, { ...Session.initial, account: 1, signIn: 1, authority: "org:u1:cred1", known });
+    localStorage.setItem("alpha.voiceMode", "local");
+    const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));
+    await until(runtime, Voice.Machine, (s) => s.warmed && s.route.account === "SignedOut");
+    await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
+    if (mode === "Talk") await startLiveTurn(runtime);
+    else await recordInComposer(runtime);
+    const check = async (ticket: number, authority: string) => {
+      await sendSession({ type: "adopt" });
+      await sendSession({ type: "signInRead", ticket, ok: true, account: 1, authority, endsAt: world.now + 86_400_000 });
+    };
+    if (known) await check(1, "org:u1:cred1");
+    const kept = await getVoice(runtime);
+    expect(mode === "Talk" ? kept.phase : kept.recorder.stage).toBe(mode === "Talk" ? "Listening" : "Recording");
+    await check(known ? 2 : 1, "org:u1:cred2");
+    await until(runtime, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off" && s.recorder.stage === "Closed");
+    expect((await getVoice(runtime)).route.account).toBe("SignedOut");
+    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
+  });
+
+  async function recordingWithAccount(world: Scene) {
+    const runtime = withAccount(world, { ...Session.initial, account: 1, signIn: 1, authority: authorityOf(world.voice) });
+    await until(runtime, Voice.Machine, (s) => s.warmed && s.route.account === "CloudAccount" && s.route.consent);
+    await untilCondition(runtime, () => listenerCount("ElizaSignIn", "signInSettled") > 0);
+    await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
+    await recordInComposer(runtime);
+    return runtime;
+  }
+
+  // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"
+  it.each(["replacement", "withdrawal"] as const)("retires dictation on %s while a previous native account read is blocked", async (change) => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const reply = Promise.withResolvers<void>();
+    let stall = false;
+    let waiting = false;
+    gateAccountReads(world, () => {
+      if (!stall) return undefined;
+      waiting = true;
+      return reply.promise;
+    });
+    const runtime = await recordingWithAccount(world);
+    const { ticket } = (await getVoice(runtime)).recorder;
+    const current = () => runtime.runSync(Voice.Machine.use((m) => m.get()));
+    try {
+      stall = true;
+      world.voice.signedInHere?.();
+      await untilCondition(runtime, () => waiting);
+      expect(current().recorder.stage).toBe("Recording");
+      if (change === "replacement") {
+        const authority = authorityOf({ ...world.voice, organizationId: "org-replaced" });
+        const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));
+        await sendSession({ type: "adopt" });
+        await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 2, authority, endsAt: world.now + 86_400_000 });
+      } else {
+        notifyLocalSharedPreference("alpha.voiceMode", "local");
+      }
+      await untilCondition(runtime, () => current().recorder.stage === "Closed" && current().route.account === "SignedOut");
+      expect(current().route.consent).toBe(false);
+      expect(Voice.canRecordingStopped(current(), ticket, true, 0)).toBe(false);
+      reply.resolve();
+      await advance(runtime, 0);
+      expect(current()).toMatchObject({ recorder: { stage: "Closed" }, route: { account: "SignedOut", consent: false } });
+      expect(world.voice.dictationClips).toEqual([]);
+    } finally {
+      reply.resolve();
+      if (change === "withdrawal") notifyLocalSharedPreference("alpha.voiceMode", null);
+    }
+  });
+
+  it("retires Cloud dictation when the session changes owner before the phone reports the change", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const runtime = await recordingWithAccount(world);
+    const prior = await getVoice(runtime);
+    const next = { ...world.voice, organizationId: "org-replaced" };
+    const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));
+    await sendSession({ type: "adopt" });
+    await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 2, authority: authorityOf(next), endsAt: world.now + 86_400_000 });
+    await until(runtime, Voice.Machine, (s) => s.recorder.stage === "Closed" && s.route.account === "SignedOut" && s.warmed);
+    const retired = await getVoice(runtime);
+    expect(retired.route.consent).toBe(false);
+    expect(Voice.canRecordingStopped(retired, prior.recorder.ticket, true, 0)).toBe(false);
+    expect(world.voice.dictationClips).toEqual([]);
+    world.voice.organizationId = next.organizationId;
+    world.voice.signedInHere?.();
+    await until(runtime, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.consent);
+    expect((await getVoice(runtime)).recorder.stage).toBe("Closed");
   });
 
   it("forgets the Cloud account as soon as Session signs out without requiring a background/foreground cycle", async () => {
@@ -3998,7 +4328,7 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
     await until(runtime, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.key > 0);
     const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));
     await sendSession({ type: "restart" });
-    await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 1, authority: "org:u1:cred1", endsAt: world.now + 86_400_000 });
+    await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 1, authority: authorityOf(world.voice), endsAt: world.now + 86_400_000 });
     await sendSession({ type: "askSignOut" });
     await sendSession({ type: "confirmSignOut", busy: false, now: untimed });
     await sendSession({ type: "agentHeld", now: untimed });

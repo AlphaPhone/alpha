@@ -4,8 +4,8 @@ The recorder that turns what the owner says into text they edit and send
 themselves. One recorder serves Notes, the Ask Alpha composer and the
 messaging bars of Phone, Messages and Contacts. It shares the microphone
 with the spoken conversation, so [Voice](./index.md) holds it: Voice asks
-for the microphone, chooses where a clip is transcribed
-([Where speech goes](./route.md)) and fills the field.
+for the microphone, transcribes the clip on this phone and fills the field.
+Talk's [speech route](./route.md) never changes where dictation runs.
 
 ## Story: Dictate instead of typing
 
