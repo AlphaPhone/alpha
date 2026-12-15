@@ -638,7 +638,7 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
       {badgeOnly(state.link)
         ? drawn && credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
         : (
-          <span className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
+          <span data-screen-withheld="" className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
             {style.kind === "raster"
               ? coverage?.available ? coverage.attribution : null
               : <><a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>{coverage?.available && coverage.attribution !== "" && ` · ${coverage.attribution}`}</>}

@@ -7553,6 +7553,7 @@ describe("Browser hit-test", () => {
       const credits = page.getByRole("button", { name: "Map credits", exact: true });
       const panel = page.getByRole("dialog", { name: "Map credits", exact: true });
       await expect.element(credits).toBeEnabled();
+      await expect.element(page.getByRole("link", { name: "OpenFreeMap", exact: true })).toBeVisible();
       const drawn = map.element();
       const canvas = drawn.querySelector("canvas.maplibregl-canvas");
       expect(canvas).toBeInstanceOf(HTMLCanvasElement);
@@ -7572,11 +7573,18 @@ describe("Browser hit-test", () => {
         await ask.getByRole("button", { name: "Send", exact: true }).click();
       };
       const mapActivity = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
+      const expectPrivateCredits = () => {
+        const metadata = world.ask.metadata?.at(-1);
+        expect(metadata).toMatchObject({ screen: { view: "maps", controls: expect.arrayContaining([
+          { role: "button", label: "Map credits" },
+        ]) as unknown } });
+        expect(JSON.stringify(metadata)).not.toMatch(/OpenFreeMap|OpenMapTiles|OpenStreetMap|Map data from the test provider|Test search|receive searches and route points|Routes share selected points/u);
+      };
       const activity = mapActivity();
       await request("launcher-map-credits-close");
       await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", layer: "maps-credits", text: "Map credits",
         controls: [{ role: "button", label: "Map credits" }] } });
-      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/receive searches and route points|Routes share selected points/u);
+      expectPrivateCredits();
       await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" })]);
       expect(original.isConnected).toBe(false);
       await expect.element(credits).toHaveAttribute("aria-expanded", "false");
@@ -7587,6 +7595,7 @@ describe("Browser hit-test", () => {
       ]);
       await expect.element(panel).toBeVisible();
       expect(panel.element()).not.toBe(original);
+      expectPrivateCredits();
       const previousReads = review.pendingReads;
       let replacement: Element | undefined;
       await withHeldProposals(alpha, review, async () => {
@@ -7647,6 +7656,11 @@ describe("Browser hit-test", () => {
       await expect.element(credits).toBeEnabled();
       await request("launcher-place-credits-open");
       await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-open" }));
+      expectPrivateCredits();
+      expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { controls: expect.arrayContaining([
+        { role: "button", label: "Close place" },
+      ]) as unknown } });
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
       await expect.element(panel).toBeVisible();
       await request("launcher-place-credits-close");
       await deviceReceipts(alpha, review).toEqual([
@@ -7659,6 +7673,7 @@ describe("Browser hit-test", () => {
       await expect.element(panel).not.toBeInTheDocument();
       expect(place.element()).toBe(card);
       expect(drawn.querySelector("canvas.maplibregl-canvas")).toBe(canvas);
+      expectPrivateCredits();
       expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
     } finally {
       window.fetch = fetchFromPage;
