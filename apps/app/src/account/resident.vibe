@@ -8,7 +8,7 @@ import * as Records from "../../gen/app__account__records.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
 import { Agent, agentStartBlocked, type Cloud, Device, type Life, patience } from "../platform/index.vibe"
-import { type Job, answer, contained, due, following, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
+import { type Job, Time, answer, contained, due, following, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { AccountShelf, authorityOf, readSignInStatus } from "./bridge.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -144,6 +144,32 @@ function carryResident(fx: Resident.Effect, moved: Resident.Moved): Job<Resident
   }
 }
 
+// spec/app/account/index.md, "A down agent that failed is started again after 3, 10, 30 and then 60 seconds, four times at most"
+// spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
+const residentClock = Layer.effect(Time, effect {
+  const time = try Time
+  const resumed = (try Device).visible
+  let anchor = try time.now()
+  let start = try Clock.monotonicTimeNanos
+  let latest = anchor
+  effect function now(): number!! {
+    const current = try time.now()
+    const tick = try Clock.monotonicTimeNanos
+    const elapsed = anchor + Math.floor(Number(tick - start) / 1_000_000)
+    if (current > elapsed) {
+      anchor = current
+      start = tick
+    }
+    latest = Math.max(current, elapsed)
+    return latest
+  }
+  const wake = flatMap(Stream.runHead(resumed), (seen) => Option.isSome(seen) ? Effect.void : Effect.never)
+  effect function until(at: number): void!! {
+    for (let left = at - (try now()); left > 0; left = at - (try now())) try race(sleep(left), wake)
+  }
+  return { now, latest: () => sync(() => latest), until }
+})
+
 // spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
 function residentTimers(state: Resident.Resident) {
   if (Resident.waitsForCheck(state)) {
@@ -196,6 +222,8 @@ const watchAgentStatus = started(effect {
       if (!Resident.canJoinRunning(state, ticket)) return
       const stop = try checkBeforeStart(agent.life)
       if (stop === "unavailable") return
+      if (stop === "clear" && (try snapshot(agent.life))?.state !== "running") return
+      if (!Resident.canJoinRunning(try resident.get(), ticket)) return
       const event: Resident.Event = stop === "clear" ? { type: "joinRunning", ticket } : { type: "stopFound", ticket, ...stop }
       try contained(resident.send(event, residentBy), "resident join running")
       return
@@ -237,9 +265,9 @@ export const residentMachine = together(
     const saved = purpose !== "clear" && purpose !== "unavailable"
       ? Resident.stopping(purpose.why, { ...Resident.initial, erasing: purpose.why === "Erased", cancelledJoin: purpose.cancelledJoin }).state
       : Resident.initial
-    return reacting({ ...Resident, machine: () => Resident.machine(saved) }, {
+    return Layer.provide(reacting({ ...Resident, machine: () => Resident.machine(saved) }, {
       open: [{ type: "reopened", rebooted: false }, residentBy], carry: carryResident, timers: residentTimers,
-    })
+    }), residentClock)
   }),
   bootResident,
   watchStop,

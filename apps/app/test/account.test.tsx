@@ -4226,6 +4226,37 @@ describe("Account", () => {
     expect(scene.agentState).toBe(ownerStopped ? "stopped" : "running");
   });
 
+  it('confirms a delayed running report before clearing a refusal (spec/app/account/index.md, "A down agent that failed or could not start joins immediately when the phone reports it running")', async () => {
+    const { runtime, scene } = await bootAccount({
+      signedIn: true, agentState: "failed", agentFailure: "config", immediateAgentFailure: "config",
+    });
+    const resident = () => runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    await waitFor(runtime, Resident.Machine, (r) => r.why === "CannotStart" && Resident.ownerIsAsked(r));
+    const refused = await resident();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    try {
+      scene.holdAgentStatus = first.promise;
+      scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "running" });
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      expect(await resident()).toEqual(refused);
+
+      scene.holdAgentStatus = second.promise;
+      scene.agentState = "running";
+      scene.agentFailure = undefined;
+      scene.emitAgentStatus?.({ available: true, epoch: 2, requestBodyLimit: 1_048_576, state: "running" });
+      first.resolve();
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      expect(await resident()).toEqual(refused);
+      second.resolve();
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.launch === refused.launch);
+      expect(scene.agentStartCalls).toBe(1);
+    } finally {
+      first.resolve();
+      second.resolve();
+    }
+  });
+
   it.each(["config", "credential"] as const)('stops retrying a %s refusal and joins a later launch (spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once")', async (failure) => {
     const { runtime, scene, advance } = await bootAccount({
       signedIn: true, agentState: "failed", agentFailure: failure, immediateAgentFailure: failure,

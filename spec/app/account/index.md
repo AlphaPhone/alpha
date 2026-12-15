@@ -387,7 +387,10 @@ pure def sometimesARefusedStartAsksTheOwner(s: Resident): bool = s.why == Cannot
 
 ### A down agent that failed is started again after 3, 10, 30 and then 60 seconds, four times at most
 
-A clock that went back never puts a start off.
+A clock that went back never puts a start off. During this run of Alpha,
+the resident measures elapsed time as well as checking the clock when the
+page returns. Moving the clock back cannot lengthen the wait. A hold,
+a new launch or joining a running agent cancels the old retry.
 
 ```quint
 pure def wait(tries: int): int = if (tries <= 0) 3000 else if (tries == 1) 10000 else if (tries == 2) 30000 else 60000
@@ -449,7 +452,9 @@ check is in flight or the last one began less than ten seconds ago, Alpha
 keeps one check waiting. Further reports do not put it off. If the agent
 is still up after the first check, Alpha reads the phone again as soon as
 both the first answer and the ten seconds have arrived. A clock that went
-back waits until ten seconds after the last check.
+back waits until ten seconds after the last check. Elapsed time starts
+when that check began, including time spent waiting for its answer.
+A hold cancels a pending check.
 
 ```quint
 pure val livenessGap = 10000
@@ -543,9 +548,10 @@ pure def sometimesFoundDead(s: Resident): bool = s.phase == Down and s.why == Fo
 
 When the phone starts the agent itself (for example after a new sign-in
 arrives), Alpha joins without waiting for a retry timer or asking the
-owner. A running report cannot override an unconfirmed stop. Alpha checks
-the phone for that stop before joining and ignores a late answer from
-an earlier launch.
+owner. A running report cannot override an unconfirmed stop. Before
+joining, Alpha checks for that stop and confirms the phone still reports
+the agent running. A delayed notification cannot clear a newer failure.
+Alpha ignores a late answer from an earlier launch.
 
 ```quint
 pure def canJoinRunning(s: Resident, ticket: int): bool =
