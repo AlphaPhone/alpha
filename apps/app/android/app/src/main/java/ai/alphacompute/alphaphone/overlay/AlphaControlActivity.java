@@ -54,12 +54,18 @@ public final class AlphaControlActivity {
         boolean current() throws Exception;
     }
 
-    private record DeviceIdentity(String agentId, String subjectId, String enrollmentId, String key, List<String> offered) {
+    private record DeviceIdentity(
+        String agentId,
+        String subjectId,
+        String enrollmentId,
+        String key,
+        List<String> proposalCapabilities
+    ) {
         Map<String, Object> proposalHeaders() {
             return Map.of(
                 HEADER_DEVICE_ID, agentId,
                 HEADER_DEVICE_KEY, key,
-                HEADER_DEVICE_CAPABILITIES, String.join(",", offered)
+                HEADER_DEVICE_CAPABILITIES, String.join(",", proposalCapabilities)
             );
         }
     }
@@ -379,6 +385,8 @@ public final class AlphaControlActivity {
             || !Integer.valueOf(1).equals(actions.opt("protocol"))) return null;
         List<String> offered = parseDistinctNames(actions.optJSONArray("capabilities"));
         if (offered == null || offered.isEmpty()) return null;
+        List<String> proposalCapabilities = admittedProposalCapabilities(offered);
+        if (proposalCapabilities.isEmpty()) return null;
         String key = existing.keyForSlot(slotForDevice(agentId));
         if (key == null || !key.matches(HASH)) return null;
         JSONObject context = callJson("GET", ROUTE_CONTEXT,
@@ -388,7 +396,7 @@ public final class AlphaControlActivity {
             || !subjectId.equals(context.opt("subjectUserId"))
             || !(context.opt("enrollmentId") instanceof String enrollmentId)
             || !enrollmentId.matches(HASH)) return null;
-        return new DeviceIdentity(agentId, subjectId, enrollmentId, key, offered);
+        return new DeviceIdentity(agentId, subjectId, enrollmentId, key, proposalCapabilities);
     }
 
     private static JSONObject findExactMatch(JSONArray proposals, RowBinding binding, DeviceIdentity identity) {
@@ -478,7 +486,10 @@ public final class AlphaControlActivity {
             case "screen_fill" -> "Fill screen field";
             case "sms_compose", "sms_send" -> "Message";
             case "phone_call", "phone_dial" -> "Phone call";
+            case "contact_show" -> "Show contact";
             case "contact_create" -> "Create contact";
+            case "contact_update" -> "Update contact";
+            case "contact_delete" -> "Delete contact";
             case "calendar_create_local", "calendar_edit_local", "calendar_delete_local" -> "Calendar change";
             case "camera_capture_photo" -> "Take photo";
             case "photos_open", "photos_filter" -> "Photos";
