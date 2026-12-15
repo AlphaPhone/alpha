@@ -1458,6 +1458,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true handoffConfirmed=false"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("voiceGeneration="));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("handoffPending=false turnGeneration="));
+            assertEquals(BuildConfig.DEBUG && BuildConfig.ALPHA_CORE_HEADLESS, output.toString().contains("dockStopPending="));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);

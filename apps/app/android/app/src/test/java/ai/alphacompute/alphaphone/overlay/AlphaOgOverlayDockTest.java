@@ -14,6 +14,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
 import android.app.Application;
 import android.content.ContentProvider;
@@ -515,22 +516,88 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
-    // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Story: Go where the conversation takes me"
-    @Test
-    public void talkHoldsOnlyTheVisibleWindowAndCannotResumeFromAStalePlaybackCallback() throws Exception {
+    private AlphaFloatingOverlayController prepareTalkDock() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
         Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
         var controller = AlphaFloatingOverlayController.shared(app);
-        var client = controller.chatClientForTest();
         controller.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
             if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             if ("startRecording".equals(method)) resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
             else if ("cancelRecording".equals(method) || "stopPlayback".equals(method)) resolve.accept(new JSONObject());
             return true;
         });
+        return controller;
+    }
+
+    private void closeTalkDock(AlphaFloatingOverlayController controller) {
+        controller.chatClientForTest().stopActiveVoiceSession();
+        controller.onVoiceState(false, "");
+        controller.setSpeechDispatchForTest(null);
+        controller.collapseToPill();
+        controller.detachFallbackService(app);
+        drainFrame();
+        ShadowSettings.setCanDrawOverlays(false);
+        ShadowChoreographer.reset();
+    }
+
+    private static void assertDockStopReceipt(AlphaFloatingOverlayController controller, String expected) {
+        var output = new java.io.StringWriter();
+        controller.dumpState(new java.io.PrintWriter(output));
+        assertFalse(output.toString().contains("private"));
+        if (BuildConfig.DEBUG) assertTrue(output.toString().contains("dockStopPending=" + expected));
+        else assertFalse(output.toString().contains("dockStopPending="));
+    }
+
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    @Config(shadows = AlphaOverlayChatClientVoiceTest.FrameworkResultReceiver.class)
+    public void dockStopRecordsOnlyTheCurrentHandoffAtTheClick() {
+        var controller = prepareTalkDock();
+        var client = controller.chatClientForTest();
+        try {
+            controller.attachFallbackService(app);
+            controller.onForegroundWindowChanged("ai.alphacompute.native.notes", "NotesActivity", false, false);
+            drainPlacementSettle();
+            for (boolean pending : List.of(true, false)) {
+                var prefix = new AlphaVoiceContinuation.Sender(() -> {});
+                controller.continueVoiceFromHandoff("native-assistant", "", "", false, prefix.transport(),
+                    false, () -> true, () -> true);
+                drainFrame();
+                assertTrue(client.recorderStarted());
+                assertTrue(client.handoffPending());
+                assertDockStopReceipt(controller, "none");
+                if (!pending) {
+                    prefix.complete("private prefix");
+                    drainFrame();
+                    assertTrue(client.handoffConfirmed());
+                }
+                assertEquals(pending, client.handoffPending());
+                var stop = controller.debugDockView().findViewById(R.id.alpha_overlay_cancel_control);
+                assertEquals(View.VISIBLE, stop.getVisibility());
+                assertTrue(stop.performClick());
+                if (pending) prefix.complete("late private prefix");
+                drainFrame();
+                assertTrue(client.recorderReleased());
+                assertFalse(client.handoffPending());
+                assertFalse(client.handoffConfirmed());
+                assertDockStopReceipt(controller, Boolean.toString(pending));
+            }
+            controller.onResidentChanged();
+            drainFrame();
+            assertDockStopReceipt(controller, "none");
+        } finally {
+            closeTalkDock(controller);
+        }
+    }
+
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    public void talkHoldsOnlyTheVisibleWindowAndCannotResumeFromAStalePlaybackCallback() throws Exception {
+        var controller = prepareTalkDock();
+        var client = controller.chatClientForTest();
         try {
             controller.attachFallbackService(app);
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
@@ -582,14 +649,7 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertFalse(controller.debugDockView().getKeepScreenOn());
         } finally {
-            client.stopActiveVoiceSession();
-            controller.onVoiceState(false, "");
-            controller.setSpeechDispatchForTest(null);
-            controller.collapseToPill();
-            controller.detachFallbackService(app);
-            drainFrame();
-            ShadowSettings.setCanDrawOverlays(false);
-            ShadowChoreographer.reset();
+            closeTalkDock(controller);
         }
     }
 
