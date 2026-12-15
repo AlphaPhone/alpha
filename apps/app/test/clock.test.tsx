@@ -1215,6 +1215,27 @@ describe("Clock journeys", () => {
       );
     });
     expect(document.querySelector("[role=alertdialog][aria-label='Ringing alarm']")).toBeNull();
+
+    // spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"
+    const due = reopenMs - 10 * 60_000;
+    const incoming = { ...wakeAlarm(startMs), hour: new Date(due).getHours(), minute: new Date(due).getMinutes(), fireAtMs: due };
+    offlineRemote.snapshot = { ...offlineRemote.snapshot, version: 100, alarms: [
+      { ...incoming, id: "expired-idle" },
+      { ...incoming, id: "expired-snooze", phase: "snoozed", snoozeUntilMs: due },
+      { ...incoming, id: "expired-daily", phase: "ringing", daysMask: 127 },
+      { ...incoming, id: "recent", phase: "snoozed", snoozeUntilMs: due + 60_000 },
+    ] };
+    offlineRemote.offline = false;
+    await drawn(async () => { expect(await second.runtime.runPromise(syncClockNow())).toBe(true); });
+    await second.advance(1000);
+    const restored = await second.runtime.runPromise(Alarms.Machine.use((machine) => machine.get()));
+    expect(restored.items.slice(0, 4)).toMatchObject([
+      { enabled: false, phase: "Idle", missed: true, fireAt: 0 },
+      { enabled: false, phase: "Idle", missed: true, snoozeUntil: 0 },
+      { enabled: true, phase: "Idle", missed: true },
+      { enabled: true, phase: "Ringing", missed: false },
+    ]);
+    expect(restored.items[2]?.fireAt).toBeGreaterThan(reopenMs);
   });
 
   it(`Travel keeps a waiting alarm at its wall time (spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone")`, async () => {

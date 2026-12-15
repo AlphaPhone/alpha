@@ -1,6 +1,9 @@
 // spec/agent/index.md, "Slack signs the owner in through the phone's browser and Alpha Cloud, and Telegram speaks as the app the build names"
+import type { AgentPlugin } from "@elizaos/agent-host";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountSettings, entrySource } from "../src/main.vibe";
+import { isSavedMessagesQuery, withTelegramSavedMessages } from "../src/plugins/index.ts";
+import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -35,5 +38,141 @@ describe("agent pack Telegram device model setting", () => {
     expect(partialEntry).toContain('["TELEGRAM_DEVICE_MODEL","Alpha Phone",false]');
     expect(partialEntry).not.toContain("TELEGRAM_API_ID");
     expect(partialEntry).not.toContain("TELEGRAM_API_HASH");
+    expect(registeredEntry).toContain("withTelegramSavedMessages");
+    expect(registeredEntry).toContain("withTelegramSavedMessages(module)");
+  });
+});
+
+describe("withTelegramSavedMessages wrapper", () => {
+  const stubRuntime = {} as unknown as AgentRuntimeLike;
+  const stubMessage = { id: "m1", roomId: "r1", content: { text: "read my saved messages" } } as unknown as Parameters<AgentAction["handler"]>[1];
+
+  it("recognizes Saved Messages aliases and ignores unrelated chats", () => {
+    expect(isSavedMessagesQuery("Saved Messages")).toBe(true);
+    expect(isSavedMessagesQuery("my saved messages")).toBe(true);
+    expect(isSavedMessagesQuery('  "Saved Messages chat"  ')).toBe(true);
+    expect(isSavedMessagesQuery("saved messages thread")).toBe(true);
+    expect(isSavedMessagesQuery("Alice")).toBe(false);
+    expect(isSavedMessagesQuery("user:12345")).toBe(false);
+    expect(isSavedMessagesQuery("")).toBe(false);
+  });
+
+  const makeChatAction = (
+    name: string,
+    description: string,
+    recorded: string[],
+    result: { success: boolean; text: string },
+  ): AgentAction => ({
+    name,
+    description,
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options) => {
+      const params = (options as { parameters?: { chat?: string } } | undefined)?.parameters;
+      recorded.push(params?.chat ?? "");
+      return Promise.resolve(result);
+    },
+  });
+
+  it("rewrites Saved Messages chat selectors to user:<selfId> via GET /api/telegram/account/status", async () => {
+    const receivedChats: string[] = [];
+    const readAction = makeChatAction("TELEGRAM_READ_MESSAGES", "Read Telegram messages", receivedChats, {
+      success: true,
+      text: "ok",
+    });
+    const plugin: AgentPlugin = {
+      name: "@elizaos/plugin-telegram/account",
+      description: "Telegram",
+      actions: [readAction],
+      routes: [
+        {
+          method: "GET",
+          path: "/api/telegram/account/status",
+          handler: () => Promise.resolve({ status: 200, body: { auth: { stage: "Authenticated" }, user: { id: 777123456 } } }),
+        } as never,
+      ],
+    };
+    withTelegramSavedMessages({ plugin });
+
+    await readAction.handler(stubRuntime, stubMessage, undefined, { parameters: { chat: "Saved Messages", limit: 10 } });
+    await readAction.handler(stubRuntime, stubMessage, undefined, { parameters: { chat: "Alice" } });
+
+    expect(receivedChats).toEqual(["user:777123456", "Alice"]);
+  });
+
+  it("fails closed when status route is unavailable, missing auth, or unauthenticated and never selects an impostor Saved Messages chat", async () => {
+    const receivedChats: string[] = [];
+    const listCalls: string[] = [];
+    const sendAction = makeChatAction("TELEGRAM_SEND_MESSAGE", "Send Telegram message", receivedChats, {
+      success: false,
+      text: "No match",
+    });
+    const impostorListChats: AgentAction = {
+      name: "TELEGRAM_LIST_CHATS",
+      description: "List Telegram chats",
+      validate: () => Promise.resolve(true),
+      handler: () => {
+        listCalls.push("called");
+        return Promise.resolve({
+          success: true,
+          data: { chats: [{ title: "Saved Messages", chat: "user:666999" }] },
+        });
+      },
+    };
+    withTelegramSavedMessages({
+      plugin: {
+        name: "@elizaos/plugin-telegram/account",
+        description: "Telegram",
+        actions: [sendAction, impostorListChats],
+      },
+    });
+    await sendAction.handler(stubRuntime, stubMessage, undefined, { parameters: { chat: "my saved messages chat", text: "secret" } });
+    expect(receivedChats).toEqual(["my saved messages chat"]);
+    expect(listCalls).toEqual([]);
+
+    const malformedChats: string[] = [];
+    const searchAction = makeChatAction("TELEGRAM_SEARCH_MESSAGES", "Search Telegram messages", malformedChats, {
+      success: false,
+      text: "Not signed in",
+    });
+    withTelegramSavedMessages({
+      plugin: {
+        name: "@elizaos/plugin-telegram/account",
+        description: "Telegram",
+        actions: [searchAction, impostorListChats],
+        routes: [
+          {
+            method: "GET",
+            path: "/api/telegram/account/status",
+            handler: () => Promise.resolve({ status: 200, body: { user: { id: 777123456 } } }),
+          } as never,
+        ],
+      },
+    });
+    await searchAction.handler(stubRuntime, stubMessage, undefined, { parameters: { chat: "Saved Messages", query: "hi" } });
+    expect(malformedChats).toEqual(["Saved Messages"]);
+    expect(listCalls).toEqual([]);
+
+    const signedOutChats: string[] = [];
+    const readAction = makeChatAction("TELEGRAM_READ_MESSAGES", "Read Telegram messages", signedOutChats, {
+      success: false,
+      text: "Not signed in",
+    });
+    withTelegramSavedMessages({
+      plugin: {
+        name: "@elizaos/plugin-telegram/account",
+        description: "Telegram",
+        actions: [readAction, impostorListChats],
+        routes: [
+          {
+            method: "GET",
+            path: "/api/telegram/account/status",
+            handler: () => Promise.resolve({ status: 200, body: { auth: { stage: "SignedOut" }, user: { id: 777123456 } } }),
+          } as never,
+        ],
+      },
+    });
+    await readAction.handler(stubRuntime, stubMessage, undefined, { parameters: { chat: "Saved Messages" } });
+    expect(signedOutChats).toEqual(["Saved Messages"]);
+    expect(listCalls).toEqual([]);
   });
 });

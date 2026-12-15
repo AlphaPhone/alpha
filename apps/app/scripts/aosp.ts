@@ -27,7 +27,7 @@ import * as Os from "../gen/release__os.ts";
 import { passedPixelInput } from "./cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS, type NativeSuiteApkSpec } from "./native-suite-apks.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
-import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, parseLauncherOffer, runCli } from "./release.ts";
+import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, parseLauncherOffer, runCli, sha256File } from "./release.ts";
 
 export { NATIVE_SUITE_APKS, type NativeSuiteApkSpec };
 
@@ -35,7 +35,6 @@ const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** A path of this package, or of eliza's os package when it starts with `@elizaos/os/`. */
 export const place = (relative: string) => relative.startsWith("@elizaos/os/") ? fileURLToPath(import.meta.resolve(relative)) : join(app, relative);
-const sha256File = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const json = (relative: string): unknown => JSON.parse(readFileSync(place(relative), "utf8"));
 
 export class UsageError extends Data.TaggedError("UsageError")<{ readonly message: string }> {}
@@ -1264,11 +1263,16 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
   requireHistorical(createHash("sha256").update(identities.join("\n") + "\n").digest("hex") === "1b6ccd5ee0b9ec3a98a63ecaeafa9d3111f587d7ae74773c501f92c0ae9596f1" &&
     proof.partitions.some(p => p.sourceOperations > 0), "source and target partition identities differ from the published full packages");
   const dynamic = ["product", "system", "system_dlkm", "system_ext", "vendor", "vendor_dlkm"];
-  requireHistorical(proof.partitions.filter(p => dynamic.includes(p.name)).every(p =>
-    ["hash_tree_data_extent", "hash_tree_extent", "fec_data_extent", "fec_extent"].every(key => {
-      const extent = p.extents[key];
-      return extent && extent.start + extent.blocks <= p.target.sizeBytes / proof.blockSize;
-    })), "protected verification lacks bounded canonical verity on a dynamic partition");
+  const boundedExtent = (p: (typeof proof.partitions)[number], key: string) => {
+    const extent = p.extents[key];
+    return extent !== undefined && extent.start + extent.blocks <= p.target.sizeBytes / proof.blockSize;
+  };
+  requireHistorical(proof.partitions.filter(p => dynamic.includes(p.name)).every(p => {
+    const hasFecData = Object.hasOwn(p.extents, "fec_data_extent");
+    const hasFec = Object.hasOwn(p.extents, "fec_extent");
+    return boundedExtent(p, "hash_tree_data_extent") && boundedExtent(p, "hash_tree_extent") &&
+      hasFecData === hasFec && (!hasFec || (boundedExtent(p, "fec_data_extent") && boundedExtent(p, "fec_extent")));
+  }), "protected verification lacks bounded canonical verity on a dynamic partition");
   const drill = (name: string) => read(approval.evidence[name]);
   const signed = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("signed-update"), result: Schema.Literal("passed"),
     journal: reviewFile, device: preservingRead }))(drill("signed-update"));

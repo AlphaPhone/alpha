@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.reminders
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.net.URLEncoder
@@ -83,18 +84,22 @@ class RemindersAgentClient(
         )
     }
 
-    suspend fun createItem(item: ReminderItem): RemindersSnapshot? {
-        if (!probe.isConnected) return null
-        val resp = probe.request(
-            BrokerRequestFrame(
-                callId = nextId("rem-add"),
-                method = "POST",
-                path = RemindersApiRoutes.ITEMS,
-                bodyJson = RemindersJsonCodec.encodeCreateItemBody(item, createOnly = true),
-            ),
-        ) ?: return null
-        if (!resp.isSuccess) return null
-        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
+    // spec/app/calendar/editor.md, "A private quick reminder is sent once, then checked by its own identity"
+    suspend fun createItem(
+        item: ReminderItem,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): RemindersSnapshot? {
+        if (!isLive) return null
+        val frame = BrokerRequestFrame(nextId("rem-add"), "POST", RemindersApiRoutes.ITEMS,
+            bodyJson = RemindersJsonCodec.encodeCreateItemBody(item, createOnly = true))
+        val reply = probe.request(frame, timeoutMs) ?: return null
+        if (!isLive || !reply.isSuccess || reply.callId != frame.callId || reply.errorMessage != null) return null
+        if (item.dueDate == null) return RemindersJsonCodec.parseItemResponse(reply.bodyJson).second
+        if (reply.status != 201) return null
+        val root = RemindersJsonParser.parse(reply.bodyJson) as? RJsonValue.Obj ?: return null
+        if (!RemindersJsonCodec.calendarReceipt(root)) return null
+        val (saved, snapshot) = RemindersJsonCodec.parseItemResponse(reply.bodyJson)
+        return snapshot?.takeIf { saved?.id == item.id && it.items.singleOrNull { row -> row.id == item.id } == saved }
     }
 
     suspend fun updateItem(item: ReminderItem, expectedRevision: Int? = null): RemindersSnapshot? {
@@ -112,12 +117,13 @@ class RemindersAgentClient(
     }
 
     // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
-    internal suspend fun calendarSnapshot(id: String): RemindersSnapshot? {
+    internal suspend fun calendarSnapshot(id: String, completed: Boolean = false): RemindersSnapshot? {
         if (!isLive) return null
         val frame = BrokerRequestFrame(nextId("rem-calendar"), "GET", RemindersApiRoutes.BASE)
         val response = probe.request(frame, timeoutMs = 3_000L) ?: return null
-        if (!isLive || response.status != 200 || !response.isSuccess || response.callId != frame.callId) return null
-        return RemindersJsonCodec.parseSnapshot(response.bodyJson, calendarId = id)
+        if (!isLive || response.status != 200 || !response.isSuccess || response.errorMessage != null ||
+            response.callId != frame.callId) return null
+        return RemindersJsonCodec.parseSnapshot(response.bodyJson, calendarId = id, completed = completed)
     }
 
     internal data class BannerReceipt(val item: ReminderItem, val version: Int)
@@ -150,7 +156,9 @@ class RemindersAgentClient(
             bodyJson = body,
         )
         val response = probe.request(frame, timeoutMs = 3_000L) ?: return null
-        if (!probe.isConnected || response.status != 200 || !response.isSuccess || response.callId != attempt) return null
+        if (!probe.isConnected || response.status != 200 || !response.isSuccess ||
+            response.errorMessage != null || response.callId != attempt
+        ) return null
         val (item, snapshot) = RemindersJsonCodec.parseItemResponse(response.bodyJson, snooze = action == ReminderBannerAction.SNOOZE)
         if (item == null || item.id != after.id || item.revision < after.revision ||
             snapshot == null || snapshot.items.singleOrNull { it.id == item.id } != item
@@ -174,20 +182,28 @@ class RemindersAgentClient(
     }
 
     // spec/agent/index.md, "Standalone Reminders can undo only its exact confirmed completion within five seconds"
-    internal suspend fun completeItem(itemId: String, expectedRevision: Int): CompletionResult =
-        completionChange(itemId, expectedRevision, RemindersApiRoutes.complete(itemId), """"offerUndo":true""")
+    internal suspend fun completeItem(itemId: String, expectedRevision: Int, calendar: Boolean = false): CompletionResult =
+        completionChange(itemId, expectedRevision, RemindersApiRoutes.complete(itemId), """"offerUndo":true""", calendar = calendar)
 
-    internal suspend fun undoCompletion(itemId: String, expectedRevision: Int, key: String): CompletionResult {
+    internal suspend fun undoCompletion(itemId: String, expectedRevision: Int, key: String, calendar: Boolean = false): CompletionResult {
         if (!validKey(key)) return CompletionResult.Refused
-        return completionChange(itemId, expectedRevision, RemindersApiRoutes.restore(itemId), """"undoCompletion":"$key"""")
+        return completionChange(itemId, expectedRevision, RemindersApiRoutes.restore(itemId), """"undoCompletion":"$key"""", calendar = calendar)
     }
 
     private fun validKey(value: String) = runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
-    private suspend fun completionChange(id: String, revision: Int, path: String, field: String): CompletionResult {
+    internal suspend fun rescheduleFromCalendar(item: ReminderItem, day: java.time.LocalDate, minute: Int): CompletionResult {
+        if (!item.completed || item.recurrence != ReminderRecurrence.NONE || minute !in 0..1439) return CompletionResult.Refused
+        val fields = """"rescheduleCompleted":true,"dueDate":"$day","dueMinute":$minute,"alertMinutes":${item.alertMinutes},"recurrence":"none""""
+        return completionChange(item.id, item.revision, RemindersApiRoutes.item(item.id), fields, "PATCH", calendar = true)
+    }
+
+    private suspend fun completionChange(
+        id: String, revision: Int, path: String, field: String, method: String = "POST", calendar: Boolean = false,
+    ): CompletionResult {
         if (!probe.isConnected) return CompletionResult.Refused
         val frame = BrokerRequestFrame(
-            callId = nextId("rem-completion"), method = "POST", path = path,
+            callId = nextId("rem-completion"), method = method, path = path,
             bodyJson = """{"expectedRevision":$revision,$field}""",
         )
         val reply = try {
@@ -206,6 +222,9 @@ class RemindersAgentClient(
                     "reminder_completion_changed", "invalid_reminder_undo", "scheduled_task_unavailable",
                 )
             ) CompletionResult.Refused else CompletionResult.Unknown
+        }
+        if (calendar && (reply.status != 200 || reply.errorMessage != null || !RemindersJsonCodec.calendarReceipt(root))) {
+            return CompletionResult.Unknown
         }
         val (item, snapshot) = RemindersJsonCodec.parseItemResponse(reply.bodyJson)
         if (item == null || item.id != id || item.revision <= revision || snapshot == null ||

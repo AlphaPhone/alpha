@@ -66,7 +66,7 @@ class InboxLogicTest {
             "labels":["INBOX","UNREAD"],"metadata":{"historyId":"123"}}"""
         val body = when {
             frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                """[{"connected":true,"connectionId":"fixture","grantedCapabilities":["google.gmail.manage"]}]"""
+                """[{"connected":true,"connectionId":"fixture","grantedCapabilities":["google.gmail.triage","google.gmail.manage"]}]"""
             frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[$card]}"""
             frame.path == AlphaCloudBrokerContract.PATH_GMAIL_THREAD ->
                 """{"messages":[{"message":$card,"bodyText":"A sample with google_reauth_required"}]}"""
@@ -98,7 +98,9 @@ class InboxLogicTest {
         val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence())
         assertTrue(store.refreshAll())
         assertEquals(listOf("mail"), search)
-        for ((field, value) in listOf("configured" to false, "provider" to "other", "side" to "agent")) {
+        val nonRead = listOf("google.gmail.manage", "google.gmail.mailbox", "google.gmail.drafts", "google.gmail.send")
+        val denied = nonRead.map { "grantedCapabilities" to org.json.JSONArray().put(it) }
+        for ((field, value) in listOf("configured" to false, "provider" to "other", "side" to "agent") + denied) {
             val refused = org.json.JSONObject(owner.toString()).put(field, value)
             roster = "[$refused]"
             search.clear()
@@ -133,9 +135,12 @@ class InboxLogicTest {
         assertTrue(store.refreshAll())
         store.selectAccount("b")
         for (id in listOf("a", "b")) cache.saveMessageBody(id, "m", id, emptyList())
+        val invalidId = second.replace("\"b\"", "\"bad/id\"")
+        val missingCapabilities = second.replace("[\"google.gmail.triage\"]", "null")
+        assertEquals("bad/id", org.json.JSONObject(invalidId).getString("connectionId"))
+        assertTrue(org.json.JSONObject(missingCapabilities).isNull("grantedCapabilities"))
         for (broken in listOf("{}", "[null]", "[$first,$first]", "[$first,null]",
-            """{"ok":false,"accounts":[]}""", "[$first,${second.replace("\"b\"", "\"bad/id\"")}]",
-            "[$first,${second.replace("[\"google.gmail.triage\"]", "null")}]",
+            """{"ok":false,"accounts":[]}""", "[$first,$invalidId]", "[$first,$missingCapabilities]",
         )) {
             list = broken
             assertFalse(store.refreshAll())
@@ -166,6 +171,7 @@ class InboxLogicTest {
         assertTrue(cache.loadFolderMessages("a", MailFolder.INBOX).isEmpty())
     }
 
+    // spec/app/inbox/access.md, "Story: Do only what the grant allows"
     @Test
     fun readingDoesNotDependOnALabelWriteSessionAndMailCannotImpersonateAnAuthError() = runTest {
         for (refusal in listOf(
@@ -191,6 +197,7 @@ class InboxLogicTest {
         }
     }
 
+    // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"
     @Test
     fun actualRevocationOrChangedOwnerStillRetiresTheReadWithoutRetryOrCacheFallback() = runTest {
         for (refusal in listOf(
@@ -217,6 +224,7 @@ class InboxLogicTest {
         }
     }
 
+    // spec/app/inbox/drafts.md, "Story: Write a message"
     @Test
     fun mailtoIntentParserDecodesRecipientsSubjectCcAndBody() {
         val draft = MailtoIntentParser.parse(
@@ -230,6 +238,7 @@ class InboxLogicTest {
         assertNull(MailtoIntentParser.parse("https://example.com"))
     }
 
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun mailTextUtilsParsesAddressesQueriesAndStripsHtmlSafely() {
         assertEquals("Jordan Park", MailTextUtils.senderDisplayName("Jordan Park <jordan@northpoint.example>"))
@@ -456,6 +465,7 @@ class InboxLogicTest {
         assertEquals("same", store.uiState.value.selectedMessageId)
     }
 
+    // spec/app/inbox/notices.md, "Story: Open my message from a notice"
     @Test
     fun notificationSelectsItsExactGrantAndMessageEvenOutsideTheLoadedList() = runTest {
         val key = "1478b1e8-10d9-4ab2-aa42-0d6bef545961"
@@ -498,6 +508,7 @@ class InboxLogicTest {
         assertEquals("Unsent", store.uiState.value.composeDraft?.subject)
     }
 
+    // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
     @Test
     fun connectedAccountLoadsSearchThreadRelabelsAndSendsTwoPhase() = runTest {
         val probe = FakeCloudProbe { frame ->
@@ -646,8 +657,8 @@ class InboxLogicTest {
         private val probe = FakeCloudProbe { frame ->
             val body = when {
                 frame.path == AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.manage"]},
-                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.manage"]}]"""
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage","google.gmail.manage"]},
+                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.triage","google.gmail.manage"]}]"""
                 frame.path == AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> {
                     if (!list()) return@FakeCloudProbe CloudResponseFrame(frame.callId, 503, "{}")
                     """{"messages":[{"id":"same","threadId":"t","isUnread":$listedUnread}],"nextPageToken":"more"}"""
@@ -992,8 +1003,8 @@ class InboxLogicTest {
             val grant = frame.queryParams["grantId"]
             val body = when (frame.path) {
                 AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
-                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.manage","google.gmail.drafts"]},
-                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.manage","google.gmail.drafts"]}]"""
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage","google.gmail.manage","google.gmail.drafts"]},
+                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.triage","google.gmail.manage","google.gmail.drafts"]}]"""
                 AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[{"id":"$grant","subject":"$grant"}]}"""
                 AlphaCloudBrokerContract.PATH_GMAIL_DRAFTS -> """{"drafts":[{"draftId":"d-$grant","messageId":"m-$grant"}]}"""
                 AlphaCloudBrokerContract.PATH_GMAIL_DRAFT -> {
@@ -1037,6 +1048,7 @@ class InboxLogicTest {
         assertEquals("m-b", store.uiState.value.messages.single().id)
     }
 
+    // spec/app/inbox/index.md, "Story: See my last list when offline"
     @Test
     fun offlineCacheLoadsPreviouslyFetchedMailAndBodiesWhenBrokerAbsent() = runTest {
         val cache = InMemoryInboxCachePersistence()
@@ -1067,6 +1079,7 @@ class InboxLogicTest {
         assertEquals("Full boarding details: SFO to PDX, Seat 7A.", store.uiState.value.threadMessages.single().bodyText)
     }
 
+    // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
     @Test
     fun refreshedMailboxKeepsUnsentTextAndExternalNavigationCannotOverwriteIt() = runTest {
         var grant = "a"
@@ -1103,6 +1116,7 @@ class InboxLogicTest {
     }
 
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun screenActionsContextAndAgentOpenSupportComposeAndSearch() = runTest {
         val cache = InMemoryInboxCachePersistence()
@@ -1230,6 +1244,7 @@ class InboxLogicTest {
         assertEquals("g99", openedMsg)
     }
 
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun remoteImageParserExtractsSafeHttpsAndBlocksUnsafeOrTrackingImages() {
         val html = """
@@ -1353,6 +1368,7 @@ class InboxLogicTest {
         assertTrue(offline.uiState.value.shownImageMessageIds.isEmpty())
     }
 
+    // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"
     @Test
     fun googleConnectInitiateRequestsAllGmailAndCalendarCapabilitiesWithReturnRedirect() {
         val body = InboxJsonCodec.encodeConnectInitiateBody()
@@ -1379,6 +1395,7 @@ class InboxLogicTest {
         assertEquals("account", InboxActivity.OS_SETTINGS_ROUTE_ACCOUNT)
     }
 
+    // spec/app/inbox/message.md, "Story: Read a message"
     @Test
     fun decodeHtmlEntitiesDecodesNamedDecimalAndHexGmailEntities() {
         assertEquals(
@@ -1399,6 +1416,7 @@ class InboxLogicTest {
         )
     }
 
+    // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
     @Test
     fun replaceReviewRetiresTheVisibleDraftEvenWhenItsFieldsRemainMounted() = runTest {
         val store = InboxStore(InboxCloudClient(FakeCloudProbe { null }), InMemoryInboxCachePersistence())
@@ -1426,6 +1444,7 @@ class InboxLogicTest {
         assertEquals(original, store.uiState.value.composeDraft)
     }
 
+    // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
     @Test
     fun agentSearchAndListDoNotDiscardAnOpenDraftOrPendingReplacement() {
         val probe = FakeCloudProbe { null }
@@ -1627,6 +1646,7 @@ class InboxLogicTest {
         assertNull(store.uiState.value.unconfirmedSend)
     }
 
+    // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
     @Test
     fun inFlightEmailCannotBeSentTwiceOrReplacedByASecondHandoff() = runTest {
         val cache = InMemoryInboxCachePersistence()
@@ -1675,6 +1695,8 @@ class InboxLogicTest {
         assertEquals(original, store.uiState.value.composeDraft)
     }
 
+    // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"
+    // spec/app/inbox/index.md, "Story: See my last list when offline"
     @Test
     fun losingTheSenderDuringRefreshCannotMoveADraftToAnotherAccount() = runTest {
         val cache = InMemoryInboxCachePersistence()
@@ -1740,7 +1762,6 @@ class InboxLogicTest {
         assertTrue(store.refreshAll())
         assertNull(store.uiState.value.composeDraft)
         assertTrue(store.openCompose(next))
-        // spec/app/inbox/index.md, "Story: See my last list when offline"
         val reviewed = store.uiState.value
         accounts = "[$a,$a]"
         assertFalse(store.refreshAll())
@@ -1760,6 +1781,7 @@ class InboxLogicTest {
         assertTrue(probe.requests.none { it.method == "POST" })
     }
 
+    // spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
     @Test
     fun lateSuccessDoesNotRemoveADifferentAccountsDraftWithTheSameId() = runTest {
         val cache = InMemoryInboxCachePersistence()
@@ -1803,6 +1825,7 @@ class InboxLogicTest {
         assertEquals("same", cache.loadFolderMessages("b", MailFolder.DRAFTS).single().draftId)
     }
 
+    // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
     @Test
     fun secondComposePreservesUnsavedDraftUntilConfirmed() {
         val store = InboxStore(InboxCloudClient(FakeCloudProbe { CloudResponseFrame(it.callId, 200, "{}") }), InMemoryInboxCachePersistence())
@@ -1888,6 +1911,7 @@ class InboxLogicTest {
         assertNull(store.uiState.value.pendingComposeDraft)
     }
 
+    // spec/app/inbox/drafts.md, "Story: Write a message"
     @Test
     fun coldStartComposeBindsOfflineSingleAccountAllowsMultiAccountChoiceAndClearsSendingOnFailure() = runTest {
         val offlineCache = InMemoryInboxCachePersistence()

@@ -37,7 +37,8 @@ export type AuditedTarget = { readonly element: HTMLElement; readonly kind: keyo
 
 /** A blank read explains a private dialog only if all live targets belong to that one explicitly withheld layer. */
 export function withheldDialog(seen: SeenScreen | undefined, targets: readonly AuditedTarget[]): boolean {
-  if (!seen || seen.root || seen.text !== "" || seen.controls.length !== 0) return false;
+  if (!seen || seen.root || seen.heading !== undefined || seen.layer !== undefined || seen.tab !== undefined
+    || seen.text !== "" || seen.controls.length !== 0) return false;
   const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"])');
   return !!layer && targets.every(({ element, kind }) => kind === "protected" && layer.contains(element));
 }
@@ -50,6 +51,24 @@ export function verifiedSignInPrivacy(steps: readonly { readonly controls: Contr
         || (index === 0 && controls.startupPrivacy === "loading" && controls.counts.protected === 0)));
 }
 
+type LauncherView = NonNullable<ControlAudit["view"]>;
+type LauncherRoute = readonly [LauncherView, ...LauncherView[]];
+
+/** A cross-app story may be owned by one area but never show its view. Verify every shot against the declared journey. */
+export function verifiedLauncherRoute(route: LauncherRoute, steps: readonly { readonly controls: ControlAudit | null }[]): boolean {
+  const surface = steps[0]?.controls?.surface;
+  if (surface !== "launcher" && surface !== "monolith") return false;
+  let at = -1;
+  for (const { controls } of steps) {
+    if (!controls || controls.surface !== surface || controls.status !== "ok" || !controls.view || controls.startupPrivacy) return false;
+    if (controls.view !== route[at]) {
+      at++;
+      if (controls.view !== route[at]) return false;
+    }
+  }
+  return at >= 0 && at === route.length - 1;
+}
+
 /** The fake phone's own world, which the page holds: the server's world as `test/fakes/page.ts` extends it. */
 export type PhoneWorld = Scene & { readonly phone: true; readonly image: true };
 
@@ -60,6 +79,8 @@ export interface Flow {
   readonly stories: readonly [Citation, ...Citation[]];
   /** Why this walk needs the launcher to move between apps. The inventory lists it separately from standalone app coverage. */
   readonly requiresLauncher?: string;
+  /** On a launcher-only walk outside the owning view, the ordered views the shots must show, grouping consecutive repeats. */
+  readonly launcherRoute?: LauncherRoute;
   readonly device?: Device;
   /** Which page the flow walks: Alpha's own (the default), or its public site at alphaphone.dev (`apps/site`), which needs no world. */
   readonly page?: "app" | "site";

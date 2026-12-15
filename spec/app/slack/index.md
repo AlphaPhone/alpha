@@ -156,8 +156,19 @@ workspace and conversation. Changing the visit, searching, typing or
 opening another layer retires the offer. Only the fixed menu title is
 shared. Choosing an item stays with the owner.
 
+In that conversation, **Attach media** opens the usual picker. Ask Alpha
+can press **Close attachments** only while the picker is untouched. The
+same empty composer in the same workspace and conversation must return.
+Choosing a file or photo ends the offer immediately. Only fixed control
+labels and the title Attachments leave the phone. The recipient, file,
+preview, caption and upload stay with the owner.
+Only the current choice can supply a preview. Closing the picker or
+leaving the conversation retires that choice. A late file or upload
+result cannot change or close a picker opened again.
+
 On the same loaded, unfiltered list, Ask Alpha can press **New message**
-to open the empty person search. It can fill **Find a person** and press
+to open the empty person search. In the launcher, the sheet keeps Ask
+Alpha in reach above the keyboard. It can fill **Find a person** and press
 **Close new message**. Typing uses Slack’s usual workspace directory
 search. A fill confirms the text drawn in the field. A close confirms
 the return to that list. An edit, a different list or account, a pending
@@ -195,6 +206,13 @@ offer includes no message text, names or identifiers.
 The agent numbers each change it keeps. The phone asks for the changes
 after the newest number it has seen, and takes a larger number only, so
 an answer that comes late never makes it ask again for what it saw.
+
+Only the most recent request for workspaces can replace the list.
+If an account now belongs to a different team or person, Slack drops
+the old workspace and its directory before showing the replacement.
+Changing the name in **Find a person** clears the previous choices
+immediately. Only the latest search in the same workspace for the
+same signed-in person can put people back on the screen.
 
 ```quint
 pure def slackSeenThrough(seen: int, answered: int): int = if (answered > seen) answered else seen

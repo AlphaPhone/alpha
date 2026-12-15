@@ -125,6 +125,12 @@ public final class AlphaControlPolicyTest {
             AlphaControlPolicy.ScreenProtection.ScreenClear, 2, 5, List.of(node));
         check(executor.postLeasedTree(null, other, access, () -> true) == 0, "changed app refused");
         check(executor.postLeasedTree(null, replaced, access, () -> true) == 0, "changed window refused");
+        for (String next : List.of("AnotherActivity", "")) {
+            var swapped = new AlphaAccessibilityService.CapturedObservation(10, screen.packageName, next, screen.webUri,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 2, screen.primaryWindowId, List.of(node));
+            check(executor.postLeasedTree(null, swapped, access, () -> true) == 0 && wire.size() == 1,
+                "a changed or missing activity cannot inherit a lease in the same window");
+        }
         check(executor.postLeasedTree(null, screen, access, () -> false) == 0 && wire.size() == 1,
             "no content sent after leaving the window");
         check(executor.postObservation(null, screen, null, full, null, () -> false, null) == 0 && wire.size() == 1,
@@ -159,12 +165,75 @@ public final class AlphaControlPolicyTest {
         check(!AlphaUiControlExecutor.matchesCaptureWindow(locked, "reader", 4), "locked before publish");
     }
 
+    @Test
+    public void filesWindowNeedsFreshActivityEvidenceAfterDriveOrAnUnknownState() {
+        String pkg = "ai.alphacompute.native.files";
+        String files = "ai.alphacompute.nativeapp.files.FilesActivity";
+        String drive = "ai.alphacompute.nativeapp.files.drive.DriveActivity";
+        int state = android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+        int windows = android.view.accessibility.AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+        check(!AlphaControlPolicy.isBlockedTarget(pkg, null), "package discovery stays available");
+        check(AlphaControlPolicy.isBlockedObservation(pkg, null), "a missing activity is not Files");
+        var bound = AlphaAccessibilityService.nextActivityWindow(null, state, pkg, files, 42, 0, (p, a) -> false);
+        check(bound != null && bound.id() == 42, "Files named the window");
+        check(AlphaAccessibilityService.nextActivityWindow(bound, windows, null, null, 55, 0, (p, a) -> false) == bound, "overlay churn");
+        check(AlphaAccessibilityService.nextActivityWindow(bound, state, null, null, 42, 0, (p, a) -> false) == null, "owner disappeared");
+        check(files.equals(AlphaAccessibilityService.activityOnWindow(pkg, files, bound, 42)), "current Files");
+        check(AlphaAccessibilityService.activityOnWindow(pkg, files, bound, 43).isEmpty(), "different window");
+        check(AlphaAccessibilityService.nextActivityWindow(bound, windows, "", "", 42,
+            android.view.accessibility.AccessibilityEvent.WINDOWS_CHANGE_REMOVED, (p, a) -> false) == null, "removed window");
+        for (String next : List.of("", "android.view.View", drive, "other.Unknown")) {
+            var retired = AlphaAccessibilityService.nextActivityWindow(bound, state, pkg, next, 42, 0, (p, a) -> true);
+            check(retired == null, "same-window change revokes Files identity");
+            String cached = AlphaAccessibilityService.resolveNextActivity(pkg, pkg, files, next);
+            String actual = AlphaAccessibilityService.activityOnWindow(pkg, cached, retired, 42);
+            check(AlphaControlPolicy.isBlockedObservation(pkg, actual), "unconfirmed or secure Files activity");
+            check("BLOCKED_PACKAGE".equals(AlphaUiControlExecutor.checkLiveForegroundForOp(
+                "ui_read_tree", Display.DEFAULT_DISPLAY, pkg, pkg, actual, false)), "tree denied");
+            var sample = new AlphaAccessibilityService.CapturedObservation(1, pkg, actual, null,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 42, List.of());
+            check(!AlphaUiControlExecutor.matchesCaptureWindow(sample, pkg, 42), "unconfirmed screenshot refused");
+        }
+    }
+
+    // spec/app/control/index.md, "No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app"
+    @Test
+    public void restrictedAppsNeedTheirOwnCurrentActivityAfterAProtectedWindow() {
+        int state = android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+        for (String pkg : List.of("com.android.vending", "com.google.android.gms")) {
+            String browse = pkg + ".BrowseActivity";
+            String blocked = pkg + ".AuthActivity";
+            check(!AlphaControlPolicy.isBlockedTarget(pkg, null), "package discovery");
+            var visit = AlphaAccessibilityService.nextActivityWindow(null, state, pkg, browse, 42, 0, (p, a) -> true);
+            check(browse.equals(AlphaAccessibilityService.activityOnWindow(pkg, browse, visit, 42)), "declared activity");
+            check(AlphaAccessibilityService.activityOnWindow(pkg, browse, visit, 43).isEmpty(), "new window");
+            check(AlphaAccessibilityService.activityOnWindow(pkg, blocked, visit, 42).isEmpty(), "changed activity");
+            check(AlphaAccessibilityService.activityOnWindow(AlphaControlPolicy.FILES_PACKAGE,
+                AlphaControlPolicy.FILES_ACTIVITY, visit, 42).isEmpty(), "changed package");
+            check(AlphaAccessibilityService.nextActivityWindow(visit, state, pkg, pkg + ".Panel", 42, 0,
+                (p, a) -> false) == null, "undeclared class");
+            for (String cls : List.of("", "android.view.View", "android.app.Dialog", blocked)) {
+                var retired = AlphaAccessibilityService.nextActivityWindow(visit, state, pkg, cls, 42, 0, (p, a) -> true);
+                check(retired == null, "identity withdrawn");
+                String actual = AlphaAccessibilityService.activityOnWindow(pkg, browse, retired, 42);
+                check("BLOCKED_PACKAGE".equals(AlphaUiControlExecutor.checkLiveForegroundForOp(
+                    "ui_click", Display.DEFAULT_DISPLAY, pkg, pkg, actual, false)), "no cached activity after protection");
+                check(!AlphaUiControlExecutor.matchesCaptureWindow(new AlphaAccessibilityService.CapturedObservation(
+                    2, pkg, actual, null, AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 42, List.of()), pkg, 42),
+                    "no capture without activity evidence");
+            }
+        }
+    }
+
     /** Verify blocked packages, Play Store billing activities, HTTPS URLs, screen protection, and keycode allowlists. */
     @Test
     public void testPolicyRules() {
         check(AlphaControlPolicy.isBlockedTarget("com.android.permissioncontroller", null), "permissioncontroller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.packageinstaller", null), "packageinstaller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.settings", null), "settings must be blocked");
+        check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.drive.DriveActivity"), "Drive must be blocked before sign-in");
+        check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.native.files", ".drive.driveactivity"), "short Drive name");
+        check(!AlphaControlPolicy.isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.FilesActivity"), "Files has independent permission checks");
         for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.native.calendar", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
             check(AlphaControlPolicy.isBlockedTarget(target, null), target + " must be blocked");
         }
@@ -680,6 +749,63 @@ public final class AlphaControlPolicyTest {
             check(!reconnect.await(300, TimeUnit.MILLISECONDS), "a late withdrawal must not clear a fresh target");
             pending.complete(ok);
             check(reconnect.await(2, TimeUnit.SECONDS), "reconnect publishes without another screen event");
+        } finally {
+            pending.complete(ok);
+            executor.stop();
+        }
+    }
+
+    // spec/app/control/index.md, "Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock"
+    @Test
+    public void returningFromABlockedActivityWaitsForOneWithdrawal() throws Exception {
+        var started = new CountDownLatch(1);
+        var retiring = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        var drained = new CountDownLatch(1);
+        var interrupts = new AtomicInteger();
+        var observations = new AtomicInteger();
+        var pending = new CompletableFuture<AlphaUiControlExecutor.TransportResponse>();
+        var ok = new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8));
+        var executor = new AlphaUiControlExecutor(null, (method, path, body) -> {
+            check(!"/api/alpha-control/observe".equals(path), "a retired capture never reaches the wire");
+            if ("/api/alpha-control/interrupt".equals(path)) {
+                if (new String(body, StandardCharsets.UTF_8).contains("blocked_package")) {
+                    interrupts.incrementAndGet();
+                    retiring.countDown();
+                    return pending;
+                }
+                drained.countDown();
+            }
+            return CompletableFuture.completedFuture(ok);
+        }, null, (includeNonInteractive, maxNodes, readback, share) -> {
+            int count = observations.incrementAndGet();
+            if (count == 1) started.countDown();
+            else if (pending.isDone()) returned.countDown();
+            return count;
+        }, () -> true, 0L);
+        try {
+            executor.start();
+            check(started.await(2, TimeUnit.SECONDS), "initial screen");
+            String pkg = "com.android.vending";
+            var before = executor.captureGuard();
+            check(before.getAsBoolean(), "capture can begin");
+            executor.onForegroundChanged(pkg, "AuthActivity");
+            check(retiring.await(2, TimeUnit.SECONDS), "blocked activity withdraws immediately");
+            executor.onForegroundChanged(pkg, "AuthActivity");
+            check(!executor.captureGuard().getAsBoolean(), "no capture during withdrawal");
+            executor.onForegroundChanged(pkg, "BrowseActivity");
+            pending.complete(ok);
+            check(returned.await(2, TimeUnit.SECONDS), "the current screen is published after withdrawal");
+            var old = new AlphaAccessibilityService.CapturedObservation(1, pkg, "BrowseActivity", null,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 4, List.of());
+            for (var body : List.of(AlphaUiControlExecutor.ObservationBody.SCREEN, AlphaUiControlExecutor.ObservationBody.TARGET)) {
+                check(executor.postObservation(null, old, null, body, null, before, null) == 0,
+                    "return to the same activity cannot revive a pre-interrupt capture");
+            }
+            check(executor.captureGuard().getAsBoolean(), "new captures are available");
+            executor.onServiceStateChanged(false);
+            check(drained.await(2, TimeUnit.SECONDS), "all earlier interruptions have finished");
+            check(interrupts.get() == 1 && observations.get() == 2, "one withdrawal and one current screen");
         } finally {
             pending.complete(ok);
             executor.stop();

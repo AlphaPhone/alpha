@@ -10,7 +10,11 @@ export interface MailQuestion {
   readonly notice?: { accept(): boolean!!; dismiss(): void!! }
 }
 
-type MailReview = { readonly question?: MailQuestion; readonly failure?: "tooLarge" | "changed" | "unselected" }
+type MailReview = {
+  readonly question?: MailQuestion
+  readonly failure?: "tooLarge" | "changed" | "unselected"
+  readonly chat?: { readonly account: number; readonly message: number; readonly ticket: number; open(): boolean!! }
+}
 
 export service MailQuestions {
   snapshot(): MailReview

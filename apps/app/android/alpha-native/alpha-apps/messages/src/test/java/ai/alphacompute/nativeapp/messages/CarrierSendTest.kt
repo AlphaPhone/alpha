@@ -32,6 +32,33 @@ class CarrierSendTest {
         assertEquals(listOf(first, mine, second), group.conversation(null))
         assertEquals(listOf(first), MmsAddresses(first, listOf(mine)).conversation(null))
         assertEquals(listOf(first, mine, second), group.conversation("5550197"))
+        for (id in listOf(-1, Int.MAX_VALUE)) {
+            assertNull(confirmedReceivingNumber(id, { error("No SIM lookup") }, { error("No number lookup") }))
+        }
+        assertNull(confirmedReceivingNumber(3, { null }, { error("Inactive SIM") }))
+        assertNull(confirmedReceivingNumber(3, { -1 }, { error("Unassigned slot") }))
+        var slot = 0
+        val changed = confirmedReceivingNumber(3, { slot }) {
+            slot = 1
+            mine
+        }
+        assertNull(changed)
+        assertEquals(listOf(first, mine, second), group.conversation(changed))
+        assertEquals(mine, confirmedReceivingNumber(3, { slot }) { id -> mine.takeIf { id == 3 } })
+    }
+
+    // spec/app/messages/composer.md, "An addressed send names the exact number, text and SIM before it can send"
+    @Test
+    fun aMissingOrPlaceholderSubscriptionNeverBecomesAnActualSim() {
+        assertNull(mmsLineId(null))
+        assertNull(mmsLineId(-1L))
+        assertNull(mmsLineId(Int.MAX_VALUE.toLong()))
+        assertNull(mmsLineId(1L shl 32))
+        assertEquals(0, mmsLineId(0L))
+        assertEquals(3, mmsLineId(3L))
+        val ambiguous = SmsLines(listOf(SmsLine(Int.MAX_VALUE, "Automatic"), line), line.id, true)
+        assertNull(ambiguous.selected(Int.MAX_VALUE))
+        assertEquals(line, ambiguous.selected(null))
     }
 
     @Test

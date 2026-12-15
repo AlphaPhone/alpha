@@ -2,10 +2,10 @@
 import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, type MapViewProps, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
-import { type CSSProperties, type PointerEvent, type ReactNode, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
 import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { sheetAtRest, thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -443,7 +443,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
     || state.question !== "NoQuestion" || state.explaining || state.fromEvent !== 0
     ? undefined : state.searching ? "maps-search" : "maps-browse";
-  const placeVisit = spot === undefined || placeReturnLayer === undefined ? undefined : mapPlaceVisit(state);
+  const placeVisit = spot === undefined || (placeReturnLayer === undefined && !(now === "Place" && info.infoOpen)) ? undefined : mapPlaceVisit(state);
+  const placeExit = standalone && placeReturnLayer && placeVisit && ordinaryPlaceResize(state)
+    ? { layer: placeReturnLayer, ref: (button: HTMLButtonElement | null) => bindPlaceExit(button, runtime, state) } as const : undefined;
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
   const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
@@ -521,7 +523,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           onLead={now === "Browse" ? openSearch : leave}
           thinLead={!standalone ? undefined : now === "Browse" && openSearch
             ? { layer: "maps-search", ref: (button) => bindOpenSearch(button, runtime, state) }
-            : now === "Search" ? { layer: "maps-browse" } : undefined}
+            : now === "Search" ? { layer: "maps-browse" } : placeExit}
           aria-label="Search Maps"
           data-screen-value-withheld=""
           data-alpha-thin-control={now === "Search" ? "" : undefined}
@@ -601,7 +603,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         onRecent={setTyped} typed={typed} runtime={searchRuntime} standalone={standalone} />}
       {now === "Place" && spot !== undefined && <PlaceSheet key={`${state.link.account}:${state.place}`}
         screen={screen} state={state} spot={spot} kept={kept} height={cardHeight} back={back} outside={saysOutsideCoverage(state, inside)}
-        returnLayer={placeReturnLayer} visit={placeVisit} thinRuntime={standalone ? runtime : undefined} />}
+        returnLayer={placeReturnLayer} visit={placeVisit} thinRuntime={standalone ? runtime : undefined} exit={placeExit?.ref} />}
       {now === "Directions" && <DirectionsSheet screen={screen} state={state} store={store} way={way} alternatives={alternatives} height={cardHeight} onScreen={settledDirections} thinRuntime={standalone ? runtime : undefined} />}
     </section>
   );
@@ -619,15 +621,17 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
   const creditsLayer = source !== undefined && info.infoOpen ? mapsCreditsLayer : undefined;
   const thinCredits = standalone ? source : undefined;
   const launcherCredits = !standalone && source !== undefined;
+  const visit = useMemo(() => ({ source: source?.visit, open: info.infoOpen }), [source?.visit, info.infoOpen]);
   const toggleCredits = (button: HTMLButtonElement) => {
     const open = info.infoOpen;
     const destination = launcherCredits ? mapCreditsDestination(button, runtime, source, open) : undefined;
+    if (launcherCredits && !destination && claimScreenPress(button, () => Promise.resolve(false))) return;
     const moved = credits.send({ type: open ? "closeInfo" : "openInfo" });
     if (!launcherCredits) { void moved; return; }
     reportScreenPress(button, moved.then((result) => destination !== undefined && Exit.isSuccess(result) && (() => {
       const screen = seeScreen(button.ownerDocument);
       if (screen?.root === undefined) return false;
-      const anchor = open ? screen.root.querySelector('[data-alpha-thin-layer="maps-browse"]') : screen.root;
+      const anchor = open ? screen.root.querySelector(`[data-alpha-thin-layer="${source.layer}"]`) : screen.root;
       return anchor !== null && destination(anchor);
     })));
   };
@@ -636,7 +640,7 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
       {badgeOnly(state.link)
         ? drawn && credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
         : (
-          <span className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
+          <span data-screen-withheld="" className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
             {style.kind === "raster"
               ? coverage?.available ? coverage.attribution : null
               : <><a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>{coverage?.available && coverage.attribution !== "" && ` · ${coverage.attribution}`}</>}
@@ -646,10 +650,13 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
         <div data-alpha-thin-layer={creditsLayer} data-alpha-thin-describe={creditsLayer === undefined ? undefined : ""}
           className="pointer-events-auto relative -order-1 shrink-0">
           <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
+            data-screen-withheld={mode(state) === "Place" && source === undefined ? "" : undefined}
+            data-screen-fully-visible={source?.layer === "maps-place" ? "" : undefined}
             aria-controls={info.infoOpen ? creditsPanelId : undefined}
             data-alpha-thin-control={thinCredits ? info.infoOpen ? thinCredits.layer : mapsCreditsLayer : undefined}
             data-screen-press-receipt={launcherCredits ? "" : undefined}
-            ref={thinCredits ? (button) => bindMapCredits(button, runtime, thinCredits, info.infoOpen) : undefined}
+            ref={thinCredits ? (button) => bindMapCredits(button, runtime, thinCredits, info.infoOpen)
+              : launcherCredits ? (button) => button ? bindScreenControlVisit(button, visit) : undefined : undefined}
             onClick={(event) => toggleCredits(event.currentTarget)}><Info className="size-5" /></MapsRoundButton>
           {info.infoOpen && (
             <div id={creditsPanelId} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
@@ -678,7 +685,7 @@ function ordinaryMaps(state: State, location: "idle" | "idle-or-quiet" = "idle")
 }
 
 function ordinarySearch(state: State): boolean {
-  return ordinaryMaps(state) && canSearch(state, "", 0);
+  return ordinaryMaps(state, state.query === "" ? "idle-or-quiet" : "idle") && canSearch(state, "", 0);
 }
 
 function ordinaryBrowse(state: State): boolean {
@@ -724,11 +731,6 @@ const searchVisit = (state: State) => JSON.stringify([state.link.account, state.
 const mapSearchVisit = (state: State) => JSON.stringify([mapSurfaceVisit(state), state.search.ticket, state.types, state.sheet]);
 const mapPlaceVisit = (state: State) => JSON.stringify([state.link.account, state.place, state.details.ticket]);
 
-function sheetAtRest(root: HTMLElement, pane: HTMLElement) {
-  const sheet = pane.getBoundingClientRect();
-  return pane.offsetParent === root && sheet.height > 0 && Math.abs(sheet.bottom - root.getBoundingClientRect().bottom) <= 1;
-}
-
 // spec/app/maps/index.md, "Story: Search for a place"
 function bindOpenSearch(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
   if (button === null) return undefined;
@@ -748,10 +750,12 @@ function bindOpenSearch(button: HTMLButtonElement | null, runtime: MapsRuntime, 
   }, source, "layout");
 }
 
-type MapCreditsSource = { readonly layer: "maps-browse" | "maps-search"; readonly visit: string };
+type MapSurfaceSource = { readonly layer: "maps-browse" | "maps-search"; readonly visit: string };
+type MapCreditsSource = MapSurfaceSource | { readonly layer: "maps-place"; readonly visit: string };
 
 function mapCreditsSource(state: State, standalone: boolean): MapCreditsSource | undefined {
   if (ordinaryBrowse(state)) return { layer: "maps-browse", visit: mapSurfaceVisit(state) };
+  if (ordinaryPlaceResize(state) && !state.restricted) return { layer: "maps-place", visit: placeResizeVisit(state) };
   if (!standalone || !ordinarySearch(state)) return undefined;
   return { layer: "maps-search", visit: mapSearchVisit(state) };
 }
@@ -763,10 +767,12 @@ function bindMapCredits(button: HTMLButtonElement | null, runtime: MapsRuntime, 
 }
 
 function mapCreditsDestination(button: HTMLButtonElement, runtime: MapsRuntime, source: MapCreditsSource, open: boolean) {
-  const root = button.closest(`[data-alpha-thin-layer='${source.layer}']`);
+  const place = source.layer === "maps-place";
+  const root = button.closest<HTMLElement>(place ? "section[aria-label='Maps']" : `[data-alpha-thin-layer='${source.layer}']`);
   const holder = button.parentElement;
   const canvas = root?.querySelector("canvas.maplibregl-canvas");
   if (!root || !holder || !canvas) return undefined;
+  const card = place ? root.querySelector<HTMLElement>(":scope > section[aria-label='Place details']") : null;
   const search = source.layer === "maps-search";
   const field = search ? root.querySelector<HTMLInputElement>("input[type='search']") : null;
   const sheet = search ? root.querySelector("[aria-label='Search results']") : null;
@@ -778,6 +784,8 @@ function mapCreditsDestination(button: HTMLButtonElement, runtime: MapsRuntime, 
     const body = panel();
     const currentSource = mapCreditsSource(map, search);
     return currentSource?.layer === source.layer && currentSource.visit === source.visit && map.link.surface === "Drawn"
+      && (!place || (card !== null && card.dataset.alphaMapsPlaceVisit === mapPlaceVisit(map) && sheetAtRest(root, card)
+        && (shown || (card.dataset.alphaThinLayer === "maps-place" && visiblePlaceClose(card)))))
       && (!search || (field !== null && sheet !== null && root.contains(field) && root.contains(sheet) && field.value === query))
       && credits.drawn && credits.plane === map.link.plane && credits.infoOpen === shown
       && button.getAttribute("aria-expanded") === String(shown) && (shown
@@ -786,7 +794,12 @@ function mapCreditsDestination(button: HTMLButtonElement, runtime: MapsRuntime, 
   };
   if (!current(open)) return undefined;
   return (anchor: Element) => root.contains(canvas) && holder.contains(button) && current(!open)
-    && (open ? anchor === root && !before?.isConnected : anchor === holder && (panel()?.getClientRects().length ?? 0) > 0);
+    && (open ? anchor === (card ?? root) && !before?.isConnected : anchor === holder && (panel()?.getClientRects().length ?? 0) > 0);
+}
+
+function visiblePlaceClose(card: Element): boolean {
+  const close = card.querySelector<HTMLButtonElement>("button[aria-label='Close place'][data-alpha-thin-control]");
+  return close !== null && !close.disabled && !isScreenTargetProtected(close) && screenFullyVisible(close);
 }
 
 function bindClearSearch(button: HTMLButtonElement | null, runtime: Shown<ScreenMachine | CreditsMachine | Atlas | Resident>["runtime"], state: State, typed: string) {
@@ -819,10 +832,10 @@ function placeKindVisit(state: State) {
   return settledSearch(state) && state.query === "" && state.search.status === "Idle" ? mapSearchVisit(state) : undefined;
 }
 
-type RecenterSource = MapCreditsSource & Pick<Seen, "view" | "showings" | "here"> & { readonly session: number };
+type RecenterSource = MapSurfaceSource & Pick<Seen, "view" | "showings" | "here"> & { readonly session: number };
 
 function recenterVisit(state: State) {
-  if (!canUseMyLocation(state) || !allows(state.link.location) || state.link.surface !== "Drawn"
+  if (state.link.locator !== "Nobody" || !canUseMyLocation(state) || !allows(state.link.location) || state.link.surface !== "Drawn"
     || state.pressing || state.pinning || state.pausing || state.waitingProvider || state.owedLocate || state.results !== 0
     || (!ordinaryBrowse(state) && (state.sheet !== "Peek" || placeKindVisit(state) === undefined))) return undefined;
   return JSON.stringify([mode(state), mapSearchVisit(state), state.link.location.grant]);
@@ -933,7 +946,7 @@ function resultVisit(state: State, typed: string, store: AtlasStore, results: Se
 // spec/app/maps/index.md, "A result opens its place"
 function captureResult(button: HTMLButtonElement, source: ResultList & ResultRow) {
   const { runtime, store, visit, typed, results, place, spot, index } = source;
-  const root = button.closest("[data-alpha-thin-layer='maps-search']");
+  const root = button.closest<HTMLElement>("[data-alpha-thin-layer='maps-search']");
   const input = root?.querySelector<HTMLInputElement>("input[type='search']");
   const sheet = button.closest("[aria-label='Search results']");
   if (!root || !input || !sheet) return undefined;
@@ -954,7 +967,7 @@ function captureResult(button: HTMLButtonElement, source: ResultList & ResultRow
       return accepted;
     },
     arrived(anchor: Element) {
-      if (!accepted || sheet.isConnected || !root.contains(anchor)) return false;
+      if (!accepted || sheet.isConnected || !root.contains(anchor) || !(anchor instanceof HTMLElement) || !sheetAtRest(root, anchor)) return false;
       const back = anchor.querySelector<HTMLButtonElement>("button[aria-label='Close place'][data-alpha-thin-control='maps-search']");
       const [after, credits] = readMapScreen(runtime);
       const currentSpot = store.spot(place);
@@ -1089,18 +1102,46 @@ function bindPlaceNavigation(button: HTMLButtonElement | null, source: "maps-pla
   return thinScreenDestination(button, () => {
     const from = button.closest("[data-alpha-thin-layer]");
     if (from?.getAttribute("data-alpha-thin-layer") !== source || from.getAttribute("data-alpha-maps-place-visit") !== visit) return undefined;
-    return (anchor) => anchor.getAttribute("data-alpha-thin-layer") === destination && anchor.getAttribute("data-alpha-maps-place-visit") === visit;
+    const root = from.closest<HTMLElement>("section[aria-label='Maps']");
+    return (anchor) => anchor.getAttribute("data-alpha-thin-layer") === destination
+      && anchor.getAttribute("data-alpha-maps-place-visit") === visit
+      && (destination !== "maps-place" || (root !== null && anchor instanceof HTMLElement
+        && sheetAtRest(root, anchor) && visiblePlaceClose(anchor)));
   }, JSON.stringify([source, visit]));
 }
 
+const cardVisit = (state: State) => JSON.stringify([placeResizeVisit(state), state.link.session, state.searching, state.search.ticket]);
+
+// spec/app/maps/index.md, "Story: Look at a place"
+function bindPlaceExit(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
+  if (!button) return;
+  const visit = cardVisit(state);
+  return thinScreenDestination(button, () => {
+    const root = button.closest<HTMLElement>("section[aria-label='Maps']");
+    const card = root?.querySelector<HTMLElement>("section[data-alpha-thin-layer='maps-place']");
+    const [before, info] = readMapScreen(runtime);
+    if (!root || !card || info.infoOpen || !ordinaryPlaceResize(before) || cardVisit(before) !== visit
+      || card.dataset.alphaMapsPlaceVisit !== mapPlaceVisit(before) || !visiblePlaceClose(card) || !sheetAtRest(root, card)) return undefined;
+    const expected = backState(before).state;
+    return (anchor) => {
+      const [after, credits] = readMapScreen(runtime);
+      return anchor === root && !card.isConnected && !credits.infoOpen && mode(after) === mode(expected)
+        && mapSurfaceVisit(after) === mapSurfaceVisit(expected) && searchVisit(after) === searchVisit(expected);
+    };
+  }, visit);
+}
+
 /** A place's card: its name and kind, Directions, Save, Share and the like, its address and number. */
-function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLayer, visit, thinRuntime }: {
+function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLayer, visit, thinRuntime, exit }: {
   screen: Screen; state: State; spot: Spot; kept: Kept | undefined; height: number | string; back: (() => void) | undefined;
   outside: boolean; returnLayer: "maps-search" | "maps-browse" | undefined; visit: string | undefined; thinRuntime?: MapsRuntime | undefined;
+  exit: RefCallback<HTMLButtonElement> | undefined;
 }) {
   const [draft, setDraft] = useState({ name: "", revision: 0 });
   const setName = (name: string) => setDraft((previous) => ({ name, revision: previous.revision + 1 }));
   const [sharing, setSharing] = useState(0);
+  const shareOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const shareCloseRef = useRef<HTMLButtonElement | null>(null);
   const { can, send } = screen;
   const shareTo = sharedFromThePanel.filter(({ kind }) => can({ type: "handOn", kind })).map(({ label, Icon, kind }) => ({ label, Icon, choose: () => { setSharing(0); void send({ type: "handOn", kind }); } }));
   // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": Save keeps the pin under the name the owner gave it, as v119's toggleSaved kept its label (ui/maps/maps-screen.ts:843-856)
@@ -1111,6 +1152,29 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const number = placeNumber(spot.phone);
   const editingName = state.renaming && can(apply);
   const sharingPlace = sharing === state.place && shareTo.length > 0;
+  const shareVisit = exit && shareTo.length > 0 ? cardVisit(state) : undefined;
+  const shareDialog = () => shareCloseRef.current?.closest("[role='dialog'][data-alpha-thin-layer='maps-share'][data-state='open']");
+  const bindShare = (closing: boolean) => (button: HTMLButtonElement | null) => {
+    (closing ? shareCloseRef : shareOpenerRef).current = button;
+    if (!button || !thinRuntime || !shareVisit || sharingPlace !== closing) return;
+    return thinScreenDestination(button, () => {
+      const trigger = shareOpenerRef.current;
+      const card = trigger?.closest<HTMLElement>("section[aria-label='Place details']");
+      const root = card?.parentElement;
+      const dialog = shareDialog();
+      if (!trigger || !card || !root || (closing ? !dialog?.contains(button) : dialog || trigger !== button)) return undefined;
+      const samePlace = () => {
+        const [live, info] = readMapScreen(thinRuntime);
+        return !info.infoOpen && ordinaryPlaceResize(live) && cardVisit(live) === shareVisit
+          && !live.restricted && !googleShown(live) && shareOpenerRef.current === trigger && card.contains(trigger)
+          && sheetAtRest(root, card);
+      };
+      if (!samePlace()) return undefined;
+      return (anchor) => samePlace() && (closing
+        ? !dialog?.isConnected && anchor === card && visiblePlaceClose(card) && screenFullyVisible(trigger)
+        : anchor === shareDialog() && shareCloseRef.current !== null && screenFullyVisible(shareCloseRef.current));
+    }, shareVisit);
+  };
   const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
     : editingName ? "maps-place-name" : "maps-place";
   const directionsVisit = placeLayer === "maps-place" ? visit : undefined;
@@ -1121,7 +1185,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   return (
     <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
       data-alpha-thin-layer={placeLayer} data-alpha-thin-ready={placeLayer === undefined ? undefined : placeReady}
-      data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={directionsVisit}>
+      data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={sharingPlace || state.renaming ? undefined : visit}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" resizeFrame={resizeFrame} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div className="flex items-start gap-2">
@@ -1132,7 +1196,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
             <div data-screen-withheld="" className="mt-1.5 text-sm text-muted-foreground">{subtitle ?? "Place"}</div>
             {spot.hours !== undefined && <div data-screen-withheld="" className="mt-1 text-sm"><span className="font-semibold">Hours</span><span className="text-muted-foreground">{` · ${spot.hours}`}</span></div>}
           </div>
-          <MapsRoundButton tone="fill" size="sm" aria-label="Close place" data-alpha-thin-control={placeLayer === "maps-place" ? returnLayer : undefined} className="-mt-0.5 -mr-1.5" disabled={!back} onClick={back}><X className="size-4.5" /></MapsRoundButton>
+          <MapsRoundButton tone="fill" size="sm" aria-label="Close place" ref={exit} data-alpha-thin-control={placeLayer === "maps-place" ? returnLayer : undefined} className="-mt-0.5 -mr-1.5" disabled={!back} onClick={back}><X className="size-4.5" /></MapsRoundButton>
         </div>
         <div className="mt-5 flex items-center gap-2">
           {can({ type: "openDirections" }) && <MapsPillButton className="flex-1" aria-label="Directions"
@@ -1141,7 +1205,9 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
           {kept === undefined
             ? can({ type: "namePlace", name: saveName }) && <MapsRoundButton aria-label="Save" aria-pressed={false} onClick={() => void send({ type: "namePlace", name: saveName })}><Star /></MapsRoundButton>
             : can({ type: "forgetPlace" }) && <MapsRoundButton aria-label="Remove from saved" aria-pressed data-consequence="destructive" className="text-primary" onClick={() => void send({ type: "forgetPlace" })}><Star className="fill-current" /></MapsRoundButton>}
-          {shareTo.length > 0 && <MapsRoundButton aria-label="Share" onClick={() => setSharing(state.place)}><Share2 /></MapsRoundButton>}
+          {shareTo.length > 0 && <MapsRoundButton aria-label="Share" ref={bindShare(false)}
+            data-alpha-thin-control={shareVisit && !sharingPlace ? "maps-share" : undefined}
+            data-consequence={shareVisit ? "none" : undefined} onClick={() => setSharing(state.place)}><Share2 /></MapsRoundButton>}
           {spot.website !== undefined && can({ type: "handOn", kind: "Website" }) && <MapsRoundButton aria-label="Website" data-consequence="outward" onClick={() => void send({ type: "handOn", kind: "Website" })}><Globe /></MapsRoundButton>}
           {outside && can({ type: "handOn", kind: "MapsApp" }) && <MapsRoundButton aria-label="Open in another app" data-consequence="outward" onClick={() => void send({ type: "handOn", kind: "MapsApp" })}><ExternalLink /></MapsRoundButton>}
         </div>
@@ -1167,7 +1233,8 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
         )}
         {!hasRoom(state.saved, state.place) && !googleShown(state) && kept === undefined && <p className="mt-2 text-sm text-muted-foreground">Saved places full</p>}
       </div>
-      <SharePanel open={sharingPlace} close={() => setSharing(0)} destinations={shareTo} />
+      <SharePanel open={sharingPlace} close={() => setSharing(0)} destinations={shareTo}
+        {...(shareVisit && sharingPlace && { screenClose: { layer: "maps-share", returnLayer: "maps-place", bind: bindShare(true) } })} />
     </MapsSheet>
   );
 }

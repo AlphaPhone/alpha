@@ -1,6 +1,8 @@
 import { pathToFileURL } from "node:url";
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
+import { undoWindow } from "../gen/app__calendar.ts";
+import { quickDispatch, quickResult } from "../gen/app__calendar__editor.ts";
 import { touch } from "./capture/flows/shell.ts";
 
 let browser: Browser;
@@ -250,6 +252,50 @@ it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms 
   expect(await action("reviewPlan").count()).toBe(0);
 });
 
+it.each(accountBuilds)('Keeps the %s SIM read separate from EID and private for the visit (spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM")', async build => {
+  const { page, phone, ask, action } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  if (build === "launcher") await phone.locator('[data-proto-id="settings-row-general"]').click();
+  const open = phone.locator('[data-proto-id="gen-carrier-row"]');
+  if (build === "native") expect(await open.getAttribute("data-native-control")).toBeNull();
+  await open.click();
+  const ids = phone.locator('[data-proto-id="carrier-identifiers"]');
+  const eid = phone.locator('[data-proto-id="carrier-id-eid"]');
+  expect(await ids.count()).toBe(0);
+  expect(await action("askEid").count()).toBe(0);
+  await action("showIdentifiers").click();
+  await ids.waitFor();
+  expect(await ids.innerText()).toContain("Access denied by Android");
+  expect(await action("copyValue").count()).toBe(2);
+  expect(await eid.count()).toBe(0);
+  expect(await ask("What controls are visible")).toContain("can’t use this screen");
+  await action("askEid").click();
+  await eid.click();
+  expect(await phone.locator('[data-proto-id="toast-active"]').innerText()).toBe("Copied");
+  expect(await action("copyValue").count()).toBe(3);
+  await phone.locator('[data-act="sys-back"]').click();
+  await open.click();
+  expect(await ids.count()).toBe(0);
+  await action("showIdentifiers").click();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  expect(await action("showIdentifiers").innerText()).toContain("Show identifiers");
+  expect(await ids.count()).toBe(0);
+});
+
+it('Keeps a failed carrier read private and allows a retry (spec/app/settings/carrier.md, "A read can fail")', async () => {
+  const { page, phone, action, scenario } = await preview("index");
+  await selectNativeBuild(page);
+  await scenario("carrier-error");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  await phone.locator('[data-proto-id="gen-carrier-row"]').click();
+  await action("showIdentifiers").click();
+  await phone.getByText("Read unavailable", { exact: true }).waitFor();
+  expect(await action("copyValue").count()).toBe(0);
+  expect(await action("askEid").count()).toBe(0);
+  expect(await action("showIdentifiers").isEnabled()).toBe(true);
+});
+
 it('Separates reported device settings from unconfirmed choices (spec/app/settings/preferences.md, "Story: Check which device settings took effect")', async () => {
   const { phone, page, scenario } = await preview("index");
   await selectNativeBuild(page);
@@ -469,6 +515,103 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   expect(await offer()).toContain("can’t use this screen");
 });
 
+it('Keeps native Notes editable without offering dictation while the resident is stopped (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")', async () => {
+  const { page, phone, scenario } = await preview("index");
+  await selectNativeBuild(page);
+  await scenario("agent-stopped");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Notes");
+  await phone.locator('[data-proto-id="note-new-btn"]').click();
+  const body = phone.locator('[data-proto-id="note-ed-body"]');
+  await body.fill("Typed while stopped");
+  await phone.locator('[data-proto-id="note-more-btn"]').click();
+  expect(await phone.locator('[data-proto-id="note-more-menu"]').count()).toBe(1);
+  expect(await phone.locator('[data-proto-id="note-menu-dictate"]').count()).toBe(0);
+  expect(await body.inputValue()).toBe("Typed while stopped");
+});
+
+it('Requires review before appending native Notes dictation (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")', async () => {
+  const { page, phone } = await preview("index");
+  await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await jump.selectOption("Notes");
+  await control("note-new-btn").click();
+  const body = control("note-ed-body");
+  await body.fill("Shopping list");
+  const review = async () => {
+    await control("note-more-btn").click();
+    await control("note-menu-dictate").click();
+    const dialog = control("note-dictation");
+    await dialog.getByRole("button", { name: "Start", exact: true }).click();
+    await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+    expect(await dialog.innerText()).toContain("Pick up the prints on Saturday morning.");
+    expect(await body.inputValue()).toBe("Shopping list");
+  };
+  await review();
+  await control("note-dictation-cancel").click();
+  await review();
+  await control("note-dictation-next").click();
+  expect(await body.inputValue()).toBe("Shopping list\nPick up the prints on Saturday morning.");
+  await control("note-more-btn").click();
+  await control("note-menu-dictate").click();
+  await jump.selectOption("Clock");
+  await jump.selectOption("Notes");
+  expect(await control("note-dictation").count()).toBe(0);
+});
+
+it.each(accountBuilds)('Keeps login details out of the %s Browser and gives filling to Android (spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site")', async build => {
+  const { page, phone } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const offer = control("browser-autofill-bar");
+  const menu = async (id: string) => {
+    await control("br-menu-btn").click();
+    expect(await offer.count()).toBe(0);
+    await control(id).click();
+  };
+  const open = async (url: string) => {
+    await control("br-url-pill").click();
+    const address = control("browser-address-input");
+    await address.fill(url);
+    await address.press("Enter");
+    await control("browser-article").waitFor();
+  };
+  const site = "https://bank.example.com/signin";
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Browser");
+  await open(site);
+  expect(await offer.count()).toBe(0);
+  await menu("br-menu-passwords");
+  await control("pw-unlock-btn").click();
+  await control("passwords-sheet-close").click();
+  expect(await phone.innerText()).not.toContain("alex@example.com");
+  expect(await offer.count()).toBe(build === "native" ? 0 : 1);
+  await menu("br-menu-passwords");
+  await control("pw-autofill-btn").click();
+  expect(await control("pw-autofill-btn").innerText()).toContain("Use for autofill");
+  await control("passwords-sheet-close").click();
+  expect(await offer.count()).toBe(build === "native" ? 0 : 1);
+  if (build === "launcher") {
+    await offer.getByRole("button", { name: "Dismiss login autofill" }).click();
+    expect(await offer.count()).toBe(0);
+    await menu("br-menu-reload");
+    await offer.getByRole("button", { name: "Fill bank.example.com login" }).click();
+    expect(await control("passwords-sheet").count()).toBe(1);
+    await control("passwords-sheet-close").click();
+    expect(await phone.getByLabel("Site username").inputValue()).toBe("");
+    expect(await phone.getByLabel("Site password").inputValue()).toBe("");
+  }
+  for (const url of ["http://bank.example.com/signin", "https://other.bank.example.com/signin", "https://bank.example.com:8443/signin"]) {
+    await open(url);
+    expect(await offer.count()).toBe(0);
+  }
+  await menu("br-menu-private-tab");
+  const search = control("browser-newtab-search");
+  await search.fill(site);
+  await search.press("Enter");
+  await control("browser-login-form").waitFor();
+  expect(await offer.count()).toBe(0);
+});
+
 it.each(accountBuilds)('Keeps Back with the front Browser layer and selected tab in %s (spec/app/browser/index.md, "One layer at a time covers the page, and Back uncovers it"; spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page")', async build => {
   const { page, phone, ask, scenario } = await preview("index");
   if (build === "native") await selectNativeBuild(page);
@@ -501,6 +644,14 @@ it.each(accountBuilds)('Keeps Back with the front Browser layer and selected tab
   expect(await article.innerText()).toContain("Alpha Phone");
   await scenario("loading");
   await jump.selectOption("Browser");
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  const pending = phone.getByRole("textbox", { name: "Ask Alpha" });
+  await pending.fill("What controls are visible");
+  await pending.press("Enter");
+  expect(await pending.inputValue()).toBe("What controls are visible");
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
+  await phone.getByRole("button", { name: "Stop reply" }).click();
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   await control("br-tabs-btn").click();
   if (build === "native") await control("br-tab-close-tab-3").click();
   await control("br-tabs-new").click();
@@ -699,8 +850,21 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
   const inspect = async (kind: "PDF" | "image", name: string) => {
     const open = `Open ${kind} in position 2`;
     const listing = await ask("What controls are visible");
-    expect(listing.match(/Open [^,]+ in position \d+/g)).toEqual([open]);
+    const textRow = "Open text in position 3";
+    expect(listing.match(/Open [^,]+ in position \d+/g)).toEqual(kind === "PDF" ? [open, textRow] : [open]);
     expect(listing).not.toMatch(/\.pdf|\.txt|\.jpg|\.mp4|\.m4a/i);
+    if (kind === "PDF") {
+      await submit(`Press ${textRow}`);
+      await phone.getByRole("dialog").getByRole("button", { name: "release-checklist.txt", exact: true }).waitFor();
+      const firstCard = phone.getByRole("dialog").locator('[data-proto-id="files-pv-textcard-0"]');
+      await firstCard.waitFor();
+      const textControls = await ask("What controls are visible");
+      expect(textControls).toContain("Close preview");
+      expect(textControls).not.toMatch(/release-checklist|tokens\.css/);
+      await submit("Press Close preview");
+      await firstCard.waitFor({ state: "detached" });
+      expect(await ask("What controls are visible")).toBe(listing);
+    }
     await submit(`Press ${open}`);
     const previewTitle = phone.getByRole("dialog").getByRole("button", { name, exact: true });
     await previewTitle.waitFor();
@@ -814,6 +978,15 @@ it('Distinguishes limited, denied and locked Photos from an empty library (spec/
   await phone.getByText("Recently deleted", { exact: true }).waitFor();
 });
 
+it('Maps Gas searches for a gas station (spec/app/maps/index.md, "Story: Search for a place")', async () => {
+  const { phone } = await preview("index");
+  await phone.getByRole("button", { name: "Maps", exact: true }).click();
+  const search = phone.getByRole("searchbox", { name: "Search Maps" });
+  await search.click();
+  await phone.getByRole("button", { name: "Gas", exact: true }).click();
+  expect(await search.inputValue()).toBe("gas station");
+});
+
 it('Maps opens a place number on the keypad for review (spec/app/maps/index.md, "Story: Search for a place")', async () => {
   const { phone, page } = await preview("index");
   await selectNativeBuild(page);
@@ -889,7 +1062,7 @@ it('Phone asks once, keeps denied history hidden, retries failed reads and respe
   await history.waitFor();
 });
 
-it('Preserves the original due time through snooze, completion and a reviewed no-alert reopen (spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo")', async () => {
+async function openTimedCalendarReminder() {
   const { page, phone } = await preview("index");
   await page.clock.install({ time: new Date("2026-12-09T17:00:00Z") });
   await page.clock.pauseAt(new Date("2026-12-09T17:01:00Z"));
@@ -897,12 +1070,20 @@ it('Preserves the original due time through snooze, completion and a reviewed no
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
   await control("cal-block-r-1").click();
+  return { page, control };
+}
+
+it('Preserves the original due time through snooze, completion and a reviewed no-alert reopen (spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo")', async () => {
+  const { page, control } = await openTimedCalendarReminder();
   const detail = control("view-calendar-reminder");
   const act = (name: string) => detail.locator(`[data-story][data-quint="${name}"]`);
   await act("snoozeFromCalendar").click();
   expect(await control("cal-rem-until").innerText()).toContain("9:58 AM");
   expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
+  await control("cal-rem-done").click();
   await act("toggleComplete").click();
+  await control("cal-complete-close").click();
+  await control("cal-block-r-1").click();
   const history = await control("cal-rem-hist-0").innerText();
   expect(history).toMatch(/9:48 AM[\s\S]*9:00 AM/);
   const review = control("cal-rem-review-sheet");
@@ -915,15 +1096,111 @@ it('Preserves the original due time through snooze, completion and a reviewed no
   await act("offer").click();
   await page.clock.runFor(120_000);
   await act("confirm").click();
-  expect(await act("toggleComplete").count()).toBe(0);
+  expect(await control("cal-rem-done").count()).toBe(0);
   await act("offer").click();
   expect(await review.innerText()).toContain("9:52 AM");
   await act("confirm").click();
   expect(await control("cal-rem-due").innerText()).toContain("9:52 AM");
   expect(await control("cal-rem-source").innerText()).toContain("No alert");
   expect(await act("snoozeFromCalendar").count()).toBe(0);
-  expect(await act("toggleComplete").isEnabled()).toBe(true);
+  expect(await control("cal-rem-done").isEnabled()).toBe(true);
   expect(await control("cal-rem-history").locator('[data-proto-id^="cal-rem-hist-"]').allInnerTexts()).toEqual([history]);
+});
+
+it('Keeps quick reminders private, verifies lost receipts and never recreates a missing row (spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
+  const { page, phone, scenario } = await preview("index");
+  await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const quick = (part: string) => phone.locator(`[data-proto-id="cal-quick-${part}"]`);
+  await scenario("calendar-reminder-lost");
+  await jump.selectOption("Calendar");
+  await quick("open").click();
+  expect(await quick("page").getAttribute("data-screen-withheld")).not.toBeNull();
+  expect(await quick("page").locator("[data-native-control]").count()).toBe(0);
+  const title = "Call the design team";
+  await quick("title").fill(title);
+  await quick("dueTime").fill("14:30");
+  await quick("lead").click();
+  await quick("repeat").click();
+  await quick("review").click();
+  expect(await quick("summary").innerText()).toContain("10 minutes before");
+  await quick("back").click();
+  await quick("back").click();
+  expect(await quick("open").innerText()).toContain("Resume reminder draft");
+  await quick("open").click();
+  expect(await quick("title").inputValue()).toBe(title);
+  const due = Date.parse(`${await quick("dueDate").inputValue()}T${await quick("dueTime").inputValue()}Z`);
+  await quick("review").click();
+  const review = {
+    ownerHere: true, reviewed: await quick("summary").isVisible(), kept: true, available: true,
+    uniqueTime: true, due, alert: due - 600_000, now: Date.UTC(2026, 11, 9, 9, 48, 12),
+  };
+  const create = quickDispatch(review, false, true, true);
+  expect(await quick("create").isEnabled()).toBe(create.command === "SendOnce");
+  await quick("create").click();
+  expect(await quick("error").innerText()).toContain("verify");
+  await jump.selectOption("Clock");
+  await jump.selectOption("Calendar");
+  expect(await quick("open").innerText()).toContain("Check pending reminder");
+  await quick("open").click();
+  expect(await quick("create").count()).toBe(0);
+  const lost = quickResult(create, true, false, false, true, false);
+  const retry = quickDispatch({ ...review, reviewed: false }, lost.pending, false, true);
+  expect(await quick("check").isEnabled()).toBe(retry.command === "LookupOnly");
+  await quick("check").click();
+  await phone.locator('[data-proto-id="cal-search-btn"]').click();
+  await phone.locator('[data-proto-id="cal-search-input"]').fill(title);
+  const rows = phone.locator('[data-proto-id^="cal-sr-rem-r-cal-"]');
+  expect(await rows.count()).toBe(1);
+  await rows.first().click();
+  expect(await phone.locator('[data-proto-id="cal-rem-source"]').innerText()).toContain("10 minutes before");
+  expect(await phone.locator('[data-proto-id="cal-rem-notes"]').count()).toBe(0);
+  await scenario("calendar-reminder-missing");
+  await jump.selectOption("Calendar");
+  await quick("open").click();
+  await quick("title").fill("Unconfirmed visit");
+  await quick("dueTime").fill("16:00");
+  await quick("review").click();
+  await quick("create").click();
+  await quick("check").click();
+  expect(await quick("error").innerText()).toContain("verify");
+  expect(await quick("create").count()).toBe(0);
+  await quick("discard").click();
+  await quick("back").click();
+  expect(await quick("check").isEnabled()).toBe(true);
+  await quick("discard").click();
+  await quick("remove").click();
+  expect(await quick("open").innerText()).toContain("Add reminder");
+});
+
+it('Requires an owner review and limits Undo to five seconds on this visit (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+  const { page, control } = await openTimedCalendarReminder();
+  expect(await control("cal-rem-reschedule").count()).toBe(0);
+  await control("cal-rem-done").click();
+  await control("cal-complete-close").click();
+  await control("cal-rem-done").click();
+  await control("cal-complete-confirm").click();
+  expect(await control("cal-complete-confirm").innerText()).toContain("Undo completion");
+  await control("cal-complete-confirm").click();
+  await control("cal-block-r-1").click();
+  await control("cal-rem-done").click();
+  await control("cal-complete-confirm").click();
+  await page.clock.runFor(4_999);
+  expect(await control("cal-completion-review").isVisible()).toBe(undoWindow(4_999, 4_999));
+  await page.clock.runFor(1);
+  expect(await control("cal-completion-review").isVisible()).toBe(undoWindow(5_000, 5_000));
+  expect(await control("cal-completion-review").count()).toBe(0);
+  await control("cal-block-r-1").click();
+  await control("cal-rem-reschedule").click();
+  await control("cal-rem-time").fill("2026-12-09T16:30");
+  await control("cal-rem-confirm").click();
+  await control("cal-rem-cancel").click();
+  expect(await control("cal-rem-time").inputValue()).toBe("2026-12-09T16:30");
+  await control("cal-rem-confirm").click();
+  await control("cal-rem-confirm").click();
+  await control("cal-block-r-1").click();
+  expect(await control("cal-rem-due").innerText()).toContain("4:30 PM");
+  expect(await control("cal-rem-done").isEnabled()).toBe(true);
 });
 
 it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
@@ -1028,6 +1305,7 @@ it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews nati
   await button("Sign in").click();
   await button("Continue with Google").click();
   await button("Complete sign-in").click();
+  await phone.locator('[data-proto-id="account-records-card"]').getByText("Connected", { exact: true }).waitFor();
   await jump.selectOption("Calendar");
   expect(await button("Resume event draft").count()).toBe(0);
   await button("New event").click();
@@ -1041,10 +1319,18 @@ it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews nati
   expect(await button("Resume event draft").count()).toBe(0);
 });
 
+// spec/app/calendar/index.md, "Story: Look at an event"
 it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
-  const { phone, page } = await preview("index");
+  const { phone, page, ask, submit } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const invitation = await ask("What controls are visible");
+  expect(invitation).toContain("Open invitation in position 1");
+  expect(invitation).not.toMatch(/Accept|Decline|Firmware Demo/);
+  await submit("Press Open invitation in position 1");
+  expect(await control("cal-ev-rsvp").innerText()).toContain("Invited");
+  expect(await ask("What controls are visible")).not.toMatch(/Going|Maybe|Firmware Demo|Main Auditorium/);
+  await phone.locator('[data-act="cal-close-detail"]').click();
   await control("cal-block-cal-rem-1").click();
   await control("cal-rem-done").click();
   await control("cal-rem-reopen").click();
@@ -1087,7 +1373,7 @@ it(`Retires a pending local Calendar review on sign-in and permits a fresh reque
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   const approval = phone.locator('[data-proto-id="asst-cal-proposal"]');
   const minimize = phone.getByRole("button", { name: "Minimize Ask Alpha" });
-  await scenario("signed-out");
+  await scenario("signed-out-local");
   await submit("Move Design Review to 1pm");
   await approval.waitFor({ timeout: 3000 });
   await minimize.click();
@@ -1095,6 +1381,7 @@ it(`Retires a pending local Calendar review on sign-in and permits a fresh reque
   await phone.getByRole("button", { name: "Sign in", exact: true }).click();
   await phone.getByRole("button", { name: "Continue with Google" }).click();
   await phone.getByRole("button", { name: "Complete sign-in" }).click();
+  await phone.locator('[data-proto-id="account-records-card"]').getByText("Ready", { exact: true }).waitFor();
   await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
   expect(await approval.count()).toBe(0);
   const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
@@ -1477,6 +1764,49 @@ it.each(["index", "workflows"])('Reviews the newest missed morning digest and re
   expect(await results.innerText()).toBe(kept);
 });
 
+it.each(accountBuilds)('Back keeps the %s Talk controls active until Stop (spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/shell/index.md, "Story: Move between Home and the apps")', async (build) => {
+  const { action, phone, scenario, page } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await scenario("voice");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await button("Mute speaker").click();
+  await action("mute").click();
+  await page.keyboard.press("Escape");
+  await button("Open conversation").waitFor();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Notes");
+  expect(await button("Unmute speaker").getAttribute("aria-pressed")).toBe("true");
+  expect(await action("unmute").getAttribute("aria-pressed")).toBe("true");
+  await button("Stop voice conversation").click();
+  expect(await phone.getByRole("region", { name: "Voice conversation" }).count()).toBe(0);
+});
+
+it('Keeps an unclear first clip in native Talk for review and discards it on Stop (spec/app/voice/index.md, "Story: Go where the conversation takes me")', async () => {
+  const { action, phone, scenario, page } = await preview("index");
+  await selectNativeBuild(page);
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await scenario("voice-handoff");
+  const note = phone.getByText("First part unclear. Review before sending.");
+  await expect.poll(() => note.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el === document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  })).toBe(true);
+  await page.keyboard.press("Escape");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  expect(await action("sendTurn").count()).toBe(0);
+  await action("handoffDraftOnly").and(button("Review voice draft")).click();
+  expect(await draft.inputValue()).toBe("my calendar");
+  expect(await button("my calendar").count()).toBe(0);
+  expect(await button("Stop voice conversation").count()).toBe(0);
+  await draft.fill("Review my calendar");
+  await phone.locator('[data-proto-id="asst-send-btn"]').click();
+  expect(await button("Review my calendar").count()).toBe(1);
+  await scenario("voice-handoff");
+  await button("Stop voice conversation").click();
+  expect(await draft.inputValue()).toBe("");
+  expect(await button("my calendar").count()).toBe(0);
+});
+
 it('Discards muted speech and finishes one reply in the native Talk pill across apps (spec/app/voice/index.md, "Story: Mute, interrupt and stop"; spec/app/voice/index.md, "Story: Go where the conversation takes me")', async () => {
   const { action, phone, scenario, page } = await preview("assistant");
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
@@ -1785,6 +2115,57 @@ it('Keeps incompatible downloads removable and out of use (spec/app/account/prov
   expect(await absent.getByRole("button", { name: "Download" }).isDisabled()).toBe(true);
 });
 
+it.each(accountBuilds)('Reviews a %s key before saving and never silently resumes a paused engine (spec/app/account/provider.md, "Story: Use my own key")', async (build) => {
+  const { page, phone } = await preview("account");
+  if (build === "native") await selectNativeBuild(page);
+  await phone.getByRole("tab", { name: "AI", exact: true }).click();
+  const slot = phone.locator('[data-proto-id="ai-key-cerebras"]');
+  const card = phone.locator('[data-proto-id="ai-model-mode-card"]');
+  const check = async () => {
+    await slot.getByRole("button", { name: "Add key" }).click();
+    await slot.getByPlaceholder("Paste API key").fill("sample-key");
+    await slot.getByRole("button", { name: "Check key" }).click();
+  };
+  const review = phone.locator('[data-proto-id="ai-switch-key-dialog"]');
+  await slot.getByRole("button", { name: "Add key" }).click();
+  await slot.getByPlaceholder("Paste API key").fill("withdrawn-sample");
+  await phone.getByRole("tab", { name: "Overview", exact: true }).click();
+  await phone.getByRole("tab", { name: "AI", exact: true }).click();
+  expect(await slot.getByPlaceholder("Paste API key").count()).toBe(0);
+  await check();
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await slot.getByText("None", { exact: true }).waitFor();
+  await check();
+  if (build === "launcher") {
+    await review.getByRole("button", { name: "Save without switching" }).click();
+    const save = phone.locator('[data-proto-id="ai-save-key-dialog"]');
+    await save.getByRole("button", { name: "Save key" }).click();
+    await slot.getByText("Saved on device").waitFor();
+    expect(await card.getByRole("tab", { name: "Alpha Cloud" }).getAttribute("aria-selected")).toBe("true");
+    await card.getByRole("tab", { name: "Own API Key" }).click();
+    await review.getByRole("button", { name: "Confirm" }).click();
+  } else {
+    await review.getByRole("button", { name: "Use key" }).click();
+  }
+  await slot.getByRole("button", { name: "Remove" }).click();
+  await check();
+  await review.getByText("Cerebras receives your key, message, conversation and the context you allow.").waitFor();
+  expect(await review.getByRole("button", { name: "Save without switching" }).count()).toBe(0);
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await card.getByText("Save a text key to finish setup.").waitFor();
+  await check();
+  await review.getByRole("button", { name: "Use key" }).click();
+  await card.getByText("Using your saved Cerebras text key.").waitFor();
+  const voice = phone.locator('[data-proto-id="ai-key-voice"]');
+  await voice.getByRole("button", { name: "Add key" }).click();
+  await voice.getByPlaceholder("Paste API key").fill("sample-voice-key");
+  await voice.getByRole("button", { name: "Check key" }).click();
+  const saveVoice = phone.locator('[data-proto-id="ai-save-voice-dialog"]');
+  await saveVoice.getByRole("button", { name: "Save voice key" }).click();
+  await voice.getByText("Saved on device").waitFor();
+  await card.getByText("Using your saved Cerebras text key.").waitFor();
+});
+
 it('Shows the installed model only while it is active on this phone (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
   const { phone } = await preview("account");
   await phone.getByRole("tab", { name: "AI", exact: true }).click();
@@ -1825,7 +2206,7 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
 });
 
 it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/app/account/index.md, "Story: Have the agent running")', async (build) => {
-  const { action, ask, page, phone, scenario } = await preview("account");
+  const { action, submit, page, phone, scenario } = await preview("account");
   if (build === "native") await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   const start = action("start").and(phone.getByRole("button", { name: "Start agent", exact: true }));
@@ -1839,11 +2220,23 @@ it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/ap
   await jump.selectOption("Clock");
   await jump.selectOption("Settings");
   expect(await start.getAttribute("data-review")).not.toBe(review);
-  expect(await ask("Press Start agent")).not.toContain("Pressed");
+  await jump.selectOption("Home");
+  expect(await phone.getByRole("button", { name: "Talk to Alpha" }).isDisabled()).toBe(true);
+  await jump.selectOption("Settings");
+  await submit("Press Start agent");
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  expect(await draft.inputValue()).toBe("Press Start agent");
+  expect(await phone.getByRole("button", { name: "Send", exact: true }).isDisabled()).toBe(true);
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   expect(await start.isVisible()).toBe(true);
   await start.click();
   expect(await start.count()).toBe(0);
   await phone.locator('[data-proto-id="account-records-card"]').getByText(build === "native" ? "Connected" : "Ready", { exact: true }).waitFor();
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  expect(await draft.inputValue()).toBe("Press Start agent");
+  expect(await phone.getByRole("button", { name: "Send", exact: true }).isEnabled()).toBe(true);
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
 });
 
 it('Offers Start after local retries fail before connecting and keeps cloud sign-in separate (spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision")', async () => {
@@ -1869,12 +2262,15 @@ it.each([
   ["stop-cancelled", "Recovering", true],
   ["stop-erased", "Stopped", false],
 ] as const)('Recovers %s with the original stop purpose in Classic (spec/app/account/index.md, "Story: Reopen Alpha")', async (state, result, ownerStart) => {
-  const { action, ask, phone, scenario } = await preview("account");
+  const { action, submit, phone, scenario } = await preview("account");
   await scenario(state);
   const card = phone.locator('[data-proto-id="account-records-card"]');
   const retry = action("retryStop");
   expect(await retry.getAttribute("data-screen-observe-only")).toBe("");
-  expect(await ask("Press Retry stop")).not.toContain("Pressed");
+  await submit("Press Retry stop");
+  expect(await phone.getByRole("textbox", { name: "Ask Alpha" }).inputValue()).toBe("Press Retry stop");
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   expect(await retry.isVisible()).toBe(true);
   expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
   await retry.click();
@@ -1905,39 +2301,70 @@ it.each([
   ["launcher Home", "index", false],
   ["native Home", "index", true],
 ] as const)('Archives the %s records only from a fresh review (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async (_label, entry, native) => {
-  const { phone, page } = await preview(entry);
+  const { phone, page, scenario } = await preview(entry);
   if (native) await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   if (entry === "index") {
     await jump.selectOption("Settings");
     await phone.getByRole("button", { name: /^Account\b/ }).click();
   }
+  const card = phone.locator('[data-proto-id="account-records-card"]');
   const review = phone.getByRole("button", { name: "Review kept records", exact: true });
-  const archive = phone.getByRole("button", { name: "Archive kept records", exact: true });
   const dialog = phone.getByRole("dialog", { name: "Archive kept records?" });
-  const confirm = dialog.getByRole("button", { name: "Archive", exact: true })
+  const confirm = dialog.getByRole("button", { name: "Archive and restart", exact: true })
     .and(phone.locator(`[data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"'][data-quint="archive"]`));
+  await card.waitFor();
+  expect(await review.count()).toBe(0);
+  await scenario("agent-kept");
+  expect(await review.getAttribute("data-screen-observe-only")).toBe("");
+  expect(await card.innerText()).not.toContain("14");
   await review.click();
-  expect(await phone.locator('[data-quint="archive"]').count()).toBe(0);
-  await archive.click();
-  expect(await confirm.isVisible()).toBe(true);
+  expect(await confirm.getAttribute("data-screen-observe-only")).toBe("");
+  expect(await dialog.innerText()).toContain("14 records");
   await jump.selectOption("Clock");
   expect(await dialog.count()).toBe(0);
   await jump.selectOption("Settings");
-  expect(await phone.locator('[data-proto-id="account-records-card"]').innerText()).toContain("14 items");
+  expect(await phone.locator('[data-quint="archive"]').count()).toBe(0);
   await review.click();
-  await archive.click();
-  expect(await dialog.innerText()).toContain("14");
+  await dialog.getByRole("button", { name: "Close review" }).click();
+  expect(await confirm.count()).toBe(0);
+  await review.click();
+  expect(await dialog.innerText()).toContain("14 records");
   await confirm.click();
-  expect(await phone.locator('[data-proto-id="account-records-card"]').innerText()).toContain("0 items");
+  await card.getByText(native ? "Connected" : "Ready", { exact: true }).waitFor();
   expect(await review.count()).toBe(0);
-  expect(await archive.count()).toBe(0);
+  expect(await confirm.count()).toBe(0);
+  await scenario("agent-lost-archive");
+  await card.getByText("Archive unconfirmed. Restart your phone.").waitFor();
+  expect(await review.count()).toBe(0);
+  expect(await confirm.count()).toBe(0);
+  expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
+});
+
+// spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/message.md, "Story: Read a message")', async () => {
+  const { ask, phone, page } = await preview("inbox");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
+  const summary = await ask("What controls are visible");
+  expect(summary).toContain("Open email in position 1");
+  expect(summary).not.toMatch(/Maya Chen|Hardware demo timing/);
+  await phone.locator('[data-act="asst-open-typing"]').click();
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  expect(await prompt.evaluate(field => field === document.activeElement)).toBe(true);
+  await page.keyboard.type("Press Open email in position 1");
+  await page.keyboard.press("Enter");
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  await review.getByRole("button", { name: "Approve" }).click();
+  expect(await phone.locator('[data-proto-id="inbox-msg-header"]').innerText()).toContain("Hardware demo timing");
+  const reader = await ask("What controls are visible");
+  expect(reader).toContain("Back to Inbox");
+  expect(reader).not.toMatch(/Maya Chen|Can we move Thursday|Open email in position/);
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { action, ask, phone, scenario, page } = await preview("inbox");
   await selectNativeBuild(page);
-  await scenario("signed-out");
+  await scenario("signed-out-local");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
   expect(await action("compose").count()).toBe(0);
   expect(await phone.getByRole("button", { name: "Mail options" }).count()).toBe(0);

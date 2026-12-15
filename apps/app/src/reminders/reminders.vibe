@@ -176,9 +176,10 @@ effect function commitChange(
   event: Event,
   nextSnapshot: RemindersSnapshot,
   now: number,
+  current?: (state: Reminders.Reminders) => boolean,
 ): boolean!!RemindersEnv {
   const ledger = try RemindersLedger
-  const ok = try sendChecked(event)
+  const ok = try sendChecked(event, current)
   if (!ok) {
     ledger.pendingWrites.delete(nextAttempt)
     return false
@@ -441,9 +442,9 @@ function timers(state: Reminders.Reminders) {
     : []
 }
 
-effect function sendChecked(event: Event): boolean!!Reminders.Machine {
+effect function sendChecked(event: Event, current?: (state: Reminders.Reminders) => boolean): boolean!!Reminders.Machine {
   const machine = try Reminders.Machine
-  return try Effect.match(machine.send(event), { onFailure: () => false, onSuccess: () => true })
+  return try Effect.match(machine.send(event, current), { onFailure: () => false, onSuccess: () => true })
 }
 
 /** Show the change of attempt `attemptId` at once, remembering what Reminders showed before it so a refusal can put that back. */
@@ -915,19 +916,34 @@ export effect function deleteReminderItem(id: string, expectedRevision?: number)
   return try inTurn(deleteReminderItemNow(id, expectedRevision))
 }
 
-effect function clearCompletedRemindersNow(): void!!RemindersEnv {
-  try settlePendingUndoBeforeWrite()
+/** The owner and the read on which a bulk confirmation was based. A queued write must not expand its scope. */
+export interface ReminderBulkReview {
+  readonly owner: number
+  readonly snapshot: RemindersSnapshot
+}
+
+effect function prepareBulkChange(review: ReminderBulkReview) {
   const store = (try RemindersShelf).store
-  const ledger = try RemindersLedger
   const machine = try Reminders.Machine
-  const current = store.snapshot().snapshot
+  const valid = (state: Reminders.Reminders) => state.front && state.owner === review.owner && store.snapshot().snapshot === review.snapshot
+  if (!valid(try machine.get())) return undefined
+  try settlePendingUndoBeforeWrite()
+  const state = try machine.get()
+  if (!valid(state)) return undefined
+  return { store, machine, state, valid, current: review.snapshot }
+}
+
+effect function clearCompletedRemindersNow(review: ReminderBulkReview): void!!RemindersEnv {
+  const prepared = try prepareBulkChange(review)
+  if (prepared === undefined) return
+  const ledger = try RemindersLedger
+  const { machine, state, valid, current } = prepared
   const completed = current.items.filter((item) => item.completed)
   if (completed.length === 0) return
-  const state = try machine.get()
   if (!Reminders.canClearCompleted(state)) return
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, { kind: "clearCompleted", ids: completed.map((item) => item.id) })
-  const ok = try sendChecked({ type: "clearCompleted" })
+  const ok = try sendChecked({ type: "clearCompleted" }, valid)
   if (!ok) {
     ledger.pendingWrites.delete(nextAttempt)
     return
@@ -940,8 +956,8 @@ effect function clearCompletedRemindersNow(): void!!RemindersEnv {
 }
 
 /** Clear all completed reminders via the Reminders machine and `Attempts`. */
-export effect function clearCompletedReminders(): void!!RemindersEnv {
-  return try inTurn(clearCompletedRemindersNow())
+export effect function clearCompletedReminders(review: ReminderBulkReview): void!!RemindersEnv {
+  return try inTurn(clearCompletedRemindersNow(review))
 }
 
 effect function prepareListWrite(name: string, settleUndo = true) {
@@ -1056,16 +1072,14 @@ export effect function saveReviewedReminderList(
   })
 }
 
-effect function deleteReminderListNow(id: string, mode: DeleteMode): void!!RemindersEnv {
-  try settlePendingUndoBeforeWrite()
-  const store = (try RemindersShelf).store
+effect function deleteReminderListNow(id: string, mode: DeleteMode, review: ReminderBulkReview): void!!RemindersEnv {
+  const prepared = try prepareBulkChange(review)
+  if (prepared === undefined) return
+  const { store, state, valid, current } = prepared
   const ledger = try RemindersLedger
-  const machine = try Reminders.Machine
-  const current = store.snapshot().snapshot
   const target = current.lists.find((list) => list.id === id)
   if (target === undefined || target.isDefault || target.id === DEFAULT_LIST_ID) return
   const listSpecId = store.specIdForList(id)
-  const state = try machine.get()
   if (listSpecId <= 1 || !Reminders.canDeleteList(state, listSpecId)) return
   const now = try (try Time).now()
   const defaultId = current.lists.find((list) => list.isDefault)?.id ?? DEFAULT_LIST_ID
@@ -1080,12 +1094,13 @@ effect function deleteReminderListNow(id: string, mode: DeleteMode): void!!Remin
     { type: "deleteList", listId: listSpecId, mode },
     { ...current, version: current.version + 1, updatedAtMs: now, lists: nextLists, items: nextItems },
     now,
+    valid,
   )
 }
 
 /** Delete a custom list, either reassigning its items to the default Reminders list or deleting them. */
-export effect function deleteReminderList(id: string, mode: DeleteMode): void!!RemindersEnv {
-  return try inTurn(deleteReminderListNow(id, mode))
+export effect function deleteReminderList(id: string, mode: DeleteMode, review: ReminderBulkReview): void!!RemindersEnv {
+  return try inTurn(deleteReminderListNow(id, mode, review))
 }
 
 const remindersNowTicker = started(effect {

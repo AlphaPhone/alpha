@@ -122,6 +122,17 @@ and expires when the observed visit changes. The screen story defines
 the rules for withheld views, secrets and owner review.
 [Screen awareness story](spec/app/assistant/context.md#story-let-my-agent-see-the-screen-in-front-and-work-its-controls)
 
+For a keyboard check, capture Ask Alpha while the prompt is still in the
+editor. The input and Send button should sit above the visible keyboard.
+Minimize the sheet to capture the result separately. On the API 36 lab
+emulator with gesture navigation and HeliBoard, Core from `ab413fed8d`
+and standalone apps from `84b2c7db67` shared the lab signing key. Ask
+Alpha listed **Search reminders**, filled it with **Cosmos** and pressed
+**Clear**. On the narrow Calendar screen it refused the absent **Search
+events** button. It opened **Choose date: December**, named the month
+and year fields, filled **Calendar year** with **2027**, pressed
+**Previous month** and closed the panel. No event was saved.
+
 On Android 35, the debug Core from `fe892f885c` was verified and installed
 with the lab signer. The floating pill drew over the Files permission screen.
 The four corner samples matched the adjacent background. The Alpha mark
@@ -447,7 +458,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
-| `live-maps-style` | Dark map with empty, unfocused Search and no place selected | Switches to the light map and back, fills Search with Orchid and clears it without submitting or taking keyboard focus |
+| `live-maps-style` | Empty, unfocused Search on the main map with no place selected | Identifies Search and Search Maps, fills Search with Orchid, confirms Clear search, and clears it without submitting or taking keyboard focus |
 | `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on
@@ -469,7 +480,7 @@ previous reply must still be readable above the composer. The editor must focus 
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 
-For a demonstration, use the fifth typing capture from `live-maps-style`
+For a demonstration, use the fourth typing capture from `live-maps-style`
 or the sixth from `live-files-tools`. Both show the filled field in the
 app behind Ask Alpha, the next request and the software keyboard. The
 keyboard can show its own dismiss and language controls beside Android's

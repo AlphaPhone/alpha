@@ -1250,9 +1250,6 @@ export function initialBlocker(app: LiveApp, ui: LiveWindow) {
   if (app === "Files" && ui.has("Choose what Files can open") && ui.has("Allow all files access") && !ui.has("Files tools")) {
     return "Files is on the access screen. Start from the categories view on an empty test device with all-files access.";
   }
-  if (app === "Maps" && mapWith("Dark map")(ui)) {
-    return "Maps is using the light style. Start on the dark map with empty search so the final step restores the initial style.";
-  }
   if (app === "Calendar" && ui.has("Open month picker") && ui.has("New event") && !ui.has("Save")
     && ui.has("Some events may be missing.") && !ui.has("Checking calendars…") && !calendarDay(ui) && !practiceDay(ui)) {
     return "Calendar reports an incomplete read. The visible timeline could not be verified as empty.";
@@ -1690,10 +1687,11 @@ const readyPhoto: Matches = ({ has, buttonEnabled }) => buttonEnabled("Take phot
   && !has("Dismiss detected code") && !has("No camera hardware detected on this device");
 const dualLensPhoto: Matches = (ui) => readyPhoto(ui) && ui.has("Switch camera");
 const photoTimer = (setting: string): Matches => (ui) => readyPhoto(ui) && ui.buttonEnabled("Timer: " + setting, setting) === true;
-const mapWith = (next: "Light map" | "Dark map", query = ""): Matches => ({ has, field }) =>
+const mapMain = (query = ""): Matches => ({ has, field }) =>
   field?.description === "Search" && field.attrs.includes('focused="false"')
   && field.text === query && has("Clear search") === (query !== "")
-  && has("Zoom in") && has("Zoom out") && has(next) && !has(next === "Dark map" ? "Light map" : "Dark map");
+  && has("Search Maps") === (query === "") && has("Center on my location")
+  && !has("Zoom in") && !has("Zoom out") && !has("Light map") && !has("Dark map");
 const droppedPin: Matches = ({ has }) => has("Dropped Pin") && has("Rename") && has("Close place detail")
   && has("Save") && !has("Rename place");
 const placeName = (value: string): Matches => ({ has, field }) => has("Rename place") && has("Cancel") && has("Apply")
@@ -1804,14 +1802,13 @@ export const liveJourneys: readonly LiveJourney[] = [
     ],
   },
   {
-    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the map, changes and restores its style, then fills and clears Search without submitting",
-    initial: mapWith("Light map"),
+    id: "live-maps-style", app: "Maps", criterion: "Ask Alpha identifies the main map controls, fills Search with Orchid and clears it without submitting",
+    initial: mapMain(),
     steps: [
-      { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*Zoom in)(?=.*Light map)/u, after: mapWith("Light map") },
-      { prompt: "Press Light map", reply: /^Done\.$/, after: mapWith("Dark map") },
-      { prompt: "Press Dark map", reply: /^Done\.$/, after: mapWith("Light map") },
-      { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapWith("Light map", "Orchid") },
-      { prompt: "Press Clear search", reply: /^Done\.$/, after: mapWith("Light map") },
+      { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*\bSearch(?=,|\.))(?=.*\bSearch Maps\b)/u, after: mapMain() },
+      { prompt: "Fill Search with Orchid", reply: /^Done\.$/, after: mapMain("Orchid") },
+      { prompt: "What controls are visible", reply: /^Maps\s+Visible controls include (?=.*\bSearch(?=,|\.))(?=.*\bClear search\b)/u, after: mapMain("Orchid") },
+      { prompt: "Press Clear search", reply: /^Done\.$/, after: mapMain() },
     ],
   },
   {

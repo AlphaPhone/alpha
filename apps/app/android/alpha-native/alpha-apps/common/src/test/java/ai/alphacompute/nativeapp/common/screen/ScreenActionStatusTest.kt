@@ -26,6 +26,8 @@ class ScreenActionStatusTest {
         assertFalse(list.copy(bottom = 872f).containsScreenRow(card, gesture))
         assertFalse(list.containsScreenRow(card, rowViewportBottomPx(1000, 48, 800, 1f)))
         assertEquals(868f, rowViewportBottomPx(1000, 0, 1000, 1.25f), 0f)
+        assertEquals(150, dockInsetPx(nav = 0, density = 1f, aboveAppBar = true))
+        assertEquals(188, dockInsetPx(nav = 0, density = 1.25f, aboveAppBar = true))
         val contact = Rect(28f, 948f, 512f, 1026f)
         val editor = Rect(0f, 225f, 540f, 1167f)
         val pillTop = 1200f - dockInsetPx(nav = 33, density = 1.375f, aboveAppBar = true)
@@ -60,6 +62,39 @@ class ScreenActionStatusTest {
         assertEquals("applied", press(leave = false))
         assertEquals("unconfirmed", press(leave = true))
         assertEquals("applied", press(leave = false))
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun togglingSecureOnTheSameFrameRetiresControlsAndInFlightConfirmations() = runTest {
+        val caller = Any()
+        val frame = Any()
+        var presses = 0
+        val actions = ScreenActions<Any, Any> {
+            ScreenSurface("notes", "list", listOf(ScreenControl.Button("Open") {
+                presses++
+                true
+            }))
+        }
+        var secure = false
+        val screen = TopResumedContext({ secure }) { actions.invalidate() }
+        screen.setTopResumed(true)
+        val offered = requireNotNull(actions.offer(caller, frame)).targets.single().id
+        val canConfirm = screen.authorizationForVisit { true }
+        screen.windowChanged()
+        assertTrue(canConfirm())
+        secure = true
+        screen.windowChanged()
+        assertFalse(screen.authorizationForVisit { true }.invoke())
+        secure = false
+        screen.windowChanged()
+        assertFalse(canConfirm())
+        assertEquals(false, actions.perform(caller, frame, offered, ScreenInput.Press))
+        assertEquals(0, presses)
+        val fresh = requireNotNull(actions.offer(caller, frame)).targets.single().id
+        assertTrue(screen.authorizationForVisit { true }.invoke())
+        assertEquals(true, actions.perform(caller, frame, fresh, ScreenInput.Press))
+        assertEquals(1, presses)
     }
 
     @Test

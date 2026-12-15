@@ -402,6 +402,7 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
 interface SyncContext {
   readonly client: SlackAgent
   readonly shown: Shelf<SlackShown>
+  readonly current: () => boolean
   readonly workspaces: ReturnType<typeof numbering>
   readonly asked: Set<string>
   readonly show: (patch: Partial<SlackShown>) => void!!
@@ -410,17 +411,22 @@ interface SyncContext {
 
 type SyncedAccounts = { readonly accounts: readonly SlackAccountView[]; readonly effects: readonly SlackScreenEffect[] }
 
+function sameSlackAccount(account: SlackAccountView, other: SlackAccountView | undefined): boolean {
+  return other !== undefined && account.accountId === other.accountId && account.teamId === other.teamId && account.userId === other.userId
+}
+
 effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined)!! {
   const listed = ctx.client.accounts() catch () => undefined
+  if (!ctx.current()) return undefined
   if (listed === undefined) {
     try ctx.show({ unreachable: true })
     return undefined
   }
   const before = ctx.shown.get().accounts
-  const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
-  const directory = Object.fromEntries(Object.entries(ctx.shown.get().directory).filter(([id]) => listedId(id)))
+  const retained = new Set(before.filter((old) => listed.accounts.some((account) => sameSlackAccount(old, account))).map((account) => account.accountId))
+  const directory = Object.fromEntries(Object.entries(ctx.shown.get().directory).filter(([id]) => retained.has(id)))
   const effects: SlackScreenEffect[] = []
-  for (const gone of before.filter((old) => !listedId(old.accountId))) {
+  for (const gone of before.filter((old) => !retained.has(old.accountId))) {
     for (const key of [...ctx.asked]) if (key.startsWith(`${gone.accountId}:`)) ctx.asked.delete(key)
     effects.push(...(try ctx.sent({ type: "workspaceGone", workspace: ctx.workspaces.of(gone.accountId) })))
   }
@@ -611,6 +617,7 @@ effect function meetSlackDirectory(ctx: DirectoryContext): void!! {
     const found = ctx.client.users(account.accountId, member) catch () => undefined
     return { member, found }
   })
+  if (!ctx.shown.get().accounts.some((one) => sameSlackAccount(account, one))) return
   const answered: Record<string, SlackPerson> = {}
   for (const { member, found } of answers) {
     if (!slackAskedAfter(true, found !== undefined)) ctx.asked.delete(`${account.accountId}:${member}`)
@@ -618,7 +625,6 @@ effect function meetSlackDirectory(ctx: DirectoryContext): void!! {
     const user = found.find((one) => one.id === member)
     answered[member] = user === undefined ? { kind: "unknown" } : { kind: "found", user }
   }
-  if (!ctx.shown.get().accounts.some((one) => one.accountId === account.accountId)) return
   const directory = ctx.shown.get().directory
   try ctx.show({ directory: { ...directory, [account.accountId]: { ...directory[account.accountId], ...answered } } })
 }
@@ -698,6 +704,7 @@ const made = effect {
   const { workspace: workspaces, channel: channels, thread: threads } = numbers
   let seen = 0
   let looked = false
+  let accountsTicket = 0
   let peopleTicket = 0
   let commandTicket = 0
   const asked = new Set<string>()
@@ -756,7 +763,10 @@ const made = effect {
     try show({ unreadIn, card: cardOf(accounts.length > 0, pages) })
   }
 
-  const syncAccounts = () => syncSlackAccounts({ client, shown, workspaces, asked, show, sent })
+  effect function syncAccounts(): (SyncedAccounts | undefined)!! {
+    const ticket = ++accountsTicket
+    return try syncSlackAccounts({ client, shown, workspaces, asked, show, sent, current: () => ticket === accountsTicket })
+  }
 
   effect function reload(): void!! {
     const synced = try syncAccounts()
@@ -816,6 +826,12 @@ const made = effect {
         || after.historyTicket !== before.historyTicket || stillOpen?.() === false) return []
     }
     return try sent(event)
+  }
+
+  effect function nextPersonRequest(): number!! {
+    const ticket = ++peopleTicket
+    if (shown.get().people.length > 0) try show({ people: [] })
+    return ticket
   }
 
   const desk: SlackDesk.Shape = {
@@ -904,26 +920,22 @@ const made = effect {
       try refreshChannelInfo(account.accountId, channel)
     },
     effect findPeople(query) {
-      const ticket = ++peopleTicket
       const account = shownAccount()
+      const ticket = try nextPersonRequest()
       const trimmed = query.trim()
-      if (account === undefined || trimmed === "") {
-        try show({ people: [] })
-        return
-      }
+      if (account === undefined || trimmed === "") return
       const people = client.users(account.accountId, trimmed) catch () => []
-      if (ticket !== peopleTicket || shownAccount()?.accountId !== account.accountId) return
+      if (ticket !== peopleTicket || !sameSlackAccount(account, shownAccount())) return
       try show({ people })
     },
     meet: () => meetSlackDirectory({ client, shown, asked, shownAccount, show }),
     effect openDirect(user) {
       const account = shownAccount()
       if (account === undefined) return
+      const ticket = try nextPersonRequest()
       if (shown.get().trouble !== undefined) try show({ trouble: undefined })
       const channel = client.openDirect(account.accountId, user) catch () => undefined
-      if (channel === undefined) return
-      peopleTicket += 1
-      try show({ people: [] })
+      if (channel === undefined || ticket !== peopleTicket || !sameSlackAccount(account, shownAccount())) return
       const number = channels.of(channel)
       if (slackScreenEnabled(shown.get().screen, { type: "openConversation", channel: number })) try carry(try sent({ type: "openConversation", channel: number }))
     },

@@ -417,8 +417,7 @@
         "/api/notes/state",
         "/api/notes/interact",
         "/api/notes/trash",
-        "/api/notes/ask",
-        "/api/alpha/notes/transcription"
+        "/api/notes/ask"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
@@ -452,7 +451,8 @@
         "/api/status",
         "/api/auth/me",
         "/api/alpha/local-llm",
-        "/api/alpha/privacy/local-pii"
+        "/api/alpha/privacy/local-pii",
+        "/api/lifeops/calendar/sync-control"
       ],
       "allowedCloudRoutePrefixes": [
         "/api/v1/user",

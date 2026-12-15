@@ -1,0 +1,14 @@
+// spec/app/account/provider.md, "Only the phone's verifier receives a typed key"
+import * as Provider from "../../gen/app__account__provider.effect.vibe"
+import { providerKeys } from "../platform/index.vibe"
+
+const answer = Schema.Struct({ ticket: Schema.Int, verdict: Schema.Literals(["Accepted", "Refused", "Unchecked"]) })
+
+export effect function verifyProviderKey(ticket: number, expected: number, kind: Provider.Kind, key: Provider.SecretKey): Provider.Verdict!! {
+  const phone = providerKeys()
+  if (!phone) return "Unchecked"
+  const typed = Provider.declassifyToVerifier(key)
+  const raw = timeout(tryPromise(() => phone.check({ ticket, expected, kind, key: typed })), "18 seconds") catch () => undefined
+  const result = Option.getOrUndefined(Schema.decodeUnknownOption(answer)(raw))
+  return result?.ticket === ticket ? result.verdict : "Unchecked"
+}

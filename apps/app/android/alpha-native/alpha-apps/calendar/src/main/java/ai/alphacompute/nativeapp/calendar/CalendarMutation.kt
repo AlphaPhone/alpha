@@ -42,7 +42,7 @@ internal enum class CalendarMutation(private val operation: String) {
     /** Only a verified read-back or deletion receipt changes the locally displayed event. */
     fun checked(response: BrokerResponseFrame?, expected: CalendarEvent): CalendarEvent? {
         fun unknown(): Nothing = throw CalendarWriteUnconfirmed()
-        if (response == null || response.errorCode != null) unknown()
+        if (response == null || response.errorCode != null || response.errorMessage != null) unknown()
         val root = runCatching { JSONObject(response.bodyJson) }.getOrNull()
         if (response.status == 202 && !(root?.opt("approvalRequestId") as? String).isNullOrBlank()) {
             throw CalendarWriteUnconfirmed(approval = true)
@@ -59,14 +59,15 @@ internal enum class CalendarMutation(private val operation: String) {
         val id = receipt.opt("eventId") as? String ?: unknown()
         val version = receipt.opt("providerVersion") as? String ?: unknown()
         val accepted = receipt.opt("acceptedAt") as? String ?: unknown()
-        if (receipt.opt("operation") != operation || id.isBlank() || version.isBlank() ||
+        if (!receipt.isNull("error") || !source.isNull("error") ||
+            receipt.opt("operation") != operation || id.isBlank() || version.isBlank() ||
             runCatching { Instant.parse(accepted) }.isFailure || expected.origin == null ||
             source.calendarOrigin() != expected.origin || source.opt("grantId") != expected.grantId ||
             source.opt("calendarId") != expected.calendarId || this != CREATE && id != expected.eventId
         ) unknown()
 
         fun read(raw: JSONObject?): CalendarEvent {
-            if (raw == null || raw.opt("calendarId") != expected.calendarId ||
+            if (raw == null || !raw.isNull("error") || raw.opt("calendarId") != expected.calendarId ||
                 raw.opt("title") !is String || raw.opt("description") !is String || raw.opt("location") !is String
             ) unknown()
             val allDay = raw.opt("isAllDay") as? Boolean ?: unknown()

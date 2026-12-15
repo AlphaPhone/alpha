@@ -8,6 +8,7 @@ import * as Change from "../../gen/app__account__change.effect.vibe"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import * as Google from "../../gen/app__account__google.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
+import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device, accountInvalidations, isAndroidNative, native, removeAndroidCredential } from "../platform/index.vibe"
@@ -235,7 +236,10 @@ const sessionBoundary = Layer.effect(Session.Machine, effect {
   const inner = try Session.Machine
   const shelf = try AccountShelf
   const signIn = try SignIn.Machine
+  const provider = try Provider.Machine
+  // spec/app/account/provider.md, "Story: Restart or erase"
   const erased = effect {
+    try contained(provider.send({ type: "erase" }), "retire provider reviews on erase")
     try shelf.eraseSession()
     try contained(signIn.send({ type: "erase" }), "retire sign-in attempts on erase")
   }

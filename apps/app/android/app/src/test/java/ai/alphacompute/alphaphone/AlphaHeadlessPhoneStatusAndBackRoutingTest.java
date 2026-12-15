@@ -373,4 +373,88 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         assertEquals(1, executor.collapseCalls);
         assertEquals(1, executor.browserCollapseCalls);
     }
+
+    @Test
+    public void accountContactParsingAndCredentialBindingEnforceExactMatchAndSanitization() throws Exception {
+        var appContext = org.robolectric.RuntimeEnvironment.getApplication();
+        AlphaHeadlessPhoneStatus.clearAccountContact(appContext);
+
+        assertTrue(AlphaHeadlessPhoneStatus.isUserProfileTarget("/api/v1/user"));
+        assertTrue(AlphaHeadlessPhoneStatus.isUserProfileTarget("/api/v1/user?include=org"));
+        assertFalse(AlphaHeadlessPhoneStatus.isUserProfileTarget("/api/v1/users"));
+        assertFalse(AlphaHeadlessPhoneStatus.isUserProfileTarget(null));
+
+        // Prefers email over phone when both are present and identity matches
+        byte[] emailReply = new JSONObject()
+            .put("data", new JSONObject()
+                .put("id", "user-1")
+                .put("organization_id", "org-1")
+                .put("email", "  alex@example.test  ")
+                .put("phone", "+15550100"))
+            .toString()
+            .getBytes(StandardCharsets.UTF_8);
+        assertEquals(
+            "alex@example.test",
+            AlphaHeadlessPhoneStatus.extractAccountContactFromUserReply("user-1", "org-1", emailReply)
+        );
+
+        // Falls back to phone when email is null or blank (and never stringifies JSONObject.NULL as "null")
+        byte[] phoneOnlyReply = new JSONObject()
+            .put("data", new JSONObject()
+                .put("id", "user-1")
+                .put("organization", new JSONObject().put("id", "org-1"))
+                .put("email", JSONObject.NULL)
+                .put("phone", "+15550199"))
+            .toString()
+            .getBytes(StandardCharsets.UTF_8);
+        assertEquals(
+            "+15550199",
+            AlphaHeadlessPhoneStatus.extractAccountContactFromUserReply("user-1", "org-1", phoneOnlyReply)
+        );
+
+        // Rejects mismatched user ID or organization ID
+        assertNull(AlphaHeadlessPhoneStatus.extractAccountContactFromUserReply("user-2", "org-1", emailReply));
+        assertNull(AlphaHeadlessPhoneStatus.extractAccountContactFromUserReply("user-1", "org-2", emailReply));
+        assertNull(AlphaHeadlessPhoneStatus.extractAccountContactFromUserReply("user-1", "org-2", phoneOnlyReply));
+
+        // Rejects control characters, line separators, bidi overrides, and oversized strings
+        assertNull(AlphaHeadlessPhoneStatus.sanitizeContact("alex@example.test\nspoof"));
+        assertNull(AlphaHeadlessPhoneStatus.sanitizeContact("alex@example.test\u202E"));
+        assertNull(AlphaHeadlessPhoneStatus.sanitizeContact("a".repeat(321)));
+        assertNull(AlphaHeadlessPhoneStatus.sanitizeContact("   "));
+
+        // Credential-bound Core-private storage fails closed and clears on mismatch or sign-out
+        AlphaHeadlessPhoneStatus.recordAccountContactForTest(appContext, "user-1", "org-1", "cred-1", "alex@example.test");
+        assertEquals(
+            "alex@example.test",
+            AlphaHeadlessPhoneStatus.readVerifiedAccountContact(appContext, "user-1", "org-1", "cred-1")
+        );
+        assertNull(AlphaHeadlessPhoneStatus.readVerifiedAccountContact(appContext, "user-1", "org-1", "cred-2"));
+        // Mismatch must have cleared the stale cached entry
+        assertNull(AlphaHeadlessPhoneStatus.readVerifiedAccountContact(appContext, "user-1", "org-1", "cred-1"));
+
+        AlphaHeadlessPhoneStatus.recordAccountContactForTest(appContext, "user-1", "org-1", "cred-1", "alex@example.test");
+        AlphaHeadlessPhoneStatus.clearAccountContact(appContext);
+        assertNull(AlphaHeadlessPhoneStatus.readVerifiedAccountContact(appContext, "user-1", "org-1", "cred-1"));
+
+        // Account contact flows into non-sensitive turn payload and is stripped when sensitive
+        JSONObject statusWithContact = new JSONObject()
+            .put("account", new JSONObject().put("signedIn", true).put("contact", "alex@example.test"));
+        byte[] turn = "{\"text\":\"What account am I signed in with?\"}".getBytes(StandardCharsets.UTF_8);
+        var visible = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            "POST", "/api/conversations/conv-acct/messages", turn, "alpha-headless-acct-1",
+            List.of("home", "settings"), "America/Los_Angeles", "2026-12-15", null, false, "home", false, statusWithContact
+        );
+        JSONObject visibleJson = new JSONObject(new String(visible.body(), StandardCharsets.UTF_8));
+        assertEquals(
+            "alex@example.test",
+            visibleJson.getJSONObject("metadata").getJSONObject("phoneStatus").getJSONObject("account").getString("contact")
+        );
+        var sensitive = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            "POST", "/api/conversations/conv-acct/messages", turn, "alpha-headless-acct-2",
+            List.of("home", "settings"), "America/Los_Angeles", "2026-12-15", null, true, "home", false, statusWithContact
+        );
+        JSONObject sensitiveJson = new JSONObject(new String(sensitive.body(), StandardCharsets.UTF_8));
+        assertFalse(sensitiveJson.getJSONObject("metadata").has("phoneStatus"));
+    }
 }

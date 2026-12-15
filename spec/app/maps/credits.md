@@ -256,10 +256,15 @@ open panel before it leaves anything else of Maps. In ordinary Browse in
 Launcher or the standalone app, Ask Alpha can press the visible information
 button to open or close the panel on the same drawn surface. In the
 standalone app it can also do so in ordinary Search. Closing returns to
-the same search field and sheet. Neither press changes the query, searches
-again, edits recent searches or asks for a location. A different search
-retires the control. The panel's description names only Map credits and
-its button. Attribution, provider details and the search stay private.
+the same search field and sheet. In the launcher and standalone app,
+the same button beside an ordinary Place sheet opens credits while
+Close place is visible. Closing credits restores that very sheet over
+the same map. Changing the place or sheet, renaming or sharing the
+place, or replacing the map retires the control. Neither press changes
+the query, searches again, edits recent searches or asks for a location.
+A different search retires the control. The panel's description names
+only Map credits and its button. Attribution, provider details, the
+place and the search stay private.
 A press from an earlier open panel cannot close a later one.
 
 ```quint

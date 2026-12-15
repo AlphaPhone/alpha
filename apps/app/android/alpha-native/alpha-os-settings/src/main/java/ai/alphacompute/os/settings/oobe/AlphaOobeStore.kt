@@ -10,9 +10,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.UserManager
 import android.provider.Settings
 import android.telephony.SubscriptionManager
@@ -24,6 +27,7 @@ import androidx.core.net.toUri
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 
 object AlphaOobeContract {
     const val ACTION_WELCOME_SETUP = "ai.alphacompute.os.settings.ACTION_WELCOME_SETUP"
@@ -136,6 +140,7 @@ interface OobeSystemAdapter {
     fun openAndroidSettings(): Boolean = false
     fun launchHome(): Boolean
     fun readDeviceBasics(): OobeDeviceBasics = OobeDeviceBasics()
+    fun observeConnectivity(onSnapshot: (OobeWifiSnapshot) -> Unit): () -> Unit = {}
     fun readSecurityStatus(): OobeSecurityStatus = OobeSecurityStatus()
     fun openLanguageSettings(): Boolean = false
     fun openDateTimeSettings(): Boolean = false
@@ -411,37 +416,74 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
         )
     }
 
+    override fun observeConnectivity(onSnapshot: (OobeWifiSnapshot) -> Unit): () -> Unit {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return {}
+        val active = AtomicBoolean(true)
+        fun emit(snapshot: OobeWifiSnapshot) {
+            if (active.get()) {
+                onSnapshot(snapshot)
+            }
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val capabilities = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                emit(snapshotFromCapabilities(capabilities))
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                emit(snapshotFromCapabilities(networkCapabilities))
+            }
+
+            override fun onLost(network: Network) {
+                val replacement = runCatching {
+                    cm.activeNetwork?.takeIf { it != network }?.let { cm.getNetworkCapabilities(it) }
+                }.getOrNull()
+                emit(snapshotFromCapabilities(replacement))
+            }
+
+            override fun onUnavailable() {
+                emit(snapshotFromCapabilities(null))
+            }
+        }
+        val registered = runCatching {
+            cm.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+            true
+        }.getOrDefault(false)
+        if (!registered) {
+            active.set(false)
+            return {}
+        }
+        return {
+            if (active.compareAndSet(true, false)) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
     private fun readConnectivitySnapshot(): OobeWifiSnapshot = runCatching {
         val cm = appContext.getSystemService(ConnectivityManager::class.java)
-            ?: return OobeDeviceBasicsFormatter.formatWifiStatus(
-                wifiConnected = false,
-                hasInternet = false,
-                wifiSsid = null,
-                cellularConnected = false,
-                ethernetConnected = false,
-            )
+            ?: return snapshotFromCapabilities(null)
         val activeNetwork = cm.activeNetwork
         val capabilities = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        snapshotFromCapabilities(capabilities)
+    }.getOrElse {
+        snapshotFromCapabilities(null)
+    }
+
+    private fun snapshotFromCapabilities(capabilities: NetworkCapabilities?): OobeWifiSnapshot {
         val wifiConnected = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         val cellularConnected = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
         val ethernetConnected = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
-        val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true &&
-            capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) != true
+        val hasInternet = capabilities != null &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
         val rawSsid = (capabilities?.transportInfo as? WifiInfo)?.ssid
-        OobeDeviceBasicsFormatter.formatWifiStatus(
+        return OobeDeviceBasicsFormatter.formatWifiStatus(
             wifiConnected = wifiConnected,
             hasInternet = hasInternet,
             wifiSsid = rawSsid,
             cellularConnected = cellularConnected,
             ethernetConnected = ethernetConnected,
-        )
-    }.getOrElse {
-        OobeDeviceBasicsFormatter.formatWifiStatus(
-            wifiConnected = false,
-            hasInternet = false,
-            wifiSsid = null,
-            cellularConnected = false,
-            ethernetConnected = false,
         )
     }
 

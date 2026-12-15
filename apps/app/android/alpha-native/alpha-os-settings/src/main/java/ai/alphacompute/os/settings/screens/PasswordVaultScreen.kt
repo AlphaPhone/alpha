@@ -149,8 +149,29 @@ internal class VaultAuthentication(private val selected: () -> Boolean, private 
     }
 }
 
+// spec/app/passwords/index.md, "Story: Unlock my passwords"
+internal class VaultWindowProtection {
+    private var holders = 0
+    private var added = false
+
+    fun acquire(alreadySecure: Boolean, setSecure: (Boolean) -> Unit): AutoCloseable {
+        if (holders == 0) {
+            added = !alreadySecure
+            if (added) setSecure(true)
+        }
+        holders++
+        var release: ((Boolean) -> Unit)? = setSecure
+        return AutoCloseable {
+            val update = release ?: return@AutoCloseable
+            release = null
+            if (--holders == 0 && added) update(false)
+        }
+    }
+}
+
 @Composable
-fun PasswordVaultScreen(
+internal fun PasswordVaultScreen(
+    protection: VaultWindowProtection,
     state: PasswordVaultUiState,
     current: () -> Boolean,
     onBack: () -> Unit,
@@ -181,12 +202,15 @@ fun PasswordVaultScreen(
     val visit = state.unlockVisit
     var deleteTarget by remember(auth, state.unlocked, visit) { mutableStateOf<VaultRow?>(null) }
 
-    DisposableEffect(context) {
-        val activity = context.findActivity()
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    val window = context.findActivity()?.window
+    DisposableEffect(window, protection) {
+        val lease = window?.let { host ->
+            val secure = WindowManager.LayoutParams.FLAG_SECURE
+            protection.acquire((host.attributes.flags and secure) != 0) { enabled ->
+                if (enabled) host.addFlags(secure) else host.clearFlags(secure)
+            }
         }
+        onDispose { lease?.close() }
     }
 
     DisposableEffect(auth) {

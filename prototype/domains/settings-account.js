@@ -65,15 +65,7 @@ function createSettingsState() {
   return {
     page: "Top",
     micWarning: false,
-    carrier: {
-      showIds: false,
-      carrier: "Alpha Wireless",
-      sim: "Active · eSIM 1",
-      imei: "354829104829103",
-      iccid: "89014103211118510720",
-      mccMnc: "310-410",
-      eid: "89049032005008882600012345678901",
-    },
+    carrier: { status: "Idle", eid: "NotRead" },
     display: {
       appearance: "light", // system | light | dark
       brightness: 74,
@@ -370,12 +362,11 @@ function createAccountState() {
     notice: null, // null | "Signed out" | "Sign-in ended" | "Earlier sign-in unconfirmed"
     trouble: null,
     records: {
-      agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline
+      agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline | Review
       agentReview: null,
       exhausting: false,
-      reviewOpen: false,
       archiveUnconfirmed: false,
-      count: 14,
+      count: 0,
     },
     billing: {
       standing: "Active", // Active | Credits | NoPlan | OfflineGrace | Expired | Unavailable | BillingNeeded
@@ -497,7 +488,62 @@ function activeChatModel(ai) {
   return ai.models.find(m => m.id === ai.activeModelId && m.status === "active" && !m.badges.includes("Embeddings"));
 }
 
-function reviewProvider(S, mode, ctx, justSaved = false) {
+const textKeyDisclosure = "Cerebras receives your key, message, conversation and the context you allow.";
+const keyReviewAttrs = { "data-story": 'spec/app/account/provider.md, "Story: Use my own key"', "data-screen-observe-only": "" };
+
+function activateProvider(ai, mode) {
+  const active = activeChatModel(ai);
+  if (active) active.status = "ready";
+  ai.activeModelId = null;
+  ai.modelMode = mode;
+}
+
+function reviewCheckedKey(S, kind, ctx) {
+  const ai = S.account.ai;
+  const slot = ai.keys[kind];
+  if (!slot?.editing || !slot.draft.trim()) return ctx.showToast("Enter a sample key");
+  const owner = reviewOwner(S);
+  const from = ai.modelMode;
+  const active = activeChatModel(ai);
+  const voice = kind === "voice";
+  const checkedAt = Date.now();
+  ai.keys[kind] = { saved: slot.saved, editing: false, draft: "" };
+  const { cerebras, voice: speech } = ai.keys;
+  const current = () => owner?.() && S.account.ai === ai && S.account.tab === "ai"
+    && (S.account.sheetOpen || S.view === "Settings" && S.sys.page === "Account")
+    && ai.modelMode === from && activeChatModel(ai) === active && ai.keys.cerebras === cerebras && ai.keys.voice === speech
+    && Date.now() >= checkedAt && Date.now() - checkedAt < 120_000;
+  const review = (saveOnly) => {
+    if (!current()) {
+      S.confirmDialog = null;
+      return ctx.showToast("Check the key again");
+    }
+    const alternative = !P.nativeSuite && !saveOnly && !voice && from !== "key";
+    ctx.openConfirm({
+      id: voice ? "ai-save-voice-dialog" : saveOnly ? "ai-save-key-dialog" : "ai-switch-key-dialog",
+      title: voice ? "Save voice key?" : saveOnly ? "Save Cerebras key?" : "Use your Cerebras key?",
+      description: voice ? "Saving the Cartesia key leaves Voice unchanged. Sending audio or reply text needs separate approval."
+        : saveOnly ? "Keep your current language model. If you select this key later, Cerebras receives your key, message, conversation and the context you allow."
+        : textKeyDisclosure,
+      confirmLabel: voice ? "Save voice key" : saveOnly ? "Save key" : "Use key",
+      confirmAttrs: { ...keyReviewAttrs, "data-quint": "choose" },
+      alternative: alternative ? {
+        label: "Save without switching", act: "acct-key-save-only", id: "ai-save-only-btn", variant: "secondary",
+        attrs: { ...keyReviewAttrs, "data-quint": "saveOnly" },
+      } : null,
+      onSaveOnly: alternative ? () => review(true) : null,
+      keyCurrent: current,
+      onConfirm: () => {
+        if (!current()) return ctx.showToast("Check the key again");
+        ai.keys[kind] = { saved: true, editing: false, draft: "" };
+        if (!voice && !saveOnly) activateProvider(ai, "key");
+      },
+    });
+  };
+  review(false);
+}
+
+function reviewProvider(S, mode, ctx) {
   const ai = S.account.ai;
   const from = ai.modelMode;
   if (mode === from || !["cloud", "key", "local"].includes(mode)) return;
@@ -515,19 +561,15 @@ function reviewProvider(S, mode, ctx, justSaved = false) {
   const apply = () => {
     if (ai !== S.account.ai || ai.modelMode !== from || activeChatModel(ai) !== active) return;
     if (!cloud && (ai.keys.cerebras !== key || !key.saved)) return;
-    if (active) active.status = "ready";
-    ai.activeModelId = null;
-    ai.modelMode = mode;
+    activateProvider(ai, mode);
   };
-  if (P.nativeSuite && !justSaved) return apply();
+  if (P.nativeSuite) return apply();
   ctx.openConfirm({
     id: cloud ? "ai-switch-cloud-dialog" : "ai-switch-key-dialog",
     title: cloud ? "Switch to Alpha Cloud?" : "Use your Cerebras key?",
     description: cloud
       ? "Alpha Cloud receives your message, conversation and the context you allow."
-      : "Cerebras receives your key, message, conversation and the context you allow.",
-    confirmLabel: justSaved ? "Use key" : "Confirm",
-    cancelLabel: justSaved ? "Save without switching" : "Cancel",
+      : textKeyDisclosure,
     confirmAttrs: { "data-story": 'spec/app/account/provider.md, "Story: Choose Cloud or my key"', "data-quint": "choose", "data-screen-observe-only": "" },
     onConfirm: apply,
   });
@@ -558,16 +600,37 @@ function openAgentAccount(S, ctx, stop, ownerStopped) {
   ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
 }
 
-function signedOut(S) {
-  const ai = S.account.ai;
+function discardKeyDrafts(ai) {
   for (const slot of Object.values(ai.keys)) {
     slot.editing = false;
     slot.draft = "";
   }
+}
+
+function signedOut(S) {
+  const ai = S.account.ai;
+  discardKeyDrafts(ai);
   S.account = { ...createAccountState(), ai, signedIn: false, notice: "Signed out" };
   S.account.records.count = 0;
   S.account.records.agentState = "Stopped";
   S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
+}
+
+function signedOutWithLocalModel(S) {
+  signedOut(S);
+  S.account.ai = createAccountState().ai;
+  const ai = S.account.ai;
+  ai.modelMode = "local";
+  const model = ai.models.find(canActivateModel);
+  model.status = "active";
+  ai.activeModelId = model.id;
+  S.account.records.agentState = "Ready";
+}
+
+function canReviewKept(S) {
+  const records = S.account.records;
+  return accountKnown(S) && !S.updateHolding && records.agentState === "Review"
+    && !records.agentReview && records.count > 0 && !records.archiveUnconfirmed;
 }
 
 function renderAccountOverview(S) {
@@ -577,7 +640,7 @@ function renderAccountOverview(S) {
     : A.ai.modelMode === "key" ? (A.ai.keys.cerebras.saved ? "Your key (Cerebras)" : "Save a key to finish setup")
     : signedIn ? "Alpha Cloud" : "Sign in needed";
   const rec = A.records;
-  const reviewable = accountKnown(S) && !rec.agentReview && rec.count > 0 && !rec.archiveUnconfirmed;
+  const reviewable = canReviewKept(S);
   const decision = agentAction(S);
   const running = P.nativeSuite && !signedIn && rec.agentState === "Ready";
   const agentStatus = running ? "Running" : S.scenario === "offline" ? "Offline"
@@ -626,7 +689,7 @@ function renderAccountOverview(S) {
         ${ui.statusDot({ status: agentDot, label: agentStatus })}
       </div>
       ${running ? "<div>Alpha is running on this device</div>" : ""}
-      <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Kept on-device records: ${rec.count} items</div>
+      ${reviewable ? "<div>Alpha kept records after a storage failure.</div>" : ""}
       ${rec.archiveUnconfirmed ? ui.banner({ id: "account-archive-unconfirmed", variant: "warn", text: "Archive unconfirmed. Restart your phone." }) : ""}
       <div class="sys-inline-actions">
         ${decision === "start" ? ui.button({
@@ -637,15 +700,9 @@ function renderAccountOverview(S) {
           label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn",
           attrs: { "data-story": 'spec/app/account/index.md, "Story: Reopen Alpha"', "data-quint": "retryStop", "data-screen-observe-only": "", "data-review": rec.agentReview.id },
         }) : ""}
-        ${reviewable ? ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" }) : ""}
-      </div>
-      ${reviewable && rec.reviewOpen ? `<div style="display:flex;flex-direction:column;gap:0.5rem;padding-top:0.25rem" data-proto-id="account-records-review">
-        <div class="sys-kv-list">
-          <div class="sys-kv-row"><span class="sys-kv-key">Conversations</span><span class="sys-kv-val">9 threads</span></div>
-          <div class="sys-kv-row"><span class="sys-kv-key">Memories & drafts</span><span class="sys-kv-val">5 entries</span></div>
-        </div>
-        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn" })}
-      </div>` : ""}`,
+        ${reviewable ? ui.button({ label: "Review kept records", size: "sm", variant: "secondary",
+          act: "acct-ask-archive-records", id: "acct-review-records-btn", attrs: { "data-screen-observe-only": "" } }) : ""}
+      </div>`,
     })}
   </div>`;
 }
@@ -885,12 +942,12 @@ function renderAccountAi(S) {
             <span class="list-row-body"><span class="list-row-title">${label}</span><span class="list-row-sub">${slot.saved ? "Saved on device" : "None"}</span></span>
             <span class="list-row-end">
               ${ui.button({ label: slot.saved ? "Replace" : "Add key", size: "sm", variant: "secondary", act: "acct-key-edit", attrs: { "data-key": k }, id: `ai-key-edit-${k}` })}
-              ${slot.saved ? ui.button({ label: "Remove", size: "sm", variant: "ghost", act: "acct-key-remove", attrs: { "data-key": k }, id: `ai-key-rm-${k}` }) : ""}
+              ${slot.saved ? ui.button({ label: "Remove", size: "sm", variant: "ghost", act: "acct-key-remove", attrs: { "data-key": k, "data-screen-observe-only": "" }, id: `ai-key-rm-${k}` }) : ""}
             </span>
           </div>
           ${slot.editing ? `<div style="display:flex;gap:0.5rem">
-            <input class="field mono" type="password" placeholder="Paste API key" value="${esc(slot.draft)}" data-input="acct-key-draft" data-key="${k}" data-proto-id="ai-key-input-${k}" />
-            ${ui.button({ label: "Check key", size: "sm", variant: "primary", act: "acct-key-save", attrs: { "data-key": k }, id: `ai-key-save-${k}` })}
+            <input class="field mono" type="password" placeholder="Paste API key" aria-label="Sample API key" autocomplete="off" data-screen-observe-only="" value="${esc(slot.draft)}" data-input="acct-key-draft" data-key="${k}" data-proto-id="ai-key-input-${k}" />
+            ${ui.button({ label: "Check key", size: "sm", variant: "primary", act: "acct-key-save", attrs: { ...keyReviewAttrs, "data-quint": "enterKey", "data-key": k }, id: `ai-key-save-${k}` })}
           </div>` : ""}
         </div>`;
       }),
@@ -1049,6 +1106,70 @@ function renderActivitySlot(S) {
 /* ============================================================================
    Settings Pages Renderer (canonical hierarchy, depth <= 2)
    ============================================================================ */
+const carrierStory = 'spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"';
+
+function forgetCarrier(S) {
+  const { retire } = S.sys.carrier;
+  if (retire) {
+    window.removeEventListener("blur", retire);
+    window.removeEventListener("pagehide", retire);
+    document.removeEventListener("visibilitychange", retire);
+  }
+  S.sys.carrier = { status: "Idle", eid: "NotRead" };
+}
+
+function askCarrier(S, ctx, eidOnly) {
+  const before = S.sys.carrier;
+  if (S.view !== "Settings" || S.sys.page !== "Carrier" || before.status === "Loading" || before.eid === "Loading") return;
+  if (eidOnly && (before.status !== "Loaded" || S.scenario === "empty")) return;
+  forgetCarrier(S);
+  const read = S.sys.carrier;
+  read.status = eidOnly ? "Loaded" : "Loading";
+  read.eid = eidOnly ? "Loading" : "NotRead";
+  read.due = Date.now() + 10000;
+  read.retire = () => {
+    if (S.sys.carrier !== read) return;
+    forgetCarrier(S);
+    ctx.render();
+  };
+  window.addEventListener("blur", read.retire);
+  window.addEventListener("pagehide", read.retire);
+  document.addEventListener("visibilitychange", read.retire);
+}
+
+function advanceCarrier(S) {
+  const read = S.sys.carrier;
+  if (read.status !== "Loading" && read.eid !== "Loading") return false;
+  if (S.view !== "Settings" || S.sys.page !== "Carrier" || document.hidden) {
+    forgetCarrier(S);
+    return true;
+  }
+  const expired = Date.now() >= read.due;
+  if (S.scenario === "loading" && !expired) return false;
+  const failed = expired || S.scenario === "carrier-error";
+  if (read.eid === "Loading") read.eid = failed ? "NotRead" : "Returned";
+  else {
+    read.status = failed ? "Failed" : "Loaded";
+    read.smsChoice = !failed && S.scenario !== "empty";
+  }
+  return true;
+}
+
+function carrierIds(S) {
+  if (S.view !== "Settings" || S.sys.page !== "Carrier" || S.sys.carrier.status !== "Loaded") return [];
+  return [
+    ["IMEI", "000000000000000"],
+    ...(S.scenario === "empty" ? [] : [["ICCID", "00000000000000000000"]]),
+    ...(S.sys.carrier.eid === "Returned" ? [["EID", "00000000000000000000000000000000"]] : []),
+  ];
+}
+
+function settingsParent(S) {
+  const page = S.sys.page;
+  forgetCarrier(S);
+  return P.nativeSuite && (page === "Carrier" || HUB.some(([id]) => page === id)) ? "Top" : PARENT_PAGE[page] || "Top";
+}
+
 function renderSettingsSubPage(S, ctx) {
   const sys = S.sys;
   const p = sys.page;
@@ -1063,7 +1184,7 @@ function renderSettingsSubPage(S, ctx) {
       ${ui.listGroup({
         id: "general-core-group",
         rows: [
-          ui.listRow({ id: "gen-carrier-row", title: "Carrier & SIM setup", detail: esc(sys.carrier.carrier), leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Carrier" } }),
+          ui.listRow({ id: "gen-carrier-row", title: "Carrier & SIM setup", detail: "IMEI, SIM status and activation", leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Carrier", "data-story": 'spec/app/settings/index.md, "Story: Find a setting and come back"', "data-quint": "open" } }),
           ui.listRow({ id: "gen-display-row", title: "Display", detail: `${esc(S.themePack)} · Text ${esc(S.textSize)}`, leading: ui.icon("sun"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Display" } }),
           ui.listRow({ id: "gen-notif-row", title: "Notifications", detail: sys.notifications.dnd ? "Do Not Disturb on" : "Alpha notifications on", leading: ui.icon("bell"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Notifications" } }),
           ui.listRow({ id: "gen-sound-row", title: "Sound", detail: `Media ${Math.round((sys.sound.media.level / sys.sound.media.max) * 100)}%`, leading: ui.icon("volume"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Sound" } }),
@@ -1113,38 +1234,46 @@ function renderSettingsSubPage(S, ctx) {
 
   if (p === "Carrier") {
     const c = sys.carrier;
-    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-carrier">
+    const loaded = c.status === "Loaded";
+    const empty = S.scenario === "empty";
+    const reading = c.status === "Loading" || c.eid === "Loading";
+    const control = (name, action, transition, id) => ui.listRow({
+      title: name, act: action, id, attrs: { "data-story": carrierStory, "data-quint": transition },
+    });
+    return `<div class="sys-stack" data-proto-id="settings-carrier" data-screen-withheld>
       ${ui.listGroup({
         id: "carrier-summary",
         rows: [
-          ui.listRow({ id: "carrier-name", title: "Carrier", detail: esc(c.carrier) }),
-          ui.listRow({ id: "carrier-sim", title: "SIM status", detail: esc(c.sim) }),
-          ui.listRow({
-            id: "carrier-toggle-ids",
-            title: c.showIds ? "Hide identifiers" : "Show identifiers",
-            detail: "IMEI, ICCID, MCC-MNC, and EID",
-            trailing: ui.icon(c.showIds ? "chevronUp" : "chevronDown", "ico-sm"),
-            act: "sys-carrier-toggle-ids",
-          }),
+          ui.listRow({ title: "Private device information", detail: "You can check the IMEI before installing a SIM. Details clear when you leave this page." }),
+          ...(c.status === "Failed" ? [ui.listRow({ title: "Read unavailable", detail: "Try again or open About phone." })] : []),
+          ...(reading ? [ui.listRow({ title: loaded ? "Reading EID…" : "Reading identifiers…" })]
+            : [control(loaded ? "Refresh identifiers" : "Show identifiers", "sys-carrier-read", "showIdentifiers", "carrier-toggle-ids")]),
+          ...(loaded && !empty && !reading ? [control("Read EID", "sys-carrier-eid", "askEid", "carrier-request-eid")] : []),
         ],
       })}
-      ${c.showIds ? ui.listGroup({
-        id: "carrier-identifiers",
-        heading: "Identifiers",
+      ${loaded ? ui.listGroup({
+        id: "carrier-identifiers", heading: "Identifiers",
         rows: [
-          ["IMEI", c.imei],
-          ["ICCID", c.iccid],
-          ["MCC-MNC", c.mccMnc],
-          ["EID", c.eid],
-        ].map(([k, v]) => ui.listRow({
-          id: `carrier-id-${k.toLowerCase()}`,
-          title: `<span class="mono">${esc(v)}</span>`,
-          detail: k,
-          trailing: ui.icon("copy", "ico-sm"),
-          act: "toast-msg",
-          attrs: { "data-text": `Copied ${k}` },
-        })),
+          ...carrierIds(S).map(([name, value]) => ui.listRow({
+            id: "carrier-id-" + name.toLowerCase(), title: name, detail: value, trailing: "Copy",
+            act: "sys-carrier-copy", attrs: { "data-story": carrierStory, "data-quint": "copyValue", "data-field": name },
+          })),
+          ui.listRow({ title: "IMEI 2", detail: "Access denied by Android" }),
+          ui.listRow({ id: "carrier-sim", title: "SIM status", detail: empty ? "No SIM" : "Active · eSIM 1" }),
+          ui.listRow({ title: "Active SIMs", detail: empty ? "0" : "1" }),
+          ...(empty ? [] : [
+            ui.listRow({ id: "carrier-name", title: "Carrier", detail: "Alpha Wireless" }),
+            ui.listRow({ id: "carrier-id-mcc-mnc", title: "MCC/MNC", detail: "310-410" }),
+            ui.listRow({ title: "Mobile data", detail: "On · Connected · 5G NR" }),
+            ui.listRow({ title: "Roaming", detail: "Not roaming" }),
+          ]),
+        ],
       }) : ""}
+      ${ui.listGroup({
+        heading: "Android settings",
+        rows: ["About phone", "SIMs", "Mobile networks", "Access point names", ...(loaded && c.smsChoice ? ["Choose default SMS app"] : [])]
+          .map(label => ui.listRow({ title: label, trailing: ui.icon("chevronRight"), act: "sys-carrier-settings" })),
+      })}
     </div>`;
   }
 
@@ -1694,7 +1823,11 @@ function renderNativeSettings(S, ctx) {
   const group = rows => ui.listGroup({ rows: rows.join("") });
   let body;
   if (top) {
-    body = group(HUB.map(([id, label, icon]) => row(label, "sys-page", { "data-page": id }, icon)));
+    body = group(HUB.map(([id, label, icon]) => row(label, "sys-page", { "data-page": id }, icon)))
+      + ui.listGroup({ heading: "System", rows: [ui.listRow({
+        id: "gen-carrier-row", title: "Carrier &amp; SIM setup", leading: ui.icon("phone"), trailing: ui.icon("chevronRight"),
+        act: "sys-page", attrs: { "data-page": "Carrier" },
+      })] });
   } else if (page === "Themes") {
     body = group(P.THEME_PACKS.map(t => row(t.label, "set-theme", {
       "data-theme": t.id, "aria-pressed": String(t.id === S.themePack), disabled: t.id === S.themePack,
@@ -1889,17 +2022,21 @@ P.registerDomain("settings-account", {
       ctx.navTo("Settings", { settingsPage: "General" });
     },
     "signed-out": signedOut,
+    "signed-out-local": signedOutWithLocalModel,
+    "agent-kept": (S, ctx) => {
+      Object.assign(S.account.records, { agentState: "Review", count: 14 });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+    },
+    "agent-lost-archive": (S, ctx) => {
+      Object.assign(S.account.records, { agentState: "Review", archiveUnconfirmed: true });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+    },
     "agent-stopped": (S, ctx) => {
       S.account.ai = createAccountState().ai;
       openAgentAccount(S, ctx, null, true);
     },
     "agent-local": (S, ctx) => {
-      signedOut(S);
-      S.account.ai = createAccountState().ai;
-      S.account.ai.modelMode = "local";
-      const model = S.account.ai.models.find(canActivateModel);
-      model.status = "active";
-      S.account.ai.activeModelId = model.id;
+      signedOutWithLocalModel(S);
       S.account.records.agentState = "Starting";
       S.account.records.exhausting = true;
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
@@ -1915,6 +2052,7 @@ P.registerDomain("settings-account", {
       S.sys.update.status = "upToDate";
     },
     "*": (S, name) => {
+      forgetCarrier(S);
       if (S.account.ai.models.some(m => m.badges.includes("Needs more RAM"))) {
         S.account.ai.models = createAccountState().ai.models;
         S.account.ai.activeModelId = null;
@@ -1923,6 +2061,7 @@ P.registerDomain("settings-account", {
         S.updateHolding = false;
         S.sys.update.status = "upToDate";
       }
+      discardKeyDrafts(S.account.ai);
       S.account.sheetOpen = false;
       S.account.signIn.step = "Closed";
       S.account.billing = createAccountState().billing;
@@ -1930,9 +2069,7 @@ P.registerDomain("settings-account", {
       S.sys.network.joinId = null;
       S.sys.passwords.adding = false;
       if (name !== "signed-out") {
-        S.account.records.agentState = "Ready";
-        S.account.records.agentReview = null;
-        S.account.records.exhausting = false;
+        S.account.records = createAccountState().records;
         S.account.signedIn = true;
         S.account.notice = null;
       }
@@ -1940,12 +2077,14 @@ P.registerDomain("settings-account", {
   },
 
   onNavigate: (S, view, opts) => {
-    if (["account-signout-dialog", "account-archive-records-dialog", "billing-switch-dialog", "billing-cancel-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
-    S.account.records.reviewOpen = false;
+    forgetCarrier(S);
+    discardKeyDrafts(S.account.ai);
+    if (S.confirmDialog?.keyCurrent || ["account-signout-dialog", "account-archive-records-dialog", "billing-switch-dialog", "billing-cancel-dialog",
+      "ai-switch-key-dialog", "ai-switch-cloud-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
     if (S.account.records.agentReview) S.account.records.agentReview.id = String(++nextVisit);
     closeBillingReview(S.account.billing);
     if (view === "Settings" && opts && opts.settingsPage) {
-      S.sys.page = opts.settingsPage;
+      S.sys.page = opts.settingsPage === "Carrier" ? "Top" : opts.settingsPage;
     }
     if (opts && opts.accountTab) {
       S.account.tab = opts.accountTab;
@@ -1953,6 +2092,7 @@ P.registerDomain("settings-account", {
   },
 
   onBack: (S) => {
+    discardKeyDrafts(S.account.ai);
     closeBillingReview(S.account.billing);
     if (S.account.sheetOpen) { S.account.sheetOpen = false; return true; }
     if (S.view === "Settings") {
@@ -1962,7 +2102,7 @@ P.registerDomain("settings-account", {
         return true;
       }
       if (S.sys.page !== "Top") {
-        S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
+        S.sys.page = settingsParent(S);
         return true;
       }
     }
@@ -1972,7 +2112,7 @@ P.registerDomain("settings-account", {
   tick: (S, ctx) => {
     const B = S.account.billing;
     const visit = B.visit;
-    let dirty = false;
+    let dirty = advanceCarrier(S);
     const rec = S.account.records;
     if (rec.agentState === "Starting" && accountKnown(S) && !S.updateHolding) {
       if (rec.exhausting) offerAgentDecision(S);
@@ -1986,6 +2126,11 @@ P.registerDomain("settings-account", {
         saved.pending = false;
         dirty = true;
       }
+    }
+    if (S.confirmDialog?.keyCurrent && !S.confirmDialog.keyCurrent()) {
+      S.confirmDialog = null;
+      ctx.showToast("Check the key again");
+      dirty = true;
     }
     if (S.confirmDialog?.id === "billing-switch-dialog" && Date.now() >= S.confirmDialog.expiresAt) {
       S.confirmDialog = null;
@@ -2089,7 +2234,7 @@ P.registerDomain("settings-account", {
     "acct-stepup-code": (S, el) => { S.account.billing.stepUpCode = el.value; return false; },
     "acct-gift-code": (S, el) => editCode(S, el, "gift"),
     "acct-friend-code": (S, el) => editCode(S, el, "friend"),
-    "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value; return false; },
+    "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value.trim() ? "••••••••" : ""; return false; },
     "sys-wifi-pass": (S, el) => { S.sys.network.joinPass = el.value; return false; },
     "sys-pw-query": (S, el) => { S.sys.passwords.query = el.value; },
     "sys-pw-draft": (S, el) => { const f = el.dataset.field; if (f) S.sys.passwords.draft[f] = el.value; return false; },
@@ -2099,7 +2244,11 @@ P.registerDomain("settings-account", {
   actions: {
     "nav-account": (S, _el, ctx) => { ctx.navTo("Settings", { settingsPage: "Account" }); },
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
-    "acct-sheet-close": (S) => { closeBillingReview(S.account.billing); S.account.sheetOpen = false; },
+    "acct-sheet-close": (S) => {
+      discardKeyDrafts(S.account.ai);
+      closeBillingReview(S.account.billing);
+      S.account.sheetOpen = false;
+    },
 
     "os-smooth": (S, _el, ctx) => {
       if (S.scenario === "display-60") return;
@@ -2127,17 +2276,26 @@ P.registerDomain("settings-account", {
     "os-status": (S) => { S.sys.statusChecked = true; },
     "sys-page": (S, el) => {
       closeBillingReview(S.account.billing);
+      forgetCarrier(S);
       S.sys.page = el.dataset.page || "Top";
       S.sys.statusChecked = false;
       S.sys.preview = null;
     },
     "sys-back": (S) => {
       closeBillingReview(S.account.billing);
-      S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
+      S.sys.page = settingsParent(S);
     },
     "sys-open-google": (S) => { S.sys.page = "Account"; S.account.tab = "google"; },
 
-    "sys-carrier-toggle-ids": (S) => { S.sys.carrier.showIds = !S.sys.carrier.showIds; },
+    "sys-carrier-read": (S, _el, ctx) => askCarrier(S, ctx, false),
+    "sys-carrier-eid": (S, _el, ctx) => askCarrier(S, ctx, true),
+    "sys-carrier-copy": (S, el, ctx) => {
+      if (el.isConnected && carrierIds(S).some(([name]) => name === el.dataset.field)) ctx.showToast("Copied");
+    },
+    "sys-carrier-settings": (S, _el, ctx) => {
+      forgetCarrier(S);
+      ctx.showToast("Opened Android settings");
+    },
     "sys-display-appearance": (S, el) => {
       const m = el.dataset.mode || "light";
       S.sys.display.appearance = m;
@@ -2323,7 +2481,10 @@ P.registerDomain("settings-account", {
     /* Account Tabs, Overview, Records */
     "acct-tab": (S, el) => {
       const tab = el.dataset.tab || "overview";
-      if (tab !== S.account.tab) closeBillingReview(S.account.billing);
+      if (tab !== S.account.tab) {
+        discardKeyDrafts(S.account.ai);
+        closeBillingReview(S.account.billing);
+      }
       S.account.tab = tab;
     },
     "acct-dismiss-notice": (S) => { S.account.notice = null; },
@@ -2363,27 +2524,27 @@ P.registerDomain("settings-account", {
       } else if (stop === "Cancelled" || ownerStopped) offerAgentDecision(S, null, true);
       else rec.agentState = "Starting";
     },
-    "acct-toggle-records": (S) => { S.account.records.reviewOpen = !S.account.records.reviewOpen; },
     "acct-ask-archive-records": (S, _el, ctx) => {
       const current = reviewOwner(S);
       const records = S.account.records;
       const count = records.count;
-      const available = () => current?.() && S.account.records === records && records.reviewOpen
-        && !records.archiveUnconfirmed && count > 0 && records.count === count;
+      const available = () => current?.() && canReviewKept(S) && S.account.records === records && records.count === count
+        && S.view === "Settings" && S.sys.page === "Account" && S.account.tab === "overview"
+        && S.assistantDetent === "Bar" && !S.shadeOpen && !S.confirmDialog && !S.sharePanel;
       if (!available()) return;
       ctx.openConfirm({
         id: "account-archive-records-dialog",
         title: "Archive kept records?",
-        description: `Archive the ${count} saved conversations, memories and drafts you reviewed?`,
+        description: `The agent kept ${count} records. Archiving moves them aside on this phone so the agent can start again.`,
         confirmId: "acct-archive-confirm",
-        confirmAttrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive" },
-        confirmLabel: "Archive",
-        cancelLabel: "Keep",
+        confirmAttrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive", "data-screen-observe-only": "" },
+        confirmLabel: "Archive and restart",
+        cancelLabel: "Close review",
         danger: true,
         onConfirm: () => {
           if (!available()) return;
           records.count = 0;
-          records.reviewOpen = false;
+          records.agentState = "Starting";
           ctx.showToast("Kept records archived");
         },
       });
@@ -2540,22 +2701,20 @@ P.registerDomain("settings-account", {
         },
       });
     },
-    "acct-key-edit": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].editing = !S.account.ai.keys[k].editing; },
-    "acct-key-remove": (S, el, ctx) => {
-      const k = el.dataset.key;
-      if (S.account.ai.keys[k]) { S.account.ai.keys[k].saved = false; S.account.ai.keys[k].draft = ""; ctx.showToast("Key removed"); }
-    },
-    "acct-key-save": (S, el, ctx) => {
+    "acct-key-edit": (S, el) => {
       const k = el.dataset.key;
       const slot = S.account.ai.keys[k];
-      if (!slot || !slot.draft.trim()) { ctx.showToast("Enter an API key"); return; }
-      S.account.ai.keys[k] = { saved: true, editing: false, draft: "" };
-      if (k === "cerebras" && S.account.ai.modelMode === "cloud") {
-        reviewProvider(S, "key", ctx, true);
-      } else {
-        ctx.showToast("Key verified and saved");
+      if (slot) S.account.ai.keys[k] = { saved: slot.saved, editing: !slot.editing, draft: "" };
+    },
+    "acct-key-remove": (S, el, ctx) => {
+      const k = el.dataset.key;
+      if (S.account.ai.keys[k]) {
+        S.account.ai.keys[k] = { saved: false, editing: false, draft: "" };
+        ctx.showToast("Key removed");
       }
     },
+    "acct-key-save": (S, el, ctx) => reviewCheckedKey(S, el.dataset.key, ctx),
+    "acct-key-save-only": (S) => S.confirmDialog?.onSaveOnly?.(),
 
     /* Account Google */
     "acct-google-connect": (S) => { S.account.google.waitingBrowser = true; },
@@ -2617,7 +2776,7 @@ P.registerDomain("settings-account", {
       S.account.signedIn = true;
       S.account.notice = null;
       S.account.sheetOpen = false;
-      if (S.scenario === "signed-out") S.scenario = "happy";
+      if (["signed-out", "signed-out-local", "agent-local"].includes(S.scenario)) S.scenario = "happy";
       ctx.showToast("Signed in to Alpha");
     },
   },

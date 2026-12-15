@@ -570,6 +570,9 @@ pure def lawAsleepOnHomeRestsForAnUpdate(activity: Activity): bool =
 
 ### Install update installs the offer that applies, unless Android's install permission is missing or Alpha is busy
 
+Starting a manual download clears the previous status, including when
+the owner retries after cancelling Android’s installer.
+
 ```quint
 pure def offered(s: Updates, automatic: bool): Effect =
   StartInstall({
@@ -580,7 +583,7 @@ pure def offered(s: Updates, automatic: bool): Effect =
 pure def canInstall(s: Updates): bool = applies(s) and free(s) and s.permission != Required
 
 pure def install(s: Updates): Acted =
-  { state: { ...s, installing: true, automatic: false }, out: List(offered(s, false)) }
+  { state: { ...s, installing: true, automatic: false, note: Silent }, out: List(offered(s, false)) }
 ```
 
 ### An automatic update starts only on screen, with the owner idle, the phone quiet, Android's permission, and an offer from a check that succeeded
@@ -904,9 +907,11 @@ pure def checkLabel(s: Updates): str = if (checking(s)) "Checking for updates" e
 
 ### After a check from Settings, the status row says what it found
 
-After Install update, it says what came of it. A check that failed, a
-missing permission, an install that could not start and a channel whose
-newer release is signed for another build are marked as trouble.
+After Install update, it says what came of the request. Android can
+still ask for confirmation or accept a cancellation after taking the
+request. Only a new reading of the installed version confirms an upgrade.
+Settings flags a failed check, missing permission, an install that
+could not start or a newer release signed for another build.
 
 When native Settings loses contact with Core during installation, or Core
 returns no valid answer about whether installation is pending, Settings
@@ -922,7 +927,7 @@ pure def noteText(s: Updates): str =
     "The update channel’s newer version is signed with a different key than this build of Alpha, so Android can’t install it here."
   else if (s.note == NothingNew) "No compatible update was offered."
   else if (s.note == CouldNotCheck) "Couldn’t check for updates. Try again."
-  else if (s.note == Installing) "Android is installing the update."
+  else if (s.note == Installing) "Update requested."
   else if (s.note == NoLongerOffered) "The update is no longer offered."
   else if (s.note == NeedsPermission) "Allow Alpha to install updates, then try again."
   else if (s.note == CouldNotStart) "The update couldn’t start. Try again."

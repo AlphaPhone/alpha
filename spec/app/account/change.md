@@ -137,6 +137,13 @@ Each cancellation shows the end of the reviewed subscription period.
 Opening the question again, including after owner verification, needs a
 new decision. An earlier answer cannot accept or dismiss that question.
 
+In native Settings the question closes when Account leaves the foreground
+or the sign-in, plan or eligibility changes. If the owner leaves Account
+while the phone is checking the sign-in, the phone sends no cancellation.
+Returning to the same subscription requires a new review. Keeping a plan
+also stays with that visit. Leaving before sign-in or the renewal quote
+is checked sends no request to resume renewal.
+
 ```quint
 pure def canAskCancel(c: Change, member: bool, ending: bool, elsewhere: bool): bool = member and not(ending) and quiet(c) and not(elsewhere)
 

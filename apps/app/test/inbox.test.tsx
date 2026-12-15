@@ -5,8 +5,9 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as List, accessOf } from "../gen/app__inbox.effect.vibe";
 import { Machine as Marks } from "../gen/app__inbox__marking.effect.vibe";
 import { Machine as Shown } from "../gen/app__inbox__message.effect.vibe";
-import { Machine as Changes } from "../gen/app__inbox__sending.effect.vibe";
-import { Machine as Writing, letterNamed } from "../gen/app__inbox__drafts.effect.vibe";
+import { Machine as Changes, canDismissOutcome, free as freeToReview, interruptedDraft } from "../gen/app__inbox__sending.effect.vibe";
+import { edited } from "../gen/app__inbox__letter.ts";
+import { Machine as Writing, canAskDiscard, canDiscard, letterNamed } from "../gen/app__inbox__drafts.effect.vibe";
 import { Machine as Adding } from "../gen/app__inbox__adding.effect.vibe";
 import { Machine as Offering } from "../gen/app__inbox__suggestion.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
@@ -23,12 +24,12 @@ import { Offers, useInEmail } from "../src/inbox/suggestion.vibe";
 import { linkOf } from "../src/inbox/links.ts";
 import inbox from "../src/inbox/index.tsx";
 import { asleep, button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Option, Stream } from "effect";
 import { Letters, begin, nothing } from "../src/inbox/composer.vibe";
 import { Mail, operate, recorded } from "../src/inbox/gmail.vibe";
 import { Attempts, attemptsOf } from "../src/runtime/attempts.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
-import { untimed } from "../src/runtime/reactor.vibe";
+import { storeKey, untimed } from "../src/runtime/reactor.vibe";
 import { type InboxNoticeScene, letter } from "./fakes/inbox.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
@@ -1243,6 +1244,36 @@ it(`Deduplicates ReplyAll recipients case-insensitively and drops invalid addres
   expect([replyState.letter.recipients, replyWords.to, replyWords.cc]).toEqual([2, ["Sam@okafor.example"], ["alex@okafor.example"]]);
 });
 
+it(`Keeps an unknown Gmail outcome reachable after discarding the local draft (spec/app/inbox/sending.md, "The answer to the request in flight ends it; a reply that does not match it, or none, leaves it unknown")`, async () => {
+  const { alpha, world, runtime } = await openInboxWorld();
+  await openReplyDraft(alpha, runtime, "Private discarded draft.");
+  await loseNextSave(alpha, world, runtime, "SaveDraft", "Save");
+  await flushDraft(alpha, runtime);
+  await menu("Discard", "Draft actions");
+  const review = await runtime.runPromise(Writing.use((m) => m.get()));
+  const { id, revision } = review.letter;
+  expect(canDiscard(review, id, revision, "Owner")).toBe(true);
+  expect(canDiscard(review, id + 1, revision, "Owner")).toBe(false);
+  expect(canDiscard(review, id, revision + 1, "Owner")).toBe(false);
+  expect(canDiscard(review, id, revision, "Agent")).toBe(false);
+  expect(told()).toContain("Gmail did not confirm the change. Discard removes only the draft on this phone.");
+  await confirm("Discard");
+  await until(alpha, runtime, Writing, (s) => !s.open);
+  const pending = await runtime.runPromise(Changes.use((m) => m.get()));
+  expect(freeToReview(pending)).toBe(false);
+  expect(canDismissOutcome(pending, pending.attempt.id + 1, "Owner")).toBe(false);
+  expect(canDismissOutcome(pending, pending.attempt.id, "Agent")).toBe(false);
+  expect(canDismissOutcome(pending, pending.attempt.id, "World")).toBe(false);
+  const notice = document.querySelector("[data-alpha-toast-region] [aria-label=Dismiss]")?.closest("[data-alpha-toast-region]");
+  expect(notice?.textContent).toContain("Gmail did not confirm a draft change.");
+  expect(notice?.textContent).not.toContain("Private discarded draft.");
+  await press("Dismiss");
+  await until(alpha, runtime, Changes, (s) => s.noticed);
+  const acknowledged = await runtime.runPromise(Changes.use((m) => m.get()));
+  expect([freeToReview(acknowledged), acknowledged.attempt, world.inbox.changes, world.inbox.receiptReads])
+    .toEqual([true, pending.attempt, [], []]);
+});
+
 it(`Invalidates an open draft send review when the draft changes (spec/app/inbox/sending.md, "A change to what is under review, or to a draft whose operation is recorded and not yet sent, stops it and says it must be looked at again")`, async () => {
   const { alpha, runtime } = await openInboxWorld();
   await press("Compose");
@@ -1414,6 +1445,85 @@ it(`Persists a suggestion inserted into a shelved draft across restart (spec/app
   await until(reopened.alpha, restored, Writing, (s) => s.shelf.shelved.includes(shelvedId));
   const persistedWords = await restored.runPromise(Letters.use((l) => Effect.sync(() => l.words(shelvedId).text)));
   expect(persistedWords).toBe("Initial note.\n\nAppended from Alpha.");
+});
+
+it.each(["Unknown", "Confirmed"] as const)(`Recovers a draft whose %s save outcome outlived the last composer write (spec/app/inbox/sending.md, "A Gmail operation can outlive the draft's record of its outcome")`, async (outcome) => {
+  const { alpha, world, runtime, close } = await openInboxWorld();
+  await openReplyDraft(alpha, runtime, "Keep this local text.");
+  await openSaveReview(alpha, runtime);
+  const handover = runtime.runPromise(Writing.use((drafts) => Stream.runHead(Stream.filter(drafts.changes, (s) => s.kept.sending !== 0))));
+  world.inbox.loseDraftReply = outcome === "Unknown";
+  await confirm("Save");
+  await until(alpha, runtime, Changes, (s) => s.attempt.outcome === outcome);
+  const operation = await runtime.runPromise(Changes.use((m) => m.get()));
+  const before = Option.getOrThrow(await handover);
+  const letter = before.kept;
+  expect(canAskDiscard(before, "Owner")).toBe(false);
+  expect(interruptedDraft(operation, before.session, letter)).toBe(true);
+  expect(interruptedDraft(operation, before.session + 1, letter)).toBe(false);
+  expect(interruptedDraft({ ...operation, of: operation.of + 1 }, before.session, letter)).toBe(false);
+  expect(interruptedDraft({ ...operation, attempt: { ...operation.attempt, outcome: "Sent" } }, before.session, letter)).toBe(false);
+  expect(interruptedDraft(operation, before.session, { ...letter, revision: 0 })).toBe(false);
+  expect(interruptedDraft(operation, before.session, { ...letter, revision: letter.revision + 1 })).toBe(false);
+  expect(interruptedDraft(operation, before.session, edited(letter))).toBe(true);
+  expect(interruptedDraft(operation, before.session, { ...letter, use: "ToDelete" })).toBe(false);
+  expect(interruptedDraft(operation, before.session, { ...letter, account: letter.account + 1 })).toBe(false);
+  expect(interruptedDraft(operation, before.session, { ...letter, sending: letter.sending + 1 })).toBe(false);
+  expect(interruptedDraft(operation, before.session, { ...letter, id: letter.id + 1 })).toBe(false);
+  expect(interruptedDraft(operation, before.session, { ...letter, gmail: letter.gmail + 1 })).toBe(false);
+  const words = await runtime.runPromise(Letters.use((letters) => Effect.sync(() => letters.words(letter.id))));
+  await close();
+
+  const changed = outcome === "Confirmed";
+  const last = changed ? edited(letter) : letter;
+  const text = changed ? "A newer edit on this phone." : "Keep this local text.";
+  const record = "alpha/inbox/letter/" + String(letter.id);
+  localStorage.setItem(storeKey(Writing.key, 1), JSON.stringify({ ...before, kept: last, letter: last, copy: last }));
+  localStorage.setItem(record, changed ? JSON.stringify({ ...words, text }) : "{");
+  const reopened = await open(world, only("home", "view:Inbox", "view:Settings"));
+  const restored = inbox.runtime(reopened.alpha);
+  if (!changed) {
+    await until(reopened.alpha, restored, Writing, (s) => s.load.status === "Failed");
+    expect((await restored.runPromise(Writing.use((m) => m.get()))).letter.sending).toBe(operation.attempt.id);
+    localStorage.setItem(record, JSON.stringify(words));
+    await press("Try again");
+  }
+  await until(reopened.alpha, restored, Writing, (s) => s.kept.unsure && s.kept.copyAttempt === operation.attempt.id && s.kept.sending === 0);
+  await afterDraw(() => expect(button("Check Gmail copy")).toBeDefined());
+  expect(world.inbox.receiptReads).toEqual([]);
+  await press("Check Gmail copy");
+  await until(reopened.alpha, restored, Writing, (s) => s.notice === "SaveFound" && !s.letter.unsure && s.letter.gmail !== 0);
+  const settled = await restored.runPromise(Writing.use((m) => m.get()));
+  expect(settled.letter.draft.sync).toBe(changed ? "Edited" : "Kept");
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.value).toBe(text);
+  expect([...world.inbox.drafts.values()][0]?.content.bodyText).toBe("Keep this local text.");
+  expect([world.inbox.changes, world.inbox.receiptReads.length, world.inbox.drafts.size]).toEqual([["draft-create Re: Standup notes"], 1, 1]);
+});
+
+it(`Restores Check Sent after losing the local write for an unknown send (spec/app/inbox/sending.md, "A Gmail operation can outlive the draft's record of its outcome")`, async () => {
+  const { alpha, world, runtime, close } = await openInboxWorld();
+  await openReplyDraft(alpha, runtime, "Verify this send only once.");
+  await flushDraft(alpha, runtime);
+  await press("Send email");
+  await until(alpha, runtime, Changes, (s) => s.review.showing && s.kind === "Send");
+  const handover = runtime.runPromise(Writing.use((drafts) => Stream.runHead(Stream.filter(drafts.changes, (s) => s.kept.sending !== 0))));
+  world.inbox.loseSendReply = true;
+  await confirm("Send");
+  await until(alpha, runtime, Changes, (s) => s.attempt.outcome === "Unknown");
+  const operation = await runtime.runPromise(Changes.use((m) => m.get()));
+  const before = Option.getOrThrow(await handover);
+  expect(interruptedDraft(operation, before.session, before.kept)).toBe(true);
+  expect(interruptedDraft({ ...operation, attempt: { ...operation.attempt, outcome: "Confirmed" } }, before.session, before.kept)).toBe(false);
+  await close();
+  localStorage.setItem(storeKey(Writing.key, 1), JSON.stringify(before));
+  const reopened = await open(world, only("home", "view:Inbox", "view:Settings"));
+  const restored = inbox.runtime(reopened.alpha);
+  await until(reopened.alpha, restored, Writing, (s) => s.kept.doubt.attempt === operation.attempt.id && s.kept.sending === 0);
+  await afterDraw(() => expect(button("Check Sent")).toBeDefined());
+  expect(world.inbox.receiptReads).toEqual([]);
+  await press("Check Sent");
+  await until(reopened.alpha, restored, Writing, (s) => !s.open && s.check.status === "Loaded");
+  expect([world.inbox.changes, world.inbox.receiptReads.length]).toEqual([["send sam@okafor.example Re: Standup notes"], 1]);
 });
 
 it(`Dispatches a held Archive after restart once accounts restore its grant (spec/app/inbox/sending.md, "A recorded operation sends its one request, for its own account under that account's grant now, exactly as reviewed: a draft while it is at the revision shown and its hand-over is written to the phone, archive and Trash once the undo window has passed")`, async () => {

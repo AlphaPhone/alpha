@@ -1,5 +1,5 @@
 // spec/app/messages/index.md, "Story: See my conversations"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Act on a message"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/composer.md, "Story: Send a message"
-import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY, MMS_MAX_RECIPIENTS } from "@elizaos/os-bridges";
+import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY, MMS_MAX_RECIPIENTS, sensitiveReadingText } from "@elizaos/os-bridges";
 import type { MessageRow, ThreadRow } from "@elizaos/os-bridges";
 import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, RecipientField, SearchField, Sheet, SheetContent, Spinner, Textarea, cn, dateFormat, focusRing, watchMessageMenu } from "@repo/ui";
 import { Effect, type Layer, type ManagedRuntime } from "effect";
@@ -35,7 +35,7 @@ import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx"
 import { NewMessageDock } from "./NewMessageDock.tsx";
 import { useNewRecipientTitle } from "./new-recipient.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, useChatSheet } from "../assistant/thin-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
 
 export interface MessagesProps {
@@ -110,14 +110,27 @@ const messagesSearchLayer = "messages-search";
 const clearedSearch = "cleared-search";
 const messagesConversationLayer = "messages-conversation";
 const replyField = "[data-alpha-messages-composer] textarea";
-const codeDigits = /\b\d{4,8}\b/u;
-const codeWords = /\b(?:otp|verification|verify|passcode|two-factor|2fa|security code|login code|sign.in code|authentication code|one.time code)\b/iu;
-const privatePhoneMessage = (row: MessageRow) => "incomplete" in row
-  || (row.direction === "incoming" && codeDigits.test(row.body) && codeWords.test(row.body));
+const codeDigits = /(?<!\p{Nd})\p{Nd}(?:[ -]?\p{Nd}){3,7}(?!\p{Nd})/u;
+const codeWords = /\b(?:otp|totp|code|verification|verify|passcode|two[ -]?factor|2fa|mfa|sign[ -]?in|auth|one[ -]?time|do not share|pin)\b/iu;
+const credentials = /\b(?:password|passphrase|magic link|(?:backup|recovery|authenticator) codes?|(?:recovery|seed) phrase|(?:private|secret|recovery|api) key|access token|approve (?:this )?(?:sign|log)[ -]?in|(?:login|sign[ -]?in) request)\b/iu;
+const mixedCode = /\b(?:otp|passcode|(?:security|login|verification|auth|your) code)\b(?: is)?[ :=#-]+(?=[a-z0-9]*\d)[a-z0-9]{4,10}\b/iu;
+const privateAccount = /\b(?:passkey|account recovery|wire transfer|ach transfer|direct deposit|bank account|routing number|account (?:number|balance)|low balance|overdraft|card (?:ending in|number)|(?:credit|debit) card|cvv|cvc|iban|pin (?:number|changed)|ssn|social security|fraud alert|suspicious charge|withdrawal|transaction alert|payment (?:sent|received|declined|authorized))\b/iu;
+const financialAmount = /\b(?:(?:payment|deposit(?: received| of)?|balance) ?:? ?[+-]? ?\p{Sc}|(?:(?:charge|transfer) of|balance is|deposited|withdrawn|charged|spent(?! \d+(?:[.,]\d+)? ?(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b)) [+-]? ?\p{Sc}?) ?[+-]? ?\d/iu;
+function privatePhoneMessage(row: MessageRow): boolean {
+  if ("incomplete" in row) return true;
+  const words = row.body.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\p{Pd}/gu, "-").replace(/\s+/gu, " ");
+  return sensitiveReadingText(words) || credentials.test(words) || mixedCode.test(words)
+    || (codeDigits.test(words) && codeWords.test(words)) || privateAccount.test(words) || financialAmount.test(words);
+}
 const settledTextReply = (reply: ComposerState, thread: number) =>
   reply.thread === thread && reply.slot.draft.sync === "Kept" && !reply.saveFailed
     && reply.pictures === 0 && reply.savedPictures === 0 && reply.pendingClear.id === 0 && !heldReply(reply);
 const settledEmptyReply = (reply: ComposerState, thread: number) => reply.slot.author === "Nobody" && settledTextReply(reply, thread);
+const ordinaryReply = (reply: ComposerState, thread: number) => settledTextReply(reply, thread)
+  && (reply.slot.author === "Nobody" || reply.slot.author === "OwnerWrote");
+const sameReply = (shown: ComposerState, live: ComposerState, thread: number) => ordinaryReply(live, thread)
+  && live.slot.author === shown.slot.author
+  && live.slot.draft.base === shown.slot.draft.base && live.slot.draft.edits === shown.slot.draft.edits;
 const conversationIsReady = (page: MessagesState, thread: number, ticket: number) =>
   page.front && page.pane === "Conversation" && page.thread === thread && page.page.ticket === ticket
     && page.page.status === "Loaded" && !page.people && !page.confirming && !removing(page) && page.returning === 0;
@@ -514,7 +527,7 @@ function PictureGlyph() {
 
 // spec/app/messages/index.md, "Story: Act on a message"
 // spec/app/messages/index.md, "In a conversation with several people, each run of received messages names its sender"
-const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenLink, sender, mark, beside, stamped }: { row: MessageRow; today: number; choose: (id: string, toggle?: boolean) => void; actions?: MessageActions | undefined; hold: (held: () => void) => () => void; onOpenLink?: MessagesProps["onOpenLink"]; sender?: string | undefined; mark?: string | undefined; beside: boolean; stamped: boolean }) {
+const Bubble = memo(function Bubble({ row, today, deletable, choose, actions, hold, onOpenLink, sender, mark, beside, stamped }: { row: MessageRow; today: number; deletable: boolean; choose: (id: string, toggle?: boolean) => void; actions?: MessageActions | undefined; hold: (held: () => void) => () => void; onOpenLink?: MessagesProps["onOpenLink"]; sender?: string | undefined; mark?: string | undefined; beside: boolean; stamped: boolean }) {
   const triggerRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<{ id: number; x: number; y: number; cancel: () => void } | undefined>(undefined);
   const skipTapRef = useRef(false);
@@ -535,7 +548,8 @@ const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenL
   const outgoing = complete?.direction === "outgoing";
   const failed = complete?.status === "failed";
   const status = !complete || !outgoing ? "" : failed ? "Not sent" : complete.status === "pending" ? "Sending…" : complete.kind === "sms" && complete.deliveryReport === "complete" ? "Delivered" : complete.status === "sent" ? "Sent" : "";
-  const selectable = (event: MouseEvent) => !(event.target instanceof Element && event.target.closest("a")) && document.getSelection()?.isCollapsed !== false;
+  const actionable = !complete || !!complete.body || deletable;
+  const selectable = (event: MouseEvent) => actionable && !(event.target instanceof Element && event.target.closest("a")) && document.getSelection()?.isCollapsed !== false;
   const showActions = (toggle = false, keyboard = false) => {
     setKeyboardMenu(keyboard);
     choose(row.id, toggle);
@@ -568,7 +582,10 @@ const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenL
       {sender && <span className={cn("pt-1.5 text-caption font-semibold text-muted-foreground", beside ? "pl-12" : "pl-1.5")}>{sender}</span>}
       <div className="flex max-w-full min-w-0 items-end gap-2">
         {beside && (mark ? <Avatar name={avatarName(mark)} aria-label={mark} className="mb-4.5 size-8 shrink-0 bg-accent text-2xs font-bold" /> : <span aria-hidden className="w-8 shrink-0" />)}
-        <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing} role="button" tabIndex={0} aria-label={`Message actions: ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actions)}
+        <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing}
+          role={actionable ? "button" : undefined} tabIndex={actionable ? 0 : undefined}
+          aria-label={actionable ? `Message actions: ${label}` : undefined}
+          aria-haspopup={actionable && complete ? "menu" : undefined} aria-expanded={actionable ? Boolean(actions) : undefined}
           className={cn(focusRing, "flex max-w-full min-w-0 flex-col gap-0.5 rounded-tile", outgoing ? "items-end" : "items-start")}
           onClick={(event) => {
             const suppressed = event.detail !== 0 && skipTapRef.current;
@@ -589,7 +606,7 @@ const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenL
           onLostPointerCapture={cancel}
           onPointerUp={(event) => { if (pointerRef.current?.id === event.pointerId) release(); }}
           onKeyDown={(event) => {
-            if (event.target !== event.currentTarget) return;
+            if (!actionable || event.target !== event.currentTarget) return;
             if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10") || event.key === "Enter" || event.key === " ") {
               event.preventDefault();
               showActions(true, true);
@@ -629,7 +646,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const deleteTarget = useStore(texts, deleteTargetOf);
   const today = startOfDay(runtime.runSync(Effect.flatMap(Time, (time) => time.latest())));
   const rows = state?.shown.rows && messagesThread === state.thread ? read : noMessages;
-  const chronological = rows.toReversed();
+  const privateConversation = useMemo(() => standalone && rows.some(privatePhoneMessage), [standalone, rows]);
+  const chronological = useMemo(() => rows.toReversed(), [rows]);
   const oldest = chronological[0]?.id;
   const latest = rows[0]?.id;
   const anchor = useCallback((element: HTMLDivElement | null) => {
@@ -651,9 +669,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     nearEndRef.current = true;
     earlierAnchorRef.current = null;
     element.scrollTop = element.scrollHeight;
-    if (typeof ResizeObserver === "undefined") {
-      return () => { scrollRef.current = null; };
-    }
+    if (typeof ResizeObserver === "undefined") return () => { scrollRef.current = null; };
     const resize = new ResizeObserver(() => {
       const saved = earlierAnchorRef.current;
       if (saved && element.scrollHeight !== saved.height) {
@@ -693,11 +709,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const showsOrdinary = standalone && conversationId !== "" && addresses.length === 1
     && messageRecipients(addresses[0] ?? "").length === 1 && !shortCode(addresses[0] ?? "")
     && conversationIsReady(state, state.thread, state.page.ticket) && messagesThread === state.thread
-    && rows.length > 0 && !rows.some(privatePhoneMessage) && selected === "";
-  const witnessedReply = (candidate: ComposerState) => reply !== undefined && settledTextReply(candidate, state.thread)
-    && (candidate.slot.author === "Nobody" || candidate.slot.author === "OwnerWrote") && candidate.slot.author === reply.slot.author
-    && candidate.slot.draft.base === reply.slot.draft.base && candidate.slot.draft.edits === reply.slot.draft.edits;
-  const thinBack = showsOrdinary && reply !== undefined && witnessedReply(reply) && can({ type: "back" });
+    && rows.length > 0 && !privateConversation && selected === "";
+  const thinBack = showsOrdinary && reply !== undefined && ordinaryReply(reply, state.thread) && can({ type: "back" });
   const currentConversation = () => {
     const live = currentMessages(runtime);
     const inbox = runtime.runSync(Effect.flatMap(Inbox, (owner) => owner.get()));
@@ -714,7 +727,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
       const currentDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
       const draft = currentDraft();
       if (!root || !field || root.querySelector("[data-alpha-bar-recorder]") !== null
-        || !witnessedReply(draft) || !live) return undefined;
+        || !sameReply(reply, draft, state.thread) || !live) return undefined;
       const keepsText = draft.slot.author === "OwnerWrote";
       const matchesReply = keepsText ? runtime.runSync(Effect.flatMap(Drafts, (drafts) => Effect.map(drafts.text(state.thread), (body) => {
         const saved = drafts.conversations.reference(state.thread);
@@ -733,6 +746,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);
   const confirm = { type: "confirmDelete", clear: phone.clear } as const;
+  const canDelete = !!selectedRow && !("incomplete" in selectedRow) && can(confirm);
   const keep = { type: "keep" } as const;
   const cancelDelete = () => {
     if (!can(keep)) return;
@@ -750,6 +764,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     choose("");
     focused.element.focus({ preventScroll: true });
   };
+  const deletable = state.smsApp && state.removal.outcome !== "Unknown" && can({ type: "askDelete" });
   const actions = selectedRow && !("incomplete" in selectedRow) && content(state) ? state.confirming ? {
     covered: true,
     copy: selectedRow.body ? (report: CopyReport) => report(undefined) : undefined,
@@ -759,7 +774,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
       runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ copyRequest: { row: selectedRow, report } })));
       void send({ type: "copy" }).then((result) => { if (result._tag !== "Success") report("failed"); });
     } : undefined,
-    remove: state.smsApp && state.removal.outcome !== "Unknown" && can({ type: "askDelete" }) ? () => {
+    remove: deletable ? () => {
       const { id, kind, threadId, date } = selectedRow;
       runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ deleteTarget: { id, kind, threadId, date } })));
       void send({ type: "askDelete" });
@@ -767,6 +782,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   } : undefined;
   return (
     <div data-alpha-messages-conversation="" className="flex min-h-0 flex-1 flex-col"
+      data-screen-withheld={standalone && removing(state) ? "pending-message-deletion"
+        : standalone && (privateConversation || several || actions?.copy || actions?.remove || state.page.status === "Failed") ? "" : undefined}
       data-alpha-thin-layer={showsOrdinary ? messagesConversationLayer : undefined} data-alpha-thin-describe={showsOrdinary ? "" : undefined}>
       <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back"
@@ -782,7 +799,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             {openTitle && <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
           </button>
         </h1>
-        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld={standalone ? "" : undefined}
+        {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" data-screen-withheld=""
           aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
       </header>
       {unnamed && contactsOffered && !shortCode(addresses[0] ?? "") && can(person(0)) && (
@@ -833,7 +850,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
               const continued = after !== undefined && continuesRun(who !== "" && senderOf(after) === who, after.date - row.date);
               const settled = "incomplete" in row || (row.status !== "pending" && row.status !== "failed");
               const label = incoming ? nameFor(who, names) || displayNumber(who) : undefined;
-              return <Bubble key={row.id} row={row} today={today} choose={choose} hold={hold} actions={row.id === selected && (actions?.copy || actions?.remove) ? actions : undefined} onOpenLink={onOpenLink}
+              return <Bubble key={row.id} row={row} today={today} deletable={deletable || (state.confirming && row.id === selected)} choose={choose} hold={hold} actions={row.id === selected && (actions?.copy || actions?.remove) ? actions : undefined} onOpenLink={onOpenLink}
                 sender={namesSender(several, incoming, continues) ? label : undefined} mark={marksSender(several, incoming, continued) ? label : undefined}
                 beside={several && incoming} stamped={stampsMessage(continued, settled)} />;
             })}
@@ -844,23 +861,36 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
       </div>
       {state.removal.outcome === "Unknown" && <p role="status" className={`${notice} px-3`}>Delete status unconfirmed</p>}
       {state.removal.outcome === "Refused" && deleteTarget && conversationId !== "" && deleteTarget.threadId === conversationId && <p role="status" className={`${notice} px-3`}>Not deleted</p>}
-      <DeleteMessageDialog open={state.confirming} container={view}
-        onCancel={cancelDelete}
+      <DeleteMessageDialog open={state.confirming} container={view} standalone={standalone}
+        canDelete={canDelete} onCancel={cancelDelete}
         onDelete={() => {
-          if (!selectedRow || "incomplete" in selectedRow || !can(confirm)) return;
+          if (!canDelete || !can(confirm)) return;
           choose("");
           void send(confirm);
         }}
         onCloseAutoFocus={focusAfterCancel} />
       <Compose runtime={runtime} title={title} labels={labels} addresses={addresses} thread={state.thread}
-        currentReply={showsOrdinary ? () => currentConversation() !== undefined : undefined} />
+        currentReply={showsOrdinary ? {
+          visit: JSON.stringify([conversationId, state.thread, state.page.ticket]),
+          current: () => currentConversation() !== undefined,
+        } : undefined} />
     </div>
   );
 }
 
+function ReplyAttachments({ media, visit, current }: {
+  media: NonNullable<Parameters<typeof MessageAttachmentsMenu>[0]["media"]>;
+  visit: string | undefined;
+  current: () => boolean;
+}) {
+  const thin = useChatSheet("messages-attachments", visit, current);
+  return <MessageAttachmentsMenu privateSheet media={media} thin={thin} />;
+}
+
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
 function Compose({ runtime, title, labels, addresses, thread, currentReply }: MessagesProps & {
-  title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number; currentReply?: (() => boolean) | undefined;
+  title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number;
+  currentReply?: { readonly visit: string; readonly current: () => boolean } | undefined;
 }) {
   const standalone = use(StandaloneView) === "Messages";
   const composer = useComposer(runtime, wholeComposer, besideTheEdits);
@@ -886,13 +916,16 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
   const [text, type] = useTyped(state?.thread !== thread || state.slot.author === "Nobody" ? "" : runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread))), write);
   const media = useMemo(() => ({ camera: () => cameraInputRef.current?.click(), files: () => picturesInputRef.current?.click() }), []);
   if (!state || !phone || addresses.length === 0) return <CommsBar runtime={runtime} />;
+  const clearance = !standalone && !dock.open && "mb-16";
   if (state.thread !== thread) return <>
-    {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
-    {state.saveFailed && can({ type: "retrySave" }) && <Banner variant="warn" action={<Button size="sm" onClick={() => void send({ type: "retrySave" })}>Retry save</Button>}>Previous draft not saved</Banner>}
-    {state.slot.draft.sync === "Conflicted" && <Banner variant="warn" action={<>
-      {can({ type: "keepMine" }) && <Button size="sm" onClick={() => void send({ type: "keepMine" })}>Keep mine</Button>}
-      {can({ type: "takeSaved" }) && <Button size="sm" variant="outline" onClick={() => void runtime.runPromise(takeSavedMessageDraft(state.thread))}>Use saved</Button>}
-    </>}>Previous draft conflict</Banner>}
+    <div className={cn("flex max-h-[34%] shrink-0 flex-col overflow-y-auto empty:hidden", clearance)}>
+      {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
+      {state.saveFailed && can({ type: "retrySave" }) && <Banner variant="warn" action={<Button size="sm" onClick={() => void send({ type: "retrySave" })}>Retry save</Button>}>Previous draft not saved</Banner>}
+      {state.slot.draft.sync === "Conflicted" && <Banner variant="warn" action={<>
+        {can({ type: "keepMine" }) && <Button size="sm" onClick={() => void send({ type: "keepMine" })}>Keep mine</Button>}
+        {can({ type: "takeSaved" }) && <Button size="sm" variant="outline" onClick={() => void runtime.runPromise(takeSavedMessageDraft(state.thread))}>Use saved</Button>}
+      </>}>Previous draft conflict</Banner>}
+    </div>
     <CommsBar runtime={runtime} />
   </>;
   const person = { label: title, initials: callerInitials(title) };
@@ -930,6 +963,10 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
   const recorder = voice.state?.recorder;
   const recording = recorder?.field === "MessagesBar" && recorder.stage !== "Closed";
   const thinReply = currentReply !== undefined && phone.clear && !phone.live && !dock.open && !recording && editable && text === "" && settledEmptyReply(state, thread);
+  const liveDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+  const body = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread)));
+  const currentEmptyReply = () => thinReply && currentReply.current() && sameReply(state, liveDraft(), thread)
+    && body() === "" && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
   const bindReply: RefCallback<HTMLTextAreaElement> = (element) => {
     fieldRef.current = element;
     if (!element) return;
@@ -939,23 +976,17 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
     const edits = state.slot.draft.edits;
     const detach = bindScreenFill(element, (value) => {
       const conversation = element.closest("[data-alpha-messages-conversation]");
-      const liveDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
-      const body = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread)));
       const here = () => conversation?.contains(element) === true && element.isConnected
-        && fieldRef.current === element && currentReply?.() === true;
-      const ready = () => {
-        if (!here() || !element.hasAttribute("data-alpha-thin-control") || element.readOnly || element.value !== "" || body() !== "") return false;
-        const live = liveDraft();
-        return settledEmptyReply(live, thread) && live.slot.draft.base === base && live.slot.draft.edits === edits
-          && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
-      };
+        && fieldRef.current === element;
+      const ready = () => here() && element.hasAttribute("data-alpha-thin-control")
+        && !element.readOnly && element.value === "" && currentEmptyReply();
       if (value.trim() === "" || value.length > element.maxLength || !ready()) return undefined;
       let staged = false;
       return {
         retainedField: true,
         apply: () => { void runtime.runPromise(writeMessageDraft(thread, value, Effect.sync(ready))).then((result) => { staged = result; }, () => undefined); },
         confirmed: () => {
-          if (!staged || !here() || element.value !== value || body() !== value) return false;
+          if (!staged || !here() || !currentReply.current() || element.value !== value || body() !== value) return false;
           const live = liveDraft();
           return live.thread === thread && live.slot.author === "OwnerWrote" && live.slot.draft.sync === "Kept" && !live.saveFailed
             && live.slot.draft.base === base + 1 && live.slot.draft.edits === edits + 1 && live.pictures === 0 && live.savedPictures === 0
@@ -975,7 +1006,10 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
     </div>
   ) : (
     <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
-      <MessageAttachmentsMenu media={canPicture ? media : undefined} />
+      {canPicture && (standalone ? <ReplyAttachments key={thread} media={media}
+        visit={thinReply ? JSON.stringify([currentReply.visit, state.slot.draft.base, state.slot.draft.edits]) : undefined}
+        current={() => currentEmptyReply() && runtime.runSync(supported(state.recipients, 1))} />
+        : <MessageAttachmentsMenu media={media} />)}
       <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
         data-screen-label={standalone ? "Message" : undefined} data-screen-value-withheld={standalone ? "" : undefined}
         data-alpha-thin-control={thinReply ? "" : undefined}
@@ -988,7 +1022,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
           if (files.length > 0) void runtime.runPromise(attachAll(files));
         }} />
       ))}
-      {offered && <Button size="icon" className="disabled:opacity-100" aria-label={sendLabel} data-alpha-bar-send disabled={!sendable} onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
+      {offered && <Button size="icon" className="disabled:opacity-100" aria-label={sendLabel} data-alpha-bar-send data-screen-withheld={checking ? undefined : ""} disabled={!sendable} onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
       {editable && !phone.live && voice.state?.dictate && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
     </div>
   );
@@ -1006,11 +1040,11 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
           <div className="sticky bottom-0 flex shrink-0 flex-wrap justify-end gap-2 bg-inherit">
             {can({ type: "undo" }) && <button type="button" className={`${draftAction} px-3`} onClick={() => void runtime.runPromise(discardMessageDraft(thread))}>Don’t send</button>}
             {editable && <button type="button" className={`${draftAction} px-4 inset-ring-[1.5px] inset-ring-muted-foreground`} data-alpha-draft-edit onClick={edit}>Edit</button>}
-            {dock.open && <button type="button" className={`${draftAction} bg-alpha px-4.5 font-semibold text-alpha-foreground disabled:opacity-50`} data-alpha-draft-send disabled={!sendable} onClick={submit}>{sendLabel}</button>}
+            {dock.open && <button type="button" className={`${draftAction} bg-alpha px-4.5 font-semibold text-alpha-foreground disabled:opacity-50`} data-alpha-draft-send data-screen-withheld={checking ? undefined : ""} disabled={!sendable} onClick={submit}>{sendLabel}</button>}
           </div>
         </div>
       )}
-      <div ref={simControls} data-alpha-messages-accessories className={cn("flex max-h-[34%] shrink-0 flex-wrap items-center gap-x-2 gap-y-1 overflow-y-auto px-3 text-caption text-muted-foreground empty:hidden", pictures.length > 0 && "pb-1.5")}>
+      <div ref={simControls} data-alpha-messages-accessories className={cn("flex max-h-[34%] shrink-0 flex-wrap items-center gap-x-2 gap-y-1 overflow-y-auto px-3 text-caption text-muted-foreground empty:hidden", clearance, pictures.length > 0 && "pb-1.5")}>
         {state.slot.draft.sync === "Conflicted" && (
           <Banner variant="warn" action={<>
             {can({ type: "keepMine" }) && <Button size="sm" onClick={() => void send({ type: "keepMine" })}>Keep mine</Button>}

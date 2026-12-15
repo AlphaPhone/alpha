@@ -336,7 +336,8 @@ class BinderCalendarRemoteSyncClient(
             if (days != null) {
                 reminders = brokerCall {
                     agentProbe.request(BrokerRequestFrame(nextCallId("cal-days"), "GET", days))
-                }?.takeIf { it.status == 200 && it.isSuccess }?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
+                }?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
+                    ?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
             }
             val encodedMin = urlEncode(timeMin)
             val encodedMax = urlEncode(timeMax)
@@ -350,7 +351,8 @@ class BinderCalendarRemoteSyncClient(
                     ),
                 )
             }
-            val feed = feedResp?.takeIf { it.isSuccess }?.let { CalendarSyncJsonParser.readFeed(it.bodyJson) }
+            val feed = feedResp?.takeIf { it.isSuccess && it.errorMessage == null }
+                ?.let { CalendarSyncJsonParser.readFeed(it.bodyJson, status = it.status) }
             if (feed == null || !feed.complete) incomplete = true
             if (feed != null) {
                 agentConnected = true
@@ -366,12 +368,10 @@ class BinderCalendarRemoteSyncClient(
                     ),
                 )
             }
-            if (calResp?.isSuccess == true) {
-                val parsedCals = CalendarSyncJsonParser.parseLifeOpsCalendars(calResp.bodyJson)
-                if (parsedCals.isNotEmpty()) {
-                    calendars += dedupeCalendars(parsedCals)
-                }
-            }
+            val parsedCals = calResp?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
+                ?.let { CalendarSyncJsonParser.readCalendarList(it.bodyJson) }
+            if (parsedCals == null) incomplete = true
+            else calendars += dedupeCalendars(parsedCals)
             val writable = calendars.filter { it.writable }
             events.replaceAll { event ->
                 val source = writable.singleOrNull {
@@ -393,12 +393,7 @@ class BinderCalendarRemoteSyncClient(
                     ),
                 )
             }
-            var cloudAccounts = if (accountsResp?.isSuccess == true) {
-                CalendarSyncJsonParser.parseCloudGoogleAccounts(accountsResp.bodyJson)
-            } else {
-                emptyList()
-            }
-            val statusResp = if (accountsResp?.status == 404) {
+            val accountResponse = if (accountsResp?.status == 404) {
                 brokerCall {
                     cloudProbe.request(
                         CloudRequestFrame(
@@ -408,18 +403,11 @@ class BinderCalendarRemoteSyncClient(
                         ),
                     )
                 }
-            } else {
-                null
-            }
-            if (cloudAccounts.isEmpty() && statusResp?.isSuccess == true) {
-                cloudAccounts = CalendarSyncJsonParser.parseCloudGoogleAccounts(statusResp.bodyJson)
-            }
-
-            val queryTargets = cloudAccounts.filter { it.canReadCalendar }.distinctBy { it.grantId }
-            val accountResponse = statusResp ?: accountsResp
-            if (accountResponse?.isSuccess != true || !CalendarSyncJsonParser.hasAccountList(accountResponse.bodyJson)) {
-                incomplete = true
-            }
+            } else accountsResp
+            val cloudAccounts = accountResponse?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
+                ?.let { CalendarSyncJsonParser.readAccountList(it.bodyJson) }
+            if (cloudAccounts == null) incomplete = true
+            val queryTargets = cloudAccounts.orEmpty().filter { it.canReadCalendar }.distinctBy { it.grantId }
             for (account in queryTargets) {
                 val queryParts = buildList {
                     if (account.grantId.isNotBlank()) {
@@ -441,9 +429,8 @@ class BinderCalendarRemoteSyncClient(
                         ),
                     )
                 }
-                val feed = cloudEventsResp?.takeIf { it.isSuccess }?.let {
-                    CalendarSyncJsonParser.readFeed(it.bodyJson, account)
-                }
+                val feed = cloudEventsResp?.takeIf { it.isSuccess && it.errorMessage == null }
+                    ?.let { CalendarSyncJsonParser.readFeed(it.bodyJson, account, it.status) }
                 if (feed == null || !feed.complete) incomplete = true
                 if (feed == null) continue
                 cloudConnected = true
@@ -687,10 +674,22 @@ object CalendarSyncJsonParser {
         return if (root.has("event")) root.optJSONObject("event")?.string("id") else root.string("id")
     }
 
-    fun parseLifeOpsCalendars(json: String?): List<CalendarAccount> {
-        if (json.isNullOrBlank()) return emptyList()
-        return parseObject(json)?.optJSONArray("calendars").objects().mapNotNull { obj ->
-            val id = obj.string("id", "calendarId") ?: return@mapNotNull null
+    private fun JSONObject.wholePage(): Boolean =
+        isNull("error") && opt("state") !in setOf("partial", "unavailable", "failed", "error") &&
+            (!has("truncated") || opt("truncated") == false) && isNull("nextPageToken")
+
+    private fun JSONArray.checkedRows(): List<JSONObject>? {
+        val rows = objects()
+        return rows.takeIf { it.size == length() && it.all { row -> row.isNull("error") } }
+    }
+
+    fun parseLifeOpsCalendars(json: String?): List<CalendarAccount> = readCalendarList(json).orEmpty()
+
+    internal fun readCalendarList(json: String?): List<CalendarAccount>? {
+        val root = parseObject(json)?.takeIf { it.wholePage() } ?: return null
+        val rows = root.optJSONArray("calendars")?.checkedRows() ?: return null
+        return rows.map { obj ->
+            val id = obj.string("id", "calendarId") ?: return null
             val summary = obj.string("summary", "title", "name") ?: "Alpha Calendar"
             val account = obj.string("accountEmail", "email", "account", "provider") ?: "Alpha Agent"
             val provider = obj.string("provider")
@@ -717,19 +716,15 @@ object CalendarSyncJsonParser {
 
     internal data class Feed(val events: List<CalendarEvent>, val complete: Boolean)
 
-    internal fun hasAccountList(json: String): Boolean {
-        if (json.trimStart().startsWith("[")) return runCatching { JSONArray(json) }.isSuccess
-        val root = parseObject(json) ?: return false
-        return root.optJSONArray("accounts") != null || root.optJSONArray("data") != null || root.opt("connected") is Boolean
-    }
-
-    internal fun readFeed(json: String, account: CloudGoogleAccountSummary? = null): Feed? {
+    internal fun readFeed(json: String, account: CloudGoogleAccountSummary? = null, status: Int = 200): Feed? {
+        if (status != 200 && status != 206) return null
         val root = parseObject(json) ?: return null
         if (!root.isNull("error") || root.has("state") && root.string("state") !in setOf("complete", "partial")) return null
         val rows = root.optJSONArray("events") ?: (if (account != null) root.optJSONArray("items") else null)
             ?: return null
+        val checked = rows.checkedRows() ?: return null
         val events = if (account == null) {
-            rows.objects().mapNotNull(::parseLifeOpsEventObject)
+            checked.mapNotNull(::parseLifeOpsEventObject)
         } else {
             fun validSource(source: JSONObject): Boolean {
                 val grant = source.string("grantId", "connectionId")
@@ -737,13 +732,11 @@ object CalendarSyncJsonParser {
                 return (grant == null || grant == account.grantId) &&
                     (calendar == null || calendar == "primary" || calendar == account.email)
             }
-            if (!validSource(root) || rows.objects().any { !validSource(it) }) return null
+            if (!validSource(root) || checked.any { !validSource(it) }) return null
             googleEvents(rows, account.email, account.grantId.takeIf { it.isNotBlank() })
         }
         if (events.size != rows.length()) return null
-        val complete = root.opt("state") != "partial" && (!root.has("truncated") || root.opt("truncated") == false) &&
-            root.isNull("nextPageToken")
-        return Feed(events, complete)
+        return Feed(events, status == 200 && root.wholePage())
     }
 
     fun parseLifeOpsFeed(json: String?): List<CalendarEvent> {
@@ -847,21 +840,24 @@ object CalendarSyncJsonParser {
     private fun encodeQueryParam(raw: String): String =
         URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
-    fun parseCloudGoogleAccounts(json: String?): List<CloudGoogleAccountSummary> {
-        if (json.isNullOrBlank()) return emptyList()
+    fun parseCloudGoogleAccounts(json: String?): List<CloudGoogleAccountSummary> = readAccountList(json).orEmpty()
+
+    internal fun readAccountList(json: String?): List<CloudGoogleAccountSummary>? {
+        if (json.isNullOrBlank()) return null
         val trimmed = json.trim()
         val rawObjects = if (trimmed.startsWith("[")) {
             try {
-                JSONArray(trimmed).objects()
+                JSONArray(trimmed).checkedRows() ?: return null
             } catch (_: JSONException) {
-                return emptyList()
+                return null
             }
         } else {
-            val root = parseObject(trimmed) ?: return emptyList()
+            val root = parseObject(trimmed)?.takeIf { it.wholePage() } ?: return null
             when {
-                root.has("accounts") -> root.optJSONArray("accounts").objects()
-                root.has("data") -> root.optJSONArray("data").objects()
-                else -> listOf(root)
+                root.has("accounts") -> root.optJSONArray("accounts")?.checkedRows() ?: return null
+                root.has("data") -> root.optJSONArray("data")?.checkedRows() ?: return null
+                root.opt("connected") is Boolean -> listOf(root)
+                else -> return null
             }
         }
         return rawObjects.mapNotNull { obj ->

@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
 import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import https from "node:https";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { gunzipSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -119,7 +119,6 @@ export const osKept = (url: string, asset: string, tag: string = osChannelTag) =
   osArchiveTagOf(url, asset, tag) !== undefined;
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const sha256File = (file: string) => sha256(readFileSync(file));
 const hours = () => Math.floor(Date.now() / 3_600_000);
 
 interface SignerRecord { readonly signerSha256: string; readonly lastRelease?: { readonly versionCode: number | null; readonly versionName?: string | null; readonly recordedAt?: string | null }; readonly apkSigningRotation?: unknown }
@@ -889,7 +888,7 @@ export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinn
     const downgrades = Object.hasOwn(metadata, "ota-downgrade");
     const abType = metadata["ota-type"] === "AB";
     const preDevice = metadata["pre-device"] ?? "";
-    const sha = digestFile(file);
+    const sha = sha256File(file);
     const sizeBytes = statSync(file).size;
     return {
       sha256: sha,
@@ -1373,8 +1372,9 @@ const commands = {
     const tools = yield* attempt(() => {
       const archive = "/srv/releasetools/otatools.zip";
       const expected = readFileSync("/srv/releasetools/otatools.sha256", "utf8").trim();
-      if (!HEX.test(expected) || digestFile(archive) !== expected) return refuse("the OTA tools differ from the protected signer image pin");
-      return unpackTools(archive, join(work, "tools"));
+      if (!HEX.test(expected) || sha256File(archive) !== expected) return refuse("the OTA tools differ from the protected signer image pin");
+      const unpacked = unpackTools(archive, join(work, "tools"));
+      return prepareRetainedPackager(unpacked, expected, reviewed.map((pair) => pair.target.targets.file));
     });
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* Effect.tryPromise({ try: () => withOsUpdateKey(
@@ -1383,7 +1383,7 @@ const commands = {
         for (const { source, target, unsignedTarget } of reviewed) {
           const packaged = await Effect.runPromise(packageRetainedIncremental({
             source, target, unsignedTarget: { file: join(work, `previous-${unsignedTarget}-unsigned.zip`), sha256: unsignedTarget },
-            channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: join(tools, "bin"),
+            channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: tools,
             out: join(work, `incremental-${source.targets.sha256}-${target.targets.sha256}`),
           }).pipe(Effect.provide(NodeServices.layer)));
           if (wholeFileSigner(packaged.ota, work) !== certificateSha256) return refuse("the retained OTA lacks the enrolled whole-file signature");
@@ -2290,7 +2290,7 @@ export function pixelSigningRequest(file: string) {
     throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
   }
   const targetFiles = resolve(request.targetFiles);
-  if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
+  if (sha256File(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
   const out = resolve(request.out);
   if (existsSync(out)) return refuse("the Pixel release output already exists");
   return { ...request, targetFiles, out, apksigner: "/usr/local/bin/apksigner" };
@@ -2306,17 +2306,16 @@ function signPixelRelease(request: ReturnType<typeof pixelSigningRequest>, scrat
     const workspace = mkdtempSync(join(dirname(out), ".alpha-signed-pixel-"));
     try {
       const pending = join(workspace, "release");
-      writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending }), { mode: 0o600, flag: "wx" });
-      for (const [name, mode] of [["admission", ["--dry-run"]], ["signing", []]] as const) {
-        const log = join(temporary, `${name}.log`);
-        const diagnostics = openSync(log, "wx", 0o600);
-        const result = spawnSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign", "--request", requestFile, ...mode], {
-          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", JAVA_HOME: process.env.JAVA_HOME, LC_ALL: "C", TMPDIR: temporary, TMP: temporary, TEMP: temporary, JAVA_TOOL_OPTIONS: `-Djava.io.tmpdir=${temporary}` },
-          stdio: ["ignore", "ignore", diagnostics], timeout: 4 * 60 * 60_000,
-        });
-        closeSync(diagnostics);
-        if (result.status !== 0) refuse(`Pixel ${name} did not complete (${result.signal ?? `exit ${result.status}`}); its last diagnostics:\n${tail(log)}`);
-      }
+      const threads = Math.min(32, Math.max(1, availableParallelism()));
+      writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending, threads }), { mode: 0o600, flag: "wx" });
+      const log = join(temporary, "signing.log");
+      const diagnostics = openSync(log, "wx", 0o600);
+      const result = spawnSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign", "--request", requestFile], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", JAVA_HOME: process.env.JAVA_HOME, LC_ALL: "C", TMPDIR: temporary, TMP: temporary, TEMP: temporary, JAVA_TOOL_OPTIONS: `-Djava.io.tmpdir=${temporary}` },
+        stdio: ["ignore", "ignore", diagnostics], timeout: 4 * 60 * 60_000,
+      });
+      closeSync(diagnostics);
+      if (result.status !== 0) refuse(`Pixel signing did not complete (${result.signal ?? `exit ${result.status}`}); its last diagnostics:\n${tail(log)}`);
       const signed: unknown = JSON.parse(readFileSync(join(pending, "release-record.json"), "utf8"));
       if (signed === null || typeof signed !== "object" || !("build" in signed) || signed.build === null || typeof signed.build !== "object"
         || !("fingerprint" in signed.build) || typeof signed.build.fingerprint !== "string" || !OS_FINGERPRINT.test(signed.build.fingerprint)
@@ -2364,7 +2363,7 @@ export interface ToolsPin {
 const toolsPin = (): ToolsPin => JSON.parse(readFileSync(OTA_TOOLS, "utf8")) as ToolsPin;
 
 /** The SHA-256 of a file of any size, read a megabyte at a time. */
-function digestFile(file: string) {
+export function sha256File(file: string) {
   const hash = createHash("sha256");
   const handle = openSync(file, "r");
   try {
@@ -2508,6 +2507,34 @@ export async function checkImageUpdater(archive: string, profile: ImageUpdaterPr
 export const checkPilotUpdater = (archive: string, aapt2?: string) => checkImageUpdater(archive,
   { ...pilotUpdater, certificateSha256: pilotUpdater.otaCertificateSha256 }, aapt2);
 
+/** Install the device-FEC entry point beside the original Android 17 tools, before any key is requested. */
+export function prepareRetainedPackager(root: string, imagePin: string, targets: readonly string[]) {
+  const inputs = JSON.parse(readFileSync(join(app, "../../infra/pixel-release/image/inputs.json"), "utf8")) as { tools: string };
+  if (!HEX.test(imagePin) || imagePin !== inputs.tools) return refuse("the protected signer image needs the reviewed Pixel OTA tools");
+  if (!targets.length || targets.some((file) => {
+    const build = fieldsOf(unzipText(file, "SYSTEM/build.prop"));
+    return build["ro.build.version.release"] !== "17" || build["ro.build.version.sdk"] !== "37";
+  })) return refuse("the retained Pixel packager requires an Android 17 target");
+  const name = "ota_from_target_files";
+  const bin = join(root, "bin");
+  const binary = join(bin, name);
+  for (const path of [root, bin, binary]) {
+    const info = lstatSync(path);
+    if (info.uid !== process.getuid?.() || realpathSync(path) !== path || (info.mode & (path === root ? 0o077 : 0o022)) !== 0 ||
+        (path === binary ? !info.isFile() || info.nlink !== 1 || !(info.mode & 0o100) : !info.isDirectory())) {
+      return refuse("the retained Pixel tool must be an owned executable in its private tools directory");
+    }
+  }
+  const entry = join(root, "retained-bin");
+  mkdirSync(entry, { mode: 0o700 });
+  const tool = join(entry, name);
+  if (!/^\/[\w./+-]+$/.test(process.execPath)) return refuse("the signer needs an absolute Node interpreter path");
+  const launcher = Buffer.concat([Buffer.from(`#!${process.execPath}\n`), readFileSync(join(app, "scripts/pixel-retained-ota.mjs"))]);
+  writeFileSync(tool, launcher, { flag: "wx", mode: 0o500 });
+  if (!launcher.equals(readFileSync(tool))) return refuse("the retained Pixel launcher changed during installation");
+  return entry;
+}
+
 /** The OTA tools unpacked into `directory`, refused when an entry or a link would land outside it. */
 function unpackTools(zip: string, directory: string) {
   const names = osArchiveNames(zip);
@@ -2615,7 +2642,7 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   readonly secrets: Readonly<Record<string, string>>; readonly scratch: string;
 }) {
   const pin = toolsPin();
-  const inputs = digestFile(target) === osPlanOf(text, reviewed, pin).plan.targetFiles.sha256 && digestFile(tools) === pin.sha256;
+  const inputs = sha256File(target) === osPlanOf(text, reviewed, pin).plan.targetFiles.sha256 && sha256File(tools) === pin.sha256;
   const { plan, facts, binding } = osPlanOf(text, reviewed, pin, inputs);
   if (!osPlanAdmitted(facts)) throw new ReleaseRefused({ message: `the OS signing plan is not admitted: ${JSON.stringify(facts)}` });
   const { build, updaterOnReviewedChannel, postTime } = await osBuildOf(target, plan, pin, binding);
@@ -2638,7 +2665,7 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   if (!osSignedKept(signed)) throw new ReleaseRefused({ message: `the signed OS update is not kept: ${JSON.stringify(signed)}` });
   const receipt = {
     schema: "alpha-preserving-os-ota/v1", updaterTargetFilesSha256: plan.targetFiles.sha256, sourceCommit: plan.sourceCommit, targetFingerprint: plan.targetFingerprint, otaCertificateSha256: expected,
-    sha256: digestFile(output), bytes: statSync(output).size, outputObject: plan.outputObject, platformAPEXOrAVBKeysRotated: false, wipeData: false,
+    sha256: sha256File(output), bytes: statSync(output).size, outputObject: plan.outputObject, platformAPEXOrAVBKeysRotated: false, wipeData: false,
     releaseQualified: false, deviceQualified: false,
   };
   writeFileSync(join(work, "signing-receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx" });

@@ -147,6 +147,8 @@ public final class AlphaHeadlessReviewCoordinator {
         default boolean mayOffer() { return isCurrent(); }
 
         default void dismissReview(String reviewId) {}
+
+        default void pruneInactiveReviews() {}
     }
 
     /** Contact email lookup result for {@code INBOX_COMPOSE_EMAIL} contact names. */
@@ -261,6 +263,7 @@ public final class AlphaHeadlessReviewCoordinator {
         final String detail;
         final AtomicBoolean settled = new AtomicBoolean(false);
         final Consumer<Boolean> executor;
+        final Runnable onDismissWithoutDecision;
         ReviewPresenter presenter;
 
         ActiveReviewEntry(
@@ -271,16 +274,35 @@ public final class AlphaHeadlessReviewCoordinator {
             String detail,
             Consumer<Boolean> executor
         ) {
+            this(reviewId, kind, revisionKey, title, detail, executor, null);
+        }
+
+        ActiveReviewEntry(
+            String reviewId,
+            String kind,
+            String revisionKey,
+            String title,
+            String detail,
+            Consumer<Boolean> executor,
+            Runnable onDismissWithoutDecision
+        ) {
             this.reviewId = reviewId;
             this.kind = kind;
             this.revisionKey = revisionKey;
             this.title = title;
             this.detail = detail;
             this.executor = executor;
+            this.onDismissWithoutDecision = onDismissWithoutDecision;
         }
 
         boolean settle(boolean approved) {
-            if (!settled.compareAndSet(false, true) || !presenter.isCurrent()) {
+            if (!settled.compareAndSet(false, true)) {
+                return false;
+            }
+            if (!presenter.isCurrent()) {
+                if (onDismissWithoutDecision != null) {
+                    onDismissWithoutDecision.run();
+                }
                 return false;
             }
             executor.accept(approved);
@@ -288,7 +310,13 @@ public final class AlphaHeadlessReviewCoordinator {
         }
 
         boolean dismissWithoutDecision() {
-            return settled.compareAndSet(false, true);
+            if (!settled.compareAndSet(false, true)) {
+                return false;
+            }
+            if (onDismissWithoutDecision != null) {
+                onDismissWithoutDecision.run();
+            }
+            return true;
         }
     }
 
@@ -378,6 +406,24 @@ public final class AlphaHeadlessReviewCoordinator {
             Collections.unmodifiableList(summaries),
             Collections.unmodifiableMap(bindings)
         );
+    }
+
+    /** Dismisses and removes active review entries whose presenter is no longer current. */
+    public void pruneInactiveReviews() {
+        List<ActiveReviewEntry> candidates;
+        synchronized (activeReviews) {
+            candidates = List.copyOf(activeReviews.values());
+        }
+        for (ActiveReviewEntry entry : candidates) {
+            if (entry.settled.get() || entry.presenter == null || entry.presenter.isCurrent()) continue;
+            boolean removed;
+            synchronized (activeReviews) {
+                removed = activeReviews.remove(entry.reviewId, entry);
+            }
+            if (removed && entry.dismissWithoutDecision()) {
+                entry.presenter.dismissReview(entry.reviewId);
+            }
+        }
     }
 
     /** Attaches {@code metadata.pendingReviews} to an outgoing turn payload when active cards exist. */
@@ -903,6 +949,60 @@ public final class AlphaHeadlessReviewCoordinator {
         return false;
     }
 
+    /**
+     * Returns a {@link AlphaHeadlessDeviceActionClient.TrackedProposalReviewer} that registers
+     * server-backed {@code device-proposal:*} review cards in {@link #activeReviews} so subsequent
+     * turns include them in {@code metadata.pendingReviews} and {@code DECIDE_PENDING_REVIEW} can
+     * approve or decline them by chat/voice.
+     */
+    public AlphaHeadlessDeviceActionClient.TrackedProposalReviewer trackedProposalReviewer(ReviewPresenter presenter) {
+        if (presenter == null) {
+            return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
+                if (choose != null) choose.accept(null);
+            };
+        }
+        return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
+            if (!enabled || closed.get() || !isValidReviewId(reviewId) || !ALLOWED_PENDING_REVIEW_KINDS.contains(kind)) {
+                presenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+                return;
+            }
+            String cleanTitle = cleanSingleLine(title, MAX_TITLE_CHARS);
+            if (cleanTitle.isEmpty()) {
+                presenter.showReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+                return;
+            }
+            String cleanDetail = cleanMultiLine(detail, MAX_DETAIL_CHARS);
+            ActiveReviewEntry entry = new ActiveReviewEntry(
+                reviewId,
+                kind,
+                reviewId,
+                cleanTitle,
+                cleanDetail,
+                approved -> {
+                    if (choose != null) choose.accept(approved);
+                },
+                () -> {
+                    if (choose != null) choose.accept(null);
+                }
+            );
+            if (!registerAndPresent(entry, approveLabel, cancelLabel, presenter) && choose != null) {
+                choose.accept(null);
+            }
+        };
+    }
+
+    /** Removes a locally tracked review card dismissed outside a decision without approving/declining it. */
+    public void unregisterTrackedReview(String reviewId) {
+        if (reviewId == null || reviewId.isBlank()) return;
+        ActiveReviewEntry removed;
+        synchronized (activeReviews) {
+            removed = activeReviews.remove(reviewId);
+        }
+        if (removed != null) {
+            removed.dismissWithoutDecision();
+        }
+    }
+
     /** Clears locally tracked active cards without approving or declining backend proposals. */
     public void clearLocalTracking() {
         List<ActiveReviewEntry> cleared;
@@ -1286,10 +1386,17 @@ public final class AlphaHeadlessReviewCoordinator {
             != PackageManager.PERMISSION_GRANTED) {
             return null;
         }
+        return resolveAndroidEmailContact(appContext.getContentResolver(), query);
+    }
+
+    static ResolvedEmailContact resolveAndroidEmailContact(ContentResolver resolver, String query) {
+        if (resolver == null || query == null || query.isBlank()) return null;
         String needle = query.trim().toLowerCase(Locale.ROOT);
-        ContentResolver resolver = appContext.getContentResolver();
+        // ContactsContract.CommonDataKinds.Email.DISPLAY_NAME shadows ContactsColumns.DISPLAY_NAME
+        // and maps to "data4" (per-email RFC-2822 override, null on standard Android contacts).
+        // Query ContactsContract.Contacts.DISPLAY_NAME_PRIMARY ("display_name") explicitly.
         String[] projection = new String[] {
-            ContactsContract.CommonDataKinds.Email.DISPLAY_NAME,
+            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
             ContactsContract.CommonDataKinds.Email.ADDRESS
         };
         Map<String, String> exactMatches = new LinkedHashMap<>();
@@ -1297,25 +1404,32 @@ public final class AlphaHeadlessReviewCoordinator {
         try (Cursor cursor = resolver.query(
             ContactsContract.CommonDataKinds.Email.CONTENT_URI,
             projection,
-            "LOWER(" + ContactsContract.CommonDataKinds.Email.DISPLAY_NAME + ") LIKE ?",
-            new String[] { "%" + needle + "%" },
-            ContactsContract.CommonDataKinds.Email.DISPLAY_NAME + " ASC"
+            null,
+            null,
+            ContactsContract.Contacts.DISPLAY_NAME_PRIMARY + " ASC"
         )) {
             if (cursor == null) return null;
-            int nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.DISPLAY_NAME);
+            int nameCol = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY);
             int emailCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS);
-            while (cursor.moveToNext() && partialMatches.size() < 8) {
+            int scanned = 0;
+            while (cursor.moveToNext() && scanned < 2_000) {
+                scanned++;
                 String name = nameCol >= 0 ? cursor.getString(nameCol) : null;
                 String email = emailCol >= 0 ? cursor.getString(emailCol) : null;
                 if (name == null || email == null) continue;
                 String trimmedEmail = email.trim();
                 if (!trimmedEmail.contains("@")) continue;
-                String key = trimmedEmail.toLowerCase(Locale.ROOT);
                 String trimmedName = name.trim();
-                if (trimmedName.toLowerCase(Locale.ROOT).equals(needle)) {
+                if (trimmedName.isEmpty()) continue;
+                String lowerName = trimmedName.toLowerCase(Locale.ROOT);
+                if (!lowerName.contains(needle)) continue;
+                String key = trimmedEmail.toLowerCase(Locale.ROOT);
+                if (lowerName.equals(needle) && exactMatches.size() < 8) {
                     exactMatches.putIfAbsent(key, trimmedName + "\0" + trimmedEmail);
                 }
-                partialMatches.putIfAbsent(key, trimmedName + "\0" + trimmedEmail);
+                if (partialMatches.size() < 8) {
+                    partialMatches.putIfAbsent(key, trimmedName + "\0" + trimmedEmail);
+                }
             }
         } catch (Exception ignored) {
             return null;

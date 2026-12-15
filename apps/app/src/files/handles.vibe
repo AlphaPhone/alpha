@@ -16,6 +16,9 @@ export service Handles {
   of(spot: Spot): number!!
   /** Number a listing and persist its new spots together. */
   many(spots: ReadonlyArray<Spot>): ReadonlyArray<number>!!
+  /** Plain text MIME identities from one live folder read, never restored from storage. */
+  holdText(ticket: number, ids: ReadonlySet<number>): void!!
+  plainText(ticket: number): ReadonlySet<number>!!
   spot(handle: number): Option.Option<Spot>!!
   /** Give the number of a volume's root the name the phone shows for that volume. */
   name(handle: number, label: string): void!!
@@ -54,6 +57,8 @@ export const handles = Layer.effect(Handles, effect {
   const spots = kept(store.get(key) catch () => undefined)
   const numbers = new Map(spots.map((spot, at) => [keyed(spot), at + 1]))
   const names = new Map<number, string>()
+  const empty = new Set<number>()
+  let text: { ticket: number; ids: ReadonlySet<number> } = { ticket: 0, ids: empty }
   function numberOf(spot: Spot): number {
     const address = keyed(spot)
     const known = numbers.get(address)
@@ -76,6 +81,10 @@ export const handles = Layer.effect(Handles, effect {
       if (spots.length !== before) try save()
       return ids
     },
+    holdText: (ticket: number, ids: ReadonlySet<number>) => sync(() => {
+      if (ticket >= text.ticket) text = { ticket, ids }
+    }),
+    plainText: (ticket: number) => sync(() => ticket === text.ticket ? text.ids : empty),
     spot: (handle: number) => sync(() => Option.fromNullishOr(spots[handle - 1])),
     name: (handle: number, label: string) => sync(() => { names.set(handle, label) }),
     label: (handle: number) => sync(() => {

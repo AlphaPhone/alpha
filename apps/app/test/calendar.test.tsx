@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { type Calendar as CalendarView, Machine as View } from "../gen/app__calendar.effect.vibe";
+import { empty as dayEmpty, listReturnPanel } from "../gen/app__calendar.ts";
 import { Machine as Changes } from "../gen/app__calendar__agent.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as Editor } from "../gen/app__calendar__editor.effect.vibe";
@@ -605,9 +606,22 @@ describe("Calendar without a connected account", () => {
     await openReminder(running, /^Bring the blue notebook,/);
     await chooseEventAction("Edit event");
     await until(alpha, runtime, Editor, (state) => state.form === "EditReminder" && state.shown);
+    expect(document.querySelector("[data-alpha-subview=calendar-detail]")?.hasAttribute("inert")).toBe(true);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe(selected.title);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Reminder time"]')?.value).toBe("09:30");
+    const edits = async () => (await runtime.runPromise(Effect.flatMap(Editor, (editor) => editor.get()))).draft.edits;
+    const before = await edits();
+    expect(before).toBe(0);
+    expect(button("Save event")?.getAttribute("aria-disabled")).toBe("true");
+    const selectedChips = [...document.querySelectorAll<HTMLButtonElement>('[data-alpha-subview=calendar-form] button[aria-pressed=true]')]
+      .filter((chip) => ["Reminders", "Once", "None"].includes(chip.textContent?.trim() ?? ""));
+    expect(selectedChips).toHaveLength(3);
+    for (const chip of selectedChips) await drawn(() => chip.click());
+    expect(await edits()).toBe(before);
     await fill("Notes", "Take the earlier draft.");
+    await until(alpha, runtime, Editor, (state) => state.kept && state.draft.edits > before);
+    expect(await edits()).toBe(before + 1);
+    expect(button("Save event")?.getAttribute("aria-disabled")).toBe("false");
     await fill("Reminder time", "10:15");
     // spec/app/calendar/editor.md, "A saved form closes; a refused one keeps its edits to save again": an edit the phone never sent to the agent is not shown as saved
     world.platform.agentCredentialMissing = true;
@@ -1266,6 +1280,26 @@ describe("on a phone", () => {
     await later(third.alpha, 100);
     const held = await third.runtime.runPromise(Held.use((d) => d.get()));
     expect([held.waiting, held.undo.holding, document.body.textContent?.includes("Alpha restarted before deleting"), world.calendar.phoneEvents.map((event) => event.title)]).toEqual([0, "Undone", false, ["Walk", "Gym"]]);
+  });
+
+  it('A truncated phone window with no event today leaves today uncertain (spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"; spec/app/calendar/index.md, "A day is empty only when every source it may read answered whole with nothing, no calendar is hidden, and there are no reminders")', async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.truncated = true;
+    world.calendar.events = [];
+    world.calendar.phoneEvents = [{ id: "p9", calendarId: "local", title: "Optician", begin: world.at(1, 10), end: world.at(1, 11), allDay: false, recurring: false }];
+    const { alpha, runtime } = await onCalendar(world, (s) => s.phone.status === "Loaded" && s.google.status === "Loaded");
+    const day = View.use((v) => v.get());
+    const partial = await runtime.runPromise(day);
+    expect([shown.all("Phone").length, partial.phoneRows, partial.phoneLimited, dayEmpty(partial)]).toEqual([1, 0, true, false]);
+    expect(document.body.textContent).not.toContain("Nothing scheduled today");
+
+    // spec/app/calendar/index.md, "What Android answers replaces what Calendar believed; granted, the day is read, withdrawn, the phone's rows go"
+    world.calendar.granted = false;
+    await runtime.runPromise(View.use((v) => v.send({ type: "accessAnswered", grant: "Denied" })));
+    await until(alpha, runtime, View, (s) => s.access.grant === "Denied");
+    const withdrawn = await runtime.runPromise(day);
+    expect([withdrawn.phoneLimited, dayEmpty(withdrawn)]).toEqual([false, true]);
   });
 
   it(`A doubt and a hide are let go only by a whole read of the day their event was last seen on (spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"; spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")`, async () => {
@@ -2910,11 +2944,17 @@ describe("in a browser", () => {
     await press("Search events");
     await until(alpha, runtime, View, (s) => s.overlay === "Search");
     await fill("Search events", "dent");
+    const view = View.use((v) => v.get());
+    const searching = await runtime.runPromise(view);
     await tap("Dentist");
     await until(alpha, runtime, View, (s) => s.open !== 0 && s.overlay === "NoOverlay");
     expect(document.querySelector("[data-alpha-subview=calendar-detail] h1")?.textContent).toBe("Dentist");
     await press("Back to calendar");
     await until(alpha, runtime, View, (s) => s.open === 0);
+    const returned = await runtime.runPromise(view);
+    expect(returned.overlay).toBe(listReturnPanel(searching.overlay, false, returned.owner === searching.owner));
+    expect(returned.anchor).toBe(searching.anchor);
+    expect(returned.layout).toBe(searching.layout);
     await press(dayButton(world.today + 2));
     await until(alpha, runtime, View, (s) => s.anchor === world.today + 2 && s.google.status === "Loaded");
     expect(titles()).toEqual(["Dentist"]);
@@ -3026,19 +3066,44 @@ describe("in a browser", () => {
   it('Reloads saved fields when choosing Use the saved event on an edit conflict (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
     const { world, alpha, runtime } = await openBrowserCalendar();
     await openStandupEditor(alpha, runtime);
-    await fill("Title", "Standup draft");
-    await until(alpha, runtime, Editor, (e) => e.draft.edits === 1 && e.kept);
     const serverStandup = world.calendar.events.find((event) => event.id === "ev-standup");
     if (!serverStandup) throw new Error("no Standup event");
-    serverStandup.title = "Standup renamed";
+    // spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"
+    const original = await runtime.runPromise(Editor.use((e) => e.get()));
+    const selected = document.querySelector<HTMLButtonElement>('[data-alpha-subview="calendar-form"] [data-screen-scrollport] button[aria-pressed=true]');
+    if (!selected) throw new Error("The form must show its current day");
+    expect(selected.disabled).toBe(true);
+    await drawn(() => selected.click());
+    expect((await runtime.runPromise(Editor.use((e) => e.get()))).draft.edits).toBe(0);
+    serverStandup.title = "Standup moved";
+    serverStandup.location = "Room 2";
     serverStandup.updatedAt = new Date(Date.parse(serverStandup.updatedAt) + 60_000).toISOString();
     serverStandup.metadata = { ...serverStandup.metadata, etag: "2" };
     await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
+    await until(alpha, runtime, Editor, (e) => e.revision > original.revision && e.draft.sync === "Kept");
+    const title = () => document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value;
+    expect(title()).toBe("Standup moved");
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='Location']")?.value).toBe("Room 2");
+    await fill("Title", "Standup draft");
+    await until(alpha, runtime, Editor, (e) => e.draft.edits === 1 && e.kept);
+    serverStandup.title = "Standup renamed";
+    serverStandup.updatedAt = new Date(Date.parse(serverStandup.updatedAt) + 60_000).toISOString();
+    serverStandup.metadata = { ...serverStandup.metadata, etag: "3" };
+    await runtime.runPromise(View.use((v) => v.send({ type: "refresh" })));
     await until(alpha, runtime, Editor, (e) => e.draft.sync === "Conflicted");
+    const notices = [...document.querySelectorAll('[role="status"]')].filter((node) => node.textContent?.includes("Event changed"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.textContent).toContain("Keep my changes");
+    // spec/app/calendar/editor.md, "Each edit is counted and kept on the phone at once, unless the phone failed to keep the draft"
+    const times = () => ["Start time", "End time"].map((name) =>
+      document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)?.disabled);
+    expect(times()).toEqual([true, true]);
+    expect(title()).toBe("Standup draft");
     await press("Use the saved event");
     await until(alpha, runtime, Editor, (e) => e.draft.sync === "Kept");
     const titleInput = document.querySelector<HTMLInputElement>("input[aria-label='Title']");
     expect(titleInput?.value).toBe("Standup renamed");
+    expect(times()).toEqual([false, false]);
   });
 
   it('Reads back an edited agent event at its new date when moved outside the old read window (spec/app/calendar/writing.md, "An applied create, change or answer is read back; only a read back that finds it as asked says saved")', async () => {
@@ -3753,7 +3818,7 @@ describe("the agent on a phone", () => {
     }
   });
 
-  for (const by of ["time", "title", "expired"] as const) {
+  for (const by of ["time", "title", "expired", "expired on arrival"] as const) {
     // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
     it("waits for the first Calendar owner on an edit from Home (" + by + ")", async () => {
       const world = morning(true);
@@ -3765,10 +3830,13 @@ describe("the agent on a phone", () => {
       const reads = world.accountReads;
       world.accountAnswer = held.promise;
       let active = true;
-      const current = vi.fn(() => Promise.resolve(active));
+      const readShell = Shell.use((shell) => shell.get());
+      const inCalendar = async () => (await alpha.runtime.runPromise(readShell)).trail.at(-1) === "Calendar";
+      const current = vi.fn(async () => active && !(await inCalendar()));
+      const continueDraft = vi.fn(async () => active && (await inCalendar()) && by !== "expired on arrival");
       const event = by === "time" ? { date: "2026-11-24", time: "18:00" } : { title: "Gym" };
       const attempt = executeMedia(alpha, { type: "calendar_edit_local", event, change: { time: "19:00" } },
-        { proposalId: "cold-edit", operationId: "cold-edit", attemptId: 1 }, { current });
+        { proposalId: "cold-edit", operationId: "cold-edit", attemptId: 1 }, { current, continueDraft });
       try {
         await vi.waitFor(() => {
           expect(world.accountReads).toBeGreaterThan(reads);
@@ -3780,9 +3848,11 @@ describe("the agent on a phone", () => {
         await drawn(() => held.resolve());
       }
       const runtime = calendar.runtime(alpha);
-      if (by === "expired") {
+      if (by === "expired" || by === "expired on arrival") {
         expect(await attempt).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-        expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual([]);
+        expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual(by === "expired" ? [] : ["Calendar"]);
+        expect(continueDraft).toHaveBeenCalledTimes(by === "expired" ? 0 : 1);
+        expect(await runtime.runPromise(Editor.use((editor) => editor.get()))).toMatchObject({ form: "NoForm", issuedDraft: 0 });
         expect(localStorage.getItem("alpha.calendar.form.1")).toBeNull();
       } else {
         await vi.waitFor(async () => {

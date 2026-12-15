@@ -39,7 +39,7 @@ function alertCaption(minutes: number): string {
   return `Alert ${minutes} min before`;
 }
 
-export function ReminderPage({ alpha, runtime, row, returnDay }: { alpha: Alpha; runtime: CalendarProps["runtime"]; row: DatedReminder; returnDay?: string }) {
+export function ReminderPage({ alpha, runtime, row, returnDay, inert }: { alpha: Alpha; runtime: CalendarProps["runtime"]; row: DatedReminder; returnDay?: string; inert: boolean }) {
   const { record, begin } = row;
   const review = useReopen(runtime);
   const calendar = useCalendar(runtime).state;
@@ -57,7 +57,8 @@ export function ReminderPage({ alpha, runtime, row, returnDay }: { alpha: Alpha;
     const view = calendarNow();
     const still = runtime.runSync(Effect.map(RemindersShelf, (found) => found.store.snapshot()));
     const item = still.snapshot.items.find(({ id }) => id === record.id);
-    return view.front && view.reminder === row.id && !still.hiddenIds.has(record.id) && item?.revision === record.revision ? { view, item } : undefined;
+    return view.front && view.form === "NoFormShown" && view.reminder === row.id && !still.hiddenIds.has(record.id)
+      && item?.revision === record.revision ? { view, item } : undefined;
   }, [calendarNow, runtime, row.id, record.id, record.revision]);
   const detailReady = returnDay !== undefined && calendar?.reminder === row.id && review.state !== undefined && !review.state.showing && !sending
     ? JSON.stringify([owner, row.id, record.id, record.revision]) : undefined;
@@ -104,7 +105,7 @@ export function ReminderPage({ alpha, runtime, row, returnDay }: { alpha: Alpha;
   const repeats = oneTime ? "" : `${record.recurrence} · ${zone()}`;
   const words = [record.notes, snoozed, repeats, noteFor(record)].filter(Boolean).join("\n");
   return (
-    <CalendarEventPage className={launcherTop} title={record.title} when={`Due ${hour.format(begin)}`} day={date.format(begin)} source="Reminders" notes={words} onBack={onBack}
+    <CalendarEventPage className={launcherTop} inert={inert} title={record.title} when={`Due ${hour.format(begin)}`} day={date.format(begin)} source="Reminders" notes={words} onBack={onBack}
       data-alpha-thin-layer={detailReady === undefined ? undefined : "calendar-reminder-detail"} data-alpha-thin-ready={detailReady}
       backLayer={detailReady === undefined ? undefined : "calendar-day"} backRef={detailReady === undefined ? undefined : backRef}
       actions={<CalendarEventMenu items={[{ label: "Edit", name: "Edit event", onSelect: edit }, { label: "Delete", name: "Delete event", onSelect: remove }]} />}>

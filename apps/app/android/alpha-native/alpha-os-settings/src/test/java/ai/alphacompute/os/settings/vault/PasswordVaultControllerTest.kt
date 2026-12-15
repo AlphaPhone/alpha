@@ -6,6 +6,7 @@ import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import ai.alphacompute.os.settings.screens.VaultAuthentication
+import ai.alphacompute.os.settings.screens.VaultWindowProtection
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
@@ -387,6 +388,44 @@ class PasswordVaultControllerTest {
             controller.close()
             AlphaAutofillSession.resetClockForTest()
         }
+    }
+
+    // spec/app/passwords/index.md, "Story: Unlock my passwords"
+    @Test
+    fun overlappingVaultVisitsKeepTheirOwnWindowProtectedUntilTheLastExit() {
+        val host = VaultWindowProtection()
+        var secure = false
+        fun enter() = host.acquire(secure) { secure = it }
+
+        val leaving = enter()
+        assertTrue(secure)
+        val returning = enter()
+        leaving.close()
+        assertTrue(secure)
+
+        val rotated = VaultWindowProtection()
+        var otherSecure = false
+        val replacement = rotated.acquire(otherSecure) { otherSecure = it }
+        returning.close()
+        assertFalse(secure)
+        assertTrue(otherSecure)
+        replacement.close()
+        assertFalse(otherSecure)
+
+        val first = enter()
+        val second = enter()
+        leaving.close()
+        second.close()
+        assertTrue(secure)
+        first.close()
+        assertFalse(secure)
+
+        secure = true
+        val inherited = enter()
+        val nested = enter()
+        inherited.close()
+        nested.close()
+        assertTrue(secure)
     }
 
     @Test

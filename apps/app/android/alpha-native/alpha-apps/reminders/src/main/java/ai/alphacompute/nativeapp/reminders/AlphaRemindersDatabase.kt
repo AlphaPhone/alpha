@@ -106,10 +106,13 @@ data class ReminderRevisions(
     )
 }
 
+// spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
+enum class UndoSource(val slot: Int) { REMINDERS(1), CALENDAR(2) }
+
 interface RemindersPersistence {
     fun <T> atomic(change: () -> T): T
-    fun loadUndo(): CompletionUndo?
-    fun saveUndo(undo: CompletionUndo?)
+    fun loadUndo(source: UndoSource = UndoSource.REMINDERS): CompletionUndo?
+    fun saveUndo(undo: CompletionUndo?, source: UndoSource = UndoSource.REMINDERS)
     fun loadRevisions(): ReminderRevisions
     fun commitSnapshot(lists: List<ReminderList>, items: List<ReminderItem>, revisions: ReminderRevisions)
     fun loadLists(): List<ReminderList>
@@ -125,9 +128,11 @@ interface RemindersPersistence {
 
 class InMemoryRemindersPersistence : RemindersPersistence {
     override fun <T> atomic(change: () -> T): T = synchronized(this, change)
-    private var held: CompletionUndo? = null
-    override fun loadUndo() = held
-    override fun saveUndo(undo: CompletionUndo?) { held = undo }
+    private val held = mutableMapOf<UndoSource, CompletionUndo>()
+    override fun loadUndo(source: UndoSource) = held[source]
+    override fun saveUndo(undo: CompletionUndo?, source: UndoSource) {
+        if (undo == null) held.remove(source) else held[source] = undo
+    }
     private var remote = ReminderRevisions()
     override fun loadRevisions() = remote
 
@@ -248,15 +253,15 @@ class SqliteRemindersPersistence(
 
     override fun <T> atomic(change: () -> T): T = dbHelper.writableDatabase.transaction { change() }
 
-    override fun loadUndo(): CompletionUndo? =
-        dbHelper.readableDatabase.rawQuery("SELECT held FROM reminder_undo WHERE slot = 1", null).use { rows ->
+    override fun loadUndo(source: UndoSource): CompletionUndo? =
+        dbHelper.readableDatabase.rawQuery("SELECT held FROM reminder_undo WHERE slot = ?", arrayOf(source.slot.toString())).use { rows ->
             if (rows.moveToFirst()) CompletionUndo.decode(rows.getString(0)) else null
         }
 
-    override fun saveUndo(undo: CompletionUndo?) {
+    override fun saveUndo(undo: CompletionUndo?, source: UndoSource) {
         val db = dbHelper.writableDatabase
-        if (undo == null) db.delete("reminder_undo", null, null)
-        else db.execSQL("INSERT OR REPLACE INTO reminder_undo(slot,held) VALUES(1,?)", arrayOf(undo.encode()))
+        if (undo == null) db.delete("reminder_undo", "slot = ?", arrayOf(source.slot.toString()))
+        else db.execSQL("INSERT OR REPLACE INTO reminder_undo(slot,held) VALUES(?,?)", arrayOf(source.slot, undo.encode()))
     }
 
     override fun loadRevisions(): ReminderRevisions {

@@ -332,10 +332,23 @@ const draftRelay = Layer.unwrap(effect {
   const draftEvents = try Effect.acquireRelease(Queue.unbounded<DraftEvent>(), Queue.shutdown)
   const deliverDrafts = started(effect {
     const drafts = try Drafts.Machine
+    const ready = effect {
+      if (!Drafts.ready(try drafts.get())) try Stream.runHead(Stream.filter(drafts.changes, (state) => Drafts.ready(state)))
+    }
+    try ready
+    // spec/app/inbox/sending.md, "A Gmail operation can outlive the draft's record of its outcome"
+    const restored = try drafts.get()
+    const op = try (try Sending.Machine).get()
+    const waiting = (state: Drafts.Composer) => Drafts.ready(state) && Drafts.named(state, op.draft)
+      && Sending.interruptedDraft(op, state.session, Drafts.letterNamed(state, op.draft))
+    if (Queue.sizeUnsafe(draftEvents) === 0 && waiting(restored)) {
+      try contained(drafts.send({
+        type: "ended", draft: op.draft, attempt: op.attempt.id, revision: op.review.shown, gmail: op.gmail,
+        result: op.attempt.outcome === "Refused" ? "Refused" : "Unknown",
+      }, From.world, waiting), "recovering the draft's hand-over")
+    }
     try Stream.runForEach(Stream.fromQueue(draftEvents), effect (event) => {
-      if ((try drafts.get()).load.status === "Loading") {
-        try Stream.runHead(Stream.filter(drafts.changes, (state) => state.load.status !== "Loading"))
-      }
+      try ready
       try contained(drafts.send(event, From.world), "telling the composer")
     })
   }, "telling the composer")
