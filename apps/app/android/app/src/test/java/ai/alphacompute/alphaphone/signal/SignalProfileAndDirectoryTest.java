@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import ai.alphacompute.alphaphone.signal.SignalClientEngine.LibSignalClientEngine.StorageRefresh;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -20,6 +21,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -695,6 +698,71 @@ public class SignalProfileAndDirectoryTest {
         restored.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, null, null)), List.of(), 2L);
         restored.applyPeerProfile(acct, peer, "Newer profile", null, 4000L);
         assertEquals("Newer profile", restored.resolveContactDisplayName(peer));
+    }
+
+    @Test
+    public void aPendingManifestSurvivesDisconnectAndBypassesTheCooldownOnce() {
+        var refresh = new StorageRefresh();
+        assertEquals(StorageRefresh.Read.INCREMENTAL, refresh.begin(true, 1000L));
+        assertFalse(refresh.due(1001L));
+        refresh.request();
+        refresh.request();
+        assertEquals(StorageRefresh.Read.SKIP, refresh.begin(false, 1002L));
+        assertTrue(refresh.due(1003L));
+        assertEquals(StorageRefresh.Read.FULL, refresh.begin(true, 1003L));
+        assertEquals(StorageRefresh.Read.SKIP, refresh.begin(true, 1004L));
+        assertEquals(StorageRefresh.Read.INCREMENTAL,
+            refresh.begin(true, 1003L + SignalClientEngine.LibSignalClientEngine.STORAGE_SYNC_COOLDOWN_MS));
+    }
+
+    @Test
+    public void manifestRequestsDuringProfileFetchRefreshNewContactsExactlyOnce() throws Exception {
+        var store = new SignalEncryptedStore(temp.getRoot().toPath().resolve("overlap.enc"),
+            SignalEncryptedStore.aesGcmCipher(new byte[32]));
+        var acct = testAccount(UUID.randomUUID().toString(), null, null);
+        store.saveAccount(acct);
+        String first = UUID.randomUUID().toString();
+        String second = UUID.randomUUID().toString();
+        String later = UUID.randomUUID().toString();
+        store.recordPeerProfileKey(acct, first, fixedBytes(32, 1), null);
+        var fetching = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var engine = new SignalClientEngine.LibSignalClientEngine(
+            store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient(), ignored -> {},
+            (aci, key) -> {
+                String peer = aci.toServiceIdString();
+                if (peer.equals(first)) {
+                    fetching.countDown();
+                    try {
+                        if (!resume.await(10, TimeUnit.SECONDS)) throw new IOException("Profile fetch timed out");
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(interrupted);
+                    }
+                } else if (peer.equals(second)) {
+                    // Only a redundant third pass would see this key. No new request follows it.
+                    store.recordPeerProfileKey(acct, later, fixedBytes(32, 3), null);
+                }
+                return new SignalClientEngine.LibSignalClientEngine.FetchedPeerProfile(
+                    peer.equals(first) ? "Ari" : "Blair", null, null);
+            }, new SignalStorageService.HttpStorageClient());
+        try {
+            var latest = new SignalProtoWire.DecodedContent(null, null, List.of(), null, null, null,
+                false, false, null, null, null, null, SignalProtoWire.FETCH_LATEST_STORAGE_MANIFEST);
+            engine.ingestDecodedContent(acct, latest, acct.aci(), null, "start", 1000L);
+            assertTrue(fetching.await(10, TimeUnit.SECONDS));
+            store.recordPeerProfileKey(acct, second, fixedBytes(32, 2), null);
+            engine.ingestDecodedContent(acct, latest, acct.aci(), null, "refresh", 1001L);
+            engine.ingestDecodedContent(acct, latest, acct.aci(), null, "repeat", 1002L);
+            resume.countDown();
+            engine.awaitEnrichmentIdleForTest(10_000L);
+            assertEquals("Ari", store.resolveContactDisplayName(first));
+            assertEquals("Blair", store.resolveContactDisplayName(second));
+            assertNull(store.resolveContactDisplayName(later));
+        } finally {
+            resume.countDown();
+            engine.close();
+        }
     }
 
     @Test
