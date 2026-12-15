@@ -380,7 +380,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
   const info = credits.state;
   if (!state || !info) return null;
-  const typed = fieldText(field, state.query);
+  const typed = state.searching ? fieldText(field, state.query) : "";
   const now = mode(state);
   const spot: Spot | undefined = store.spot(state.place);
   const way = store.way(state.trip.route, state.chosen);

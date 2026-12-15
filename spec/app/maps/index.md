@@ -736,6 +736,10 @@ pure def sometimesRenaming(m: Maps): bool = m.renaming
 
 ### Saved places open from the map or the search
 
+Opening a saved place from the map leaves Search empty. A card opened
+from an active search keeps its query. Leaving Search with Android Back
+clears that query just as the on-screen Back button does.
+
 The shell checks [the saved provider](./places.md) against the current
 coverage before opening a saved card. The owner can still see the name and
 remove a place from another provider. Until its own open-data provider is

@@ -879,11 +879,17 @@ describe("Maps in a browser", () => {
     const again = second.runtime;
     expect([Boolean(button("Quay")), Boolean(button("Office"))]).toEqual([true, true]);
 
+    await typeMapSearch("private destination");
+    await until(second.alpha, again, Screen, (s) => s.searching);
+    await hardware("back");
+    await until(second.alpha, again, Screen, (s) => !s.searching);
+
     // spec/app/maps/index.md, "Saved places open from the map or the search"; spec/app/maps/index.md, "Story: Look at a place": a saved place opens with its name on the card and the field empty under "Search", as v119 live
     await press("Quay");
     await until(second.alpha, again, Screen, (s) => s.place !== 0);
     const field = document.querySelector<HTMLInputElement>("input[aria-label='Search Maps']");
     expect([document.querySelector("h2")?.textContent, field?.value, field?.placeholder]).toEqual(["Quay", "", "Search"]);
+    expect(button("Clear search")).toBeFalsy();
     await hardware("back");
     await until(second.alpha, again, Screen, (s) => s.place === 0);
 
