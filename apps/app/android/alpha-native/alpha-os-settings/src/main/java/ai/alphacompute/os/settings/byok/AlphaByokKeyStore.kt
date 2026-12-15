@@ -49,10 +49,42 @@ data class ByokVoiceCredentials(
         "ByokVoiceCredentials(providerId=$providerId, modelId=$modelId, voiceId=$voiceId, apiKey=$maskedKey, verifiedAtMs=$verifiedAtMs)"
 }
 
+// spec/app/account/provider.md, "Story: See where my requests go"
+data class CoreKeyRevision(val version: Long, val updatedAtMs: Long) {
+    fun json() = SettingsJson.obj("version" to version.toString(), "updatedAtMs" to updatedAtMs.toString())
+
+    companion object {
+        fun read(obj: SettingsJsonValue.Obj?): CoreKeyRevision? {
+            fun positive(name: String) = (obj?.get(name) as? SettingsJsonValue.Num)?.raw?.toLongOrNull()?.takeIf { it > 0 }
+            return CoreKeyRevision(positive("version") ?: return null, positive("updatedAtMs") ?: return null)
+        }
+    }
+}
+
+data class ConfirmedTextKey(
+    val revision: CoreKeyRevision,
+    val provider: String,
+    val baseUrl: String,
+    val model: String,
+    val maskedKey: String,
+) {
+    fun matches(config: SettingsJsonValue.Obj?): Boolean = config != null && config.bool("configured") == true &&
+        config.bool("enabled") == true && config.bool("hasApiKey") == true &&
+        CoreKeyRevision.read(config) == revision && config.str("provider") == provider &&
+        config.str("baseUrl") == baseUrl && config.str("model") == model && config.str("maskedKey") == maskedKey
+}
+
 data class ByokStoredConfig(
     val llm: ByokLlmCredentials? = null,
     val voice: ByokVoiceCredentials? = null,
+    val selectedLlm: CoreKeyRevision? = null,
 ) {
+    internal fun confirmedTextKey(): ConfirmedTextKey? {
+        val saved = llm ?: return null
+        val selected = selectedLlm ?: return null
+        return ConfirmedTextKey(selected, saved.providerId, saved.baseUrl, saved.model, saved.maskedKey)
+    }
+
     val hasLlmKey: Boolean
         get() = llm != null && llm.apiKey.isNotBlank()
 
@@ -67,6 +99,8 @@ interface ByokKeyStore {
     fun hasStoredFile(): Boolean
     fun load(): ByokStoredConfig
     fun saveLlm(credentials: ByokLlmCredentials, expected: ByokLlmCredentials? = null): ByokStoredConfig
+    fun confirmLlm(expected: ByokLlmCredentials, revision: CoreKeyRevision)
+    fun forgetSelection(expected: ConfirmedTextKey)
     fun clearLlm(expected: ByokLlmCredentials): ByokStoredConfig
     fun saveVoice(credentials: ByokVoiceCredentials, expected: ByokVoiceCredentials? = null): ByokStoredConfig
     fun clearVoice(expected: ByokVoiceCredentials): ByokStoredConfig
@@ -103,16 +137,36 @@ class AlphaByokKeyStore(
         require(credentials.apiKey.isNotBlank()) { "API key is required." }
         val current = load()
         check(current.llm == expected) { "The saved key changed." }
-        val updated = current.copy(llm = credentials)
+        val updated = current.copy(llm = credentials, selectedLlm = null)
         persistLocked(updated)
         updated
     }
+
+    override fun confirmLlm(expected: ByokLlmCredentials, revision: CoreKeyRevision) = synchronized(lock) {
+        require(revision.version > 0 && revision.updatedAtMs > 0)
+        val current = load()
+        check(current.llm == expected) { "The saved key changed." }
+        persistLocked(current.copy(selectedLlm = revision))
+    }
+
+    override fun forgetSelection(expected: ConfirmedTextKey) = synchronized(lock) {
+        val current = load()
+        if (current.confirmedTextKey() == expected) persistLocked(current.copy(selectedLlm = null))
+        Unit
+    }
+
+    internal fun confirmedTextKey(): ConfirmedTextKey? = runCatching { load().confirmedTextKey() }.getOrNull()
+
+    internal fun mayUseSetupFlag(): Boolean = !storeFile.exists()
+
+    internal fun cachedSetup(configured: Boolean): Boolean =
+        if (storeFile.exists()) confirmedTextKey() != null else configured
 
     @Throws(GeneralSecurityException::class, IOException::class)
     override fun clearLlm(expected: ByokLlmCredentials): ByokStoredConfig = synchronized(lock) {
         val current = load()
         check(current.llm == expected) { "The saved key changed." }
-        val updated = current.copy(llm = null)
+        val updated = current.copy(llm = null, selectedLlm = null)
         if (!updated.hasAnyKey) {
             clearAll()
         } else {
@@ -197,12 +251,6 @@ class AlphaByokKeyStore(
             )
         }
 
-        fun hasConfiguredKeysFile(context: Context): Boolean {
-            val dir = File(context.applicationContext.noBackupFilesDir, AlphaByokContract.DIRECTORY)
-            val file = File(dir, AlphaByokContract.FILE_NAME)
-            return file.exists() && file.length() > 0L
-        }
-
         fun maskApiKey(rawKey: String): String {
             val trimmed = rawKey.trim()
             if (trimmed.isEmpty()) return ""
@@ -225,6 +273,12 @@ class AlphaByokKeyStore(
                     "updatedAtMs" to SettingsJsonValue.Num(llm.updatedAtMs.toString()),
                 )
                 llm.verifiedAtMs?.let { llmMap["verifiedAtMs"] = SettingsJsonValue.Num(it.toString()) }
+                config.selectedLlm?.let {
+                    llmMap["selection"] = SettingsJsonValue.Obj(mapOf(
+                        "version" to SettingsJsonValue.Num(it.version.toString()),
+                        "updatedAtMs" to SettingsJsonValue.Num(it.updatedAtMs.toString()),
+                    ))
+                }
                 fields["llm"] = SettingsJsonValue.Obj(llmMap)
             }
             config.voice?.let { voice ->
@@ -287,7 +341,7 @@ class AlphaByokKeyStore(
             if ((llmObj != null && llm == null) || (voiceObj != null && voice == null) || (llm == null && voice == null)) {
                 throw IOException("Incomplete provider key store")
             }
-            return ByokStoredConfig(llm = llm, voice = voice)
+            return ByokStoredConfig(llm = llm, voice = voice, selectedLlm = CoreKeyRevision.read(llmObj?.obj("selection")))
         }
     }
 }

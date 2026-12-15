@@ -92,9 +92,6 @@ public final class AlphaAgentService extends AgentService {
   private static final String LLM_MODE_ENV = "ALPHA_LLM_MODE";
   private static final String VOICE_MODE_ENV = "ALPHA_VOICE_MODE";
   private static final String LOCAL_MODEL_ENV = "ALPHA_LOCAL_MODEL";
-  private static final String DIRECT_VOICE_PROVIDER_ENV = "ALPHA_DIRECT_VOICE_PROVIDER";
-  private static final String DIRECT_VOICE_MODEL_ENV = "ALPHA_DIRECT_VOICE_MODEL_ID";
-  private static final String DIRECT_VOICE_ID_ENV = "ALPHA_DIRECT_VOICE_VOICE_ID";
   private static final String LOCAL_LLM_MODE_PATH = "/api/alpha/local-llm/mode";
   private static volatile AlphaAgentCredentials.Owner stoppedOwner;
   private static volatile long unavailableProviderEpoch;
@@ -1129,7 +1126,6 @@ public final class AlphaAgentService extends AgentService {
     RuntimeUpdatePause.beforeStart();
     AlphaLegacyAgentArchive.prepareLaunch(this, launchAccount(), variables);
     configureLocalLlm(this, variables, selected.mode());
-    injectDirectVoiceMetadata(this, variables);
     long epoch = AgentService.status(this).optLong("epoch");
     var owner = AlphaAgentCredentials.cloudOwner(epoch);
     if (owner == null) throw new LaunchRefused("Resident owner unavailable");
@@ -1186,46 +1182,10 @@ public final class AlphaAgentService extends AgentService {
     Map<String, String> variables = new LinkedHashMap<>();
     configureLocalLlm(appContext, variables, selected.mode());
     AlphaDirectConfigStore.LlmConfig directLlm = selected.direct();
-    AlphaDirectConfigStore.VoiceConfig directVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
-    Map<String, String> secretEnv = new LinkedHashMap<>();
-    injectDirectVoiceEnvironment(directVoice, variables, secretEnv);
     String launchMode = directLlm != null ? "own-key" : "local";
     variables.put(AI_MODE_ENV, launchMode);
     variables.put(LLM_MODE_ENV, launchMode);
-    long voiceUpdatedAtMs = directVoice != null ? directVoice.updatedAtMs() : 0L;
-    AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
-    runner.requestLaunch(variables, kept(appContext), directLlm, secretEnv, voiceUpdatedAtMs, reason);
-  }
-
-  private static void injectDirectVoiceMetadata(Context context, Map<String, String> variables) {
-    AlphaDirectConfigStore.VoiceConfig directVoice = AlphaDirectConfigStore.loadActiveVoice(context);
-    if (directVoice == null) return;
-    variables.put(DIRECT_VOICE_PROVIDER_ENV, directVoice.provider());
-    if (!directVoice.modelId().isEmpty()) {
-      variables.put(DIRECT_VOICE_MODEL_ENV, directVoice.modelId());
-    }
-    if (!directVoice.voiceId().isEmpty()) {
-      variables.put(DIRECT_VOICE_ID_ENV, directVoice.voiceId());
-    }
-  }
-
-  static void injectDirectVoiceEnvironment(
-    AlphaDirectConfigStore.VoiceConfig directVoice,
-    Map<String, String> variables,
-    Map<String, String> secretEnv
-  ) {
-    if (directVoice == null || !directVoice.isUsable()) return;
-    variables.put(DIRECT_VOICE_PROVIDER_ENV, directVoice.provider());
-    if (!directVoice.modelId().isEmpty()) {
-      variables.put(DIRECT_VOICE_MODEL_ENV, directVoice.modelId());
-    }
-    if (!directVoice.voiceId().isEmpty()) {
-      variables.put(DIRECT_VOICE_ID_ENV, directVoice.voiceId());
-    }
-    String keyEnvName = directVoice.providerEnvKeyName();
-    if (keyEnvName != null && !directVoice.apiKey().isEmpty()) {
-      secretEnv.put(keyEnvName, directVoice.apiKey());
-    }
+    AlphaLocalAgentRunner.shared(appContext).requestLaunch(variables, kept(appContext), directLlm, reason);
   }
 
   private static void configureLocalLlm(Context context, Map<String, String> variables, String llmMode) {
@@ -1308,10 +1268,6 @@ public final class AlphaAgentService extends AgentService {
     return null;
   }
 
-  /**
-   * Synchronizes the resident agent supervisor whenever Direct-Key (BYOK) LLM or voice configuration
-   * changes inside {@link AlphaDirectConfigStore}.
-   */
   public static void onDirectConfigChanged(Context context) {
     onAiPreferenceChanged(context);
   }
@@ -1358,12 +1314,9 @@ public final class AlphaAgentService extends AgentService {
       if (selected.usesLocalRunner(appContext)) {
         cancelPendingStartModeSyncLocked();
         AlphaDirectConfigStore.LlmConfig activeDirectLlm = selected.direct();
-        AlphaDirectConfigStore.VoiceConfig activeDirectVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
         String desiredLaunchMode = activeDirectLlm != null ? "own-key" : "local";
-        long desiredVoiceUpdatedAtMs = activeDirectVoice != null ? activeDirectVoice.updatedAtMs() : 0L;
         boolean launchConfigChanged = !desiredLaunchMode.equals(localRunner.activeLaunchMode())
-          || (activeDirectLlm != null && !localRunner.matchesDirect(activeDirectLlm))
-          || desiredVoiceUpdatedAtMs != localRunner.activeDirectVoiceUpdatedAtMs();
+          || (activeDirectLlm != null && !localRunner.matchesDirect(activeDirectLlm));
         if (localRunner.isRunning() && !launchConfigChanged && localRunner.matchesOwner(AlphaAgentCredentials.owner(appContext))) {
           notifyRunningAgentModeAsync(appContext, localRunner.statusJson().optLong("epoch"));
         } else {
@@ -1566,7 +1519,7 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+  // spec/app/account/provider.md, "Only removing the text key in use clears the provider choice in Account"
   // Never wait for an answer or touch encrypted storage while holding the channel monitor.
   static JSONObject editDirectLlm(Context context, Callable<JSONObject> persist) throws Exception {
     var policy = AgentService.channel().policy();

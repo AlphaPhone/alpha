@@ -112,6 +112,7 @@ export interface AccountScene {
   emitSignInSettled?: (receipt: unknown) => void;
   emitAgentStatus?: (status: AgentStatus) => void;
   localLlm?: Faked;
+  providerKeys?: Faked;
   preferences?: Faked;
 }
 
@@ -803,6 +804,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     ...(scene.phoneSignIn ? { ElizaSignIn: elizaSignInFake } : {}),
     ...(scene.preferences ? { AlphaPreferences: scene.preferences } : {}),
     ...(scene.localLlm ? { AlphaLocalLlm: scene.localLlm } : {}),
+    ...(scene.providerKeys ? { AlphaProviderKeys: scene.providerKeys } : {}),
     ElizaCloud: elizaCloudFake,
     ElizaAgent: elizaAgentFake,
     AlphaDevice: alphaDeviceFake,

@@ -129,7 +129,7 @@ internal fun HubScreen(
         else -> StatusTone.Ok
     }
     val byokTone = when {
-        providerKeysState.activeMode == LocalAiMode.OWN_KEY && providerKeysState.hasSavedLlmKey -> StatusTone.Ok
+        providerKeysState.activeMode == LocalAiMode.OWN_KEY && providerKeysState.hasSavedLlmKey && providerKeysState.coreBridgeSynced -> StatusTone.Ok
         providerKeysState.activeMode == LocalAiMode.OWN_KEY -> StatusTone.Warn
         else -> StatusTone.Active
     }

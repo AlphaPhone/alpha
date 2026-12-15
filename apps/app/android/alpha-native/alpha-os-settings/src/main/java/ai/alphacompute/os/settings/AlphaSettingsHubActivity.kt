@@ -495,6 +495,9 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PROVIDER_KEYS) { entry ->
+            LifecycleResumeEffect(entry, viewModel) {
+                onPauseOrDispose { viewModel.retireProviderInput() }
+            }
             SettingsDetail(SettingsHubSection.PROVIDER_KEYS, entry, navController, onRouteRendered) { back ->
                 ProviderKeysScreen(
                     state = providerKeysState,

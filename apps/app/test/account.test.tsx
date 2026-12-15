@@ -621,6 +621,249 @@ describe("Account", () => {
     expect(input()?.autocomplete).toBe("off");
   });
 
+  it('saves only a checked and confirmed Classic key beside Cloud (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    let status = { mode: "CloudAi", text: false, voice: false, revision: 1 };
+    const dropped: number[] = [];
+    const changes: unknown[] = [];
+    const { alpha, runtime, scene } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, ...status }),
+        check: ({ ticket, key }: { readonly ticket: number; readonly key: string }) =>
+          Promise.resolve({ ticket, verdict: key === "csk-example" ? "Accepted" : "Refused" }),
+        drop: ({ ticket }: { readonly ticket: number }) => {
+          dropped.push(ticket);
+          return Promise.resolve();
+        },
+        apply: (change: { readonly expected: number; readonly ticket: number }) => {
+          changes.push(change);
+          if (change.expected !== status.revision) return Promise.reject(new Error("stale"));
+          status = { ...status, text: true, revision: status.revision + 1 };
+          return Promise.resolve({ ...status, ticket: change.ticket });
+        },
+      }),
+    });
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    await openAccountTab(alpha, "AI");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const stops = scene.agentStopCalls;
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "unsupported");
+    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyRefused");
+    await submitInput("#account-provider-key", "csk-example");
+    await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
+    expect(changes).toEqual([]);
+    const declined = await runtime.runPromise(provider.send({ type: "decline" }));
+    await vi.waitFor(() => expect(dropped).toEqual([declined.state.ticket]));
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "csk-example");
+    await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
+    await runtime.runPromise(provider.send({ type: "saveOnly" }));
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Keep your current language model"));
+    const confirmed = await runtime.runPromise(provider.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed }));
+    await waitFor(runtime, Provider.Machine, (p) => p.text && !p.candidate && p.revision === 2);
+    expect(changes).toEqual([{ action: "use", ticket: confirmed.state.ticket, expected: 1, kind: "TextKey" }]);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasTextKey: true, providerMode: "CloudAi" });
+    expect(JSON.stringify(localStorage)).not.toContain("csk-example");
+    expect(scene.agentStopCalls).toBe(stops);
+  });
+
+  it('refuses missing, mismatched or regressing status receipts (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+    let reply = "current";
+    const { runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({
+          ...(reply === "absent" ? {} : { ticket: reply === "stale" ? ticket - 1 : ticket }),
+          mode: "CloudAi", text: reply === "current", voice: true, revision: reply === "older" ? 1 : 2,
+        }),
+      }),
+    });
+    const machine = await runtime.runPromise(Provider.Machine);
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    for (reply of ["absent", "stale", "older", "changed"]) {
+      await runtime.runPromise(machine.send({ type: "askReport" }));
+      await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Failed");
+      expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasTextKey: true, hasVoiceKey: true, providerRevision: 2 });
+    }
+  });
+
+  it('does not present missing status as an empty key slot or saving voice as activation (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    let available = false;
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve(available
+          ? { ticket, mode: "CloudAi", text: false, voice: false, revision: 1 }
+          : { ticket }),
+        check: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, verdict: "Accepted" }),
+        drop: () => Promise.resolve(),
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Failed");
+    await vi.waitFor(() => expect(button("Own API Key")?.disabled).toBe(true));
+    expect(document.querySelector("[data-alpha-llm-selector]")?.textContent).toContain("Unconfirmed");
+    available = true;
+    await press("Refresh provider");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "VoiceKey" }));
+    await submitInput("#account-provider-key", "sk_car_example");
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("leaves your Voice setting unchanged"));
+    expect(await runtime.runPromise(provider.get())).toMatchObject({ voice: false, candidate: true });
+    await runtime.runPromise(provider.send({ type: "decline" }));
+  });
+
+  it('cannot repopulate the account shelf from a status reply after erase (spec/app/account/provider.md, "Story: Restart or erase")', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    let asked = 0;
+    const { runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => { asked = ticket; return pending.promise; },
+      }),
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0);
+    await vi.waitFor(() => expect(asked).toBeGreaterThan(0));
+    await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "erase" })));
+    pending.resolve({ ticket: asked, mode: "OwnKey", text: true, voice: true, revision: 2 });
+    await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
+    expect(await runtime.runPromise(Provider.Machine.use((m) => m.get()))).toMatchObject({
+      report: { status: "Idle" }, text: false, voice: false, mode: "Undecided", revision: 0,
+    });
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({
+      hasTextKey: false, hasVoiceKey: false, providerMode: "Undecided", providerRevision: 0,
+    });
+  });
+
+  async function beginTextKeyCheck(
+    retired: number[], revision: () => number, check: (input: { ticket: number }) => Promise<{ ticket: number; verdict: string }>,
+  ) {
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, mode: "CloudAi", text: false, voice: revision() > 1, revision: revision() }),
+        check,
+        drop: ({ ticket }: { ticket: number }) => { retired.push(ticket); return Promise.resolve(); },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const machine = await runtime.runPromise(Provider.Machine);
+    await runtime.runPromise(machine.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "csk-example");
+    return { runtime, machine };
+  }
+
+  it('drops a mismatching Accepted reply and checks status again (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    const retired: number[] = [];
+    let offered = 0;
+    const { runtime, machine } = await beginTextKeyCheck(retired, () => 1, ({ ticket }) => {
+      offered = ticket;
+      return Promise.resolve({ ticket: ticket + 1, verdict: "Accepted" });
+    });
+    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyUnchecked" && p.report.status === "Loaded");
+    expect(offered).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(retired).toEqual([offered + 1]));
+    expect(await runtime.runPromise(machine.get())).toMatchObject({
+      mode: "CloudAi", work: "Resting", ticket: offered + 1, candidate: false, text: false, choice: { showing: false },
+    });
+  });
+
+  it('retires a checked candidate when the reviewed revision changes or a hold times out (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const { runtime, machine } = await beginTextKeyCheck([], () => 1,
+      ({ ticket }) => Promise.resolve({ ticket, verdict: "Accepted" }));
+    await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
+    const checked = await runtime.runPromise(machine.get());
+    expect(Provider.canSaveOnly(checked)).toBe(true);
+    const reading = Provider.askReport(checked).state;
+    expect(Provider.canSaveOnly(reading)).toBe(false);
+    const changed = Provider.reported(reading, reading.report.ticket, true, "CloudAi", false, true, 2);
+    expect(Provider.canSaveOnly(changed)).toBe(false);
+    expect(Provider.canChoose(changed, false, "ByOwner", 0)).toBe(false);
+    expect(Provider.decline(changed).out).toEqual([{ tag: "DropKey", ticket: checked.ticket + 1 }]);
+
+    expect(Provider.canChoose(checked, false, "ByOwner", 0)).toBe(true);
+    const waiting = Provider.choose(checked, false, "ByOwner", 0).state;
+    const using = Provider.agentHeld(waiting, 1).state;
+    for (const active of [waiting, using]) {
+      const deadline = active.since + Provider.holdLimit;
+      expect(Provider.canGiveUp(active, deadline)).toBe(true);
+      const timedOut = Provider.giveUp(active, deadline);
+      expect(timedOut.out).toEqual([
+        { tag: "ReleaseAgent" },
+        { tag: "DropKey", ticket: active.ticket + 1 },
+        { tag: "ReadProvider", check: active.report.ticket + 1 },
+      ]);
+      expect(timedOut.state).toMatchObject({
+        work: "Resting", candidate: false, holding: false, ticket: active.ticket + 1, report: { status: "Loading" },
+      });
+      expect(Provider.canUsed(timedOut.state, active.ticket)).toBe(false);
+    }
+  });
+
+  it('retires a checked candidate on background and rechecks saved keys on return (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    const retired: number[] = [];
+    let revision = 1;
+    const { runtime, machine: provider } = await beginTextKeyCheck(retired, () => revision,
+      ({ ticket }) => Promise.resolve({ ticket, verdict: "Accepted" }));
+    await waitFor(runtime, Provider.Machine, (p) => p.choice.showing && p.candidate);
+    const checked = await runtime.runPromise(provider.get());
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(retired).toEqual([checked.ticket + 1]));
+      expect(await runtime.runPromise(provider.get())).toMatchObject({ candidate: false, choice: { showing: false } });
+      revision = 2;
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.revision === 2);
+      expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasVoiceKey: true, providerRevision: 2 });
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('drops a late key check when the owner leaves AI settings (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    const pending = Promise.withResolvers<{ ticket: number; verdict: string }>();
+    let checked = 0;
+    const retired: number[] = [];
+    const { runtime, machine } = await beginTextKeyCheck(retired, () => 1, ({ ticket }) => {
+      checked = ticket;
+      return pending.promise;
+    });
+    await vi.waitFor(() => expect(checked).toBeGreaterThan(0));
+    await selectAccountTab("Overview");
+    await vi.waitFor(() => expect(retired).toEqual([checked + 1]));
+    pending.resolve({ ticket: checked, verdict: "Accepted" });
+    await selectAccountTab("AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.work === "Resting");
+    expect(await runtime.runPromise(machine.get())).toMatchObject({ form: false, text: false, candidate: false, choice: { showing: false } });
+  });
+
+  it('refuses a removal receipt changing a different provider slot (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    let writes = 0;
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, mode: "CloudAi", text: true, voice: true, revision: 1 }),
+        apply: ({ ticket }: { ticket: number }) => {
+          writes++;
+          return Promise.resolve({ ticket, mode: "CloudAi", text: false, voice: false, revision: 2 });
+        },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.voice);
+    await runtime.runPromise(Provider.Machine.use((machine) =>
+      machine.send({ type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed })));
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.trouble === "NotRemoved");
+    expect(writes).toBe(1);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasTextKey: true, hasVoiceKey: true, providerRevision: 1 });
+  });
+
   const providerMetadata = "alpha/account/provider-meta@1";
   const localRouting = (raw?: string) => {
     const modes = [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];

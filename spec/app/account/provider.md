@@ -86,11 +86,28 @@ type Effect =
 type Moved = { state: Provider, out: List[Effect] }
 ```
 
+### Only the phone's verifier receives a typed key
+
+On Classic Android, verification sends a text key only to Cerebras and
+a voice key only to Cartesia. A redirect, a timeout or an unavailable
+verifier leaves the key unchecked. A refused key stays unsaved. The
+phone holds a checked candidate in memory for at most two minutes and
+drops it if the owner leaves. A later confirmation needs a fresh check.
+The owner must still be looking at the same provider and saved keys.
+
+```quint
+pure def declassifyToVerifier(key: SecretKey): str = key
+```
+
 ### For providers chosen in Account, a request sends the message, conversation and allowed context to Alpha Cloud or Cerebras, and only Cerebras receives the owner's text key
 
 With no provider chosen, nothing is sent. A voice key goes only to the
 voice provider, with the audio of what is said. A key saved beside Cloud
-is shown with what it will send once it is chosen.
+is shown with what it will send once it is chosen. The phone keeps a
+saved voice key encrypted. The resident agent never receives it, even
+when restarting. Saving the key leaves the Voice setting unchanged.
+Sending audio or reply text to the voice provider requires a separate
+choice and disclosure ([Voice](../voice/route.md)).
 
 ```quint
 type Recipient = NoOne | AlphaCloud | Cerebras | VoiceProvider
@@ -186,6 +203,11 @@ A choice under review when the phone reports another revision is no
 longer the one shown. The owner can confirm a change or remove a key
 only after the status arrives. Once confirmed, the change keeps the
 reviewed revision until it ends. Status reads wait until then.
+
+The Classic Android bridge accepts only a reply carrying the requested
+ticket. A lower revision, or different provider or key details at the
+same revision, cannot replace what was read. A reply retired by a
+restart or erase cannot change the displayed provider or preferences.
 
 ```quint
 pure def canAskReport(s: Provider): bool = s.work == Resting and s.report.status != R::Loading
@@ -301,7 +323,8 @@ pure def withdrawKey(s: Provider): Moved =
 
 ### A key the provider accepts is kept aside and offered with what it sends; one it refuses, or that could not be checked, changes nothing
 
-A key that could not be checked has the status read again. A text key
+A missing or mismatched answer retires the check and asks the phone
+to discard any candidate before the status is read again. A text key
 can be used, or, while the owner's own key is not in use, saved beside
 Cloud without changing where requests go.
 
@@ -315,10 +338,12 @@ pure def keyChecked(s: Provider, ticket: int, verdict: Verdict): Moved =
     { state: { ...s, work: Resting, form: false, candidate: true, offer: if (s.kind == TextKey) UseText else UseVoice,
         choice: V::present(s.choice), trouble: Fine }, out: List() }
   else if (verdict == Refused) { state: { ...s, work: Resting, trouble: KeyRefused }, out: List() }
-  else reread(List(), { ...s, work: Resting, trouble: KeyUnchecked })
+  else reread(List(DropKey({ ticket: s.ticket + 1 })),
+    { ...s, work: Resting, ticket: s.ticket + 1, trouble: KeyUnchecked })
 
 pure def canSaveOnly(s: Provider): bool =
-  s.candidate and s.choice.showing and s.offer == UseText and s.mode != OwnKey and s.work == Resting
+  s.candidate and V::canConfirm(s.choice) and s.report.status == R::Loaded
+    and s.offer == UseText and s.mode != OwnKey and s.work == Resting
 
 pure def saveOnly(s: Provider): Provider = { ...s, offer: SaveText, choice: V::present(V::revise(s.choice)) }
 
@@ -407,7 +432,13 @@ pure def offer(s: Provider, what: Offer, origin: O::Origin): Provider = { ...s, 
 
 pure def canDecline(s: Provider): bool = s.choice.showing
 
-pure def decline(s: Provider): Provider = { ...s, choice: V::dismiss(s.choice), candidate: false }
+pure def abandon(out: List[Effect], s: Provider, abandonedState: Provider): Moved =
+  if (s.candidate or s.work == CheckingKey)
+    { state: { ...abandonedState, candidate: false, ticket: s.ticket + 1 }, out: out.append(DropKey({ ticket: s.ticket + 1 })) }
+  else { state: abandonedState, out: out }
+
+pure def decline(s: Provider): Moved =
+  abandon(List(), s, { ...s, choice: V::dismiss(s.choice) })
 ```
 
 ### A confirmed change to what the agent runs on waits for a reply in flight, then holds the agent; a voice key, or a text key saved beside Cloud, is used at once
@@ -455,7 +486,8 @@ pure def agentHeld(s: Provider, now: int): Moved =
 
 pure def canStopWaiting(s: Provider): bool = s.work == Waiting
 
-pure def stopWaiting(s: Provider): Moved = { state: { ...s, work: Resting, removing: false, candidate: false }, out: List(ReleaseAgent) }
+pure def stopWaiting(s: Provider): Moved =
+  abandon(List(ReleaseAgent), s, { ...s, work: Resting, removing: false })
 
 pure def stepAChangeToWhatTheAgentRunsOnWaitsForIt(before: Provider, via: str, after: Provider, out: List[Effect]): bool =
   out.every(e => match e {
@@ -494,7 +526,18 @@ pure def stepTheAgentIsHeldOnlyOnItsWord(before: Provider, via: str, after: Prov
   (after.holding and not(before.holding)) implies via == "agentHeld"
 ```
 
-### Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key
+### Only removing the text key in use clears the provider choice in Account
+
+The owner can remove the text key in use once any reply in flight has
+finished. Status checks and subscriptions do not count as replies. Alpha
+holds the agent during removal. Once the phone confirms removal, Account
+has no provider selected. Split Android Settings can still show the
+previous engine with requests paused. Neither switches to Cloud on the
+owner's behalf.
+
+Removing a voice key or a text key that is not in use leaves the selected
+provider unchanged. If the phone cannot confirm removal, Account keeps
+the key marked as saved and asks the phone for its current status.
 
 ```quint
 pure def saved(s: Provider, kind: Kind): bool = if (kind == TextKey) s.text else s.voice
@@ -536,7 +579,8 @@ pure def canGiveUp(s: Provider, now: int): bool =
   (s.work == Waiting or s.work == Using or s.work == Selecting or s.work == Removing) and (now < s.since or now - s.since >= holdLimit)
 
 pure def giveUp(s: Provider, now: int): Moved =
-  reread(letGo(s), { ...s, work: Resting, holding: false, removing: false, candidate: false, trouble: Unconfirmed })
+  val done = abandon(letGo(s), s, { ...s, work: Resting, holding: false, removing: false, trouble: Unconfirmed })
+  reread(done.out, done.state)
 ```
 
 ### The agent is always let go in the end
@@ -605,7 +649,8 @@ pure def cleared(trouble: Trouble, s: Provider): Provider =
     choice: V::dismiss(V::revise(s.choice)), removing: false, holding: false, report: O::retire(s.report) }
 
 pure def restart(s: Provider): Moved =
-  askReport(cleared(if (s.work != Resting or (s.trouble == Interrupted and s.report.status == R::Idle)) Interrupted else Fine, s))
+  val done = abandon(List(), s, cleared(if (s.work != Resting or (s.trouble == Interrupted and s.report.status == R::Idle)) Interrupted else Fine, s))
+  reread(done.out, done.state)
 ```
 
 ### A change cut short by a restart is said so
@@ -617,8 +662,11 @@ pure def sometimesInterruptedByARestart(s: Provider): bool = s.trouble == Interr
 ### Erasing Alpha leaves no key and no provider, and refuses every answer still in flight
 
 ```quint
-pure def erase(s: Provider): Provider = cleared(Fine, s)
+pure def erase(s: Provider): Moved =
+  val empty = { ...cleared(Fine, s), revision: 0, report: { ...s.report, status: R::Idle } }
+  abandon(letGo(s), s, empty)
 
 pure def stepErasingLeavesNoKey(before: Provider, via: str, after: Provider): bool =
-  via == "erase" implies (not(after.text) and not(after.voice) and after.mode == Undecided and after.work == Resting)
+  via == "erase" implies (not(after.text) and not(after.voice) and after.mode == Undecided and after.work == Resting
+    and not(after.candidate) and after.report.status == R::Idle and after.revision == 0)
 ```

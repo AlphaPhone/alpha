@@ -584,7 +584,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
-    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+    // spec/app/account/provider.md, "Only removing the text key in use clears the provider choice in Account"
     @Test
     public void timingOutAnOverlayProbeReleasesOnlyItsOwnAdmission() throws Exception {
         var policy = new ChannelPolicy();

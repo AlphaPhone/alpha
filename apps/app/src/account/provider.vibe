@@ -2,39 +2,100 @@
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
-import { type Job, answer, contained, due, filledStore, following, reacting, run, together, untimed } from "../runtime/index.vibe"
+import { From, type Job, answer, contained, due, filledStore, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf } from "./bridge.vibe"
-import { From } from "../runtime/index.vibe"
+import { shownSection } from "./sections.vibe"
+import { Device, type ProviderRequest, dropKey, providerKeys, readKeys } from "../platform/index.vibe"
+import { verifyProviderKey } from "./provider-key.egress.vibe"
 
 const keyChanger = From.keyChange
 
-type ProviderPorts = AccountShelf | Resident.Machine
+type ProviderPorts = AccountShelf | Resident.Machine | Provider.Machine
 
-effect function readProviderStatus(check: number): Provider.Event!!AccountShelf {
+effect function readProviderStatus(check: number): Provider.Event!!ProviderPorts {
   const shelf = try AccountShelf
-  const meta = try shelf.readProviderMeta()
+  const machine = try Provider.Machine
+  const refused: Provider.Event = { type: "reported", ticket: check, ok: false, mode: "Undecided", text: false, voice: false, revision: 0 }
+  if (!Provider.canReported(try machine.get(), check)) return refused
+  const native = providerKeys()
+  const keys = native ? (try readKeys(check)) : undefined
+  const local = try shelf.readProviderMeta()
+  const meta = native ? keys : local.meta
+  if (!meta || !Provider.canReported(try machine.get(), check)) return refused
+  const prior = shelf.snapshot()
+  if (keys && (keys.revision < prior.providerRevision || (keys.revision === prior.providerRevision && (
+    keys.mode !== prior.providerMode || keys.text !== prior.hasTextKey || keys.voice !== prior.hasVoiceKey ||
+    (keys.otherText === true) !== (prior.otherTextKey === true) || (keys.otherVoice === true) !== (prior.otherVoiceKey === true)
+  )))) return refused
   try shelf.update((now) => ({
     ...now,
+    ...local.preferences,
     providerMode: meta.mode,
     hasTextKey: meta.text,
     hasVoiceKey: meta.voice,
     providerRevision: meta.revision,
+    otherTextKey: keys?.otherText === true,
+    otherVoiceKey: keys?.otherVoice === true,
   }))
   return { type: "reported", ticket: check, ok: true, mode: meta.mode, text: meta.text, voice: meta.voice, revision: meta.revision }
 }
 
-/** The phone's sign-in and agent take no provider key from Alpha yet, so no key can be checked with Cerebras, kept, or used: every key typed is answered as one that could not be checked. */
-function uncheckedKey(ticket: number): Provider.Event {
-  return { type: "keyChecked", ticket, verdict: "Unchecked" }
+effect function checkKey(ticket: number, kind: Provider.Kind, key: Provider.SecretKey): Provider.Event!!ProviderPorts {
+  const expected = (try AccountShelf).snapshot().providerRevision
+  const state = try (try Provider.Machine).get()
+  if (!Provider.canKeyChecked(state, ticket) || state.kind !== kind || state.revision !== expected ||
+      state.report.status !== "Loaded") return { type: "keyChecked", ticket, verdict: "Unchecked" }
+  const verdict = try verifyProviderKey(ticket, expected, kind, key)
+  return { type: "keyChecked", ticket, verdict }
 }
 
-effect function unusedKey(ticket: number): Provider.Event!!AccountShelf {
-  return { type: "used", ticket, ok: false, revision: (try (try AccountShelf).readProviderMeta()).revision }
+function pendingChange(state: Provider.Provider, request: ProviderRequest) {
+  return state.revision === request.expected &&
+    (request.action === "use" ? Provider.canUsed(state, request.ticket)
+      : request.action === "select" ? Provider.canSelected(state, request.ticket)
+        : Provider.canRemoved(state, request.ticket))
 }
 
-effect function selectProviderMode(ticket: number, mode: Provider.Mode, expected: number): Provider.Event!!AccountShelf {
+effect function applyOnPhone(request: ProviderRequest): Provider.Event!!ProviderPorts {
   const shelf = try AccountShelf
-  const current = try shelf.readProviderMeta()
+  const machine = try Provider.Machine
+  const before = shelf.snapshot()
+  const textEdit = request.action !== "select" && request.kind === "TextKey"
+  const voiceEdit = request.action !== "select" && request.kind === "VoiceKey"
+  const mode = request.action === "remove"
+    ? (textEdit && before.providerMode === "OwnKey" ? "Undecided" : before.providerMode)
+    : request.mode ?? before.providerMode
+  const allowed = pendingChange(try machine.get(), request) && before.providerRevision === request.expected &&
+    !(textEdit && before.otherTextKey) && !(voiceEdit && before.otherVoiceKey)
+  const answer = allowed ? (try readKeys(request)) : undefined
+  const reading = answer ? (try shelf.readProviderMeta()) : undefined
+  const result = answer && pendingChange(try machine.get(), request) && shelf.snapshot().providerRevision === request.expected &&
+    answer.mode === mode &&
+    (textEdit || answer.text === before.hasTextKey) && (voiceEdit || answer.voice === before.hasVoiceKey) &&
+    (answer.otherText === true) === (before.otherTextKey === true) &&
+    (answer.otherVoice === true) === (before.otherVoiceKey === true) ? answer : undefined
+  if (result) {
+    try shelf.update((now) => ({
+      ...now,
+      ...reading?.preferences,
+      providerMode: result.mode,
+      hasTextKey: result.text,
+      hasVoiceKey: result.voice,
+      providerRevision: result.revision,
+    }))
+  }
+  const ticket = request.ticket
+  const ok = result !== undefined
+  const revision = result?.revision ?? request.expected
+  if (request.action === "remove") return { type: "removed", ticket, ok, revision }
+  if (request.action === "select") return { type: "selected", ticket, ok, revision }
+  return { type: "used", ticket, ok, revision }
+}
+
+effect function selectProviderMode(ticket: number, mode: Provider.Mode, expected: number): Provider.Event!!ProviderPorts {
+  const shelf = try AccountShelf
+  if (mode !== "Undecided" && providerKeys()) return try applyOnPhone({ action: "select", mode, expected, ticket })
+  const current = (try shelf.readProviderMeta()).meta
   if (current.revision !== expected || mode === "Undecided" || (mode === "OwnKey" && !current.text)) {
     return { type: "selected", ticket, ok: false, revision: current.revision }
   }
@@ -43,9 +104,10 @@ effect function selectProviderMode(ticket: number, mode: Provider.Mode, expected
   return { type: "selected", ticket, ok, revision: ok ? nextRevision : current.revision }
 }
 
-effect function removeSavedKey(ticket: number, kind: Provider.Kind, expected: number): Provider.Event!!AccountShelf {
+effect function removeSavedKey(ticket: number, kind: Provider.Kind, expected: number): Provider.Event!!ProviderPorts {
   const shelf = try AccountShelf
-  const current = try shelf.readProviderMeta()
+  if (providerKeys()) return try applyOnPhone({ action: "remove", ticket, expected, kind })
+  const current = (try shelf.readProviderMeta()).meta
   if (current.revision !== expected || !(kind === "TextKey" ? current.text : current.voice)) {
     return { type: "removed", ticket, ok: false, revision: current.revision }
   }
@@ -74,9 +136,9 @@ effect function releaseForKey(): void!!Resident.Machine {
 function carryProvider(fx: Provider.Effect): Job<Provider.Event, ProviderPorts, []> {
   return match (fx) {
     when { tag: "ReadProvider", let check }: answer("read provider", readProviderStatus(check), { type: "reported", ticket: check, ok: false, mode: "Undecided", text: false, voice: false, revision: 0 });
-    when { tag: "CheckKey", let ticket }: answer("check key", succeed(uncheckedKey(ticket)), uncheckedKey(ticket));
-    when { tag: "DropKey" }: run("drop candidate key", Effect.void);
-    when { tag: "UseKey", let ticket, let expected }: answer("use key", unusedKey(ticket), { type: "used", ticket, ok: false, revision: expected });
+    when { tag: "CheckKey", let ticket, let kind, let key }: answer("check key", checkKey(ticket, kind, key), { type: "keyChecked", ticket, verdict: "Unchecked" });
+    when { tag: "DropKey", let ticket }: run("drop candidate key", dropKey(ticket));
+    when { tag: "UseKey", let ticket, let kind, let select, let expected }: answer("use key", applyOnPhone({ action: "use", ticket, expected, kind, ...(select ? { mode: "OwnKey" as const } : {}) }), { type: "used", ticket, ok: false, revision: expected });
     when { tag: "SelectProvider", let ticket, let mode, let expected }: answer("select provider", selectProviderMode(ticket, mode, expected), { type: "selected", ticket, ok: false, revision: expected });
     when { tag: "RemoveKey", let ticket, let kind, let expected }: answer("remove key", removeSavedKey(ticket, kind, expected), { type: "removed", ticket, ok: false, revision: expected });
     when { tag: "HoldAgent" }: run("provider hold agent", holdForKey());
@@ -97,6 +159,35 @@ const ownKeyEndsRequiredSignIn = following(
   (ownKey): SignIn.Event | undefined => (ownKey ? { type: "keyInUse", ownKey: true } : undefined),
 )
 
+const providerVisit = started(effect {
+  if (!providerKeys()) return
+  const machine = try Provider.Machine
+  const shelf = try AccountShelf
+  const visits = Stream.callback<string>((queue) => acquireRelease(sync(() => {
+    const publish = () => { Queue.offerUnsafe(queue, shownSection.snapshot() === "provider" ? shelf.snapshot().aiMode : "away") }
+    const tab = shownSection.subscribe(publish)
+    const mode = shelf.subscribe(publish)
+    publish()
+    return () => { tab(); mode() }
+  }), (unsubscribe) => sync(unsubscribe)))
+  const device = try Device
+  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
+  const active = Stream.map(Stream.zipLatest(visits, visible), ([visit, shown]) => shown ? visit : "away")
+  try Stream.runForEach(Stream.changes(active), effect (visit) => {
+    if (visit !== "away") {
+      const state = try machine.get()
+      if (state.report.status !== "Idle" && Provider.canAskReport(state)) {
+        try contained(machine.send({ type: "askReport" }), "read active provider")
+      }
+      return
+    }
+    if (Provider.canWithdrawKey(try machine.get())) try contained(machine.send({ type: "withdrawKey" }), "retire the key check")
+    if (Provider.canCloseKeyForm(try machine.get())) try contained(machine.send({ type: "closeKeyForm" }), "close key entry")
+    if (Provider.canDecline(try machine.get())) try contained(machine.send({ type: "decline" }), "dismiss provider review")
+    if (Provider.canStopWaiting(try machine.get())) try contained(machine.send({ type: "stopWaiting" }), "cancel the provider hold")
+  })
+}, "retiring a provider review when leaving Account")
+
 // spec/app/account/provider.md, "Story: Restart or erase"
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
 function storedProvider(key: string, start = Provider.initial) {
@@ -115,4 +206,5 @@ function storedProvider(key: string, start = Provider.initial) {
 export const providerMachine = together(
   reacting({ ...Provider, stored: storedProvider }, { keep: 1, open: [{ type: "restart" }], carry: carryProvider, timers: providerTimers }),
   ownKeyEndsRequiredSignIn,
+  providerVisit,
 )

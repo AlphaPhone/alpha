@@ -147,7 +147,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         bridge = platformBridge,
         reservations = CheckoutReservations.forSettings(appContext),
         onSignOutCompleted = {
-            if (!providerKeysController.state.value.hasSavedLlmKey && client.state.value.localAi.installedCount == 0) {
+            if (!providerKeysController.state.value.coreBridgeSynced && client.state.value.localAi.installedCount == 0) {
                 oobePreferences.setDeviceConfiguredFlag(false)
             }
         },
@@ -172,7 +172,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         keyStore = AlphaByokKeyStore.forAndroid(appContext),
         bridge = platformBridge,
         onSelectLocalAiMode = { client.refreshLocalAiStatus() },
-        onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
     )
     internal val crossAppNotificationsController = CrossAppNotificationsController(
         adapter = BridgeCrossAppNotificationsAdapter(appContext, platformBridge),
@@ -540,6 +539,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun installProtonPass() = vaultController.installProtonPass()
 
     fun selectAiEngine(mode: LocalAiMode) = providerKeysController.selectAiEngine(mode)
+
+    fun retireProviderInput() = providerKeysController.retireInput()
 
     fun selectByokLlmProvider(providerId: String) = providerKeysController.selectLlmProvider(providerId)
 

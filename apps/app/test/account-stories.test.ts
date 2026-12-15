@@ -876,7 +876,8 @@ describe("Account story specifications", () => {
     const settled = await wait(Provider.Machine, (s) => s.work === "Resting" && s.report.status === "Loaded");
     expect(settled).toMatchObject({ ...updated, trouble: "NotSelected", holding: false });
     await wait(Resident.Machine, (s) => !s.forKey && s.phase === "Up");
-    expect(await runtime.runPromise(AccountShelf.use((s) => s.readProviderMeta()))).toEqual(updated);
+    const readingAfterRelease = await runtime.runPromise(AccountShelf.use((s) => s.readProviderMeta()));
+    expect(readingAfterRelease.meta).toEqual(updated);
   });
 
   async function chooseTextKey(started: Awaited<ReturnType<typeof startAccountRuntime>>, voice: boolean) {

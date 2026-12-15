@@ -169,6 +169,8 @@ export interface AccountDetailsSnapshot {
   readonly hasTextKey: boolean
   readonly hasVoiceKey: boolean
   readonly providerRevision: number
+  readonly otherTextKey?: boolean
+  readonly otherVoiceKey?: boolean
 }
 
 /** Initial display metadata snapshot used before AccountShelf hydrates. */
@@ -224,6 +226,15 @@ export interface StoredProvider {
   readonly revision: number
 }
 
+interface ProviderReading {
+  readonly meta: StoredProvider
+  readonly preferences: {
+    readonly aiMode?: AiMode
+    readonly voiceMode?: VoiceMode
+    readonly localModel?: string
+  }
+}
+
 const providerStorageKey = "alpha/account/provider-meta@1"
 
 /** Shared custody and display metadata shelf for all account machines and React screens. */
@@ -245,7 +256,7 @@ export service AccountShelf {
   nextQuoteNumber(): number!!
   recordsToken(): (string | undefined)!!
   setRecordsToken(token: string | undefined): void!!
-  readProviderMeta(): StoredProvider!!
+  readProviderMeta(): ProviderReading!!
   writeProviderMeta(meta: StoredProvider, select: boolean): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
   setVoiceMode(mode: VoiceMode): boolean!!
@@ -375,22 +386,21 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     activeCrossAreaShelf = emptySnapshot
   }))
 
-  effect function readProviderMeta(): StoredProvider!! {
+  effect function readProviderMeta(): ProviderReading!! {
     const [prefs, raw] = try Effect.all([
       readAiPreferences(),
       Effect.orElseSucceed(store.get(providerStorageKey), () => undefined),
     ], { concurrency: "unbounded" })
     const storedMode = prefs.llmMode ?? prefs.legacyMode
     const storedVoice = prefs.voiceMode ?? (prefs.legacyMode === "local" ? "local" : undefined)
-    if (storedMode !== undefined || storedVoice !== undefined || prefs.localModel !== undefined) {
-      mutate((now) => ({
-        ...now,
+    return {
+      meta: providerFrom(raw) ?? defaultProviderMeta,
+      preferences: {
         ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
         ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
         ...(prefs.localModel !== undefined ? { localModel: prefs.localModel } : {}),
-      }))
+      },
     }
-    return providerFrom(raw) ?? defaultProviderMeta
   }
 
   /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */

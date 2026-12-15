@@ -693,13 +693,11 @@ public final class AlphaCorePluginDispatch {
                     resolve.accept(AlphaDirectConfigStore.readVoiceSummaryJson(context));
                 case "saveVoiceConfig", "setDirectVoiceConfig" -> {
                     JSONObject config = AlphaDirectConfigStore.saveVoice(context, options);
-                    AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
                 case "clearVoiceConfig", "clearVoiceConfigIfCurrent" -> {
                     JSONObject config = AlphaDirectConfigStore.clearVoice(
                         context, "clearVoiceConfig".equals(method) ? null : options);
-                    AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaDirectVoice method: " + method);

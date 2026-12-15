@@ -11,6 +11,8 @@ import ai.alphacompute.nativeui.components.StatusTone
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.os.settings.account.AccountBillingUiState
+import ai.alphacompute.os.settings.byok.ByokPresets
+import ai.alphacompute.os.settings.byok.HttpProviderKeyVerifier
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.OobeAiOption
@@ -183,11 +185,13 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 osState.localAi.mode,
                 osState.localAi.brokerConnected,
                 osState.localAi.engineAvailable,
-                providerKeysState.hasSavedLlmKey,
+                providerKeysState.coreBridgeSynced,
+                providerKeysState.activeMode,
+                provider,
             ) {
                 val alreadyConfigured = accountState.isSignedIn ||
                     readyChatModel(osState.localAi) != null ||
-                    providerKeysState.hasSavedLlmKey
+                    configuredEngine(OobeAiOption.BYOK, accountState, providerKeysState, osState.localAi, provider) != null
                 if (autoLaunched && !provisionMode && !resumedFromBrowserReturn && alreadyConfigured && oobeState.step == OobeStep.WELCOME) {
                     viewModel.markAlreadyConfiguredAndSuppressFirstBoot()
                     finish()
@@ -209,6 +213,11 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 LifecycleResumeEffect(codeVisit) {
                     codeVisit.value = Any()
                     onPauseOrDispose { codeVisit.value = null }
+                }
+                if (oobeState.step == OobeStep.POWER_AI && oobeState.selectedAiOption == OobeAiOption.BYOK) {
+                    LifecycleResumeEffect(viewModel) {
+                        onPauseOrDispose { viewModel.retireProviderInput() }
+                    }
                 }
                 val visit = codeVisit.value
                 val codeCurrent = {
@@ -1560,7 +1569,11 @@ private fun PowerYourAiStepContent(
                             onRemoveLlmKey = onRemoveLlmKey,
                         )
                         TextButton(
-                            onClick = { showVoiceKeys = !showVoiceKeys },
+                            enabled = providerKeysState.busyAction == null,
+                            onClick = {
+                                if (showVoiceKeys) onUpdateVoiceApiKey("")
+                                showVoiceKeys = !showVoiceKeys
+                            },
                         ) {
                             Text(
                                 if (showVoiceKeys) {
@@ -2245,6 +2258,17 @@ internal fun readyChatModel(state: LocalAiState): LocalAiModelItem? =
             state.activeStatus == "ready" && state.activeModelId == it.id && it.active && it.installed && it.isChatModel && it.fit.fitsRam
     }
 
+// spec/app/account/provider.md, "Story: See where my requests go"
+private fun servedBy(baseUrl: String, provider: HostedInference?): Boolean {
+    if (provider == null || provider == HostedInference.CLOUD) return false
+    val endpoint = HttpProviderKeyVerifier.validateHttpsBaseUrl(baseUrl) ?: return false
+    val host = java.net.URI(endpoint).host ?: return false
+    val named = ByokPresets.LLM_PROVIDERS.firstOrNull { preset ->
+        preset.defaultBaseUrl.isNotEmpty() && host.equals(java.net.URI(preset.defaultBaseUrl).host, ignoreCase = true)
+    }
+    return provider.id == (named?.id ?: "custom")
+}
+
 internal fun configuredEngine(
     option: OobeAiOption,
     account: AccountBillingUiState,
@@ -2254,7 +2278,8 @@ internal fun configuredEngine(
 ): String? = when (option) {
     OobeAiOption.LOCAL_AI -> readyChatModel(local)?.displayName
     OobeAiOption.BYOK -> keys.savedLlm?.takeIf {
-        keys.activeMode == LocalAiMode.OWN_KEY && keys.coreBridgeSynced && local.mode == LocalAiMode.OWN_KEY
+        keys.activeMode == LocalAiMode.OWN_KEY && keys.coreBridgeSynced &&
+            local.loaded && local.brokerConnected && local.mode == LocalAiMode.OWN_KEY && servedBy(it.baseUrl, provider)
     }?.let { "${it.providerLabel} (${it.model})" }
     OobeAiOption.ALPHA_CLOUD -> account.plan?.planDisplayName?.takeIf {
         account.cloudChatReady && provider == HostedInference.CLOUD && local.mode == LocalAiMode.CLOUD
