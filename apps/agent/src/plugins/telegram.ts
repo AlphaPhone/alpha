@@ -38,7 +38,7 @@ async function resolveSelfPeerFromStatusRoute(plugin: AgentPlugin): Promise<stri
   const routes = plugin.routes as readonly {
     readonly method?: string;
     readonly path?: string;
-    readonly handler?: (input: unknown) => Promise<unknown> | unknown;
+    readonly handler?: (input: unknown) => unknown;
   }[] | undefined;
   const statusRoute = routes?.find(
     (route) => route.method === "GET" && route.path === TELEGRAM_STATUS_PATH && typeof route.handler === "function",

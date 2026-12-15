@@ -1,11 +1,12 @@
 // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
+import type * as AgentHost from "@elizaos/agent-host";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
 
-const mockDeviceTurnFor = vi.fn();
+const mockDeviceTurnFor = vi.fn<(...args: unknown[]) => { readonly capabilities: readonly string[] } | undefined>();
 
 vi.mock("@elizaos/agent-host", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@elizaos/agent-host")>();
+  const actual = await importOriginal<typeof AgentHost>();
   return {
     ...actual,
     deviceTurnFor: (...args: unknown[]) => mockDeviceTurnFor(...args),

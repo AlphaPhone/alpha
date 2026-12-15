@@ -1715,6 +1715,7 @@ public final class AlphaBrokerTurnBridgeTest {
 
     @Test
     public void deviceProposalCardSurfacesInNextTurnPendingReviewsAndDeclinesViaDecidePendingReview() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ExecutorService exec = Executors.newSingleThreadExecutor();
         String proposalId = "prop-dev01-contact";
         String reviewId = AlphaHeadlessDeviceActionClient.reviewIdForProposal(proposalId);

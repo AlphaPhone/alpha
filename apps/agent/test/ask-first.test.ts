@@ -436,7 +436,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [notesListAction, notesDeleteAction] };
     withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
 
-    // Turn 1 asks by quoted title; summary should include the clean title and block same-turn delete.
     const turn1 = await notesDeleteAction.handler(
       emptyRuntime,
       turnMessage({ id: "nc-t1", askBeforeActing: true }),
@@ -448,7 +447,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(turn1?.data).toMatchObject({ op: "delete", approvalRequired: true, awaitingUserInput: true });
     expect(deleted).toEqual([]);
 
-    // Same-turn replay with noteId must still be refused.
     const sameTurn = await notesDeleteAction.handler(
       emptyRuntime,
       turnMessage({ id: "nc-t1", askBeforeActing: true }),
@@ -458,7 +456,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(sameTurn?.success).toBe(false);
     expect(deleted).toEqual([]);
 
-    // Turn 2 confirms using resolved noteId -> succeeds and consumes both id and content alias keys.
     const turn2 = await notesDeleteAction.handler(
       emptyRuntime,
       turnMessage({ id: "nc-t2", askBeforeActing: true }),
@@ -468,7 +465,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(turn2?.success).toBe(true);
     expect(deleted).toEqual(["note-uuid-42"]);
 
-    // Turn 3 replay by content must require a fresh confirmation (one-shot across linked aliases).
     const turn3 = await notesDeleteAction.handler(
       emptyRuntime,
       turnMessage({ id: "nc-t3", askBeforeActing: true }),
@@ -494,7 +490,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     });
     expect(gateTurn1?.success).toBe(false);
 
-    // Different id:note-2 sharing content:shopping alias MUST NOT reuse note-1's confirmation.
     const gateTurn2Mismatch = gate.requireConfirmation({
       message: turnMessage({ id: "col-g2", askBeforeActing: true }),
       params: { confirmed: true },
@@ -507,7 +502,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     });
     expect(gateTurn2Mismatch?.success).toBe(false);
 
-    // End-to-end withNotesAskFirst when two notes share the title "Shopping".
     const deleted: string[] = [];
     const notesListAction: AgentAction = {
       name: "NOTES_LIST",

@@ -114,7 +114,6 @@ describe("withTelegramSavedMessages wrapper", () => {
         });
       },
     };
-    // 1. Missing status route -> must never fall back to TELEGRAM_LIST_CHATS impostor.
     withTelegramSavedMessages({
       plugin: {
         name: "@elizaos/plugin-telegram/account",
@@ -126,7 +125,6 @@ describe("withTelegramSavedMessages wrapper", () => {
     expect(receivedChats).toEqual(["my saved messages chat"]);
     expect(listCalls).toEqual([]);
 
-    // 2. Malformed status payload missing auth.stage -> must fail closed.
     const malformedChats: string[] = [];
     const searchAction: AgentAction = {
       name: "TELEGRAM_SEARCH_MESSAGES",
@@ -156,7 +154,6 @@ describe("withTelegramSavedMessages wrapper", () => {
     expect(malformedChats).toEqual(["Saved Messages"]);
     expect(listCalls).toEqual([]);
 
-    // 3. Signed-out status -> must fail closed.
     const signedOutChats: string[] = [];
     const readAction: AgentAction = {
       name: "TELEGRAM_READ_MESSAGES",
