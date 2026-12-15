@@ -168,6 +168,7 @@ async function startRecordingAndAskDiscard(
 ) {
   await press(startLabel);
   await until(alpha, runtime, Recorder, (state) => state.phase === "Recording" && state.capture > 0);
+  await rendered(() => expect(world.notes.tape.state).toBe("recording"));
   await drawn(() => { world.notes.tape.durationMs = 1000; world.notes.tapeChanged(); });
   await rendered(() => expect(button("Discard recording")?.disabled).toBe(false));
   await press("Discard recording");
