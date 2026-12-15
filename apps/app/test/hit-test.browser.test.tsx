@@ -7329,7 +7329,7 @@ describe("Browser hit-test", () => {
     await actThin("Food");
     await expect.poll(() => maps.maps.watches.size).toBe(0);
     await expect.element(mapsSearch).toHaveValue("food");
-    expect(requests()).toMatchObject([{ body: { query: "food" } }]);
+    await expect.poll(requests).toMatchObject([{ body: { query: "food" } }]);
     await actThin("Clear search");
     await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
     await mapsSearch.click();
@@ -7342,7 +7342,7 @@ describe("Browser hit-test", () => {
       location: [...maps.maps.watches],
     });
     const beforeClear = searchActivity();
-    expect(beforeClear.provider).toBeGreaterThan(0);
+    expect(requests()).toMatchObject([{ body: { query: "food" } }, { body: { query: "harbour" } }]);
     const searched = thinOffer();
     expect(searched?.controls.find(({ label }) => label === "Clear search")?.id).toBeTypeOf("string");
     expect(JSON.stringify(searched)).not.toMatch(/harbour|private lookout|43\.73/iu);
