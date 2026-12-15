@@ -138,9 +138,10 @@ fun AssistSheetScreen(
     onComposerChanged: (String) -> Unit,
     onSubmitPrompt: () -> Unit,
     onToggleVoice: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
     onCycleContext: () -> Unit = {},
     onOpenPhoneUseHud: () -> Unit = {},
-    onDismiss: () -> Unit,
     onClearPageContext: () -> Unit = {},
     onRemoveScreenshot: (String) -> Unit = {},
     onPauseVoice: () -> Unit = {},
@@ -171,7 +172,6 @@ fun AssistSheetScreen(
     onSelectChoice: (AssistTurn, String, Int) -> Unit = { _, _, _ -> },
     onRetryTurn: (Int) -> Unit = {},
     onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit = {},
-    modifier: Modifier = Modifier,
     editorVisit: Any? = null,
     onReconnect: (() -> Unit)? = null,
     onMinimizeCapture: (() -> Unit)? = null,
@@ -1558,8 +1558,7 @@ private fun MessageActionsRow(
             if (onReadAloud != null) {
                 ActionPillItem(
                     icon = if (readAloudActive) AlphaLucideIcons.SquareFilled else AlphaLucideIcons.AudioLines,
-                    label = if (readAloudActive) "Stop" else "Read aloud",
-                    contentDesc = if (readAloudActive) "Stop reading" else "Read aloud",
+                    label = if (readAloudActive) "Stop reading" else "Read aloud",
                     tint = tokens.accent,
                     onClick = onReadAloud,
                 )
@@ -1571,10 +1570,9 @@ private fun MessageActionsRow(
 @Composable
 private fun ActionPillItem(
     icon: ImageVector,
-    label: String?,
+    label: String,
     tint: androidx.compose.ui.graphics.Color,
     onClick: () -> Unit,
-    contentDesc: String? = label,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -1588,19 +1586,17 @@ private fun ActionPillItem(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = if (label == null) contentDesc else null,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier.size(15.dp),
         )
-        if (!label.isNullOrBlank()) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = tint,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
 

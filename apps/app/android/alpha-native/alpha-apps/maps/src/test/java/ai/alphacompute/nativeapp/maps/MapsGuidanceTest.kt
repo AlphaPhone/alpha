@@ -3,8 +3,11 @@ package ai.alphacompute.nativeapp.maps
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -149,7 +152,6 @@ class MapsGuidanceTest {
         var session = owner('a')
         val visits = MapsVisits({ session }, { null })
         val first = visits.current.value
-        store.setMapStyle(MapTileStyle.DARK)
         store.dropPin(start, "Device favorite")
         val pin = requireNotNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
         store.updateSearchQuery("Old destination")
@@ -169,7 +171,7 @@ class MapsGuidanceTest {
         var retired = false
         assertTrue(visits.refresh(store) { retired = true })
         assertTrue(retired)
-        assertEquals(MapsUiState(savedPlaces = listOf(pin), mapStyle = MapTileStyle.DARK), state)
+        assertEquals(MapsUiState(savedPlaces = listOf(pin)), state)
         assertFalse(store.startNavigation(navigating.activeRoute))
         assertFalse(visits.accepts(first))
         assertTrue(visits.accepts(visits.current.value))
@@ -180,17 +182,20 @@ class MapsGuidanceTest {
         var session = owner('a')
         val visits = MapsVisits({ session }, { null })
         val frames = MapsScreenFrames()
-        val buttons = mapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.ZOOM_IN to Any())
-        fun frame() = requireNotNull(frames.capture(state, MapTileStyle.LIGHT, null, buttons, visits.current.value))
+        val pills = SearchPillFrames<MapsUiState> { it.searchQuery }
+        pills.foregroundChanged(true)
+        pills.placed(MountedSearchPill { SearchPillDrawing("", clearVisible = false, emptyHintVisible = true) }, true)
+        val buttons = mapOf<MapsPlacement.Target, Any>(MapsPlacement.Button.OPEN_SEARCH to Any())
+        fun frame() = requireNotNull(frames.capture(state, MapTileStyle.LIGHT, pills.capture(state), buttons, visits.current.value))
         val caller = Any()
         val actions = ScreenActions<Any, MapsScreenFrame> { store.mapsScreenSurface(it, frames) { _, _ -> true } }
         val shown = frame()
-        val zoom = requireNotNull(actions.offer(caller, shown)).targets.single()
+        val open = requireNotNull(actions.offer(caller, shown)).targets.single { it.label == MapsPlacement.Button.OPEN_SEARCH.label }
         assertTrue(shown === frame())
         session = owner('b')
         assertTrue(visits.refresh(store) {})
         assertFalse(shown === frame())
-        assertFalse(actions.perform(caller, frame(), zoom.id, ScreenInput.Press) == true)
+        assertFalse(actions.perform(caller, frame(), open.id, ScreenInput.Press) == true)
         assertEquals(MapsUiState(), state)
     }
 
@@ -330,12 +335,20 @@ class MapsGuidanceTest {
     }
 
     // spec/app/maps/navigation.md, "A failed request keeps the route already shown"
+    // spec/app/maps/index.md, "A finger held still on the map for half a second drops a pin there, never during guidance"
     @Test
     fun failedModeChangeKeepsTheOriginalRouteAndGuidanceCannotBeReplacedByATapOrMissingMap() = runTest {
         preview()
+        fun holdKeepsRoute() {
+            val before = state
+            store.holdMap(start)
+            assertTrue(state === before)
+        }
+        holdKeepsRoute()
         val gate = CompletableDeferred<Unit>()
         delay = gate
         val pending = async(start = CoroutineStart.UNDISPATCHED) { store.requestDirectionsToSelected(TravelMode.WALK) }
+        holdKeepsRoute()
         assertTrue(state.activeRoute === route)
         assertTrue(state.isLoadingRoute)
         assertFalse(store.startNavigation())
@@ -347,6 +360,7 @@ class MapsGuidanceTest {
         assertTrue(state.activeRoute === route)
         assertEquals(TravelMode.DRIVE, state.travelMode)
         assertTrue(store.startNavigation())
+        holdKeepsRoute()
         val count = requests
         assertNull(store.requestDirectionsToSelected(TravelMode.WALK))
         assertEquals(count, requests)
@@ -354,6 +368,13 @@ class MapsGuidanceTest {
         assertEquals(RerouteOutcome.NoRoute, store.rerouteActiveNavigation())
         assertTrue(state.activeRoute === route)
         assertTrue(state.isNavigating)
+        store.goBack()
+        holdKeepsRoute()
+        store.goBack()
+        store.holdMap(start)
+        assertEquals(start, state.selectedPlace?.point)
+        assertTrue(state.selectedPlace?.localPin == true)
+        assertNull(state.activeRoute)
     }
 
     @Test

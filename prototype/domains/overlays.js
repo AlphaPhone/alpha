@@ -108,6 +108,21 @@ function defaultPasswordsState() {
   };
 }
 
+// Only Passwords sees the entries. Browser receives one bit for a committed origin.
+P.matchingLogin = (S, origin) => {
+  const vault = S.passwords;
+  if (P.nativeSuite || vault.open || vault.vaultState !== "unlocked") return false;
+  return vault.entries.some(({ website }) => {
+    try {
+      const site = new URL(website.includes("://") ? website : "https://" + website);
+      return site.protocol === "https:" && !site.username && !site.password && !site.search &&
+        !site.hash && site.pathname === "/" && site.origin === origin;
+    } catch {
+      return false;
+    }
+  });
+};
+
 function generatePassword(len) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*?";
   let out = "";

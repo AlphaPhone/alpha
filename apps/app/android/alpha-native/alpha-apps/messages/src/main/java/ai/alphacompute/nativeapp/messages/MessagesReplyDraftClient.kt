@@ -99,7 +99,7 @@ object MessagesReplyDraftCodec {
         val participant = sanitizeParticipant(thread.senderName)
         val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
         if ((participant != null && MessagesOrganizer.containsPrivateText(participant)) ||
-            tail.any { MessagesOrganizer.containsPrivateText(it.body, shortCode) }
+            MessagesOrganizer.hasPrivateMessages(tail, participant, shortCode) { it.body }
         ) return null
 
         return PreparedReplyDraftRequest(

@@ -14,6 +14,7 @@ import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
 import ai.alphacompute.os.overlay.voice.VoiceNoiseFloorGuard
+import androidx.compose.ui.graphics.Color
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -360,5 +361,19 @@ class OgDockStateAndAnimationTest {
         val metadata = body.getJSONObject("metadata")
         assertEquals("ai.alphacompute.native.browser", metadata.getString("contextPackage"))
         assertEquals("https://news.ycombinator.com/item?id=42", metadata.getString("webUri"))
+    }
+
+    @Test
+    fun thinkingShimmerMatchesCalmOgSweepCadenceAndSubtleVeilContrast() {
+        assertEquals(1_800, AlphaOverlayMotion.SWEEP_DURATION_MS)
+        val (start0, end0) = AlphaOverlayMotion.computeShimmerSweepSpan(200f, 0f)
+        val (startMid, endMid) = AlphaOverlayMotion.computeShimmerSweepSpan(200f, 0.35f)
+        val (start1, end1) = AlphaOverlayMotion.computeShimmerSweepSpan(200f, 1f)
+        assertTrue("Band should begin calmly off-left", end0 < 0f)
+        assertTrue("Band width should match 0.6x text width", kotlin.math.abs((end0 - start0) - 120f) < 0.01f)
+        assertTrue("Band should sweep across the label", endMid > 0f && startMid < 200f)
+        assertTrue("Band should rest off-right after crossing", start1 > 200f)
+        val dimmed = AlphaOverlayMotion.computeShimmerBaseColor(Color.Black, Color.White)
+        assertTrue("Veil should be a gentle mid-dim blend, got ${dimmed.red}", dimmed.red in 0.35f..0.65f)
     }
 }

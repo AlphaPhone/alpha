@@ -300,7 +300,7 @@ open class CameraActivity : ScreenActionActivity<CameraScreenFrame>() {
                         onSelectMode = { mode -> store.selectMode(mode) },
                         onTriggerShutter = { triggerShutterAction() },
                         onSwitchLens = { store.switchLens() },
-                        onCycleFlash = { store.cycleFlash() },
+                        onSelectFlash = { store.setFlash(it) },
                         onCycleTimer = { store.cycleTimer() },
                         onCycleDocumentFilter = { store.cycleDocumentFilter() },
                         onSelectZoomPreset = { store.applyZoomPreset(it) },

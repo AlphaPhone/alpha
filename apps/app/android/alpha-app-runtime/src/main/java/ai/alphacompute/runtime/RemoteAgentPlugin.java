@@ -7,7 +7,6 @@ import ai.alphacompute.ipc.IAlphaRequestCallback;
 import ai.alphacompute.ipc.IAlphaStreamCallback;
 import ai.alphacompute.ipc.PfdStreams;
 import android.os.DeadObjectException;
-import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Base64;
@@ -23,7 +22,6 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -41,25 +39,22 @@ public final class RemoteAgentPlugin extends Plugin {
     private final Set<String> activeCalls = ConcurrentHashMap.newKeySet();
     private final Set<String> activeSubscriptions = ConcurrentHashMap.newKeySet();
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(MAX_WORKERS, MAX_QUEUED_WORK, "AlphaRemoteAgent");
-    private final AtomicReference<IBinder> statusBrokerBinder = new AtomicReference<>();
 
     private CoreServiceConnector<IAlphaAgentBroker> connector;
-    private volatile String statusSubId;
     private volatile boolean destroyed;
+    private final AgentStatusSubscription status = new AgentStatusSubscription(this::connectedBroker);
 
     @Override public void load() {
         destroyed = false;
         connector = new CoreServiceConnector<>(getContext(), AlphaIpcContract.ACTION_AGENT_BROKER, IAlphaAgentBroker.Stub::asInterface);
+        connector.followAvailability(() -> runBackground(this::ensureStatusSubscription));
         connector.warmUp();
-        runBackground(this::subscribeStatusUpdates);
     }
 
     @Override protected void handleOnDestroy() {
         destroyed = true;
         IAlphaAgentBroker broker = connector == null ? null : connector.peekConnected();
-        String activeStatusSub = statusSubId;
-        statusSubId = null;
-        statusBrokerBinder.set(null);
+        status.close();
         if (broker != null) {
             for (String callId : activeCalls) {
                 try {
@@ -70,12 +65,6 @@ public final class RemoteAgentPlugin extends Plugin {
             for (String subId : activeSubscriptions) {
                 try {
                     broker.unsubscribeEvents(subId);
-                } catch (RemoteException ignored) {
-                }
-            }
-            if (activeStatusSub != null) {
-                try {
-                    broker.unsubscribeEvents(activeStatusSub);
                 } catch (RemoteException ignored) {
                 }
             }
@@ -94,9 +83,9 @@ public final class RemoteAgentPlugin extends Plugin {
                 call.resolve(unavailableStatus());
                 return;
             }
-            ensureStatusSubscription(broker);
+            ensureStatusSubscription();
             try {
-                call.resolve(parseObject(broker.getStatusJson(), unavailableStatus()));
+                call.resolve(readStatus(broker));
             } catch (DeadObjectException dead) {
                 invalidateBroker(broker);
                 IAlphaAgentBroker retryBroker = connectBroker();
@@ -104,9 +93,9 @@ public final class RemoteAgentPlugin extends Plugin {
                     call.resolve(unavailableStatus());
                     return;
                 }
-                ensureStatusSubscription(retryBroker);
+                ensureStatusSubscription();
                 try {
-                    call.resolve(parseObject(retryBroker.getStatusJson(), unavailableStatus()));
+                    call.resolve(readStatus(retryBroker));
                 } catch (RemoteException lost) {
                     if (lost instanceof DeadObjectException) invalidateBroker(retryBroker);
                     call.resolve(unavailableStatus());
@@ -182,7 +171,7 @@ public final class RemoteAgentPlugin extends Plugin {
                 reject(call, AlphaIpcContract.FAIL_NOT_READY);
                 return;
             }
-            ensureStatusSubscription(broker);
+            ensureStatusSubscription();
             activeCalls.add(id);
             try (PfdStreams.Payload payload = PfdStreams.pack(bodyBytes)) {
                 broker.request(id, method, path, payload.inlineBody(), payload.bodyFd(), headersJson, new IAlphaRequestCallback.Stub() {
@@ -245,7 +234,7 @@ public final class RemoteAgentPlugin extends Plugin {
                 reject(call, AlphaIpcContract.FAIL_NOT_READY);
                 return;
             }
-            ensureStatusSubscription(broker);
+            ensureStatusSubscription();
             activeCalls.add(id);
             try (PfdStreams.Payload payload = PfdStreams.pack(bodyBytes)) {
                 broker.requestStream(id, method, path, payload.inlineBody(), payload.bodyFd(), headersJson, new IAlphaStreamCallback.Stub() {
@@ -395,46 +384,39 @@ public final class RemoteAgentPlugin extends Plugin {
         }
     }
 
-    private void subscribeStatusUpdates() {
-        if (destroyed) return;
-        IAlphaAgentBroker broker = connectBroker();
-        if (broker != null) {
-            ensureStatusSubscription(broker);
-        }
+    private IAlphaAgentBroker connectedBroker() {
+        return destroyed || connector == null ? null : connector.peekConnected();
     }
 
-    private void ensureStatusSubscription(IAlphaAgentBroker broker) {
-        if (destroyed || broker == null) return;
-        IBinder remote = broker.asBinder();
-        if (remote == null) return;
-        IBinder previous = statusBrokerBinder.get();
-        if (previous == remote) return;
-        if (!statusBrokerBinder.compareAndSet(previous, remote)) return;
-        String subId = "status-" + UUID.randomUUID();
+    private JSObject readStatus(IAlphaAgentBroker broker) throws RemoteException {
+        var result = parseObject(broker.getStatusJson(), unavailableStatus());
+        return connectedBroker() == broker ? result : unavailableStatus();
+    }
+
+    private void ensureStatusSubscription() {
+        var watch = status.begin();
+        if (watch == null) return;
+        if (!status.current(watch)) {
+            status.ended(watch, watch.id());
+            return;
+        }
+        boolean success = false;
         try {
-            broker.subscribeEvents(subId, "status", owner, new IAlphaEventCallback.Stub() {
+            watch.broker().subscribeEvents(watch.id(), "status", owner, new IAlphaEventCallback.Stub() {
                 @Override public void onEvent(String id, long index, String eventJson) {
-                    if (!destroyed) {
-                        notifyListeners("status", parseObject(eventJson, unavailableStatus()));
-                    }
+                    var event = parseObject(eventJson, unavailableStatus());
+                    if (status.accept(watch, id, index)) notifyListeners("status", event);
                 }
 
                 @Override public void onEnd(String id, String kind, String failCode) {
-                    statusBrokerBinder.compareAndSet(remote, null);
+                    status.ended(watch, id);
                 }
             });
-            if (destroyed) {
-                statusBrokerBinder.compareAndSet(remote, null);
-                try {
-                    broker.unsubscribeEvents(subId);
-                } catch (RemoteException ignored) {
-                }
-                return;
-            }
-            statusSubId = subId;
+            success = true;
         } catch (RemoteException | SecurityException ignored) {
-            statusBrokerBinder.compareAndSet(remote, null);
-            if (ignored instanceof DeadObjectException) invalidateBroker(broker);
+            if (ignored instanceof DeadObjectException) invalidateBroker(watch.broker());
+        } finally {
+            status.completed(watch, success);
         }
     }
 

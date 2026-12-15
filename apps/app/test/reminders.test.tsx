@@ -292,7 +292,11 @@ describe("Reminders full journeys", () => {
     const waitConfirmedAfter = async (prevId: number) => {
       await until(opened.alpha, runtime, RemindersMachine.Machine, (s) => s.write.id > prevId && s.write.outcome === "Confirmed");
     };
-    return { world, recorder, platform, ...opened, runtime, storeView, writeId, waitConfirmedAfter };
+    const bulkReview = () => ({
+      owner: runtime.runSync(RemindersMachine.Machine.use((m) => Effect.map(m.get(), (s) => s.owner))),
+      snapshot: storeView().snapshot,
+    });
+    return { world, recorder, platform, ...opened, runtime, storeView, writeId, waitConfirmedAfter, bulkReview };
   }
 
   // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists": Workflows' More options also opens a phone reminder
@@ -316,7 +320,7 @@ describe("Reminders full journeys", () => {
   });
 
   it("organizes smart lists, custom lists (rename + reassign/cascade delete), search and editor creation", async () => {
-    const { alpha, world, recorder, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+    const { alpha, world, recorder, runtime, storeView, writeId, waitConfirmedAfter, bulkReview } = await launchReminders(baseNow);
     expect(document.body.textContent).toContain("Today");
     expect(document.body.textContent).toContain("Scheduled");
     expect(document.body.textContent).toContain("Reminders");
@@ -393,12 +397,18 @@ describe("Reminders full journeys", () => {
 
     // spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"
     prev = await writeId();
-    await runtime.runPromise(deleteReminderList(work!.id, "ReassignToDefault"));
+    const beforeMove = bulkReview();
+    await runtime.runPromise(deleteReminderList(work!.id, "ReassignToDefault", { ...beforeMove, owner: beforeMove.owner + 1 }));
+    expect(await writeId()).toBe(prev);
+    await runtime.runPromise(deleteReminderList(work!.id, "ReassignToDefault", beforeMove));
     await waitConfirmedAfter(prev);
     expect(storeView().snapshot.items.find((i) => i.id === dueItem!.id)?.listId).toBe(DEFAULT_LIST_ID);
 
     prev = await writeId();
-    await runtime.runPromise(deleteReminderList(errands!.id, "CascadeItems"));
+    await runtime.runPromise(deleteReminderList(errands!.id, "CascadeItems", beforeMove));
+    expect(await writeId()).toBe(prev);
+    expect(storeView().snapshot.items.some((item) => item.title === "Buy coffee beans")).toBe(true);
+    await runtime.runPromise(deleteReminderList(errands!.id, "CascadeItems", bulkReview()));
     await waitConfirmedAfter(prev);
     expect(storeView().snapshot.items.some((i) => i.title === "Buy coffee beans")).toBe(false);
     expect(recorder.snapshot.items.find((item) => item.id === dueItem!.id)?.listId).toBe(DEFAULT_LIST_ID);
@@ -760,7 +770,7 @@ describe("Reminders full journeys", () => {
     const overdueD = new Date(overdueAt);
     const overdueMinute = overdueD.getHours() * 60 + overdueD.getMinutes();
 
-    const { alpha, runtime, recorder, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow, {
+    const { alpha, runtime, recorder, storeView, writeId, waitConfirmedAfter, bulkReview } = await launchReminders(baseNow, {
       seed: (snap) => ({
         ...snap,
         version: 3,
@@ -843,10 +853,14 @@ describe("Reminders full journeys", () => {
     const done = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "File receipt" }));
     await waitConfirmedAfter(prev);
     prev = await writeId();
+    const beforeCompletion = bulkReview();
     await drawn(() => runtime.runPromise(toggleReminderComplete(done!.id)));
     await waitConfirmedAfter(prev);
     prev = await writeId();
-    await drawn(() => runtime.runPromise(clearCompletedReminders()));
+    await drawn(() => runtime.runPromise(clearCompletedReminders(beforeCompletion)));
+    expect(await writeId()).toBe(prev);
+    expect(storeView().snapshot.items.find((item) => item.id === done!.id)?.completed).toBe(true);
+    await drawn(() => runtime.runPromise(clearCompletedReminders(bulkReview())));
     await waitConfirmedAfter(prev);
     expect(storeView().snapshot.items.some((i) => i.id === "rem_done_1")).toBe(false);
     expect(recorder.snapshot.items.map((item) => item.id)).toEqual(["rem_synced_1"]);

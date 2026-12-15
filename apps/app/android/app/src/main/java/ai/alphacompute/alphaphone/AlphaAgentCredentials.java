@@ -61,6 +61,16 @@ final class AlphaAgentCredentials implements AgentCredentials {
  record PreferenceVisit(String scope, int generation, String credential) {}
 
  static PreferenceVisit preferenceVisit(Context app) {
+  return preferenceVisit(app, null);
+ }
+
+ // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+ static PreferenceVisit failedLaunchVisit(Context app, long epoch) {
+  var launch = cloudOwner(epoch);
+  return launch == null ? null : preferenceVisit(app, launch);
+ }
+
+ private static PreferenceVisit preferenceVisit(Context app, Owner required) {
   try {
    if (!AlphaApplication.credentialsReady(app)) return null;
    var reader = DeviceCustody.reader(app.getApplicationContext(), BuildConfig.CLOUD_API_ORIGIN);
@@ -70,9 +80,11 @@ final class AlphaAgentCredentials implements AgentCredentials {
    if (state.custody() instanceof Custody.Active active
        && active.account().complete() && active.keyExpiresAt() > state.now()) {
     var owner = signedIn(active.account().userId(), active.account().organizationId(), active.ownerGeneration());
+    // A renewal can change the visit while keeping the owner generation.
+    if (required != null && !required.equals(owner)) return null;
     return new PreferenceVisit(owner.scope(), state.generation(), active.credentialId());
    }
-   if (state.custody() instanceof Custody.SignedOut) {
+   if (required == null && state.custody() instanceof Custody.SignedOut) {
     return new PreferenceVisit(deviceOwner(app, state.lastVersion()).scope(), state.generation(), "");
    }
   } catch (RuntimeException unavailable) {

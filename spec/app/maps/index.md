@@ -364,6 +364,10 @@ input.
 In standalone Maps, Ask Alpha confirms opening Search once the same
 map shows the empty field and the half-height sheet has settled. That
 lets the next press resize it immediately, even without a provider.
+The quiet location check on opening Maps need not finish before Ask
+Alpha resizes an empty Search, opens its visible map credits or chooses
+a category. Resizing or showing credits leaves that check alone. Choosing
+a category ends it like typing a search. Recenter waits for an idle map.
 Ask Alpha can press Clear search in the ordinary
 Search view. Maps confirms it after the same search field and sheet show
 the empty prompt. With the field empty and a provider working for the
@@ -857,7 +861,36 @@ offers Email, the phone's share sheet (which, where the phone has none,
 copies the text) and Copy link, as v119's did (maps/share.ts:6), and closes
 once one is chosen.
 
+Ask Alpha offers controls on an ordinary standalone place card only
+when the card is drawn and its bottom edge is within one CSS pixel
+of the bottom edge of the same map.
+Opening the card or returning from Directions waits for the close
+button to be fully visible there. **Back** and **Close place**
+return to the same map or the search that opened the card. Ask Alpha
+checks that the original card left the screen and that the expected
+view appeared. **Share** opens only the local share panel. The only
+control offered there is **Close share**, which restores the same
+place card. The owner alone chooses a destination. No address, place
+name, link or destination accompanies the offer. A change of account,
+place or visit retires the controls.
+
 ```quint
+pure val bottomOffsetValues = Set(-12, -2, -1, 0, 1, 2, 12)
+
+pure def placeControlsReady(sameMap: bool, drawn: bool, bottomOffset: int): bool =
+  sameMap and drawn and bottomOffset >= -1 and bottomOffset <= 1
+
+pure def placeArrived(sameMap: bool, drawn: bool, bottomOffset: int, samePlace: bool, closeVisible: bool): bool =
+  samePlace and closeVisible and placeControlsReady(sameMap, drawn, bottomOffset)
+
+pure def lawMovingPlaceWithholdsControlsAndReceipt(sameMap: bool, drawn: bool, bottomOffset: int): bool =
+  (bottomOffset < -1 or bottomOffset > 1 or not(sameMap) or not(drawn)) implies
+    (not(placeControlsReady(sameMap, drawn, bottomOffset)) and
+      not(placeArrived(sameMap, drawn, bottomOffset, true, true)))
+
+pure def lawSettledPlaceStillNeedsItsOwnCloseButton(samePlace: bool, closeVisible: bool): bool =
+  placeArrived(true, true, 0, samePlace, closeVisible) iff (samePlace and closeVisible)
+
 pure def canHandOn(m: Maps, kind: HandOff): bool =
   m.place > 0 and onScreen(m) and (kind == EtaShare implies (m.trip.route != 0 and (mode(m) == Directions or mode(m) == Navigating)))
     and ((kind == SharePlace or kind == EmailPlace or kind == CopyLink or kind == CopyNumber) implies (not(googleShown(m)) and not(m.restricted)))
@@ -1757,18 +1790,59 @@ is on its way or shown reuses that fix; after a failed route it locates
 again. An answer from Android that allows location locates at once with
 Maps on screen, and on coming back otherwise.
 
-In standalone Maps, Ask Alpha can press **Recenter** when the button
-and map centre are visible in Browse or under an empty Search lowered
-to its peek. The map must be drawn and idle with location already
+In the signed standalone Maps WebView, Ask Alpha can press **Recenter**
+when the button and map centre are visible in Browse or under an empty
+Search lowered to its peek. At that height the resize button says
+**Show half the search**. The map must be idle and drawn with location already
 allowed. Maps checks Android's current grant without asking for access
 and starts just one fix for the same account, map and search. Changing
 the grant or opening Settings stays with the owner.
+
+Maps checks again before starting a location watch. If Android reports
+that location is no longer allowed, Maps retires that request without
+starting the watch or looking up a network position. A late check for
+an earlier session cannot cancel its replacement.
 
 Success requires that session's fix, the same canvas settled at the new
 location and the phone dot visible at its centre. An unconfirmed press
 is never repeated. The screen offer contains no coordinates.
 
+In native Maps, Ask Alpha can offer **Recenter** only for the same
+drawn Browse or empty peek view. The owner must approve each press.
+The signed-in visit, location grant and precision must still match
+when Maps regains focus. Maps takes the next live reading captured
+after that press from the existing foreground watch. It does not use
+a cached fix, open Settings, start a new watch or request network
+location. A change of focus, map, permission or visit cancels the
+press. Confirmation requires that reading's dot drawn at the visible
+centre of the same map. The offer and receipt contain no coordinates.
+Only the owner can ask Android for access or choose network location.
+
+The native press allows up to three seconds for a live reading. Both
+times below count nanoseconds from the reviewed press on the phone's
+elapsed clock. A sample must follow the press and cannot come from
+the future. A reading alone cannot confirm that the map moved.
+
 ```quint
+pure val sampledAfterValues = Set(-1, 0, 1, 3000000000, 3000000001)
+pure val receivedAfterValues = sampledAfterValues
+
+pure def acceptsRecenterReading(approved: bool, sameWatch: bool, sampledAfter: int, receivedAfter: int): bool =
+  approved and sameWatch and 0 < sampledAfter and sampledAfter <= receivedAfter and receivedAfter <= 3000000000
+
+pure def confirmsRecenter(approved: bool, sameWatch: bool, sampledAfter: int, receivedAfter: int, sameDrawnDot: bool): bool =
+  sameDrawnDot and acceptsRecenterReading(approved, sameWatch, sampledAfter, receivedAfter)
+
+pure def lawRecenterNeverConfirmsAPriorOrLateReading(approved: bool, sameWatch: bool,
+    sampledAfter: int, receivedAfter: int, sameDrawnDot: bool): bool =
+  confirmsRecenter(approved, sameWatch, sampledAfter, receivedAfter, sameDrawnDot) implies
+    (approved and sameWatch and sameDrawnDot and sampledAfter > 0 and
+      sampledAfter <= receivedAfter and receivedAfter <= 3000000000)
+
+pure def lawRecenterIncludesTheLastInstant(sampledAfter: int): bool =
+  confirmsRecenter(true, true, sampledAfter, 3000000000, true) iff
+    (0 < sampledAfter and sampledAfter <= 3000000000)
+
 pure def reusesTheFix(m: Maps): bool =
   m.directions and m.trip.origin == N::MyLocation
     and (m.trip.plan.status == R::Loading or (m.trip.route != 0 and m.trip.plan.status == R::Loaded))

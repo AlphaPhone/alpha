@@ -401,14 +401,15 @@ pure def lawATurnWithoutTheModeIsNeverResent(answer: TurnAnswer): bool = not(res
 
 ### A turn asked while Files shows a readable document attaches it for that turn
 
-When Files is showing a readable text document, each turn the owner asks,
+When Files is showing a readable text document the owner opened, each turn the owner asks,
 typed or spoken, takes with it the text that Files confirmed for that same
 preview and send, and the agent decides whether the question is about it;
 the owner's words are never matched to decide it. Secret text, an
 unreadable file, a file larger than a chat attachment may be, and a file
 whose selection or contents changed supply no attachment, and a sensitive
 screen sends none. The file belongs only to that turn and does not enter
-the typed draft.
+the typed draft. A text preview opened by a screen press stays local
+until the owner explicitly attaches it or opens the file themselves.
 
 ```quint
 type OpenDocumentTurn = { filesShowing: bool, readable: bool, sensitive: bool, currentTurn: bool }
@@ -526,6 +527,8 @@ the ones described; the first heading; and the visible text beside the
 controls, with the visible words of a frame Alpha draws itself but no
 control in it. A control with
 no name is not described, so a view names each control it wants reachable.
+When I ask to name the view and list controls, the answer keeps the
+view name even when a tab is selected or a section is open.
 Controls that would share a name (two “New note” buttons, or two fields
 both labeled “Name”) are told apart by their order on the screen: the
 first keeps its name and the next gets an unused number, such as “New
@@ -539,6 +542,12 @@ order. A hidden, disabled or ambiguous control receives no preference
 from an explicit request. Read-only fields and controls available only to
 the owner keep their labels and public states and are marked unavailable
 to the agent.
+
+When a control or sheet must be fully visible, a difference of one
+single-precision rounding step at the visual viewport edge counts as
+flush with that edge. The entire control must still fit its scrollport.
+Clipping by a fraction of a CSS pixel beyond that step prevents the offer
+or confirmation.
 
 On a split Android install the Ask Alpha tile opens the elected Core
 assistant before any other activity opens. The signed OS overlay may ask
@@ -707,8 +716,10 @@ Note and Back to notes. Each requires review because filling can trigger
 autosave and going back can flush the current draft. The review applies to
 one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
-The More menu on a new note reports **Note actions** without publishing
-draft words or offering to share, pin or delete the note.
+In standalone Notes, Ask Alpha can press More on a new, untouched text
+note in the editor that created it. The press opens the menu for that
+same draft. An edit retires the offer. The menu reports **Note actions**
+without publishing draft words or offering to share, pin or delete the note.
 A saved checklist can offer New item and More. Filling New
 item confirms the pending field without adding a row or saving the note.
 More opens the same Note actions menu as a saved text note and keeps the
@@ -781,11 +792,33 @@ Slack offers Back to conversations for a loaded conversation in the
 current workspace's list with an empty draft. If the owner types while
 Slack is closing, the phone keeps the new draft open. A return settles
 when the same account's list and its original filter are drawn again.
+In a current Slack or Telegram conversation with an empty draft,
+**Attach media** can open the attachment chooser. **Close attachments**
+returns to that same composer while the chooser remains untouched.
+In standalone Messages an empty, eligible reply offers **Message attachments**
+when the phone supports pictures. **Close message attachments** returns to
+that same empty reply from the untouched picker.
+The owner chooses what to attach. Ask Alpha receives no media, file
+names or picker choices.
 Ask Alpha can open Slack options from the unfiltered workspace or Conversation
 options in a loaded conversation with an empty draft. The button must still
 belong to that workspace and visit, and the open menu must belong to that
 button. The offer reports only the menu title. Workspace and conversation
 names, menu items and controls behind the menu stay private.
+In a loaded standalone Slack conversation with an empty draft, the
+header offers **Conversation info**. It opens the local details panel.
+Only **Close channel info** is offered there. Closing returns to the
+same conversation and empty composer. The title, topic, members and
+workspace stay out of the offer. Opening the panel from the owner's
+menu gives the agent no control of it.
+From the unfiltered, loaded Slack list in the launcher or app, Ask Alpha can
+open New message, fill Find a person and close the same sheet. The
+field searches the workspace directory. A fill confirms the local
+edit only. The search text, directory matches and workspace identity
+stay out of the offer. Only the owner can choose a recipient. If only
+private directory results arrive, the original Close button still
+works on that same sheet. Editing the query, even to restore the
+original text, or leaving the sheet retires the button.
 An ordinary loaded Slack thread with an empty reply draft offers Back to
 channel. The same workspace's conversation confirms the return when it is
 drawn again. A thread visit and its reply draft stay on the phone.
@@ -825,7 +858,10 @@ mailbox, Inbox can open Search email, fill its visible Search mail draft and
 go Back to inbox. The owner submits a search. Once the submitted results
 have loaded, even when empty, Ask Alpha can replace the local draft with
 a nonempty search, press Clear search on a nonempty field or go Back to inbox.
-The offer omits the query and result rows. Clearing an unsubmitted draft
+The offer omits the query and the contents of result rows. A fully visible
+email on a loaded list or search can be [opened by position](../inbox/message.md)
+after the owner reviews that it may mark mail read and load remote images.
+Clearing an unsubmitted draft
 leaves the folder read alone. Clearing after submission or going Back waits
 for the same mailbox and folder to load and draw the first page. Clear keeps
 the empty field open. Neither action submits another search. The elected Assistant carries these
@@ -946,6 +982,10 @@ HUD activity and the exact other activity identifier from the same Assist
 request, with both still visible. No content or controls come from that
 other activity. An activity leaving the pair withdraws the offer. All
 other split app offers continue to require a single visible activity.
+For a paired view, the HUD waits for Android to confirm both activities
+are visible. Until then the pair offers nothing. The first departure
+or a different pair retires that offer even if both original activities
+later return.
 In native Messages, Attach opens the options on the current ordinary
 conversation. The options offer Close attachments. Alpha waits for the
 sheet to appear or for the same composer to return, with the unsent
@@ -1007,6 +1047,12 @@ The standalone WebView instead offers **Open list in position 2** for
 the second fully drawn row in My Lists, counting from the start of the
 list even when scrolled. Alpha confirms the same list opened and leaves
 its name and count out of the offer. Manage stays with the owner.
+In the standalone Reminders overview, a background refresh that returns
+the same data leaves Search reminders and Clear usable on the same draft
+and a list selectable in its original position. Clear must still belong
+to that search field. A different owner, view, list at that position,
+reminder version or edit, even one that restores the same words, retires
+the request. A pending or failed refresh cannot confirm an action.
 On the native overview, typing in Ask Alpha leaves an idle **Search
 reminders** field unfocused. Minimizing chat keeps the default list
 visible for **Press Reminders**. If the owner was searching, the field
@@ -1023,10 +1069,14 @@ In the native quick reminder card, the visible **Today** and **Tomorrow**
 switches report which override is on. After review a press switches the
 override or clears it. The title stays private and only the owner can add
 the reminder.
-In a native reminder's List picker, **Select list in position N** uses the
-fully visible row's position in the displayed order. After review it
-selects that list on the same draft without sharing names or identifiers
-or saving the reminder. A change of order or visit cancels the offer.
+In a reminder's List picker in the launcher, standalone app or native
+editor, **Select list in position N** uses the fully visible row's
+position in the displayed order, counting from the first row even
+after scrolling. After review it selects that list on the same draft
+without sharing names or identifiers or saving the reminder. A change
+of order, draft or visit cancels the offer. The standalone WebView can
+offer the first 32 positions and Back. A selection succeeds only when
+the same draft returns to the form with that list selected.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 In the native app only the new list's name is editable by Ask Alpha.
@@ -1040,6 +1090,9 @@ On a drawn map in standalone Maps, **Recenter** is available while
 browsing or on empty Search if the phone already grants location.
 Ask Alpha checks the grant again without prompting. Only a fresh fix
 shown on the same map confirms the press. The offer includes no location.
+In native Maps the owner reviews each press. It requires an existing
+foreground location watch, a fully visible button and the visible centre
+of the map. It cannot start a watch, ask for permission or open Settings.
 On the empty Search sheet in standalone Maps, a ready provider lets
 Ask Alpha press a fully visible Coffee, Food, Gas, Pharmacy, Groceries
 or Gym button. The same sheet must show that category's search starting
@@ -1050,6 +1103,11 @@ each fully visible result as **Open result in position N**. The number counts fr
 of the results even after scrolling. Only the same result in the same
 search can open its place card. The labels omit place details, recent
 searches, saved places and coordinates.
+On a standalone place card, the search bar's **Back** returns to the
+same view as **Close place**. Where the card offers **Share**, Ask Alpha
+can open the [local panel](../maps/index.md) and press **Close share**.
+Only that close button and the panel title are offered. The owner
+chooses where to share.
 In the launcher and the signed Calendar app, Ask Alpha can open a fully
 visible saved phone event by its position in Day, Schedule or Search.
 The position counts every row, including rows only the owner can open.
@@ -1057,6 +1115,9 @@ The event and the reads behind the list must still match. Editing or
 resetting Search retires the previous offer. Event details, search
 words and identities stay on the phone. The matching event card must
 appear before Ask Alpha reports success.
+The [invitation cards above the days](../calendar/index.md) have their
+own positions. **Open invitation in position N** shows the invitation
+and leaves Accept and Decline to the owner.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event. A standalone new-event draft for
 This phone's calendar can offer its Video link switch. The owner completes
@@ -1072,10 +1133,15 @@ the signed Photos viewer can offer **Video position** as a field. The
 offer omits the time and file details. Photos accepts seconds to the
 nearest tenth and confirms the seek on that same player and slider.
 Settings can open
-General, Display, Sound, Battery, Notifications, Phone on an Alpha image,
+General, Display, Sound, Battery, Notifications, Carrier & SIM setup on
+a phone, Phone on an Alpha image,
 About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
-search. On their General route, the standalone Sound, Battery,
+search. In standalone Settings, Carrier & SIM setup reports its fixed title
+and Back to General until the owner requests identifiers. That request
+withholds the page until a fresh visit. In native Settings the owner alone
+can open the setup page, which never offers controls or context.
+On their General route, the standalone Sound, Battery,
 Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
@@ -1268,9 +1334,10 @@ In the native viewer, **Video position** takes seconds to one decimal
 place on a paused, ready video. The slider and player must confirm the
 same seek. Playing, changing videos or hiding the slider retires the field.
 Files can move between categories and the library, use the tools and
-filter panels, and navigate a preview. A visible PDF or image in a
-native folder can open by position in the built-in viewer. Only the
-first page or image drawn for that file confirms the press. Private
+filter panels, and navigate a preview. A visible PDF, image or eligible
+[plain text file](../files/preview.md) in a native folder can open by
+position in the built-in viewer. Only the first page, image or text card
+drawn for that file confirms the press. Private
 paths, filenames, contents and drafts stay off the offer.
 Wallet offers the section, manual pass and
 close controls described below. It withholds account details, balances
@@ -1514,7 +1581,13 @@ cannot send the draft to chat. In the native Browser, a fill addressed to a loca
 field that fails the single-line command format stays on the phone.
 Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
-composer on Android 12 or later. With See screen on, the sheet accepts both
+composer on Android 12 or later. With Accessibility off, a plain Assist
+gesture while that signed sheet owns the dock leaves the owner in the
+existing editor. Core skips a second hidden editor and retires an empty
+one still waiting for its first focus if the signed report arrives late.
+The visit grants no screen access. Leaving the app does not replay the
+gesture.
+With See screen on, the sheet accepts both
 forms of **Fill Message Alpha** from an owner edit in its current unlocked,
 focused composer. A pending approval, open attachment panel or active
 voice session keeps the draft unchanged.
@@ -1823,6 +1896,37 @@ pure def lawOnlyTheCurrentSoleActivityIsAdmitted(visit: AssistVisit, currentVisi
 pure def lawLeavingTheForegroundEndsTheVisit(currentVisit: bool, soleActivity: bool): bool =
   observeActivity(observeActivity(VisibleActivity, true, false), currentVisit, soleActivity) == RetiredVisit
 
+type HudPair = { request: int, focused: int, underlay: int }
+pure val requestedPairValues = Set({ request: 1, focused: 1, underlay: 2 }, { request: 1, focused: 1, underlay: 1 })
+pure val reportedPairValues = Set({ request: 1, focused: 1, underlay: 2 },
+  { request: 2, focused: 1, underlay: 2 }, { request: 1, focused: 2, underlay: 1 },
+  { request: 1, focused: 1, underlay: 3 }, { request: 1, focused: 1, underlay: 1 })
+pure val visibleCountValues = Set(0, 1, 2, 3)
+
+pure def observeHudPair(
+  visit: AssistVisit, currentVisit: bool, signedFocusedHud: bool,
+  requestedPair: HudPair, reportedPair: HudPair, visibleCount: int
+): AssistVisit =
+  if (visit == RetiredVisit or not(currentVisit) or not(signedFocusedHud) or requestedPair != reportedPair or
+      requestedPair.focused == requestedPair.underlay) RetiredVisit
+  else if (visibleCount == 2) VisibleActivity
+  else if (visit == WaitingForWindow and visibleCount >= 0 and visibleCount < 2) WaitingForWindow
+  else RetiredVisit
+
+pure def lawOnlyTheExactSignedHudPairIsAdmitted(
+  visit: AssistVisit, currentVisit: bool, signedFocusedHud: bool,
+  requestedPair: HudPair, reportedPair: HudPair, visibleCount: int
+): bool =
+  (observeHudPair(visit, currentVisit, signedFocusedHud, requestedPair, reportedPair, visibleCount) == VisibleActivity)
+    iff (visit != RetiredVisit and currentVisit and signedFocusedHud and visibleCount == 2 and
+      requestedPair.request == reportedPair.request and requestedPair.focused == reportedPair.focused and
+      requestedPair.underlay == reportedPair.underlay and reportedPair.focused != reportedPair.underlay)
+
+pure def lawAChangedHudPairCannotReturn(requestedPair: HudPair, reportedPair: HudPair, visibleCount: int): bool =
+  val seen = observeHudPair(VisibleActivity, true, true, requestedPair, reportedPair, visibleCount)
+  (visibleCount != 2 or requestedPair != reportedPair) implies
+    observeHudPair(seen, true, true, requestedPair, requestedPair, 2) == RetiredVisit
+
 type ContextUpdate = KeepContext | WithdrawContext | ReportView
 pure val topVisitValues = Set(0, 1, 2)
 pure val reportingVisitValues = Set(1, 2)
@@ -1886,6 +1990,13 @@ pure def lawAnUntoldTurnDescribesNothing(sensitive: bool, shown: ScreenView, pee
 pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive or shown == WithheldView
 
 pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
+
+pure def carrierSetupView(nativeSettings: bool, guidanceOnly: bool): ScreenView =
+  if (nativeSettings or not(guidanceOnly)) WithheldView else OrdinaryView
+
+pure def lawOnlyStandaloneCarrierGuidanceCanBeDescribed(nativeSettings: bool, guidanceOnly: bool, peer: Peer): bool =
+  val page = carrierSetupView(nativeSettings, guidanceOnly)
+  describesScreen(true, false, page, peer) iff (peer.takes and not(nativeSettings) and guidanceOnly)
 ```
 
 ### The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear
@@ -1893,7 +2004,9 @@ pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensit
 The overlay never adds an Alpha app's picture or identifies that app from its
 screenshot context on its own. The owner can choose Screen in the composer to
 attach a picture. Android must observe the same clear, unblocked app window
-before and after taking it. The request must still belong to the same
+before and after taking it. When Android identified an activity for that
+window, losing it or seeing a different activity ends the choice even if
+the package and window number are unchanged. The request must still belong to the same
 window visit, open sheet, owner, chat and turn when the picture reaches
 the draft. Switching away and back or turning See screen off and on cannot
 revive a request. If either observation is missing, permission ends or
@@ -1971,7 +2084,12 @@ ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
 held as typing does and submits nothing, and never into a read-only field,
 so the view's own handlers, and every guard of its machine, decide what
-happens. While Ask Alpha stands at full height over the view, where no tap
+happens. Before reporting a fill as applied, the phone checks what the
+field kept after the view updated. For an ordinary text field the same
+visible field must still hold the requested text. If the editor assigns
+a new draft to each edit, only that exact edit can confirm the fill.
+Replacing it and restoring the same text does not confirm the original.
+While Ask Alpha stands at full height over the view, where no tap
 of the owner's reaches the control either, the phone lowers Ask Alpha to its sheet, as
 Back does, once it has found the control and that it may run, then finds
 it again and presses or fills it; a step that may not run leaves Ask Alpha

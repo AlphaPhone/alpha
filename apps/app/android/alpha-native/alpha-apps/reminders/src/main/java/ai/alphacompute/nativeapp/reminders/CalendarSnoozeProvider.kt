@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.CalendarCreateRequest
+import ai.alphacompute.nativeapp.common.ipc.CalendarReminderRequest
 import ai.alphacompute.nativeapp.common.ipc.CalendarSnoozeRequest
 import ai.alphacompute.nativeapp.common.ipc.forSession
 import android.content.ContentProvider
@@ -28,14 +30,22 @@ class CalendarSnoozeProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val app = context?.applicationContext ?: return null
-        if (method != CalendarSnoozeRequest.METHOD || extras != null || !allowed(app)) return null
-        val request = CalendarSnoozeRequest.read(arg, System.currentTimeMillis()) ?: return null
+        if (extras != null || !allowed(app)) return null
+        val now = System.currentTimeMillis()
+        val request = if (method == CalendarSnoozeRequest.METHOD) CalendarSnoozeRequest.read(arg, now) else null
+        val change = if (method == CalendarReminderRequest.METHOD) CalendarReminderRequest.read(
+            arg, now, android.os.SystemClock.elapsedRealtime(), java.time.ZoneId.systemDefault(),
+        ) else null
+        val creation = if (method == CalendarCreateRequest.METHOD) CalendarCreateRequest.read(
+            arg, now, android.os.SystemClock.elapsedRealtime(), java.time.ZoneId.systemDefault(),
+        ) else null
+        if (request == null && change == null && creation == null) return null
         if (!busy.compareAndSet(false, true)) return null
         return try {
             val saved = runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(9_500L) { save(app, request) }
+                withTimeoutOrNull(9_500L) { save(app, request, change, creation) }
             }
-            if (saved != true) null else Bundle().apply { putString(CalendarSnoozeRequest.SAVED, request.receipt) }
+            saved?.let { receipt -> Bundle().apply { putString(CalendarSnoozeRequest.SAVED, receipt) } }
         } catch (_: Exception) {
             null
         } finally {
@@ -53,25 +63,36 @@ class CalendarSnoozeProvider : ContentProvider() {
             AlphaCrossAppIntents.isUnlocked(app)
     }
 
-    private suspend fun save(app: Context, request: CalendarSnoozeRequest): Boolean {
+    private suspend fun save(
+        app: Context, request: CalendarSnoozeRequest?, change: CalendarReminderRequest?, creation: CalendarCreateRequest?,
+    ): String? {
         val probe = AndroidBinderBrokerProbe(app)
         try {
-            if (!probe.tryBind({}, {})) return false
-            val active = withTimeoutOrNull(3_000L) { probe.alertSession.first { it?.resident != null } } ?: return false
-            val session = active.resident ?: return false
-            if (!request.matches(session)) return false
+            if (!probe.tryBind({}, {})) return null
+            val active = withTimeoutOrNull(3_000L) { probe.alertSession.first { it?.resident != null } } ?: return null
+            val session = active.resident ?: return null
+            if (request?.matches(session) != true && change?.matches(session) != true &&
+                creation?.matches(session) != true) return null
             fun current() = probe.isConnected && probe.alertSession.value === active &&
                 probe.ownerSession.value === session && AlphaCrossAppIntents.isUnlocked(app)
-            if (!current()) return false
+            if (!current()) return null
             return AlphaRemindersDatabase(app, session.ownerScope).use { database ->
                 val persistence = SqliteRemindersPersistence(database)
-                snoozeFromCalendar(
-                    request.id, request.revision, request.untilMs,
-                    persistence,
-                    RemindersAgentClient(probe.forSession(session)),
-                    AndroidReminderAlarmScheduler(app, session.ownerScope, persistence::loadItem),
-                    System::currentTimeMillis, ::current,
-                )
+                val agent = RemindersAgentClient(probe.forSession(session))
+                val scheduler = AndroidReminderAlarmScheduler(app, session.ownerScope, persistence::loadItem)
+                if (creation != null) {
+                    createFromCalendar(creation, persistence, agent, scheduler, System::currentTimeMillis,
+                        android.os.SystemClock::elapsedRealtime, java.time.ZoneId::systemDefault, ::current)
+                } else if (change != null) {
+                    changeFromCalendar(
+                        change, persistence, agent, scheduler, System::currentTimeMillis,
+                        android.os.SystemClock::elapsedRealtime, java.time.ZoneId::systemDefault, ::current,
+                    )
+                } else if (request != null && snoozeFromCalendar(
+                        request.id, request.revision, request.untilMs, persistence,
+                        agent, scheduler, System::currentTimeMillis, ::current,
+                    )
+                ) request.receipt else null
             }
         } finally {
             probe.unbind()

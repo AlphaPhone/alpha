@@ -40,5 +40,10 @@ export function InboxSendOutcome({ outcome, onCheckSent, checking = false, onSen
     onSendAgain ? <Button key="again" variant="ghost" size="sm" onClick={onSendAgain}>Send again</Button> : null,
     onDismiss ? <Button key="dismiss" variant="ghost" size="sm" onClick={onDismiss}>Dismiss</Button> : null,
   ].filter(Boolean);
-  return <Banner variant={variant} action={actions.length ? <div className="flex flex-wrap justify-end">{actions}</div> : undefined}>{text}</Banner>;
+  return (
+    <Banner variant={variant}>
+      <div className="py-2 wrap-anywhere">{text}</div>
+      {actions.length > 0 ? <div className="flex flex-wrap justify-end">{actions}</div> : null}
+    </Banner>
+  );
 }

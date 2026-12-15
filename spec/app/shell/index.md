@@ -150,20 +150,20 @@ pure def raise(s: Shell, detent: Detent): Shell = recordRoute({ before: s, after
 
 ### On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises
 
-These apps draw one bar that addresses the person on screen or Alpha, so
-Ask Alpha's bar is not drawn over them: Ask Alpha rests there as the small
-white pill the owner can stow it to anywhere ([Dock](../assistant/dock.md)),
-floating over the app below its bar, so it is always within reach; a tap
-on it shows the compact pill, and a drag up opens the sheet over the app.
+In Classic these apps draw one bar that addresses the person on screen
+or Alpha. Ask Alpha rests as a small white pill above that bar
+([Dock](../assistant/dock.md)). A tap shows the compact pill, and a drag
+up opens the sheet over the app.
 The bar or pill stays in reach on Home and in other apps, with a clear
 viewfinder for standalone Camera as described below.
 
 The signed standalone Phone, Messages and Contacts apps also keep their
 own bottom controls when Ask Alpha rests: over them Core draws no bar, only
 Ask Alpha stowed to a small white pill, 64 by 20 points, centred above the
-app's bar. A tap or a swipe up on the pill brings back Core's bar and never
-opens the sheet; the bar stays until the owner swipes it down again, the
-app reports its foreground again, or another app comes to the front. Opening Ask Alpha
+app's bar. A tap or a swipe up on the pill restores Core's centred wide
+bar or the compact controls at the owner's chosen edge. The sheet stays
+closed. The owner's choice to show these controls lasts until a swipe down,
+a fresh foreground report or another app coming to the front. Opening Ask Alpha
 from the bar raises it over the app, and an active voice session or action
 shows its bar while it runs and leaves the pill stowed for after.
 The full-screen app on the phone's main display reports when Android gives

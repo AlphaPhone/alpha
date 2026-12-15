@@ -150,6 +150,20 @@ public final class AlphaUnifiedVoiceBargeInTest {
   @Override public void resolve() { results.add("stopped"); }
  }
 
+ // spec/app/voice/index.md, "Cloud's plan and rate limits are recorded on the route"
+ @Test public void bothSpeechBridgesRetainOnlyTheBoundedServerWait() {
+  PermissionHost plugin = new PermissionHost();
+  JSObject data = plugin.limitData(429, "720", "private response body");
+  assertEquals(1, data.length());
+  assertEquals(720_000, data.optInt("retryAfterMs"));
+  assertTrue(plugin.limitData(403, "10", "{}") == null);
+  assertTrue(plugin.limitData(429, null, "wait") == null);
+  assertTrue(plugin.limitData(429, "NaN", "wait") == null);
+  assertEquals(3_600_000L, AlphaUnifiedVoiceBridge.parseRetryAfterMs("5000"));
+  assertEquals(90_000L, AlphaUnifiedVoiceBridge.parseRetryAfterMs("Thu, 1 Jan 1970 00:01:31 GMT", 1000));
+  assertEquals(0L, AlphaUnifiedVoiceBridge.parseRetryAfterMs("Thu, 1 Jan 1970 00:01:31 GMT", 100000));
+ }
+
  @Test public void onlyTheRequestedGrantResumesAndOldStopsCannotCancelTheNextRequest() {
   PermissionHost plugin = new PermissionHost();
   plugin.load();

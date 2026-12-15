@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
 import { voicemailTone } from "../../fakes/phone.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
-import { accountPerUser, awayAndBack, keepSecrets, launch } from "../steps.ts";
+import { accountPerUser, awayAndBack, keepSecrets, launch, standalone } from "../steps.ts";
 
 /** A call as Telecom reports it to the capture: connected `ago` milliseconds before the report, or not yet. */
 export type Live = { id: string; state: "dialing" | "ringing" | "active" | "held"; ago: number | null };
@@ -82,6 +82,11 @@ async function ask(page: Page) {
 /** `name` opened from Home in `app`, a conversation of Messages or a contact's card, with Alpha closed over it. */
 async function opened(capture: Capture, app: "Messages" | "Contacts", name: string) {
   const { page } = capture;
+  const minimize = page.getByRole("button", { name: "Minimize chat", exact: true });
+  if (await minimize.isVisible()) {
+    await minimize.click();
+    await minimize.waitFor({ state: "hidden" });
+  }
   await capture.press("home");
   await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
   await launch(page, app);
@@ -130,36 +135,21 @@ async function phoneDetails({ page }: Capture) {
 /** A plugin method's answer written by a flow: given the call's options, the fake phone's own answer and its world. */
 export type Answer = (options: Record<string, unknown>, fake: () => Promise<unknown>, world: PhoneWorld) => Promise<unknown>;
 
-/** What `rewire` leaves on the page: the answers a flow wrote, and the listeners the page added, by plugin and event. */
-type Rewired = { alphaNative: { answers: Record<string, Answer>; heard: Record<string, Map<string, (data: unknown) => void>> } };
-
-/**
- * The fake phone's native boundary, where Capacitor calls it, wrapped once: a method a flow answered answers so, and
- * every listener the page adds is kept, so a flow can send the page an event the phone would.
- */
 function rewire() {
-  type Hear = (data: unknown) => void;
+  type AnswerOverride = (options: unknown, fake: () => Promise<unknown>, world: unknown) => Promise<unknown>;
   const page = globalThis as unknown as {
-    Capacitor: { nativePromise: (name: string, method: string, options: unknown) => Promise<unknown>; nativeCallback: (name: string, method: string, options: { eventName?: string; callbackId?: string }, hear?: Hear) => string };
+    Capacitor: { nativePromise: (name: string, method: string, options: unknown) => Promise<unknown> };
     alphaCapture: { world: unknown };
-    alphaNative?: { answers: Record<string, (options: unknown, fake: () => Promise<unknown>, world: unknown) => Promise<unknown>>; heard: Record<string, Map<string, Hear>> };
+    alphaNative?: { answers: Record<string, AnswerOverride> };
   };
   if (page.alphaNative !== undefined) return;
-  const native = { answers: {} as Record<string, (options: unknown, fake: () => Promise<unknown>, world: unknown) => Promise<unknown>>, heard: {} as Record<string, Map<string, Hear>> };
+  const native = { answers: {} as Record<string, AnswerOverride> };
   page.alphaNative = native;
   const promise = page.Capacitor.nativePromise;
-  const callback = page.Capacitor.nativeCallback;
   page.Capacitor.nativePromise = (name, method, options) => {
     const own = native.answers[`${name}.${method}`];
     const fake = () => promise(name, method, options);
     return own === undefined ? fake() : own(options ?? {}, fake, page.alphaCapture.world);
-  };
-  page.Capacitor.nativeCallback = (name, method, options, hear) => {
-    const id = callback(name, method, options, hear);
-    const key = `${name}.${options.eventName ?? ""}`;
-    if (method === "addListener" && hear !== undefined) (native.heard[key] ??= new Map()).set(id, hear);
-    if (method === "removeListener") native.heard[key]?.delete(options.callbackId ?? id);
-    return id;
   };
 }
 
@@ -169,11 +159,32 @@ export async function respond(capture: Capture, method: string, reply: Answer) {
   await capture.page.evaluate(`globalThis.alphaNative.answers[${JSON.stringify(method)}] = ${reply.toString()};`);
 }
 
-/** The event `name` of a plugin (`"ElizaTelephony.voicemailChanged"`) sent to every listener the page added since `rewire`. */
-async function emit(capture: Capture, name: string) {
-  await capture.page.evaluate((key: string) => {
-    for (const hear of (globalThis as unknown as Rewired).alphaNative.heard[key]?.values() ?? []) hear({});
-  }, name);
+/** Check the sibling request at the phone boundary. Opening the task is distinct from the receiving editor's receipt. */
+export async function addressText(capture: Capture, from: "Phone" | "Contacts", to: string) {
+  await capture.onPhone(({ launcher }) => { launcher.standalone = true; });
+  await respond(capture, "AlphaDevice.launchSiblingApp", async (options, fake) => {
+    if (options.targetPackage !== "Messages" || options.uri !== "alpha://messages/compose" || typeof options.extrasJson !== "string"
+      || JSON.stringify(options.extras) !== options.extrasJson) throw new Error("Wrong message handoff");
+    const destination = JSON.parse(options.extrasJson) as Record<string, unknown>;
+    if (destination.view !== "Messages" || destination.action !== "compose" || Object.keys(destination).length !== 4
+      || (destination.from !== "Contacts" && destination.from !== "Phone") || typeof destination.to !== "string") {
+      throw new Error("The address handoff includes an unexpected field");
+    }
+    const result = await fake();
+    const host = globalThis as unknown as { addressed?: { from: string; to: string } };
+    host.addressed = { from: destination.from, to: destination.to };
+    return result;
+  });
+  await capture.page.getByRole("button", { name: from === "Phone" ? "Message" : `Message ${to}`, exact: true }).click();
+  await capture.page.waitForFunction(({ from, to }) => {
+    const host = globalThis as unknown as { addressed?: { from: string; to: string } };
+    return host.addressed?.from === from && host.addressed.to === to;
+  }, { from, to });
+  await capture.onPhone(({ launcher, telephony }) => {
+    if (launcher.siblings.length !== 1 || launcher.siblings[0] !== "Messages" || launcher.finishedTasks || telephony.sent.length) {
+      throw new Error("Addressing one message must leave the source open without sending");
+    }
+  });
 }
 
 /** The answer a flow's `respond` held back, given now. */
@@ -223,6 +234,16 @@ export const phone: AreaFlows = {
         await openPhone(capture);
         await page.getByRole("group", { name: "Recent calls" }).waitFor();
         await shot("recent calls, missed ones in red");
+        if (standalone(page, "Phone")) {
+          const maya = page.getByRole("group", { name: "Recent calls" }).getByRole("button", { name: /Maya Chen/ });
+          await maya.waitFor();
+          await tab(page, "Keypad");
+          await page.getByRole("group", { name: "Keypad" }).waitFor();
+          await tab(page, "Recents");
+          await maya.waitFor();
+          await shot("Calls retained after returning to Recents");
+          return;
+        }
         const field = page.getByRole("textbox", { name: "Call or ask" });
         await field.fill("Maya");
         await shot("searching the log for Maya");
@@ -243,7 +264,7 @@ export const phone: AreaFlows = {
       },
       async run(capture) {
         await openPhone(capture);
-        await capture.page.getByText("No recent calls.").waitFor();
+        await capture.page.getByText("No recent calls").waitFor();
         await capture.shot("no recent calls");
       },
     },
@@ -307,6 +328,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "missed-on-home",
+      requiresLauncher: "Opens the missed call and voicemail cards on Home.",
       title: "Missed calls on Home, then unheard voicemail",
       stories: [missedHome, recents, voicemail],
       async run(capture) {
@@ -414,7 +436,7 @@ export const phone: AreaFlows = {
         await openPhone(capture);
         await tab(page, "Keypad");
         await dial(page, "2125550187");
-        await page.getByText("Only emergency calls are available.").waitFor();
+        await page.getByText("Emergency calls only").waitFor();
         await shot("an ordinary number with no service");
         for (let key = 0; key < 10; key += 1) await page.getByRole("button", { name: "Delete digit" }).click();
         await dial(page, "911");
@@ -434,7 +456,7 @@ export const phone: AreaFlows = {
         const { page, shot } = capture;
         await openPhone(capture);
         await page.getByRole("button", { name: "Call Jordan Park" }).click();
-        await page.getByRole("status").filter({ hasText: /dialer|call started/ }).waitFor();
+        await page.getByRole("note").filter({ hasText: "Call status unconfirmed" }).waitFor();
         await shot("Alpha cannot tell whether the call started");
       },
     },
@@ -452,7 +474,7 @@ export const phone: AreaFlows = {
         await tab(page, "Keypad");
         await dial(page, "2125550187");
         await page.getByRole("button", { name: "Call", exact: true }).click();
-        await page.getByText("Couldn’t open the dialer").waitFor();
+        await page.getByText("Couldn’t open dialer").waitFor();
         await shot("Couldn't open the dialer, the number kept");
       },
     },
@@ -523,13 +545,12 @@ export const phone: AreaFlows = {
       stories: [voicemail],
       async run(capture) {
         const { page, shot } = capture;
-        await capture.onPhone(rewire);
         await voicemailsListed(capture);
         await shot("three voicemails listed");
         await capture.onPhone((world) => {
           world.telephony.voicemails.unshift({ id: 14, number: "+16505550144", date: Date.now() - 30_000, heard: false, deleted: false, seconds: 12, transcript: "Hey, it's Priya. Lunch moved to 1:30, same place." });
         });
-        await emit(capture, "ElizaTelephony.voicemailChanged");
+        await capture.onPhone((world) => { world.telephony.voicemailChanged(); });
         await page.getByRole("button", { name: /^Voicemail from Priya Nair/ }).waitFor();
         await shot("the carrier's notice: Priya's new voicemail on top, unheard");
       },
@@ -550,7 +571,7 @@ export const phone: AreaFlows = {
         await page.getByRole("button", { name: "Play" }).click();
         await page.getByRole("button", { name: "Pause" }).waitFor();
         await page.waitForTimeout(750);
-        await emit(capture, "ElizaTelephony.voicemailChanged");
+        await capture.onPhone((world) => { world.telephony.voicemailChanged(); });
         await page.getByText(/^0:0[2-4] \/ 0:06$/).waitFor({ timeout: 60_000 });
         await shot("playing: Pause offered, the position moved on from the start");
         await page.getByRole("button", { name: "Pause" }).click();
@@ -582,7 +603,7 @@ export const phone: AreaFlows = {
         world.telephony.voicemails = world.telephony.voicemails.map((one) => ({ ...one, transcript: undefined }));
       },
       async run(capture) {
-        await voicemailShows(capture, "Maya Chen", "No words were heard", "no carrier transcript, the phone's recognizer heard no words");
+        await voicemailShows(capture, "Maya Chen", "No words detected", "no carrier transcript, the phone's recognizer heard no words");
       },
     },
     {
@@ -614,7 +635,7 @@ export const phone: AreaFlows = {
         world.telephony.voicemails = world.telephony.voicemails.map((one) => ({ ...one, transcript: undefined }));
       },
       async run(capture) {
-        await voicemailShows(capture, "Maya Chen", "No transcript is available on this phone", "no carrier transcript and no recognizer: none available on this phone");
+        await voicemailShows(capture, "Maya Chen", "Transcript unavailable", "no carrier transcript and no recognizer: none available on this phone");
       },
     },
     {
@@ -651,10 +672,10 @@ export const phone: AreaFlows = {
         await page.getByText(/^0:0[1-5] \/ /).waitFor({ timeout: 60_000 });
         await shot("Maya's voicemail playing");
         await report(capture, [onCall]);
-        await page.getByText("Voicemail does not play during a call").waitFor();
+        await page.getByText("Paused during call").waitFor();
         await shot("the call paused it, Play waits");
         await report(capture, []);
-        await page.getByText("Voicemail does not play during a call").waitFor({ state: "detached" });
+        await page.getByText("Paused during call").waitFor({ state: "detached" });
         await page.getByRole("button", { name: /^Return to call/ }).or(page.getByText("Call ended")).first().waitFor({ state: "detached" });
         await page.waitForTimeout(800);
         await shot("the call over: paused at its place, Play offered");
@@ -674,6 +695,12 @@ export const phone: AreaFlows = {
         await shot("the office's voicemail open");
         await page.getByRole("button", { name: "Call back" }).click();
         await shot("Call back handed to Telecom, spent for this showing");
+        if (standalone(page, "Phone")) {
+          await addressText(capture, "Phone", "+12125550100");
+          await page.getByRole("button", { name: "Message", exact: true }).waitFor();
+          await shot("the office number handed to Messages with the voicemail still open");
+          return;
+        }
         await page.getByRole("button", { name: "Message" }).click();
         await page.waitForTimeout(1500);
         await shot("Message opens Messages with the number");
@@ -734,20 +761,20 @@ export const phone: AreaFlows = {
         await respond(capture, "ElizaTelephony.deleteVoicemail", (_options, fake) => new Promise((done) => { (globalThis as unknown as { alphaRelease: () => void }).alphaRelease = () => done(fake()); }));
         await voicemails(capture);
         await confirm("Dr. Patel");
-        await page.getByText("Deleting voicemail…").waitFor();
+        await page.getByText("Deleting…").waitFor();
         await shot("Deleting voicemail… while Android stages it");
         await release(page);
-        await page.getByText("Deleting voicemail…").waitFor({ state: "detached", timeout: 15_000 });
+        await page.getByText("Deleting…").waitFor({ state: "detached", timeout: 15_000 });
         await respond(capture, "ElizaTelephony.deleteVoicemail", () => Promise.reject(Object.assign(new Error("Alpha may not delete voicemail"), { code: "permission-required" })));
         await confirm("Maya Chen");
-        await page.getByText("The voicemail was not deleted").waitFor();
+        await page.getByText("Not deleted").waitFor();
         await shot("the phone refused: the voicemail was not deleted");
         await capture.onPhone((world) => { world.telephony.holdVoicemailDeletion = true; });
         await respond(capture, "ElizaTelephony.deleteVoicemail", (_options, fake) => fake());
         await respond(capture, "ElizaActionJournal.undo", (_options, fake) => new Promise((done) => { (globalThis as unknown as { alphaRelease: () => void }).alphaRelease = () => done(fake()); }));
         await confirm("Dad");
         await page.getByRole("button", { name: "Undo" }).click();
-        await page.getByText("Keeping voicemail…").waitFor();
+        await page.getByText("Keeping…").waitFor();
         await shot("Keeping voicemail… while Android answers the Undo");
         await release(page);
         await page.getByText("Voicemail kept").waitFor({ timeout: 15_000 });
@@ -755,7 +782,7 @@ export const phone: AreaFlows = {
         await respond(capture, "ElizaActionJournal.undo", () => Promise.reject(new Error("The undo answer was lost")));
         await confirm("Dad");
         await page.getByRole("button", { name: "Undo" }).click();
-        await page.getByText("Couldn’t confirm Undo").waitFor();
+        await page.getByText("Undo unconfirmed").waitFor();
         await shot("Couldn't confirm Undo");
       },
     },
@@ -791,12 +818,14 @@ export const phone: AreaFlows = {
         await voicemailOpened(capture, "Maya Chen");
         await page.getByRole("button", { name: "Delete", exact: true }).click();
         await page.getByRole("group", { name: "Delete voicemail" }).getByRole("button", { name: "Delete", exact: true }).click();
-        await page.getByText("Alpha cannot tell whether the voicemail was deleted").waitFor();
+        await page.getByText("Deletion unconfirmed").waitFor();
         await shot("the answer lost: the outcome is unknown");
       },
     },
     {
       id: "live-call",
+      requiresLauncher: "Checks the call strip across Home and different apps.",
+      launcherRoute: ["Home", "Notes", "Calendar"],
       title: "A live call's strip over every view",
       stories: [strip, live],
       async run(capture) {
@@ -841,6 +870,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "emergency-call",
+      requiresLauncher: "Checks the call strip across Home and different apps.",
       title: "A call that may be an emergency call",
       stories: [live, end, strip],
       async run(capture) {
@@ -860,6 +890,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-bar",
+      requiresLauncher: "Moves the launcher Ask Alpha sheet between Phone, Messages and Contacts.",
       title: "One bar: the person or Alpha",
       stories: [bar],
       async run(capture) {
@@ -888,6 +919,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-ring-draft",
+      requiresLauncher: "Checks the shared Ask Alpha sheet over the Phone stage, which the standalone Phone web surface does not host.",
       title: "Answer or decline without losing the Ask Alpha draft",
       stories: [ring],
       async run(capture) {
@@ -910,6 +942,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-stage",
+      requiresLauncher: "Moves the launcher Ask Alpha sheet between Phone, Messages and Contacts.",
       title: "The stage above the conversation, and Back",
       stories: [stage],
       async run(capture) {
@@ -936,6 +969,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-end",
+      requiresLauncher: "Checks the shared Ask Alpha sheet over the Phone stage, which the standalone Phone web surface does not host.",
       title: "End at every sheet height",
       stories: [end, strip],
       async run(capture) {
@@ -985,6 +1019,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-end-voice",
+      requiresLauncher: "Starts a voice turn on the launcher bar and checks that a call pauses it.",
       title: "A call during a voice turn: the voice turn pauses",
       stories: [end],
       async run(capture) {
@@ -1008,6 +1043,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-ring",
+      requiresLauncher: "Checks the shared Ask Alpha sheet over the Phone stage, which the standalone Phone web surface does not host.",
       title: "A call rings while I talk to Alpha",
       stories: [keep],
       async run(capture) {
@@ -1026,6 +1062,7 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-brief",
+      requiresLauncher: "Checks the shared Ask Alpha sheet over the Phone stage, which the standalone Phone web surface does not host.",
       title: "What Alpha knows when I open it",
       stories: [brief],
       async run(capture) {
@@ -1043,6 +1080,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-keep",
+      requiresLauncher: "Checks a launcher Ask Alpha request over Messages across a restart or account change.",
+      launcherRoute: ["Messages"],
       title: "My request to Alpha kept apart from my text",
       stories: [keep, bar],
       phone: keepSecrets,
@@ -1093,6 +1132,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-keep-subjects",
+      requiresLauncher: "Moves the launcher Ask Alpha sheet between Phone, Messages and Contacts.",
+      launcherRoute: ["Messages", "Contacts", "Messages", "Contacts"],
       title: "Each conversation and contact keeps its own request to Alpha",
       stories: [keep, bar],
       async run(capture) {
@@ -1133,6 +1174,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-end-elsewhere",
+      requiresLauncher: "Moves the launcher Ask Alpha sheet between Phone, Messages and Contacts.",
+      launcherRoute: ["Messages", "Contacts"],
       title: "End over a Messages conversation and over a contact's card",
       stories: [end, strip],
       async run(capture) {
@@ -1160,6 +1203,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-keep-damaged",
+      requiresLauncher: "Checks a launcher Ask Alpha request over Messages across a restart or account change.",
+      launcherRoute: ["Messages"],
       title: "What I was asking Alpha, when its saved record can no longer be read",
       stories: [keep],
       async run(capture) {
@@ -1198,6 +1243,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "comms-keep-account",
+      requiresLauncher: "Checks a launcher Ask Alpha request over Messages across a restart or account change.",
+      launcherRoute: ["Messages"],
       title: "What I was asking Alpha, signed out, then as the account that signs in, then as another account",
       stories: [keep],
       phone: accountPerUser,
@@ -1246,6 +1293,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "details",
+      requiresLauncher: "Inspects Phone details on the Settings screen.",
+      launcherRoute: ["Settings"],
       title: "Settings → Phone: SIM, carrier and number",
       stories: [details, roles],
       async run(capture) {
@@ -1256,6 +1305,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "details-lines",
+      requiresLauncher: "Inspects Phone details on the Settings screen.",
+      launcherRoute: ["Settings"],
       title: "Settings → Phone: access to the SIMs, two lines, an eSIM, roaming, no service, no SIM",
       stories: [details],
       async run(capture) {
@@ -1292,6 +1343,8 @@ export const phone: AreaFlows = {
     },
     {
       id: "details-role",
+      requiresLauncher: "Inspects Phone details on the Settings screen.",
+      launcherRoute: ["Settings"],
       title: "Make Alpha the phone app again",
       stories: [roles, details],
       phone: (world) => {

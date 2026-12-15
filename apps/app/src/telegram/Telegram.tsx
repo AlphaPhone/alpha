@@ -52,8 +52,8 @@ import { Effect, type ManagedRuntime } from "effect";
 import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, Terminal, UserPen, X } from "lucide-react";
 import { type ReactNode, type Ref, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
-import { bindScreenControlVisit, bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenMenu } from "../assistant/thin-web-screen.ts";
+import { bindScreenControlVisit, bindScreenFill, screenControlVisit } from "../assistant/screen-dom.ts";
+import { thinScreenDestination, thinScreenMenu, useChatSheet } from "../assistant/thin-web-screen.ts";
 import { sized } from "../files/entries.vibe";
 import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
@@ -536,6 +536,33 @@ function telegramListVisit(shown: TelegramShown): string | undefined {
     : undefined;
 }
 
+function editNewChat(draft: NewChatDraft, name: string): NewChatDraft {
+  return { ...draft, name, revision: draft.revision + 1 };
+}
+
+function bindLauncherNewChat(element: HTMLElement | null, draft: NewChatDraft | false, desk: Desk, edit: (next: NewChatDraft) => void) {
+  if (!element) return undefined;
+  const unbind = bindScreenControlVisit(element, draft);
+  if (!draft || !(element instanceof HTMLInputElement)) return unbind;
+  const sheet = element.closest("[data-alpha-telegram-new-chat]");
+  const current = (expected: NewChatDraft) => {
+    const latest = desk.shown.get();
+    return sheet !== null && sheet.isConnected && sheet.getAttribute("data-state") === "open" && sheet.contains(element)
+      && screenControlVisit(element) === expected && element.value === expected.name
+      && JSON.stringify(telegramListIdentity(latest)) === expected.listOwner && latest.proposal === undefined;
+  };
+  const unfill = bindScreenFill(element, (value) => {
+    if (!current(draft) || /[\r\n]/u.test(value) || (element.maxLength >= 0 && value.length > element.maxLength)) return undefined;
+    const nextVisit = editNewChat(draft, value);
+    return {
+      nextVisit,
+      apply: () => { element.focus({ preventScroll: true }); edit(nextVisit); },
+      confirmed: () => current(nextVisit),
+    };
+  });
+  return () => { unfill(); unbind(); };
+}
+
 function telegramChatVisit({ status, conversation: { state }, proposal }: TelegramShown): string | undefined {
   return status?.auth.stage === "Authenticated" && status.user !== undefined && state.signedIn && state.chat !== ""
     && state.read.status === "Loaded" && state.replyTo === 0 && state.op.outcome !== "Sent" && !state.deleteReview.showing && proposal === undefined
@@ -764,11 +791,11 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
     && query === "" && !searching && state.cursor !== "" && chats.length > 0;
   const name = newChat?.name ?? "";
   const openNewChat = () => setNewChat({ listOwner, name: "", revision: 0 });
-  const typeNewChat = (next: string) => setNewChat((draft) => draft && { ...draft, name: next, revision: draft.revision + 1 });
+  const typeNewChat = (next: string) => setNewChat((draft) => draft && editNewChat(draft, next));
   const ownsDraft = listOwner !== undefined && newChat !== undefined && newChat.listOwner === listOwner;
   const launcherDraft = !standalone && ownsDraft && shown.proposal === undefined ? newChat : false;
   const bindLauncherDraft: RefCallback<HTMLElement> | undefined = standalone ? undefined
-    : (element) => element ? bindScreenControlVisit(element, launcherDraft) : undefined;
+    : (element) => bindLauncherNewChat(element, launcherDraft, desk, (next) => setNewChat((held) => held === launcherDraft ? next : held));
   const finderVisit = standalone && thinList !== undefined && query === "" && listOwner !== undefined
     && !editingMe && shown.proposal === undefined && shown.conversation.state.chat === "" ? thinList : undefined;
   const finderRevision = ownsDraft && finderVisit !== undefined
@@ -1513,6 +1540,7 @@ function ChatFooter({
   editing,
   replying,
   thinDraft,
+  thinAttach,
   botCommands,
   replyKeyboard,
   replyPlaceholder,
@@ -1537,6 +1565,7 @@ function ChatFooter({
   editing: { readonly id: number; readonly text: string } | undefined;
   replying: TelegramMessage | undefined;
   thinDraft: boolean;
+  thinAttach: ReturnType<typeof useChatSheet>["trigger"];
   botCommands: readonly TelegramBotCommand[];
   replyKeyboard: Extract<TelegramReplyMarkup, { readonly kind: "keyboard" }> | undefined;
   replyPlaceholder: string | undefined;
@@ -1606,6 +1635,7 @@ function ChatFooter({
       <ChatComposer
         unified
         thinDraft={thinDraft}
+        thinAttach={thinAttach}
         onSwapTarget={onOpenAlpha}
         onAttach={onOpenAttach}
         attachLabel="Attach media"
@@ -1648,6 +1678,7 @@ function ChatOverlays({
   canMessageProfile,
   forwarding,
   attaching,
+  thinClose,
   replying,
   toast,
   photoPreview,
@@ -1683,6 +1714,7 @@ function ChatOverlays({
   canMessageProfile: boolean;
   forwarding: TelegramMessage | undefined;
   attaching: boolean;
+  thinClose: ReturnType<typeof useChatSheet>["close"];
   replying: TelegramMessage | undefined;
   toast: string | undefined;
   photoPreview: { readonly src: string; readonly name: string } | undefined;
@@ -1738,6 +1770,7 @@ function ChatOverlays({
       />
       <AttachMediaSheet
         open={attaching}
+        thinClose={thinClose}
         chatTitle={title}
         replySender={replying === undefined ? undefined : (replying.out ? "You" : replying.fromName ?? title)}
         replyExcerpt={replying === undefined ? undefined : messagePreview(replying)}
@@ -2212,7 +2245,6 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   const [photoPreview, setPhotoPreview] = useState<{ readonly src: string; readonly name: string } | undefined>(undefined);
   const [openedDocument, setOpenedDocument] = useState<TelegramDocumentTarget>();
   const [forwarding, setForwarding] = useState<TelegramMessage | undefined>(undefined);
-  const [attaching, setAttaching] = useState(false);
   const [chatSearch, setChatSearch] = useState<ChatSearch>();
   const searchingInChat = chatSearch !== undefined;
   const { toast, notify, copy } = useCopyToast(runtime);
@@ -2283,9 +2315,18 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
     };
   }, [bindScroll, bindJumpScroller]);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
-  const ordinaryChat = state.replyTo === 0 && editing === undefined && !attaching
+  const cleanChat = state.replyTo === 0 && editing === undefined
     && forwarding === undefined && photoPreview === undefined && shown.proposal === undefined
     && state.op.outcome !== "Sent" && !state.deleteReview.showing;
+  const visit = standalone && cleanChat && profile === undefined && openedDocument === undefined && composable
+    && state.kind !== "BroadcastChannel" && draft === "" && !searchingInChat && !shown.chatSearching && !pinBusy
+    ? telegramChatVisit(shown) : undefined;
+  const attachments = useChatSheet("telegram-attachments", visit, () => {
+    const latest = desk.shown.get();
+    return visit !== undefined && !latest.chatSearching && telegramChatVisit(latest) === visit
+      && ConversationMachine.composable(latest.conversation.state);
+  });
+  const ordinaryChat = cleanChat && !attachments.open;
   const unobstructed = ordinaryChat && profile === undefined && openedDocument === undefined;
   const canOfferDraft = shown.status?.auth.stage === "Authenticated" && composable && state.kind !== "BroadcastChannel" && unobstructed;
   const thinDraft = canOfferDraft && !searchingInChat;
@@ -2415,15 +2456,16 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
         botCommands={state.chat === TELEGRAM_SERVICE_ACCOUNT ? [] : shown.botCommands} replyKeyboard={stage3.activeReplyKeyboard}
         replyPlaceholder={stage3.replyPlaceholder} commandsOpen={stage3.commandsOpen} onCommandsOpenChange={stage3.setCommandsOpen}
         onSendQuickText={stage3.sendQuickText} onDismissReplyKeyboard={stage3.dismissReplyKeyboard} onDraftChange={setDraft}
-        onClearEdit={() => setEditing(undefined)} onOpenAlpha={openAlpha} onOpenAttach={() => setAttaching(true)} />
+        onClearEdit={() => setEditing(undefined)} onOpenAlpha={openAlpha} onOpenAttach={attachments.onOpen}
+        thinAttach={attachments.trigger} />
       <ChatOverlays runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} title={title} selfUserId={selfUserId}
         ownerPeer={ownerPeer} muted={muted} muting={muting} profile={profile} canMessageProfile={canMessageProfile} forwarding={forwarding}
-        attaching={attaching} replying={replying} toast={toast} photoPreview={photoPreview} openedDocument={openedDocument}
+        attaching={attachments.open} thinClose={attachments.close} replying={replying} toast={toast} photoPreview={photoPreview} openedDocument={openedDocument}
         webAppLaunch={stage3.webAppLaunch} callbackAlert={stage3.callbackAlert}
         closeDocumentForAlpha={fileVisit === undefined ? undefined : bindFileClose} onCloseProfile={closeProfile}
         closeProfileForAlpha={profileVisit === undefined ? undefined : bindProfileClose} onOpenPeerDm={openPeerDm}
         onCopyHandle={copyHandle} onCopyUrl={copyUrl} onForward={handleForwardTo} onCloseForward={() => setForwarding(undefined)}
-        onSendMedia={handleSendMedia} onCloseAttach={() => setAttaching(false)} onClosePhotoPreview={() => setPhotoPreview(undefined)}
+        onSendMedia={handleSendMedia} onCloseAttach={attachments.onClose} onClosePhotoPreview={() => setPhotoPreview(undefined)}
         onCloseDocument={() => setOpenedDocument(undefined)} onCloseWebApp={stage3.closeWebApp} onCloseCallbackAlert={stage3.closeCallbackAlert} />
     </div>
   );

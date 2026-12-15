@@ -1,6 +1,7 @@
-// spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.ipc.CalendarReminderRequest
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import java.time.LocalDate
 import java.time.ZoneId
@@ -49,6 +50,7 @@ class CalendarSnoozeTest {
         return shown
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
     @Test fun oneTapSavesOnlyTheSelectedRevisionAndKeepsTheOriginalDueTimeAcrossMidnight() = runTest {
         val sibling = item.copy(id = "other")
         owner.rows = listOf(item, sibling)
@@ -78,6 +80,7 @@ class CalendarSnoozeTest {
         assertEquals(1, requests.size)
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
     @Test fun unalertedCompletedAndStaleSelectionsDoNotSend() = runTest {
         val previous = detail()
         receipt.complete(false)
@@ -91,6 +94,7 @@ class CalendarSnoozeTest {
         assertTrue(requests.isEmpty())
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
     @Test fun anUnknownResultRefreshesAndNeverInventsOrRetargetsAnAlert() = runTest {
         val selected = detail()
         owner.rows = listOf(item.copy(id = "other"))
@@ -103,6 +107,7 @@ class CalendarSnoozeTest {
         assertEquals("Couldn’t confirm snooze. Check Reminders before trying again.", shown.statusBanner)
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
     @Test fun acceptedWithMissingFeedAcknowledgesTheSaveWithoutReusingAnOldRow() = runTest {
         val selected = detail()
         owner.incomplete = true
@@ -114,6 +119,7 @@ class CalendarSnoozeTest {
         assertEquals("Snooze saved for 10 minutes.", shown.statusBanner)
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
     @Test fun aLaggingFeedCannotReofferTheRevisionAlreadySaved() = runTest {
         val selected = detail()
         receipt.complete(true)
@@ -125,6 +131,7 @@ class CalendarSnoozeTest {
         assertEquals(1, requests.size)
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
     @Test fun anOldOwnersReplyOrAnExitCannotClearANewerAttemptOrReopenThePage() = runTest {
         val first = detail()
         val old = async(start = CoroutineStart.UNDISPATCHED) { store.snoozeReminder(first) }
@@ -147,6 +154,7 @@ class CalendarSnoozeTest {
         assertEquals(2, requests.size)
     }
 
+    // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
     @Test fun cancellationRetiresTheAttemptAndItsStaleSelection() = runTest {
         val selected = detail()
         val active = async(start = CoroutineStart.UNDISPATCHED) { store.snoozeReminder(selected) }
@@ -155,5 +163,120 @@ class CalendarSnoozeTest {
         assertNull(shown.selectedReminder)
         assertFalse(store.snoozeReminder(selected))
         assertEquals(1, requests.size)
+    }
+
+    private fun calendarOwner(epoch: Long = 5L) = requireNotNull(ResidentSession.read(
+        """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":$epoch}""",
+    ))
+
+    // spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
+    @Test fun onlyTheReviewedAttemptCanOfferUndoForFiveSecondsOfTheSameVisit() = runTest {
+        assertTrue(store.startChange(detail()))
+        val first = shown
+        val frame = CalendarScreenFrame(first, day, emptySet(), setOf(CLOSE_REMINDER_LABEL, "Mark complete"))
+        val controls = ScreenActions<Any, CalendarScreenFrame> { store.calendarScreenSurface(it) { null } }
+        assertNull(controls.offer(this, frame))
+        assertTrue(CalendarContextBuilder.fromState(first, zone).sensitive)
+        assertFalse(store.startChange(first))
+        assertFalse(store.snoozeReminder(first))
+        assertTrue(store.submitChange(first, calendarOwner(), 100L) { request, _ ->
+            assertFalse(request.argument.contains(item.title))
+            assertFalse(request.matches(calendarOwner(6)))
+            assertNull(CalendarReminderRequest.read(request.argument, now, 99L, zone))
+            assertNull(CalendarReminderRequest.read(request.argument, now + 15_001L, 100L, zone))
+            assertNull(CalendarReminderRequest.read(request.argument, now, 100L, ZoneId.of("UTC")))
+            assertNull(request.answer(request.receipt(3, true)))
+            request.receipt(4, true)
+        })
+        val offer = requireNotNull(shown.changing?.undo)
+        assertEquals(1L, offer.remaining(now + 4_999L, 100L))
+        assertEquals(0L, offer.remaining(now, 5_100L))
+        assertEquals(0L, offer.remaining(now - 1, 100L))
+        assertFalse(store.submitChange(first, calendarOwner(), 100L) { _, _ -> error("duplicate attempt") })
+        assertTrue(store.submitChange(shown, calendarOwner(), 101L) { request, _ ->
+            assertEquals(4, request.revision)
+            assertEquals(offer.request.attempt, request.undo)
+            assertNull(request.answer(request.receipt(5, true)))
+            request.receipt(5, false)
+        })
+        assertNull(shown.changing)
+        assertNull(shown.selectedReminder)
+        assertEquals("Completion undone.", shown.statusBanner)
+    }
+
+    // spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
+    @Test fun cancelOwnerSwitchAndLostReceiptRetireTheAttemptWithoutRetry() = runTest {
+        assertTrue(store.startChange(detail()))
+        val wait = CompletableDeferred<Unit>()
+        val sending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.submitChange(shown, calendarOwner(), 100L) { _, _ -> wait.await(); null }
+        }
+        sending.cancelAndJoin()
+        assertNull(shown.changing)
+        assertNull(shown.selectedReminder)
+        assertTrue(store.startChange(detail()))
+        var sends = 0
+        val stale = shown
+        assertFalse(store.submitChange(stale, calendarOwner(), 100L) { request, _ ->
+            sends++
+            request.receipt(4, true) + "bad"
+        })
+        assertNull(shown.changing)
+        assertNull(shown.selectedReminder)
+        assertTrue(shown.statusBanner.orEmpty().contains("confirm"))
+        assertFalse(store.submitChange(stale, calendarOwner(), 100L) { _, _ -> error("retry") })
+        assertEquals(1, sends)
+        assertTrue(store.startChange(detail()))
+        val visit = shown
+        val late = async(start = CoroutineStart.UNDISPATCHED) {
+            store.submitChange(visit, calendarOwner(), 100L) { request, _ ->
+                wait.await()
+                request.receipt(4, true)
+            }
+        }
+        assertFalse(store.submitChange(shown, calendarOwner(), 100L) { _, _ -> error("second send") })
+        store.setRemoteClient(Owner(listOf(item.copy())))
+        assertTrue(store.startChange(detail()))
+        val replacement = shown
+        wait.complete(Unit)
+        assertFalse(late.await())
+        assertSame(replacement, shown)
+        assertNull(shown.changing?.undo)
+        assertNull(shown.statusBanner)
+    }
+
+    // spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
+    @Test fun aTimeInTheSpringGapOrTheRepeatedFallHourCannotReachTheConfirmation() {
+        val ny = ZoneId.of("America/New_York")
+        val change = ReminderChange(item.copy(completedAtMs = now, recurrence = "none"), ny)
+        assertNull(change.chosen("2028-03-12", "02:30"))
+        assertNull(change.chosen("2028-11-05", "01:30"))
+        assertNull(change.chosen("2028-04-31", "10:30"))
+        assertEquals(LocalDate.of(2028, 3, 12).atTime(3, 30).atZone(ny).toInstant().toEpochMilli(),
+            change.chosen("2028-03-12", "03:30"))
+    }
+
+    // spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
+    @Test fun aCompletedReminderNeedsASeparateFutureTimeAndFinalOwnerReview() = runTest {
+        owner.rows = listOf(item.copy(completedAtMs = now, recurrence = "none", alertMinutes = 10))
+        assertTrue(store.startChange(detail()))
+        assertFalse(store.submitChange(shown, calendarOwner(), 100L) { _, _ -> error("no target") })
+        store.reviewTime(shown, item.dueAt(zone) + 60_000L)
+        assertNull(shown.changing?.target)
+        assertTrue(shown.changing?.error != null)
+        val target = item.dueAt(zone) + 86_400_000L
+        store.reviewTime(shown, target)
+        val first = shown
+        store.cancelChange(first)
+        assertNull(shown.changing?.target)
+        assertFalse(store.submitChange(first, calendarOwner(), 100L) { _, _ -> error("cancelled") })
+        store.reviewTime(shown, target)
+        assertTrue(store.submitChange(shown, calendarOwner(), 100L) { request, _ ->
+            assertEquals(target, request.target)
+            assertNull(request.answer(request.receipt(5, true)))
+            request.receipt(5, false)
+        })
+        assertNull(shown.selectedReminder)
+        assertEquals("Reminder rescheduled.", shown.statusBanner)
     }
 }

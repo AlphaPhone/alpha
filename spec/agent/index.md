@@ -95,6 +95,23 @@ pure def lawLocalLaunchAcceptsReady(launch: int): bool =
   localLaunchReady(TypedHealth({ status: 200, ready: true, runtimeOk: true, running: true, epoch: launch }), launch)
 ```
 
+### A thin app accepts status only from its current subscription
+
+In the optional Capacitor suite, each screen keeps one status subscription
+for its connected Core broker. Only newer events for that subscription can
+reach the screen. Disconnecting, replacing the broker or closing the screen
+retires the previous subscription. If registration finishes late, the app
+removes it from the original broker without disturbing the replacement.
+
+```quint
+pure def thinStatusAccepted(linked: bool, active: int, callback: int, seen: int, incoming: int): bool =
+  linked and active > 0 and active == callback and incoming > 0 and incoming > seen
+
+pure def lawThinStatusRejectsRetiredOrRepeated(linked: bool, active: int, callback: int, seen: int, incoming: int): bool =
+  (not(linked) or callback != active or incoming <= seen) implies
+    not(thinStatusAccepted(linked, active, callback, seen, incoming))
+```
+
 ### Settings verifies the current resident session
 
 Settings checks Core's signature before binding to the agent or platform
@@ -139,14 +156,33 @@ cannot replay a message, voice request or approval.
 
 Core shares a single outstanding wake check across status queries,
 subscriptions and requests that find the resident unavailable. A
-failed check frees the next attempt. A refused runtime inventory
-waits for an explicit restart, a changed owner or a replacement
-runtime. Temporary verification I/O failures use the same bounded
-restart delays as other recoverable starts.
+failed check frees the next attempt. Destroying a broker retires
+that instance's Binder. It cannot admit another status query or
+lifecycle command, even one still waiting to start or stop the agent.
+A replacement broker keeps its own authority.
+
+A refused runtime inventory or an exhausted local recovery waits for
+an explicit restart, a replacement runtime or a change of sign-in or
+provider key as described in [Account](../app/account/index.md).
+A preference notice for the same owner and key cannot lift
+that refusal. Temporary verification I/O failures use the same
+bounded restart delays as other recoverable starts.
 
 ```quint
 pure def overlayBindingCurrent(wanted: bool, active: int, callback: int): bool =
   wanted and active > 0 and callback == active
+pure def brokerAdmission(verified: bool, alive: bool, stillAlive: bool): bool =
+  verified and alive and stillAlive
+
+pure def lawBrokerRetirementWithdrawsAdmission(verified: bool, alive: bool): bool =
+  not(brokerAdmission(verified, alive, false)) and not(brokerAdmission(verified, false, alive))
+
+pure def retryAfterPreference(exhausted: bool, sameOwner: bool, sameKey: bool): bool =
+  not(exhausted and sameOwner and sameKey)
+
+pure def lawPreferenceCannotRearmTheSameLaunch(sameOwner: bool, sameKey: bool): bool =
+  retryAfterPreference(true, sameOwner, sameKey) iff (not(sameOwner) or not(sameKey))
+
 pure def lawRetiredOverlayBindingsStayRetired(wanted: bool, active: int, callback: int): bool =
   (not(wanted) or active <= 0 or callback != active) implies not(overlayBindingCurrent(wanted, active, callback))
 ```
@@ -783,7 +819,10 @@ pure val slackSendGuidance: str = "To send a direct message to a named person, s
 
 ### Inbox reads today's incoming mail or important reply candidates through the connected account
 
-Today's incoming search uses the start and end of the owner's civil day.
+Today's incoming search uses the start and exclusive end of the owner's
+civil day when the question arrived. A delayed tool call across midnight
+keeps that day, including a 23- or 25-hour day. Without a turn timestamp
+the agent uses the time of the lookup.
 An important-mail search returns bounded candidates, and an importance
 label alone cannot show that a reply is needed or that the owner already
 replied. When reporting a candidate, say the assessment comes from
@@ -2014,6 +2053,28 @@ pure val nativeControlRoutes: List[Route] = List(
 )
 ```
 
+### Only the signed-in native launch can derive a workflow approval notice identity
+
+The private route `POST /api/alpha-runtime/workflow-notice` lets Core
+derive the same approval notice identifier and binding that standalone
+Workflows uses. A request of at most 2,048 bytes names the resident
+epoch, workflow, version, run, node and iteration. The signed-in launch
+supplies the organization, user and agent. The response carries the
+opaque scope, notice identifier and binding only. It neither authorizes
+a notification nor reads, opens or decides an approval. The page has
+no access to this route.
+
+```quint
+pure val nativeWorkflowNotice = "/api/alpha-runtime/workflow-notice"
+pure val nativeWorkflowNoticeLimit = 2048
+
+pure def workflowNoticeIdentityAdmitted(signedIn: bool, resident: int, requested: int): bool =
+  signedIn and resident > 0 and requested == resident
+
+pure def lawWorkflowNoticeIdentitiesAreForTheCurrentLaunch(signedIn: bool, resident: int, requested: int): bool =
+  workflowNoticeIdentityAdmitted(signedIn, resident, requested) implies (signedIn and requested > 0 and requested == resident)
+```
+
 ### The native route inventory includes the phone's private Drive review
 
 Only the native table admits `POST /api/alpha-runtime/drive-review`.
@@ -2045,6 +2106,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
   { method: Post, path: nativeDriveReview, stream: false },
+  { method: Post, path: nativeWorkflowNotice, stream: false },
   { method: Post, path: nativeActionUpgrade, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },

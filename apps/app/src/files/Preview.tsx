@@ -3,7 +3,7 @@ import { Alert, Button, cn, dockClearance, FilesCard, filesCardCancel, FilesRow,
 import { Effect, Option, type ManagedRuntime } from "effect";
 import { memo, type RefObject, type SyntheticEvent, useCallback, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FileText, FolderInput, Info, Mail, MessageCircle, Pause, Pencil, Play, Share2, Trash2, Volume2, VolumeX, X } from "lucide-react";
-import type { Machine as Browser } from "../../gen/app__files.effect.vibe";
+import { Machine as Browser } from "../../gen/app__files.effect.vibe";
 import { previewActionReady, type Files } from "../../gen/app__files.ts";
 import { useMachine as useFiles } from "../../gen/app__files.react.ts";
 import { Machine } from "../../gen/app__files__preview.effect.vibe";
@@ -69,11 +69,17 @@ function firstPdfPageDrawn(preview: Element, state: PreviewState): boolean {
     && pdfPageDrawn(preview, pdfPageMark(state));
 }
 
-/** Whether the exact opened file is in the visible image, PDF or paused media preview. @throws {never} */
+/** Whether the exact opened file has appeared in its local preview. @throws {never} */
 export function listedPreviewDrawn(preview: Element, state: PreviewState, kind: ListedPreviewKind, content: Content): boolean {
   if (kind === "Pdf") return firstPdfPageDrawn(preview, state);
-  if (state.secret || !loaded(state) || content.viewer !== state.viewer || content.uri === undefined
+  if (state.secret || !loaded(state) || content.viewer !== state.viewer
     || preview.getAttribute("data-alpha-thin-ready") !== JSON.stringify([state.viewer, state.revision])) return false;
+  if (kind === "Text") {
+    const first = preview.querySelector("[data-alpha-files-text-card]");
+    return state.kind === "Text" && content.listedText !== undefined && content.text !== undefined
+      && preview.getAttribute("data-alpha-thin-layer") === "files-preview" && first !== null && screenFullyVisible(first);
+  }
+  if (content.uri === undefined) return false;
   if (kind === "Image") {
     const image = preview.querySelector<HTMLImageElement>("img[data-alpha-files-preview-image]");
     return state.kind === "Photo" && preview.getAttribute("data-alpha-thin-layer") === "files-preview"
@@ -86,6 +92,43 @@ export function listedPreviewDrawn(preview: Element, state: PreviewState, kind: 
   return player !== null && player.getAttribute("src") === content.uri && player.currentSrc === player.src && player.paused
     && player.currentTime === 0 && !player.error && player.readyState >= HTMLMediaElement.HAVE_METADATA && screenFullyVisible(player)
     && (!(player instanceof HTMLVideoElement) || (player.videoWidth > 0 && player.videoHeight > 0));
+}
+
+function createTextCloseBinding(input: {
+  readonly runtime: PreviewProps["runtime"];
+  readonly previewRef: RefObject<HTMLElement | null>;
+  readonly content: Content;
+  readonly state: PreviewState;
+  readonly grant: number;
+  readonly file: Grant | undefined;
+}) {
+  const { runtime, previewRef, content, state, grant, file } = input;
+  const { listedText } = content;
+  const captureTextClose = (button: HTMLButtonElement) => {
+    const preview = previewRef.current;
+    const library = preview?.parentElement?.querySelector<HTMLElement>("[data-alpha-thin-layer='files-library']");
+    const visit = library?.dataset.alphaThinReady;
+    if (!listedText || !preview?.contains(button) || !library?.inert || visit === undefined
+      || listedText.grant !== grant || !file || seeScreen(button.ownerDocument)?.root !== preview) return undefined;
+    const current = runtime.runSync(Effect.gen(function* () {
+      const shown = yield* Effect.flatMap(Machine, (machine) => machine.get());
+      const folder = yield* Effect.flatMap(Browser, (machine) => machine.get());
+      const opened = yield* Opened;
+      return shown.viewer === state.viewer && shown.item === state.item && shown.revision === state.revision
+        && !shown.secret && loaded(shown) && folder.listing.ticket === listedText.ticket
+        && (yield* opened.content()) === content && Option.getOrUndefined(yield* opened.grant(grant)) === file;
+    }));
+    if (!current) return undefined;
+    return (anchor: Element) => !preview.isConnected && anchor.contains(library) && !library.inert
+      && library.dataset.alphaFilesNavigation === visit && library.dataset.alphaThinReady === visit;
+  };
+  const bindTextClose = (button: HTMLButtonElement | null) => {
+    if (!button || !listedText) return;
+    const release = bindScreenControlVisit(button, listedText);
+    const unbind = thinScreenDestination(button, () => captureTextClose(button), listedText);
+    return () => { release(); unbind(); };
+  };
+  return { captureTextClose, bindTextClose };
 }
 
 function createDetailsCloseBinding(input: {
@@ -156,7 +199,9 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const mine = content.viewer === state.viewer && loaded(state);
   const pdf = state.kind === "Pdf";
   const photo = state.kind === "Photo";
-  const privateTitle = pdf || photo;
+  const listedText = mine && state.kind === "Text" ? content.listedText : undefined;
+  const ownerHandoff = listedText ? "" : undefined;
+  const privateTitle = pdf || photo || listedText !== undefined;
   const privateFile = state.secret || (state.kind === "Text" && !mine);
   const grant = recent.state.shown.key === state.item ? recent.state.shown.grant : 0;
   const file = Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))));
@@ -178,6 +223,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     && details.revision === state.revision && details.grant === grant;
   const thinDetails = !privateFile && showDetails ? "files-preview-details" : undefined;
   const previewVisit = !privateFile && (showDetails || state.kind === "Pdf") ? JSON.stringify([state.viewer, state.revision]) : undefined;
+  const { captureTextClose, bindTextClose } = createTextCloseBinding({ runtime, previewRef, content, state, grant, file });
   const closeDetails = () => setDetails((visit) => visit === details ? undefined : visit);
   const { readDetailsClose, bindDetailsClose } = createDetailsCloseBinding({
     runtime, contentShelf, detailsRef, previewRef, detailsOpen, thinDetails, details, facts,
@@ -234,7 +280,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   return (
     <section ref={focusOnOpen} role="dialog" aria-label={photo && !privateFile ? "Image preview" : mediaLayer === undefined ? "Preview" : media === "audio" ? "Audio preview" : "Video preview"} tabIndex={-1} data-alpha-subview="files-preview"
       data-alpha-thin-layer={previewLayer} data-alpha-thin-describe={mediaLayer === undefined ? undefined : ""}
-      data-alpha-files-image-preview={photo && !privateFile ? "" : undefined}
+      data-alpha-files-local-preview={(photo || listedText !== undefined) && !privateFile ? "" : undefined}
       data-alpha-thin-ready={previewVisit}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.contains(event.target as Node) || !owner({ type: "close" })) return;
@@ -243,18 +289,32 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
       }}
       className={cn("absolute inset-0 z-20 flex flex-col overflow-hidden bg-background text-foreground focus-visible:outline-none motion-safe:animate-rise", launcherTop)}>
         <div className={cn("flex min-h-13 shrink-0 items-center gap-0.5 px-2 [&_button]:size-13", launcherInnerHeader)}>
-          {owner({ type: "close" }) && <Button variant="ghost" size="icon" aria-label="Close" data-alpha-thin-control="files-library" onClick={() => tell({ type: "close" })}><ChevronLeft /></Button>}
+          {owner({ type: "close" }) && <Button variant="ghost" size="icon" aria-label="Close" data-alpha-thin-control="files-library"
+            ref={listedText ? bindTextClose : undefined} data-screen-press-receipt={listedText ? "" : undefined}
+            onClick={(event) => {
+              const button = event.currentTarget;
+              if (listedText && claimScreenPress(button, async () => {
+                const arrived = captureTextClose(button);
+                if (!arrived) return false;
+                await send({ type: "close" }, From.owner);
+                return { destination: "same-view", confirmed: () => {
+                  const root = seeScreen(button.ownerDocument)?.root;
+                  return root !== undefined && arrived(root);
+                } };
+              })) return;
+              tell({ type: "close" });
+            }}><ChevronLeft /></Button>}
           <div className="flex-1" />
           {(askAlpha || openElsewhere || forget || email || owner(picture) || share || showDetails || (showRename && !renameTitle) || owner(move) || owner(trash)) && (
             <Menu withheld={privateFile}>
               <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="File actions" data-alpha-thin-control="files-preview-options"><Ellipsis /></Button></MenuTrigger>
               <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel} data-alpha-thin-layer="files-preview-options" data-alpha-thin-describe="">
-                {share && <MenuItem className={actionRow} onSelect={() => tell({ type: "shareFile" })}><Share2 />Share</MenuItem>}
+                {share && <MenuItem className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell({ type: "shareFile" })}><Share2 />Share</MenuItem>}
                 {owner(move) && <MenuItem className={actionRow} onSelect={() => tell(move)}><FolderInput />Add to folder</MenuItem>}
-                {email && <MenuItem aria-label="Use in email" className={actionRow} onSelect={() => tell(offer)}><Mail />Email</MenuItem>}
-                {askAlpha && <MenuItem className={actionRow} onSelect={() => tell({ type: "askAlpha" })}><LogoMark className="size-5" />Ask Alpha</MenuItem>}
+                {email && <MenuItem aria-label="Use in email" className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell(offer)}><Mail />Email</MenuItem>}
+                {askAlpha && <MenuItem className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell({ type: "askAlpha" })}><LogoMark className="size-5" />Ask Alpha</MenuItem>}
                 {owner(picture) && <MenuItem className={actionRow} onSelect={() => tell(picture)}><MessageCircle />Use in Messages</MenuItem>}
-                {openElsewhere && <MenuItem className={actionRow} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{isAndroidNative() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
+                {openElsewhere && <MenuItem className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{isAndroidNative() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
                 {showRename && !renameTitle && <MenuItem className={actionRow} data-alpha-thin-control="files-rename" onSelect={startRename}><Pencil />Rename</MenuItem>}
                 {forget && <MenuItem className={actionRow} onSelect={() => tell({ type: "forget" })}><X />Forget</MenuItem>}
                 {showDetails && <MenuItem className={actionRow} data-alpha-thin-control={thinDetails}
@@ -265,13 +325,13 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           )}
         </div>
         <div data-screen-withheld={privateFile ? "" : undefined} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-6 pt-1", dockClearance)}>
-          <h2 aria-label={renameTitle && !photo ? name : undefined} data-screen-withheld={media !== undefined || (privateTitle && !renameTitle) ? "" : undefined} className="font-display text-title font-light break-words">
+          <h2 aria-label={renameTitle && !photo && !listedText ? name : undefined} data-screen-withheld={media !== undefined || (privateTitle && !renameTitle) ? "" : undefined} className="font-display text-title font-light break-words">
             {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} data-screen-label={privateTitle ? "Rename" : undefined}
               data-alpha-thin-control="files-rename" className="block w-full text-left" onClick={startRename}>
               {privateTitle ? <span data-screen-withheld="">{name}</span> : name}
             </button> : name}
           </h2>
-          {facts !== undefined && <p data-screen-withheld={photo || pdf || media !== undefined ? "" : undefined} className="mt-2.5 mb-5 flex items-start gap-2.5 text-sm wrap-anywhere text-muted-foreground"><span aria-hidden data-facts-slot className="size-4.5 shrink-0" />{caption}</p>}
+          {facts !== undefined && <p data-screen-withheld={privateTitle || media !== undefined ? "" : undefined} className="mt-2.5 mb-5 flex items-start gap-2.5 text-sm wrap-anywhere text-muted-foreground"><span aria-hidden data-facts-slot className="size-4.5 shrink-0" />{caption}</p>}
           {state.attempt.outcome === "Unknown" && state.offered.item === state.item && state.offered.revision === state.revision && <Alert variant="warn">Offer unconfirmed</Alert>}
           {!usable(state) && <Alert variant="warn">File unavailable</Alert>}
           {state.content.status === "Loading" && <Spinner label="Opening the file" />}
@@ -323,6 +383,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
               ref={renameInputRef}
               aria-label="Name"
               data-alpha-thin-control=""
+              data-screen-value-withheld={listedText ? "" : undefined}
               value={rename?.name ?? ""}
               onChange={(event) => setRename(rename && { ...rename, name: event.target.value })}
               className="rounded-md"
@@ -529,7 +590,7 @@ const TextCards = memo(function TextCards({ name, text }: { readonly name: strin
     <div key={rows[0]?.number} data-screen-withheld=""
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": v119's paper stays white with dark text in either app theme
       className="light mt-5 aspect-[0.77] rounded-frame bg-background px-6.5 py-7.5 text-foreground shadow-md ring-1 ring-border [contain-intrinsic-size:auto_32rem] [content-visibility:auto]">
-      <p className="mb-4.5 font-display text-quote font-normal">{rows[0]?.number === 1 ? name : `${name} (continued)`}</p>
+      <p data-alpha-files-text-card={rows[0]?.number === 1 ? "" : undefined} className="mb-4.5 font-display text-quote font-normal">{rows[0]?.number === 1 ? name : `${name} (continued)`}</p>
       <ol className="mb-4">
         {rows.map(({ number, words }) => (
           <li key={number} className="flex gap-2.5 border-b py-1.5 text-badge">

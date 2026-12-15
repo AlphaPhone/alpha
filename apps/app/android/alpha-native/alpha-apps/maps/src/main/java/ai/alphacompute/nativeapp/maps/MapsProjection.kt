@@ -179,10 +179,14 @@ object MapsProjection {
         viewportWidthPx: Float,
         viewportHeightPx: Float,
         renderTileSize: Double = BASE_TILE_SIZE,
+        minTileZoom: Int = MIN_ZOOM.toInt(),
+        maxTileZoom: Int = MAX_ZOOM.toInt(),
     ): List<VisibleTilePlacement> {
         if (viewportWidthPx <= 0f || viewportHeightPx <= 0f) return emptyList()
         val clampedZoom = clampZoom(zoom)
-        val tileZoom = floor(clampedZoom).toInt().coerceIn(MIN_ZOOM.toInt(), MAX_ZOOM.toInt())
+        val lo = minTileZoom.coerceIn(0, 22)
+        val hi = maxTileZoom.coerceIn(lo, 22)
+        val tileZoom = floor(clampedZoom).toInt().coerceIn(lo, hi)
         val scale = 2.0.pow(clampedZoom - tileZoom)
         val drawnTilePx = (renderTileSize * scale).toFloat()
         val tileCount = 1 shl tileZoom

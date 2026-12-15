@@ -315,11 +315,32 @@ pure def sometimesSavedDraftBack(c: Composer): bool =
 > nothing, marked as Alpha's, undone with one tap, and never sent without
 > my tap.
 
+The owner asks for a draft in Ask Alpha. A proposal with text shows the
+recipient and the words for review before **Open draft** brings them to
+Messages. An answer without a proposal leaves the composer alone.
+**Message attachments** offers **Add media** and **Camera**. Opening that
+sheet never requests a suggested reply or shares the conversation with
+the agent.
+
+In standalone Messages, when the ordinary **Message** field offers a
+reviewed reply and the phone supports pictures, Ask Alpha can press
+**Message attachments**. The untouched picker offers only **Close message
+attachments**. The same empty reply in the same conversation must return.
+The owner chooses pictures or uses the camera. The offer contains no
+names, numbers, messages or pictures. Starting a new conversation, editing
+the reply or opening a private conversation leaves this control with the owner.
+
 ### Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is
 
+A picture alone occupies the draft. If the owner attaches one while a
+suggestion is on its way, the reply cannot add text to that picture.
+
 ```quint
+pure def emptyForAlpha(c: Composer): bool =
+  c.slot.author == Nobody and c.pictures == 0 and not(bound(c))
+
 pure def canSuggest(c: Composer): bool =
-  c.thread > 0 and c.slot.author == Nobody and c.suggestion.status != R::Loading and not(bound(c))
+  c.thread > 0 and emptyForAlpha(c) and c.suggestion.status != R::Loading
 
 pure def suggest(c: Composer): Moved =
   val suggestion = R::ask(c.suggestion)
@@ -328,7 +349,7 @@ pure def suggest(c: Composer): Moved =
 pure def canSuggested(c: Composer, ticket: int): bool = c.thread > 0 and R::canAnswer(c.suggestion, ticket)
 
 pure def suggested(c: Composer, ticket: int, ok: bool): Composer =
-  val landed = ok and c.slot.author == Nobody and not(bound(c))
+  val landed = ok and emptyForAlpha(c)
   { ...c, suggestion: R::answer(c.suggestion, ok),
     slot: if (landed) { author: AlphaWrote, draft: D::edit(c.slot.draft) } else c.slot }
 ```
@@ -354,8 +375,8 @@ as a number handed to it. After the owner reviewed the latest sender’s full
 number and the agent's reply named its Android thread, a follow-up draft
 uses that exact thread only while Android still shows the same sole
 recipient there. Its text becomes Alpha's draft there, for the owner to
-edit and send. A draft already written, or one held by a send, is
-left as it is, and the agent is told the draft is occupied; with no
+edit and send. A draft holding text or pictures, or one held by a send,
+stays as it is, and the agent is told the draft is occupied. With no
 conversation open it is told none is selected. A draft with no text
 only opens a conversation, at once and with no card, as the owner asked
 ("open my messages with Sam"): the conversation of a number the owner
@@ -372,7 +393,7 @@ or saying that no contact matches, and the agent is told which.
 pure def canAgentDrafted(c: Composer, thread: int): bool = c.thread > 0 and thread == c.thread
 
 pure def agentDrafted(c: Composer, thread: int): Composer =
-  if (c.slot.author == Nobody and not(bound(c)))
+  if (emptyForAlpha(c))
     { ...c, slot: { author: AlphaWrote, draft: D::edit(c.slot.draft) }, suggestion: { ...c.suggestion, status: R::Idle } }
   else c
 ```
@@ -396,10 +417,13 @@ pure def lawAnAddressedDraftCannotSend(recipient: str, body: str, sim: int): boo
 
 ### Alpha writes a draft only where the owner had written nothing, and a draft of Alpha's saved meanwhile replaces the owner's only by the owner's choice
 
+A suggestion and a proposal both require an empty draft with no
+pictures and no pending send.
+
 ```quint
 pure def stepAlphaWritesOnlyAnEmptyDraft(before: Composer, via: str, after: Composer): bool =
   (after.slot.author == AlphaWrote and before.slot.author != AlphaWrote and after.thread == before.thread and via != "restart")
-    implies (((via == "suggested" or via == "agentDrafted") and before.slot.author == Nobody) or via == "takeSaved")
+    implies (((via == "suggested" or via == "agentDrafted") and emptyForAlpha(before)) or via == "takeSaved")
 ```
 
 ### Alpha's draft can be offered, saved, and undone

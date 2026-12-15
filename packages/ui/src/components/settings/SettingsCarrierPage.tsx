@@ -6,7 +6,7 @@ import { Spinner } from "../Spinner.tsx";
 import { SettingsAndroidRow } from "./SettingsAndroidRow.tsx";
 import { SettingsFactRow } from "./SettingsFactRow.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
-import { SettingsPage } from "./SettingsPage.tsx";
+import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import type { AndroidTold, SettingsAndroidProps } from "./vocabulary.ts";
 
 /** One identifier a carrier asks for, with what Android returned for it, or why it returned nothing. */
@@ -48,6 +48,8 @@ export type SettingsCarrierPageProps = SettingsAndroidProps & {
   told?: AndroidTold;
   /** Goes back to General. */
   onBack?: () => void;
+  /** Binds the return to General while only setup guidance is showing. */
+  backRef?: SettingsPageProps["backRef"];
 };
 
 const missing: Record<NonNullable<SettingsCarrierField["missing"]>, string> = {
@@ -59,7 +61,7 @@ const missing: Record<NonNullable<SettingsCarrierField["missing"]>, string> = {
  * On a phone, its current identifiers are forgotten on leaving the page and each can be copied on its own.
  * @model spec/app/settings/carrier.md
  */
-export function SettingsCarrierPage({ onPhone = true, fields, reading = false, failed = false, smsChoice = false, copied, onShow, onReadEid, onCopy, copyable, told, onBack, starting, onAndroid }: SettingsCarrierPageProps) {
+export function SettingsCarrierPage({ onPhone = true, fields, reading = false, failed = false, smsChoice = false, copied, onShow, onReadEid, onCopy, copyable, told, onBack, backRef, starting, onAndroid }: SettingsCarrierPageProps) {
   const android = { starting, onAndroid };
   const groups = new Map<string | undefined, SettingsCarrierField[]>();
   for (const field of onPhone ? fields : []) {
@@ -68,12 +70,14 @@ export function SettingsCarrierPage({ onPhone = true, fields, reading = false, f
     else group.push(field);
   }
   return (
-    <SettingsPage title="Carrier & SIM setup" told={told} onBack={onBack} backLabel="Back to General">
+    <SettingsPage title="Carrier & SIM setup" told={told} onBack={onBack} backLabel="Back to General"
+      backRef={backRef} backLayer={backRef ? "settings-general" : undefined} settled={backRef !== undefined}>
       <div role="status" aria-live="polite" className="empty:-mt-3">{onPhone && copied ? <Banner variant={copied === "copied" ? "info" : "warn"}>{copied === "copied" ? "Copied" : "Could not copy"}</Banner> : null}</div>
-      <ListGroup>
+      <ListGroup data-screen-withheld-view={onPhone && !backRef ? "" : undefined}>
         {!onPhone ? <SettingsFactRow title="Device identifiers" reading={{ word: "reported", value: "Available only on an Android phone" }} /> : null}
         {onPhone && reading ? <ListRow title="Reading identifiers…" leading={<SlidersHorizontal />} trailing={<Spinner size="sm" label="Reading" />} /> : null}
-        {onPhone && !reading && onShow ? <SettingsNavRow title={fields.length ? "Refresh identifiers" : "Show identifiers"} icon={<SlidersHorizontal />} onOpen={onShow} /> : null}
+        {onPhone && !reading && onShow ? <SettingsNavRow title={fields.length ? "Refresh identifiers" : "Show identifiers"} icon={<SlidersHorizontal />} onOpen={onShow}
+          data-story='spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"' data-quint="showIdentifiers" /> : null}
         <SettingsFactRow title="Private device information" description="Read only when you tap above. Values clear when you leave this page. Copy uses the Android clipboard." />
         {onPhone && failed ? <SettingsFactRow title="Read unavailable" description="Keep Alpha in front and the phone unlocked, then try again. You can also use Android device identifiers below." /> : null}
       </ListGroup>
@@ -81,14 +85,16 @@ export function SettingsCarrierPage({ onPhone = true, fields, reading = false, f
         <ListGroup key={heading ?? "identifiers"} heading={heading}>
           {rows.map(({ name, value, identifier, missing: why }) => (
             identifier && value !== undefined && onCopy && (copyable?.(value) ?? true)
-              ? <SettingsNavRow key={name} title={name} icon={<SlidersHorizontal />} detail={value} value="Copy" onOpen={() => onCopy(value)} />
+              ? <SettingsNavRow key={name} title={name} icon={<SlidersHorizontal />} detail={value} value="Copy" onOpen={() => onCopy(value)}
+                data-story='spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"' data-quint="copyValue" />
               : <SettingsFactRow key={name} title={name} reading={value !== undefined ? { word: "reported", value } : why ? { word: "reported", value: missing[why] } : undefined} />
           ))}
         </ListGroup>
       ))}
       {onPhone && onReadEid ? (
         <ListGroup>
-          <SettingsNavRow title="Read EID" icon={<SlidersHorizontal />} onOpen={onReadEid} />
+          <SettingsNavRow title="Read EID" icon={<SlidersHorizontal />} onOpen={onReadEid}
+            data-story='spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"' data-quint="askEid" />
         </ListGroup>
       ) : null}
       <ListGroup>

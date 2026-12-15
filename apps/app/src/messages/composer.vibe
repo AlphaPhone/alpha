@@ -14,7 +14,8 @@ import { busy, sentAll, uncertain } from "../../gen/app__messages__sending.effec
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import { Agent } from "../platform/index.vibe"
-import { Device, registered } from "../platform/index.vibe"
+import { Device, registered, launchSiblingApp } from "../platform/index.vibe"
+import { currentSurface } from "../surface.ts"
 import { ask } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Telephony, TelephonyAbsent, type TelephonyRefused, sendFromComposer, telephony, textingDefault } from "../platform/index.vibe"
@@ -603,8 +604,8 @@ effect function stageEdit<R = never>(thread: number, event: DraftEdit, change: P
   return try Semaphore.withPermit(store.edits, effect {
     if (!(try check)) return false
     const before = try machine.get()
-    if (before.thread !== thread || Composer.bound(before)) return false
-    if ((event.type === "agentDrafted" || event.type === "suggested") && (before.slot.author !== "Nobody" || before.pictures !== 0)) return false
+    const fromAlpha = event.type === "agentDrafted" || event.type === "suggested"
+    if (before.thread !== thread || (fromAlpha ? !Composer.emptyForAlpha(before) : Composer.bound(before))) return false
     const pending = store.conversations.stage(thread, before.slot.draft.edits + 1, change)
     if (pending === undefined) return false
     const result = machine.send(event, (current) => current.thread === thread && current.slot.draft.edits === before.slot.draft.edits) catch () => undefined
@@ -971,12 +972,23 @@ export effect function startNewMessage(handoff?: NewMessageOpening, lookingFor =
 }
 
 // spec/app/phone/voicemail.md, "Call back hands the caller's number to Phone and Message opens Messages with it"; spec/app/contacts/index.md, "Call and Message open Phone or Messages with the number filled in, and do nothing else"
-effect function newMessageFor(number: string, owner: MessageSource): void!!NewMessageHost {
+effect function newMessageFor(number: string, owner: MessageSource): void!!(NewMessageHost | Toasts | Said) {
   const address = number.trim().slice(0, 230)
   if (address === "") return
   const shell = try Shell
   const starting = try shell.get()
   if (starting.route !== owner.route || !showing(starting, owner.view)) return
+  const surface = currentSurface()
+  if (surface.mode === "app") {
+    if (surface.view !== owner.view) return
+    const [to] = messageRecipients(number)
+    if (to === undefined || number.includes(",") || !(try launchSiblingApp("Messages", "alpha://messages/compose",
+      JSON.stringify({ view: "Messages", action: "compose", from: owner.view, to })))) {
+      const current = try shell.get()
+      if (current.route === owner.route && showing(current, owner.view)) try say("Couldn’t open Messages", true)
+    }
+    return
+  }
   const event = starting.assistant === "Sheet" || starting.assistant === "Full"
     ? { type: "openCommsView", view: "Messages" } as const : { type: "openView", view: "Messages" } as const
   if (!(try contained(shell.send(event, (where) => where.route === owner.route), "the number handed to Messages"))) return
@@ -998,11 +1010,37 @@ effect function personReturned(route: number): void!!(Messages | Shell) {
   try contained(messages.send({ type: "returnToPerson" }, canReturnToPerson), "coming back to the conversation")
 }
 
+// spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft"
+/** A sibling can address one new, owner-editable draft from the current list. The receipt contains no number. */
+export effect function receiveMessageAddress(address: string): boolean!!(NewMessageHost | Device | Layers) {
+  if (address.includes(",") || messageRecipients(address)[0] !== address) return false
+  const store = try Drafts
+  const messages = try Messages
+  const shell = try Shell
+  const route = (try shell.get()).route
+  const touches = store.messageTouches.version()
+  const visible = effect {
+    const current = try shell.get()
+    return current.route === route && showing(current, "Messages") && current.image && current.assistant === "Bar"
+      && !current.drawer && !pageInert(try (try Layers).get()) && (try (try Device).showing())
+  }
+  const front = try Effect.timeoutOption(Stream.runHead(Stream.filter(messages.changes, (state) => state.front)), "3 seconds")
+  if (Option.isNone(front) || !(try visible) || !canNewMessage(try messages.get())
+    || store.messageHandoff.get() !== undefined || touches !== store.messageTouches.version()) return false
+  const offer = { route, address, phase: "Opening" } as const
+  store.messageHandoff.replace(undefined, offer)
+  if (!(try startNewMessage(offer)) || !(try visible)) return false
+  const page = try messages.get()
+  const draft = try store.newDraft()
+  return page.front && page.pane === "New" && page.newDraft.revision === draft.revision
+    && page.newDraft.recipient > 0 && draft.recipients === address
+}
+
 const callers = Layer.effect(Callers, effect {
   const whole = try Whole
   return {
     message: (number: string, owner?: MessageSource) => owner === undefined
-      ? Effect.void : flatMap(whole.context, (context) => Effect.provideContext(newMessageFor(number, owner), context as Context.Context<NewMessageHost>)),
+      ? Effect.void : flatMap(whole.context, (context) => Effect.provideContext(newMessageFor(number, owner), context as Context.Context<NewMessageHost | Toasts | Said>)),
     returned: (route: number) => flatMap(whole.context, (context) => Effect.provideContext(personReturned(route), context as Context.Context<NewMessageHost>)),
   }
 })

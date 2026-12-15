@@ -36,6 +36,8 @@ public final class AlphaControlUpgradeTest implements AlphaControlUpgrade.Visit 
     private boolean skipReadback;
     private boolean loseResponse;
     private boolean busy;
+    private String conflictError;
+    private boolean leaveOnConflict;
     private AlphaHeadlessDeviceActionClient client;
     private boolean installed = true;
     private boolean supported = true;
@@ -87,7 +89,13 @@ public final class AlphaControlUpgradeTest implements AlphaControlUpgrade.Visit 
             assertNull(posted);
             posted = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
             sent = headers;
-            if (busy) return CompletableFuture.completedFuture(new AgentChannel.Response(409, null));
+            if (busy) {
+                if (leaveOnConflict) current = false;
+                byte[] replyBytes = conflictError == null
+                    ? null
+                    : new JSONObject().put("error", conflictError).toString().getBytes(StandardCharsets.UTF_8);
+                return CompletableFuture.completedFuture(new AgentChannel.Response(409, replyBytes));
+            }
             var previous = held;
             held = new ArrayList<>(held);
             var names = posted.getJSONArray("addedCapabilities");
@@ -272,6 +280,48 @@ public final class AlphaControlUpgradeTest implements AlphaControlUpgrade.Visit 
     @Test public void conflictDoesNotRetry() throws Exception {
         busy = true;
         assertUnverifiedAndConsumed();
+    }
+
+    @Test public void structuredConflictErrorsPreserveNoRetryAndDistinguishBusyAndChangedRegistration() throws Exception {
+        busy = true;
+        conflictError = AlphaControlUpgrade.ERROR_DEVICE_BUSY;
+        var review = flow(7);
+        var ticket = review.prepare(binder);
+        var outcome = review.confirmWithOutcome(binder, ticket.token());
+        assertNull(outcome.enrollmentId());
+        assertEquals(AlphaControlUpgrade.ERROR_DEVICE_BUSY, outcome.error());
+        assertEquals(1, claims);
+        var retry = review.confirmWithOutcome(binder, ticket.token());
+        assertNull(retry.enrollmentId());
+        assertNull(retry.error());
+
+        posted = null;
+        claims = 0;
+        conflictError = AlphaControlUpgrade.ERROR_REGISTRATION_CHANGED;
+        var review2 = flow(7);
+        var ticket2 = review2.prepare(binder);
+        var outcome2 = review2.confirmWithOutcome(binder, ticket2.token());
+        assertNull(outcome2.enrollmentId());
+        assertEquals(AlphaControlUpgrade.ERROR_REGISTRATION_CHANGED, outcome2.error());
+
+        posted = null;
+        claims = 0;
+        conflictError = null;
+        var review3 = flow(7);
+        var ticket3 = review3.prepare(binder);
+        var outcome3 = review3.confirmWithOutcome(binder, ticket3.token());
+        assertNull(outcome3.enrollmentId());
+        assertEquals(AlphaControlUpgrade.ERROR_CONFLICT, outcome3.error());
+
+        posted = null;
+        claims = 0;
+        conflictError = AlphaControlUpgrade.ERROR_DEVICE_BUSY;
+        leaveOnConflict = true;
+        var review4 = flow(7);
+        var ticket4 = review4.prepare(binder);
+        var outcome4 = review4.confirmWithOutcome(binder, ticket4.token());
+        assertNull(outcome4.enrollmentId());
+        assertNull(outcome4.error());
     }
 
     @Test public void lostResponseDoesNotRetry() throws Exception {

@@ -1079,7 +1079,7 @@
   z-index: var(--z-alert);
 }
 
-.phone-main > :is(.asst-sheet-scrim, .asst-typing-scrim) ~ :is(.modal-scrim[data-proto-id^="asst-"], .attach-preview-overlay) {
+.phone-main > :is(.asst-sheet-scrim, .asst-typing-scrim) ~ :is(:is(.modal-scrim, .dialog-scrim)[data-proto-id^="asst-"], .attach-preview-overlay) {
   z-index: var(--z-alert);
 }
 

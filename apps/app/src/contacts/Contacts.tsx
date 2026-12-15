@@ -46,6 +46,7 @@ const unheardOf = (voicemail: Voicemail | undefined) => (voicemail?.unheard ?? 0
 const rowsOf = (book: Book) => book.rows;
 const soughtOf = (book: Book) => book.sought;
 const cardOf = (book: Book) => book.card;
+const staleRecord = (book: Book) => book.problem === "stale" || book.problem === "not-found";
 const visitOfList = (state: ContactsState) => JSON.stringify([state.list.ticket, state.chip, state.sought]);
 const idleList = (state: ContactsState) => readable(state) && state.form === "Shut"
   && !state.opened && !state.brought && !state.confirming && !pending(state) && !uncertain(state);
@@ -147,6 +148,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const listed = useStore(book, rowsOf);
   const sought = useStore(book, soughtOf);
   const opened = useStore(book, cardOf);
+  const stale = useStore(book, staleRecord);
   const { send } = contacts;
   const open = useCallback((id: string, button: HTMLButtonElement, trusted: boolean) => {
     const prepared = trusted ? undefined : listedPressesRef.current.get(button);
@@ -182,7 +184,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const fromPhone = shell?.fromPhone ?? false;
   const needsAccess = accessNeeded(state);
   const onList = !state.opened && !editing;
-  const cardVisit = !fromPhone && readable(state) && shown(state)
+  const staleEdit = standalone && state.form === "Changing" && stale;
+  const cardVisit = !fromPhone && !staleEdit && readable(state) && shown(state)
     && !state.brought && !state.confirming && !pending(state) && !uncertain(state)
     && opened !== undefined && opened.id === state.contact
     ? JSON.stringify([state.contact, state.card.ticket, opened.version]) : undefined;
@@ -312,6 +315,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const editor = editing && <Over><Editor runtime={runtime} standalone={standalone} contactVisit={contactLayer === "contacts-edit" ? contactVisit : undefined} /></Over>;
   const content = (
     <section aria-label="Contacts" data-alpha-thin-layer={onList ? needsAccess ? "contacts-access" : "contacts-list" : contactLayer}
+      data-screen-withheld={staleEdit || (standalone && !fromPhone && state.opened && !editing && (state.confirming || pending(state))) ? "" : undefined}
       data-alpha-thin-describe={standalone && !fromPhone && onList ? "" : undefined}
       data-alpha-thin-ready={onList ? listVisit : contactLayer && cardVisit}
       data-alpha-contacts-list-loaded={standalone ? listLoaded : undefined} className="flex min-h-0 flex-1 flex-col">

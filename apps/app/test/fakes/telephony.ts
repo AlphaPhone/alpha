@@ -107,6 +107,7 @@ export interface TelephonyScene {
   report: () => void;
   /** The providers' change notice, as the SMS provider's observer sends it. */
   changed: () => void;
+  voicemailChanged: () => void;
   /** Every part of the send under `operationId` delivered, as the radio's delivery reports say, and the observer told. */
   deliver: (operationId: string) => void;
   /** The carrier's answer to the send under `operationId`: its row leaves the outbox for sent or failed, and the observers are told. */
@@ -124,6 +125,7 @@ export interface TelephonyScene {
   readonly mmsQueries: string[];
   /** What the agent's reply drafter answers: one draft, or none; and every thread it was asked about. */
   replyDraft: string | null;
+  replyDraftGate?: Promise<void>;
   readonly asked: unknown[];
   textReview?: TextReviewScene;
   /**
@@ -192,6 +194,7 @@ export function telephonyScene(): TelephonyScene {
     returned: [],
     report: () => {},
     changed: () => {},
+    voicemailChanged: () => {},
     deliver: () => {},
     settle: () => {},
     hold: undefined,
@@ -211,8 +214,9 @@ export function telephonyRoutes(world: TelephonyScene): Route[] {
   return [
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/messages/reply-draft") return undefined;
-      return request.json().then((thread: unknown) => {
+      return request.json().then(async (thread: unknown) => {
         world.asked.push(thread);
+        if (world.replyDraftGate !== undefined) await world.replyDraftGate;
         return Response.json({ draft: world.replyDraft });
       });
     },
@@ -230,6 +234,7 @@ function telephony(world: TelephonyScene): Faked {
     acknowledgeSmsDraft(input: { token: string }): Promise<void>;
   }, Record<string, unknown>>((emit) => {
     world.changed = () => emit("messagesChanged", {});
+    world.voicemailChanged = () => emit("voicemailChanged", {});
     world.wakeSmsNotice = () => emit("smsNotice", {});
     world.wakeSmsDraft = () => emit("smsDraft", {});
     const deletionResponse = (response: Record<string, unknown>) => {

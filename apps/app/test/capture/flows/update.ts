@@ -119,7 +119,7 @@ export const update: AreaFlows = {
     },
     {
       id: "install",
-      title: "Install an update: downloading, then Android installs it",
+      title: "Download and request an update",
       stories: [
         'spec/app/update/index.md, "Story: Install an update"',
         'spec/app/update/index.md, "Story: Settings rows"',
@@ -137,8 +137,8 @@ export const update: AreaFlows = {
         await page.getByText("Downloading update").first().waitFor();
         await shot("downloading the update");
         await onPhone((world) => { (world.update as unknown as { letGo: () => void }).letGo(); });
-        await page.getByText("Android is installing the update.").waitFor();
-        await shot("Android is installing the update");
+        await page.getByText("Update requested.", { exact: true }).waitFor();
+        await shot("Update requested");
       },
     },
     {
@@ -167,18 +167,18 @@ export const update: AreaFlows = {
     },
     {
       id: "install-without-permission",
-      title: "Install update on an Android 11 that does not let Alpha install opens Android's page, and answers nothing (AlphaDevicePlugin.java, installUpdate)",
+      title: "Request an update without install permission on Android 11",
       stories: ['spec/app/update/index.md, "Story: Install an update"'],
       phone: offeredUnsupported,
       async run(capture) {
         const { page, shot } = capture;
         await updateRows(capture);
         await reveal(page, installRow(page));
-        await shot("Install update offered, Android not letting Alpha install");
+        await shot("Update offered without install permission");
         await installRow(page).click();
-        await page.getByText("Android is installing the update.").waitFor();
-        await reveal(page, page.getByText("Android is installing the update."));
-        await shot("Android's page opened, nothing installed: told Android is installing the update");
+        await page.getByText("Update requested.", { exact: true }).waitFor();
+        await reveal(page, page.getByText("Update requested.", { exact: true }));
+        await shot("Update requested");
       },
     },
     {

@@ -26,7 +26,8 @@ import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import wallet from "../src/wallet/index.tsx";
 import { closeAll, drawn, later, open, typeInto, underAct, until } from "./alpha.tsx";
-import { type ControlAudit, verifiedSignInPrivacy, withheldDialog } from "./capture/flow.ts";
+import { type ControlAudit, verifiedLauncherRoute, verifiedSignInPrivacy, withheldDialog } from "./capture/flow.ts";
+import { privateCommsLayer, verifiedPrivateComms } from "./capture/private-comms.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { approveButtons, discardQuestion, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
@@ -80,6 +81,97 @@ function mountPage(html: string): HTMLDivElement {
 }
 
 describe("screen-dom and screen-control security hardening", () => {
+  it('checks every launcher stop in order, including a return visit (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+    const home: ControlAudit = {
+      surface: "monolith", view: "Home", status: "ok", takesBack: true, namedOnly: 0, gaps: [],
+      counts: { direct: 0, answer: 0, review: 0, absent: 0, ambiguous: 0, ownerOnly: 0, protected: 0, selected: 0, partial: 0, disabled: 0 },
+    };
+    const messages = { ...home, view: "Messages" as const };
+    const contacts = { ...home, view: "Contacts" as const };
+    const walk = (...shots: (ControlAudit | null)[]) => shots.map((controls) => ({ controls }));
+    const route = ["Messages", "Contacts", "Messages"] as const;
+    expect(verifiedLauncherRoute(["Home"], walk({ ...home, surface: "launcher" }))).toBe(true);
+    expect(verifiedLauncherRoute(route, walk(messages, messages, contacts, messages))).toBe(true);
+    expect(verifiedLauncherRoute(route, [])).toBe(false);
+    expect(verifiedLauncherRoute(route, walk(messages, contacts))).toBe(false);
+    expect(verifiedLauncherRoute(route, walk(contacts, messages, contacts, messages))).toBe(false);
+    expect(verifiedLauncherRoute(route, walk(messages, contacts, messages, home))).toBe(false);
+    expect(verifiedLauncherRoute(["Messages", "Messages"], walk(messages, messages))).toBe(false);
+    for (const invalid of [null, home, { ...contacts, view: null }, { ...contacts, surface: "app" as const },
+      { ...contacts, surface: "overlay" as const }, { ...contacts, surface: "launcher" as const }, { ...contacts, status: "unavailable" as const },
+      { ...contacts, status: "protected" as const }, { ...contacts, startupPrivacy: "loading" as const }]) {
+      expect(verifiedLauncherRoute(route, walk(messages, invalid, contacts, messages))).toBe(false);
+    }
+  });
+
+  it('requires a live empty bridge read and a contained private action (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+    const page = mountPage('<div data-alpha-messages-conversation data-screen-withheld><div role="menu" data-alpha-sms-actions><button role="menuitem">Copy</button></div></div>');
+    const layer = privateCommsLayer(page, "Messages");
+    const element = page.querySelector("button");
+    if (!layer || !element) throw new Error("Missing the message menu fixture");
+    const seen = seeScreen(document);
+    const touched = [{ element, kind: "protected" as const }];
+    expect(privateCommsLayer(page, "Contacts")).toBeNull();
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(true);
+    expect(verifiedPrivateComms(layer, page, null, seen, [])).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, undefined, touched)).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, { text: "leak", controls: [], root: page }, touched)).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, seen, [{ element, kind: "absent" }])).toBe(false);
+    expect(verifiedPrivateComms(layer, page, null, seen, [{ element: page, kind: "protected" }])).toBe(false);
+    for (const read of [undefined, {}, { labels: ["Back"] }, { offer: {} }, { reviewOffer: {} }]) {
+      expect(verifiedPrivateComms(layer, page, read, seen, touched)).toBe(false);
+    }
+    element.disabled = true;
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(false);
+    element.disabled = false;
+    element.setAttribute("data-alpha-thin-control", "");
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(false);
+    element.removeAttribute("data-alpha-thin-control");
+    element.removeAttribute("role");
+    expect(verifiedPrivateComms(layer, page, null, seen, touched)).toBe(false);
+  });
+
+  it('requires the exact withheld Undo or call strip alongside a private conversation (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+    const page = mountPage('<div data-alpha-messages-conversation data-screen-withheld="pending-message-deletion">'
+      + '<div data-alpha-messages-thread><button data-alpha-message-id>Message</button></div></div>');
+    const task = document.createElement("main");
+    task.dataset.alphaSurface = "app";
+    task.dataset.alphaView = "Messages";
+    page.replaceWith(task);
+    task.append(page);
+    const layer = privateCommsLayer(page, "Messages");
+    const message = page.querySelector("button");
+    if (!layer || !message) throw new Error("Missing the pending message");
+    const verify = (...buttons: HTMLElement[]) => verifiedPrivateComms(layer, page, null, seeScreen(document),
+      buttons.map((element) => ({ element, kind: isScreenTargetProtected(element) ? "protected" : "absent" })));
+    task.insertAdjacentHTML("beforeend", '<div data-alpha-toast-region data-screen-withheld><div data-host-chrome>'
+      + '<span>Message deletion queued</span><button>Undo</button></div></div>');
+    const undo = task.querySelector("[data-alpha-toast-region] button");
+    if (!(undo instanceof HTMLButtonElement)) throw new Error("Missing the Undo toast");
+    expect(verify(message, undo)).toBe(true);
+    expect(verify(message)).toBe(false);
+    expect(verify(undo)).toBe(false);
+    undo.disabled = true;
+    expect(verify(message, undo)).toBe(false);
+    undo.disabled = false;
+    undo.textContent = "Dismiss";
+    expect(verify(message, undo)).toBe(false);
+    layer.setAttribute("data-screen-withheld", "");
+    layer.insertAdjacentHTML("beforeend", '<div data-alpha-sms-actions role="menu"><button role="menuitem">Delete</button></div>');
+    page.insertAdjacentHTML("afterbegin", '<div data-alpha-call-strip="stage" aria-label="Ongoing call" role="region" data-screen-withheld>'
+      + '<button aria-label="Return to call, On call"></button><button aria-label="End call"></button></div>');
+    const [back, end] = page.querySelectorAll<HTMLButtonElement>("[data-alpha-call-strip] button");
+    if (!back || !end) throw new Error("Missing the ongoing call strip");
+    expect(verify(message, back, end)).toBe(true);
+    expect(verify(message, end)).toBe(false);
+    expect(verify(message, back, end, undo)).toBe(false);
+    end.setAttribute("data-alpha-thin-control", "");
+    expect(verify(message, back, end)).toBe(false);
+    end.removeAttribute("data-alpha-thin-control");
+    back.parentElement?.removeAttribute("data-screen-withheld");
+    expect(verify(message, back, end)).toBe(false);
+  });
+
   it('strips hidden CSS text and secret fields inside same-origin iframes while preserving visible formatted text (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', () => {
     const page = mountPage('<main><h1>Invoice email</h1><iframe title="Formatted email"></iframe></main>');
     const frame = page.querySelector("iframe");
@@ -313,6 +405,12 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(withheldDialog(blank, protectedActions)).toBe(true);
     expect(withheldDialog(undefined, protectedActions)).toBe(false);
     expect(withheldDialog(blank, [])).toBe(false);
+    const empty = { text: "", controls: [] };
+    expect(withheldDialog({ ...empty, root: host }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, text: "private" }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, heading: "private" }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, layer: "private" }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, tab: "private" }, protectedActions)).toBe(false);
     expect(withheldDialog(blank, [...protectedActions, { element: host, kind: "protected" }])).toBe(false);
     for (const kind of ["absent", "ambiguous"] as const) {
       expect(withheldDialog(blank, protectedActions.map(({ element }) => ({ element, kind })))).toBe(false);
@@ -440,7 +538,7 @@ describe("screen-dom and screen-control security hardening", () => {
     let deleted = 0;
     const show = () => {
       act(() => {
-        root.render(<DeleteMessageDialog open container={container} onCancel={() => undefined} onDelete={() => { deleted += 1; }} onCloseAutoFocus={() => undefined} />);
+        root.render(<DeleteMessageDialog open canDelete container={container} onCancel={() => undefined} onDelete={() => { deleted += 1; }} onCloseAutoFocus={() => undefined} />);
       });
     };
     try {
@@ -528,6 +626,10 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(timer.value).toBe("Tea");
       expect(await runtime.runPromise(screenAction(timerFill, owner, false, timerVisit))).toEqual({ kind: "applied" });
       expect(timer.value).toBe("🚀🚀");
+      timer.addEventListener("input", () => { void Promise.resolve().then(() => { timer.value = "Tea"; }); }, { once: true });
+      const replaced = screenVisit(screenShown("clock", 1, false, true, false), "Fill Timer label");
+      expect(await runtime.runPromise(screenAction({ ...timerFill, value: "Time" }, owner, false, replaced))).toBeUndefined();
+      expect(timer.value).toBe("Tea");
       timer.remove();
 
       const cities = document.createElement("select");
@@ -662,6 +764,22 @@ describe("screen-dom and screen-control security hardening", () => {
 });
 
 describe("what Ask Alpha sees and presses under its own chat", () => {
+  it('leaves General closed when the request is cancelled while Ask Alpha lowers (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const { alpha, runtime } = await askOver({ ...scene(), phone: true, image: true }, "Settings", "Full");
+    await until(alpha, runtime, Conversation.Machine, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Settings");
+    const { context } = await runtime.runPromise(Conversation.Machine.use((m) => m.get()));
+    const visit = screenVisit(screenShown("settings", context.revision, context.sensitive, true, false), "Press General");
+    const press = { type: "screen_press", label: "General" } as const;
+    const request = new AbortController();
+    const result = runtime.runPromise(screenAction(press, () => Promise.resolve(!request.signal.aborted), false, visit));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
+    request.abort();
+    expect(screenRunNow(press, false, visit)).toBe("ControlRunsNow");
+    await later(alpha, 300);
+    expect((await alpha.runtime.runPromise(Pages.Machine.use((m) => m.get()))).page).toBe("Top");
+    expect(await result).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+  });
+
   it('Let my agent see the screen in front and work its controls: with Ask Alpha at full height over Settings, the turn describes General as Settings\' own control and "Press General" lowers Ask Alpha to its sheet and opens General (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const world = { ...scene(), phone: true, image: true };
     const review = textReview(world.notes.owner, "press-general", { type: "screen_press", label: "General" });

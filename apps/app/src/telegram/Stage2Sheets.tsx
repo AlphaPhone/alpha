@@ -33,6 +33,7 @@ import type {
 import { Bell, BellOff, Bookmark, Camera, Copy, FileText, Forward, Image, MessageSquare, Mic, Pin, Square, Trash2, Users, X } from "lucide-react";
 import { type ChangeEvent, type ReactNode, type RefCallback, useId, useRef, useState } from "react";
 import { sized } from "../files/entries.vibe";
+import { useAttachmentTask } from "../messaging/attachments.ts";
 import { type TelegramMeProfileOutcome, type TelegramPhotos, telegramMediaLabel } from "./desk.vibe";
 import {
   type ActiveVoiceRecorder,
@@ -690,6 +691,7 @@ export function PinnedMessageBanner({
  */
 export function AttachMediaSheet({
   open,
+  thinClose,
   chatTitle,
   replySender,
   replyExcerpt,
@@ -697,6 +699,7 @@ export function AttachMediaSheet({
   onClose,
 }: {
   open: boolean;
+  thinClose: Parameters<typeof AttachSheet>[0]["thinClose"];
   chatTitle: string;
   replySender?: string | undefined;
   replyExcerpt?: string | undefined;
@@ -706,17 +709,17 @@ export function AttachMediaSheet({
   const [staged, setStaged] = useState<PreparedMediaUpload | undefined>(undefined);
   const [caption, setCaption] = useState("");
   const [sending, setSending] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [voice, setVoice] = useState<ActiveVoiceRecorder | "waiting">();
+  const recording = voice !== undefined && voice !== "waiting";
   const [error, setError] = useState<string | undefined>(undefined);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const voiceInputRef = useRef<HTMLInputElement>(null);
-  const recorderRef = useRef<ActiveVoiceRecorder | undefined>(undefined);
+  const task = useAttachmentTask();
 
   const reset = () => {
-    recorderRef.current?.cancel();
-    recorderRef.current = undefined;
-    setRecording(false);
+    task.cancel();
+    setVoice(undefined);
     setStaged(undefined);
     setCaption("");
     setSending(false);
@@ -726,9 +729,11 @@ export function AttachMediaSheet({
   const pickFile = async (event: ChangeEvent<HTMLInputElement>, kind: TelegramSendMediaKind) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file) return;
+    if (!file || voice !== undefined || sending) return;
     setError(undefined);
+    const signal = task.begin();
     const prepared = await prepareTelegramMediaFile(file, kind);
+    if (signal.aborted) return;
     if (!prepared.ok) {
       setError(prepared.error);
       return;
@@ -737,13 +742,14 @@ export function AttachMediaSheet({
   };
 
   const toggleRecording = async () => {
-    if (sending) return;
+    if (sending || voice === "waiting") return;
     setError(undefined);
-    if (recording && recorderRef.current !== undefined) {
-      const current = recorderRef.current;
-      recorderRef.current = undefined;
-      setRecording(false);
-      const recorded = await current.stop();
+    setVoice("waiting");
+    if (voice !== undefined) {
+      const recorded = await voice.stop();
+      if (voice.signal.aborted) return;
+      task.cancel();
+      setVoice(undefined);
       if (!recorded.ok) {
         setError(recorded.error);
         return;
@@ -751,20 +757,33 @@ export function AttachMediaSheet({
       setStaged(recorded.value);
       return;
     }
-    const started = await startVoiceNoteRecorder();
+    const signal = task.begin();
+    const leave = () => {
+      task.cancel();
+      setVoice(undefined);
+    };
+    window.addEventListener("pagehide", leave, { signal });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); }, { signal });
+    const started = await startVoiceNoteRecorder(signal, (error) => {
+      leave();
+      setError(error);
+    });
+    if (signal.aborted) return;
     if (!started.ok) {
+      leave();
       setError(started.error);
       return;
     }
-    recorderRef.current = started.value;
-    setRecording(true);
+    setVoice(started.value);
   };
 
   const submit = async () => {
     if (staged === undefined || sending) return;
     setSending(true);
     setError(undefined);
+    const signal = task.begin();
     const result = await onSend(staged, caption.trim());
+    if (signal.aborted) return;
     if (result.outcome === "delivered") {
       reset();
       onClose();
@@ -779,6 +798,8 @@ export function AttachMediaSheet({
   return (
     <AttachSheet
       open={open}
+      bodyProps={{ ref: task.ref }}
+      thinClose={voice !== undefined || sending || caption !== "" ? undefined : thinClose}
       onOpenChange={(next) => {
         if (!next) {
           reset();
@@ -790,13 +811,14 @@ export function AttachMediaSheet({
       context={replySender ? { label: `Replying to ${replySender}`, excerpt: replyExcerpt } : undefined}
       error={error}
       tiles={[
-        { id: "photo", label: "Photo", icon: <Image aria-hidden className="size-5 text-primary" />, disabled: recording, onSelect: () => photoInputRef.current?.click() },
-        { id: "file", label: "File", icon: <FileText aria-hidden className="size-5 text-primary" />, disabled: recording, onSelect: () => fileInputRef.current?.click() },
+        { id: "photo", label: "Photo", icon: <Image aria-hidden className="size-5 text-primary" />, disabled: voice !== undefined, onSelect: () => photoInputRef.current?.click() },
+        { id: "file", label: "File", icon: <FileText aria-hidden className="size-5 text-primary" />, disabled: voice !== undefined, onSelect: () => fileInputRef.current?.click() },
         {
           id: "voice",
           label: recording ? "Stop" : "Voice note",
           icon: recording ? <Square aria-hidden className="size-5 fill-current" /> : <Mic aria-hidden className="size-5 text-primary" />,
           active: recording,
+          disabled: voice === "waiting",
           onSelect: () => void toggleRecording(),
         },
       ]}
@@ -805,7 +827,7 @@ export function AttachMediaSheet({
           <span>Max 4 MB per attachment</span>
           <button
             type="button"
-            disabled={recording}
+            disabled={voice !== undefined}
             onClick={() => voiceInputRef.current?.click()}
             className={cn(focusRing, "rounded-sm font-medium text-primary hover:underline disabled:opacity-50")}
           >
