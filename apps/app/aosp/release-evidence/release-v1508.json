@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "kind": "aosp-release-compatibility",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "channel": "stable",
+  "build": {
+    "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+    "vendorFingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+    "id": "CP2A.260605.016",
+    "incremental": "alpha.48471311755.1",
+    "androidRelease": "17",
+    "sdk": "37",
+    "securityPatch": "2026-06-05",
+    "vendorSecurityPatch": "2026-06-05",
+    "dateUtc": "1796900135"
+  },
+  "inputs": {
+    "unsignedTargetFilesSha256": "d52ec20924b8aa2c31bd7f8dc6055df381262dd415625da677166dd0a48b16c7",
+    "productDescriptorSha256": "4ce67ecb9990a490ad992a8b19b1cfc429e817e1498942374e807123352d35aa",
+    "sourceLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
+    "signingMode": "key-files"
+  },
+  "artifacts": {
+    "signedTargetFiles": {
+      "file": "signed-target_files.zip",
+      "sha256": "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29",
+      "sizeBytes": 4412964851
+    },
+    "ota": {
+      "file": "ota.zip",
+      "sha256": "17f798ece730edfc4bb0bb3c7bce7e552531e25bb7cd842e7e6c4899fccc6166",
+      "sizeBytes": 1600632873,
+      "type": "full",
+      "incrementalFrom": null
+    }
+  },
+  "verifiedBoot": {
+    "algorithm": "SHA256_RSA4096",
+    "publicKeySha256": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+    "chainedPartitions": [
+      "boot",
+      "init_boot",
+      "vbmeta_system",
+      "vbmeta_vendor"
+    ],
+    "images": {
+      "vbmeta": "94af89a8007b3f20c12d7d53652f945b9a8ac0f05f9fc62945da2f7e01dc273d",
+      "vbmeta_system": "dbfd42eafc77ab61cfbb28d0e36dc245d21d35304a06a023130f2a62729c60af",
+      "vbmeta_vendor": "380221b31d8c2734cf5d6937c6cf5d75023a7309d54a45df836505e2c2ba8026",
+      "boot": "065d9aeaec299a7183ce06d4f6306632e01ffa1bd43c11c3e779e58452a0ab6b",
+      "init_boot": "5d662b1fc1bb39836c1dd6d598ed21050ebc9cc12dc4a6c7030ad4a59d81a99a"
+    },
+    "rollbackIndexes": [
+      {
+        "partition": "vbmeta",
+        "location": 0,
+        "index": "1791158400"
+      },
+      {
+        "partition": "boot",
+        "location": 2,
+        "index": "1791158400"
+      },
+      {
+        "partition": "init_boot",
+        "location": 4,
+        "index": "1791158400"
+      },
+      {
+        "partition": "vbmeta_system",
+        "location": 1,
+        "index": "1791158400"
+      },
+      {
+        "partition": "vbmeta_vendor",
+        "location": 3,
+        "index": "1791158400"
+      }
+    ]
+  },
+  "payload": {
+    "sha256": "e8457f1d430356b7d21ad9e21d8a9726337ba49c056ea17006532f6ec22b9e6a",
+    "sizeBytes": 1600623534,
+    "properties": {
+      "FILE_HASH": "6EV/HUMDVrfSGtniHYqXJjN7pJwFbqFwBlMvbsIrnmo=",
+      "FILE_SIZE": "1600623534",
+      "METADATA_HASH": "rU7KZd8ylq7qGXFK9DHbTXHlcEy2L7aKsoEO/cuTD30=",
+      "METADATA_SIZE": "101175"
+    },
+    "metadata": {
+      "ota-property-files": "payload_metadata.bin:4915:101698,payload.bin:4915:1600623534,payload_properties.txt:1600628507:156,apex_info.pb:2260:1665,care_map.pb:3972:896,metadata:69:706,metadata.pb:843:1369                        ",
+      "ota-required-cache": "0",
+      "ota-streaming-property-files": "payload.bin:4915:1600623534,payload_properties.txt:1600628507:156,apex_info.pb:2260:1665,care_map.pb:3972:896,metadata:69:706,metadata.pb:843:1369                          ",
+      "ota-type": "AB",
+      "post-build": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+      "post-build-incremental": "alpha.48471311755.1",
+      "post-sdk-level": "37",
+      "post-security-patch-level": "2026-06-05",
+      "post-timestamp": "1796900135",
+      "pre-device": "stallion"
+    }
+  },
+  "certificates": {
+    "releasekey": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+    "platform": "e76e132cb233d302b93e4fb9b561f114215ea884235dfba8ed675878047e3998",
+    "shared": "a4b031a35fe1a9d79a2ca24efbf43145a06ff0715ddfe4b622239193def30482",
+    "adservices_api": "10a68628c78dd48a56f518334a52ba263d128285f34e870f6e897d622eefea94",
+    "sdk_sandbox": "faffa391d0fbbddcac89b7edcef74b8d63904cfc67f2075c41a6b29f5ddeee3d",
+    "appsearch": "5020c5bb7866c224a7a06407970783321fc1caf12536b21536aad04e471e3d57",
+    "bluetooth": "afa35217a7a6eece7c65887d72f5c0d58fdd5e44f015540ad963d4c7a847f292",
+    "networkstack": "6fba8451b8c342208a538c2b3a77f5361e1567901473f94f865456ce3640542a",
+    "healthconnect_controller": "de9933f0840ba1ca77f64480638cfc31591c3c21a3372268b1b4fce3d6e3e825",
+    "healthconnect_backuprestore": "210560f83fbf01cb58688c53cf6a46adad05317168f7f130de94573aaac9f2ab",
+    "media": "7808038475ff38f0969040ebe9deb30d7cf96fca91795272a623d76a331c0529",
+    "nfc": "f0631050e868474c266ed226aeb970ecd7f875df1770464ca601f077b30985e9",
+    "federatedcompute": "3b688c996dc092f42b175b9ab82fc94b4f101dfb30dcbc19bcf72ce60f31296c",
+    "safetycenter_resources": "8199e95cc072520697651d5b2b95c7cd4d14e7872d79a729a2b4a0b7189a6f34",
+    "telecom_ui": "8325a7888adac9acf38c5825184b25d9d0224530045a19d5e3eb713c7f6165ce",
+    "telecom_resources": "03deb4057c02ce4b6a091707bbec26580f2c9072a48997a2b4ae1f72e8b1601d",
+    "connectivity_resources": "bce9b44993abedb2a8d7c2c1b8700870c7fa510bead887c0e545279c222e73cf",
+    "uwb_resources": "433d81c02860452eb4f6bfdfd0b735161325a2f7e4610afa4103ba98c443bbbf",
+    "webapp": "587b31ffd918e06a19b48f4fe474d4ff80cfe2f009a9d1b684e770e8658443c6",
+    "wifi_resources": "6ff633bffded80d4aaccb53ec27db37fb020a698b5ddf3550678eaac4481c89e",
+    "wifi_dialog": "924c7ea5b4b42eeaf25ebc69e85571ece6c0cb3617f45660051577f99cc3ee00",
+    "hotspot2_osulogin": "5fcb99fd98e6ee2b19bac77d3b14ad599dd0359914ec6a2bc967d5fa66c20f17",
+    "apex": "e15d5665684a60dca9f4e4a707471d40a8eaf9648761f15ed1615a1a19b6492f"
+  },
+  "macPermissions": {
+    "PRODUCT/etc/selinux/product_mac_permissions.xml": "9fc6e3bc49b67055ec3e2059f5fce7c7e5b72069697d82f963aec4dd2d61fcf0",
+    "SYSTEM/etc/selinux/plat_mac_permissions.xml": "637aa21001574f31343688646e98e87717ac2445162df7d1beb07e39bd0caf16",
+    "SYSTEM_EXT/etc/selinux/system_ext_mac_permissions.xml": "9fc6e3bc49b67055ec3e2059f5fce7c7e5b72069697d82f963aec4dd2d61fcf0",
+    "VENDOR/etc/selinux/vendor_mac_permissions.xml": "d63f79d35d4ad552a4e3f13b8718f69d7a5ec9aa68a537400c2d748f86bee27f",
+    "VENDOR/odm/etc/selinux/odm_mac_permissions.xml": "9fc6e3bc49b67055ec3e2059f5fce7c7e5b72069697d82f963aec4dd2d61fcf0"
+  },
+  "downgradeAllowed": false,
+  "problems": [],
+  "imageBooted": false,
+  "signedUpdateApplied": false,
+  "releaseQualified": false,
+  "deviceAcceptanceVerified": false
+}

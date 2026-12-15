@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "drill": "stock-recovery",
+  "result": "passed",
+  "device": "stallion",
+  "sourceRelease": "alpha-v1508",
+  "factory": {
+    "buildId": "CP3A.261005.005",
+    "sha256": "d1d2550268de9fd4bfdd4ff0910cc4471fec6ba361506278c25f34f312106675"
+  },
+  "returnedToStock": {
+    "observedAt": "2026-12-11T18:40:22Z",
+    "fingerprint": "google/stallion/stallion:17/CP3A.261005.005/16271449:user/release-keys",
+    "slot": "_a",
+    "bootComplete": true,
+    "verifiedBootKeyState": "orange",
+    "bootloaderLocked": false,
+    "verifiedBootDigest": "9a6f568ea8d090e03a2b6b1d4c6419bb3b6d20da00bfe84b12acd1276b1190e3",
+    "sdkObserved": {
+      "tag": "OnAndroid",
+      "device": "stallion",
+      "fingerprint": "google/stallion/stallion:17/CP3A.261005.005/16271449:user/release-keys",
+      "slot": "SlotA",
+      "selinux": "Enforcing",
+      "verifiedBoot": {
+        "tag": "BootRead",
+        "booted": "Orange"
+      },
+      "flashLocked": false,
+      "securityPatch": 20261005,
+      "virtualAb": true
+    },
+    "sdkProblems": []
+  },
+  "sourceEvidence": {
+    "stock-flash-0msr_2h1": "c122d1175c377202e65e0160fc4f59ae8c5669548e2c6e93d9efe25641ae724c",
+    "stock-verify-gyrsmh5o": "95a55d1228c35fbadc7414222051c268e7052651287ee4f1d28d6a440bda249a"
+  },
+  "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+  "reviewedStockReceiptSha256": "166e336b141d0cbc281330c63b17123aaeea1362e094bec708fd656bcb0a2548"
+}
