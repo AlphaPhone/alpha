@@ -8,12 +8,47 @@ import ai.alphacompute.os.settings.bridge.SettingsJsonValue
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import java.security.MessageDigest
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 // spec/app/account/google.md, "Story: Disconnect a Google account"
 internal class GoogleDisconnectSync(private val bridge: SettingsPlatformBridge) {
-    companion object {
+    private companion object {
         val changes = Mutex()
+        val pending = mutableMapOf<String, String?>()
+    }
+
+    // spec/app/account/google.md, "Only a disconnect the readback confirmed leaves an account's sync paused"
+    suspend fun <T> withChanges(owner: SignInAccountInfo, action: suspend () -> T): T = changes.withLock {
+        try {
+            action()
+        } finally {
+            if (pending.isNotEmpty()) owner.scope()?.let { flush(owner.pauseKey(it)) }
+        }
+    }
+
+    private fun SignInAccountInfo.pauseKey(scope: String) = digest("$scope:$credentialId")
+
+    private suspend fun keep(key: String, receipt: String?) {
+        pending[key] = receipt
+        flush(key)
+    }
+
+    private suspend fun flush(key: String) {
+        if (key !in pending) return
+        withContext(NonCancellable) {
+            val committed = try {
+                bridge.keepCalendarPause(key, pending[key])
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (committed) pending.remove(key)
+        }
     }
 
     private data class Control(val revision: Long, val paused: Boolean, val grant: String, val destination: String)
@@ -62,7 +97,7 @@ internal class GoogleDisconnectSync(private val bridge: SettingsPlatformBridge) 
         if (!after.paused || after.revision <= before.revision || after.grant != before.grant ||
             after.destination != before.destination
         ) return
-        bridge.keepCalendarPause(digest("$scope:${owner.credentialId}"),
+        keep(owner.pauseKey(scope),
             "${link.identity()}:${after.destination}:${after.revision}")
     }
 
@@ -78,13 +113,14 @@ internal class GoogleDisconnectSync(private val bridge: SettingsPlatformBridge) 
             MailRevocation.link(scope, it.grantId, it.linkedAt, it.email)
         }
         bridge.reconcileMail(scope, readable, current)
-        val key = digest("$scope:${owner.credentialId}")
-        val receipt = bridge.calendarPause(key)?.split(':')?.takeIf { it.size == 3 } ?: return
+        val key = owner.pauseKey(scope)
+        val stored = if (key in pending) pending[key] else bridge.calendarPause(key)
+        val receipt = stored?.split(':')?.takeIf { it.size == 3 } ?: return
         if (!current()) return
         val link = links.singleOrNull { it.identity() == receipt[0] }
         if (link != null && link == leaving) return
         if (link == null || "google.calendar.write" !in link.capabilities) {
-            bridge.keepCalendarPause(key, null)
+            keep(key, null)
             return
         }
         val session = bridge.residentSession.value?.takeIf { it.ownerScope == scope } ?: return
@@ -92,13 +128,13 @@ internal class GoogleDisconnectSync(private val bridge: SettingsPlatformBridge) 
         if (!before.paused || before.grant != link.grantId || before.destination != receipt[1] ||
             before.revision.toString() != receipt[2]
         ) {
-            bridge.keepCalendarPause(key, null)
+            keep(key, null)
             return
         }
         if (!current()) return
         val after = control(session, AlphaSuitePolicy.calendarSyncBody(false, before.revision)) ?: return
         if (!after.paused && after.revision > before.revision && after.grant == before.grant &&
             after.destination == before.destination
-        ) bridge.keepCalendarPause(key, null)
+        ) keep(key, null)
     }
 }

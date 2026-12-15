@@ -36,8 +36,11 @@ class AccountBillingControllerTest {
         }
         val pauses = mutableMapOf<String, String>()
         override suspend fun calendarPause(owner: String) = pauses[owner]
-        override suspend fun keepCalendarPause(owner: String, receipt: String?) {
+        var savePause: (String, String?) -> Boolean = { _, _ -> true }
+        override suspend fun keepCalendarPause(owner: String, receipt: String?): Boolean {
+            if (!savePause(owner, receipt)) return false
             if (receipt == null) pauses.remove(owner) else pauses[owner] = receipt
+            return true
         }
         override val agentStartReview = MutableStateFlow<String?>(null)
         var beforeLifecycle: () -> Unit = {}
@@ -1507,6 +1510,7 @@ class AccountBillingControllerTest {
         for (scenario in listOf("still linked", "removed", "unconfirmed", "relinked", "other grant", "other owner",
             "already paused", "no grant", "stale pause", "control unavailable", "manual change",
             "missing permissions", "malformed permissions", "unverified permissions",
+            "save failed", "save threw", "save delayed", "clear delayed", "failed save still linked",
         )) {
             val bridge = populatedAccountBridge()
             val owner = "d97be5173ae9fea8919c98f7fd0fc27ed9b92e0d02abc34b458f35a60a2a1f41"
@@ -1521,6 +1525,17 @@ class AccountBillingControllerTest {
             var listing = if (scenario == "unverified permissions") malformed else account
             var revision = 7L
             var paused = scenario == "already paused"
+            val writes = mutableListOf<Pair<String, String?>>()
+            bridge.savePause = { key, receipt ->
+                writes += key to receipt
+                when (scenario) {
+                    "save failed", "failed save still linked" -> writes.size > 1
+                    "save threw" -> if (writes.size == 1) error("Storage unavailable") else true
+                    "save delayed" -> writes.size > 2
+                    "clear delayed" -> writes.size !in 2..3
+                    else -> true
+                }
+            }
             val calls = mutableListOf<String>()
             val agent = bridge.agentHandler
             bridge.agentHandler = { method, path, body ->
@@ -1550,9 +1565,13 @@ class AccountBillingControllerTest {
                     AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(200, listing)
                     AccountBillingController.PATH_GOOGLE_DISCONNECT -> {
                         calls += "disconnect"
+                        if (scenario in setOf("save failed", "save threw", "save delayed", "failed save still linked")) {
+                            assertEquals(1, writes.size)
+                            assertTrue(bridge.pauses.isEmpty())
+                        }
                         when (scenario) {
-                            "removed" -> listing = "[]"
-                            "unconfirmed" -> listing = "{}"
+                            "removed", "clear delayed" -> listing = "[]"
+                            "unconfirmed", "save failed", "save threw", "save delayed" -> listing = "{}"
                             "missing permissions" -> listing = account.replace("grantedCapabilities", "unknown")
                             "malformed permissions" -> listing = malformed
                             "relinked" -> listing = account.replace("original", "replacement")
@@ -1570,14 +1589,62 @@ class AccountBillingControllerTest {
             first.disconnectGoogleAccount("grant-1")
             advanceUntilIdle()
             val expected = when (scenario) {
-                "still linked" -> listOf("pause", "disconnect", "resume")
+                "still linked", "failed save still linked" -> listOf("pause", "disconnect", "resume")
+                "save failed", "save threw", "save delayed", "clear delayed",
                 "removed", "unconfirmed", "relinked", "manual change", "stale pause",
                 "missing permissions", "malformed permissions" -> listOf("pause", "disconnect")
                 else -> listOf("disconnect")
             }
             assertEquals(scenario, expected, calls)
             first.close()
-            if (scenario in setOf("unconfirmed", "missing permissions", "malformed permissions")) {
+            if (scenario == "failed save still linked") {
+                assertEquals(2, writes.size)
+                assertNotNull(writes.first().second)
+                assertNull(writes.last().second)
+                assertFalse(paused)
+            }
+            if (scenario == "save delayed") {
+                assertTrue(bridge.pauses.isEmpty())
+                val signIn = bridge.signInHandler
+                bridge.signInHandler = { method, args -> signIn(method, args)?.replace("cred-1", "replacement") }
+                val replacement = controller()
+                replacement.refresh()
+                advanceUntilIdle()
+                assertEquals("replacement", replacement.state.value.signIn.credentialId)
+                replacement.close()
+                assertEquals(2, writes.size)
+                assertTrue(bridge.pauses.isEmpty())
+                bridge.signInHandler = signIn
+                val retry = controller()
+                retry.refresh()
+                advanceUntilIdle()
+                retry.close()
+                assertEquals(3, writes.size)
+                assertEquals(expected, calls)
+            }
+            if (scenario == "clear delayed") {
+                assertTrue(bridge.pauses.isNotEmpty())
+                assertEquals(3, writes.size)
+                assertTrue(writes.drop(1).all { it.second == null })
+                listing = account
+                val reopened = controller()
+                reopened.refresh()
+                advanceUntilIdle()
+                reopened.close()
+                assertEquals(4, writes.size)
+                assertNull(writes.last().second)
+                assertEquals(expected, calls)
+                assertTrue(paused)
+            }
+            val lostWrite = scenario in setOf("save failed", "save threw", "save delayed")
+            if (lostWrite) {
+                assertEquals(if (scenario == "save delayed") 3 else 2, writes.size)
+                assertEquals(1, writes.distinct().size)
+                assertTrue(writes.first().first.matches(Regex("[a-f0-9]{64}")))
+                assertTrue(requireNotNull(writes.first().second).matches(Regex("[a-f0-9]{64}:[a-f0-9]{64}:8")))
+                assertEquals(writes.first().second, bridge.pauses[writes.first().first])
+            }
+            if (lostWrite || scenario in setOf("unconfirmed", "missing permissions", "malformed permissions")) {
                 assertTrue(paused)
                 assertFalse(bridge.pauses.values.single().contains("grant-1"))
                 listing = account

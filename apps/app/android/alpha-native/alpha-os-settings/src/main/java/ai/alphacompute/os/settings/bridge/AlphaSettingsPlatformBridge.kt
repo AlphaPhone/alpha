@@ -28,7 +28,6 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -111,7 +110,7 @@ interface SettingsPlatformBridge {
 
     suspend fun reconcileMail(owner: String, readable: Set<String>, current: suspend () -> Boolean) {}
     suspend fun calendarPause(owner: String): String? = null
-    suspend fun keepCalendarPause(owner: String, receipt: String?) {}
+    suspend fun keepCalendarPause(owner: String, receipt: String?): Boolean = false
 
     suspend fun diagnosticsFactsJson(): String?
 
@@ -570,10 +569,9 @@ class AndroidSettingsPlatformBridge(
         runCatching { calendarPauses.getString(owner, null) }.getOrNull()
     }
 
-    override suspend fun keepCalendarPause(owner: String, receipt: String?) {
-        withContext(Dispatchers.IO + NonCancellable) {
-            runCatching { calendarPauses.edit().putString(owner, receipt).commit() }
-        }
+    override suspend fun keepCalendarPause(owner: String, receipt: String?): Boolean = withContext(Dispatchers.IO) {
+        calendarPauses.edit().putString(owner, receipt)
+            .putString("receipt_checkpoint", UUID.randomUUID().toString()).commit()
     }
 
     override suspend fun diagnosticsFactsJson(): String? = withContext(Dispatchers.IO) {
