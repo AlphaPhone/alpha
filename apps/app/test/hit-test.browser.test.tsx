@@ -6,7 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Camera } from "../gen/app__camera.effect.vibe";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as TrashMachine } from "../gen/app__files__trash.effect.vibe";
-import { Machine as MapScreen } from "../gen/app__maps.effect.vibe";
+import { Machine as MapScreen, typingMs as mapTypingPause } from "../gen/app__maps.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
@@ -7680,6 +7680,21 @@ describe("Browser hit-test", () => {
     await actThin("Back");
     expect(thinOffer()?.layer).toBe("maps-browse");
     await expect.element(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
+    // spec/app/maps/index.md, "Typing searches once the owner pauses for 350 milliseconds, and Enter searches at once"
+    const browseField = mapsSearch.element();
+    const beforeDirect = requests().length;
+    await fillThin({ label: "Search Maps", value: "hill", layer: "maps-browse", role: "searchbox" });
+    await expect.element(searchSheet).toBeVisible();
+    expect(mapsSearch.element()).toBe(browseField);
+    expect(thinOffer()?.layer).toBe("maps-search");
+    await later(mapsView.alpha, mapTypingPause - 1);
+    expect(requests()).toHaveLength(beforeDirect);
+    await later(mapsView.alpha, 1);
+    await expect.element(searchSheet.getByRole("button", { name: "Hill Gas Station", exact: true })).toBeVisible();
+    await later(mapsView.alpha, mapTypingPause);
+    expect(requests().slice(beforeDirect)).toMatchObject([{ body: { query: "hill" } }]);
+    await expect.element(mapsSearch).toHaveValue("hill");
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(/hill|station|private lookout|43\.73/iu);
     await mapsView.close();
   }, 30_000);
 
@@ -7687,7 +7702,7 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const { savedKey, savedName, savedPlaces } = seedSavedPlace();
     const signedOut = { ...scene(), phone: true, signedIn: false };
-    await openOver(fakeWorld(signedOut), only("view:Maps", "notice"), { world: signedOut, surface: { mode: "app", view: "Maps" } });
+    const { alpha } = await openOver(fakeWorld(signedOut), only("view:Maps", "notice"), { world: signedOut, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
     const locationDisclosure = page.getByRole("button", { name: "Continue", exact: true });
     await expect.poll(() => locationDisclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
@@ -7696,8 +7711,23 @@ describe("Browser hit-test", () => {
       await locationDisclosure.click();
     }
     expect(thinOffer()?.controls.some(({ label }) => label === "Sign in" || label === "My location")).toBe(false);
+    const { mapsSearch, searchSheet, kinds } = mapSearchControls();
+    const browseFill = () => thinOffer()?.controls.find(({ label, role }) => label === "Search Maps" && role === "field")?.id;
+    await expect.poll(browseFill).toBeDefined();
+    const staleFill = browseFill() ?? "";
+    await mapsSearch.click();
+    await expect.element(searchSheet).toBeVisible();
+    await mapsSearch.fill("owner query");
+    expect(thinBridge()?.perform(staleFill, "obsolete query")).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("owner query");
+    await actThin("Back");
+    await fillThin({ label: "Search Maps", value: "private query", layer: "maps-browse", role: "searchbox" });
+    await later(alpha, mapTypingPause);
+    await expect.element(mapsSearch).toHaveValue("private query");
+    expect(thinOffer()?.layer).toBe("maps-search");
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(/owner query|private query|private lookout/iu);
+    await actThin("Back");
     await actThin("Search");
-    const { mapsSearch, kinds } = mapSearchControls();
     await fillThin({ label: "Search Maps", value: "fixture result", layer: "maps-search", role: "searchbox" });
     await actThin("Clear search");
     await expect.element(mapsSearch).toHaveValue("");
@@ -7707,10 +7737,19 @@ describe("Browser hit-test", () => {
 
     // spec/app/maps/index.md, "Story: Look at a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     const coordinates = "43.73, 7.42";
+    await actThin("Back");
+    const original = mapsSearch.element();
     await actThin("Search Maps", coordinates);
-    await page.getByRole("searchbox", { name: "Search Maps", exact: true }).click();
-    await userEvent.keyboard("{Enter}");
+    await later(alpha, mapTypingPause);
     const place = page.getByRole("region", { name: "Place details", exact: true });
+    await expect.element(place).not.toBeInTheDocument();
+    await expect.element(searchSheet).toBeVisible();
+    await expect.element(mapsSearch).toHaveValue(coordinates);
+    expect(mapsSearch.element()).toBe(original);
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
+    expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
+    await mapsSearch.click();
+    await userEvent.keyboard("{Enter}");
     await expect.element(place.getByRole("button", { name: "Rename place", exact: true })).toBeVisible();
     const details = thinOffer();
     expect(details).toMatchObject({ view: "maps", layer: "maps-place" });

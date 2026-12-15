@@ -1601,6 +1601,7 @@ public final class ThinNotesObservation {
                         || "contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label))
                         && (control.length() != 3 || id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
                     || (mapsSearch && "Clear search".equals(label) && id == null)
+                    || ("maps-browse".equals(layer) && "field".equals(role) && (id == null || control.length() != 3))
                     || (maps(profile) && MAPS_CATEGORIES.contains(label) && (!mapsSearch || !namedButton))
                     || (MAPS_SEARCH_RESIZES.contains(label) && (!mapsSearch || id == null || control.length() != 3))
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
@@ -1798,19 +1799,25 @@ public final class ThinNotesObservation {
             && ("maps-browse".equals(layer) || "maps-search".equals(layer));
     }
 
+    private static boolean fillsBrowseSearch(Profile profile, String layer, String role, String label) {
+        return maps(profile) && !profile.cameraCapture() && "ai.alphacompute.maps".equals(profile.app().applicationId())
+            && "maps-browse".equals(layer) && "field".equals(role) && "Search Maps".equals(label);
+    }
+
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     public static boolean waitsForMapsSheet(Profile profile, String layer, String role, String label) {
+        if (fillsBrowseSearch(profile, layer, role, label)) return true;
         return maps(profile) && "button".equals(role) && (("Recenter".equals(label) && canRecenter(profile, layer))
             || ("maps-browse".equals(layer) && "Search".equals(label))
             || ("maps-place".equals(layer) && "Resize place sheet".equals(label))
             || ("maps-search".equals(layer) && (MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
                 || MAPS_RESULT.matcher(label).matches()))
-            || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
+            || ("maps-directions".equals(layer) && ("Resize directions sheet".equals(label) || "Back to place".equals(label))));
     }
 
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
-            case "maps-browse" -> maps(profile) && "button".equals(role)
+            case "maps-browse" -> fillsBrowseSearch(profile, layer, role, label) || maps(profile) && "button".equals(role)
                 && ("Search".equals(label) || "Recenter".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
             case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
             case "maps-share" -> maps(profile) && "button".equals(role) && "Close share".equals(label);
@@ -1826,7 +1833,7 @@ public final class ThinNotesObservation {
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
                 || ("button".equals(role) && ("Steps".equals(label) || "Back to place".equals(label) || "Resize directions sheet".equals(label)))
                 || ("toggle".equals(role) && MAPS_ROUTE_CHOICES.contains(label)));
-            default -> !maps(profile) || !("Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
+            default -> !maps(profile) || !("Search Maps".equals(label) || "Place name".equals(label) || "Rename place".equals(label) || "Close place".equals(label)
                 || "Share".equals(label) || "Close share".equals(label) || "Back".equals(label)
                 || "Starting point".equals(label) || "Steps".equals(label) || "Directions".equals(label) || "Back to place".equals(label)
                 || "Clear search".equals(label) || "Resize directions sheet".equals(label) || "Resize place sheet".equals(label) || MAPS_ROUTE_CHOICES.contains(label));
@@ -1838,6 +1845,10 @@ public final class ThinNotesObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if ("maps-browse".equals(layer)) {
+            return fillsBrowseSearch(profile, layer, role, label) && value.length() <= 300 && value.codePoints().noneMatch(code ->
+                Character.isISOControl(code) || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
+        }
         if (SLACK_NEW_DM.equals(layer) || SLACK_PERSON.equals(label)) {
             return profile != null && APP_ACTION.equals(profile.carrier()) && "slack".equals(profile.app().id())
                 && SLACK_NEW_DM.equals(layer) && "field".equals(role) && SLACK_PERSON.equals(label)

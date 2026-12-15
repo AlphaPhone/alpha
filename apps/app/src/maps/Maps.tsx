@@ -4,7 +4,7 @@ import { Effect, Exit } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
 import { type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
-import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
@@ -392,6 +392,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     const query = recentOf(state.recent, typed.trim());
     if (can({ type: "search", query, chars: query.length })) void send({ type: "search", query, chars: query.length });
   };
+  const typedQuery = (text: string) => pointIn(text.trim()) === undefined ? recentOf(state.recent, text.trim()) : "";
   const typing = (text: string) => {
     setTyped(text);
     const trimmed = text.trim();
@@ -399,11 +400,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       if (can({ type: "search", query: "", chars: 0 })) void send({ type: "search", query: "", chars: 0 });
       return;
     }
-    if (pointIn(trimmed) !== undefined) {
-      if (can({ type: "typeQuery", query: "", chars: 0, now: untimed })) void send({ type: "typeQuery", query: "", chars: 0, now: untimed });
-      return;
-    }
-    const query = recentOf(state.recent, trimmed);
+    const query = typedQuery(trimmed);
     if (can({ type: "typeQuery", query, chars: query.length, now: untimed })) void send({ type: "typeQuery", query, chars: query.length, now: untimed });
   };
   // spec/app/maps/index.md, "Story: Search for a place"
@@ -421,6 +418,33 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     : goBack;
   const opened = offer(screen, { type: "openSearch" });
   const openSearch = opened && (() => { setTyped(""); opened(); });
+  const browseFill = standalone && opened && !info.infoOpen && ordinaryMaps(state, "idle-or-quiet");
+  const bindBrowse = (input: HTMLInputElement | null) => {
+    if (!input) return;
+    if (input === input.ownerDocument.activeElement) input.blur();
+    if (!browseFill) return;
+    const release = bindScreenControlVisit(input, state);
+    const unbind = bindScreenFill(input, (value) => {
+      const root = input.closest<HTMLElement>("[data-alpha-thin-layer='maps-browse']");
+      const [before, credits] = readMapScreen(runtime);
+      if (!root || input.value !== "" || credits.infoOpen || !ordinaryMaps(before, "idle-or-quiet") || mode(before) !== "Browse"
+        || mapSearchVisit(before) !== mapSearchVisit(state) || !screenFullyVisible(input) || !value.trim()
+        || value.length > input.maxLength || /[\p{Cc}\u2028\u2029]/u.test(value)) return undefined;
+      const query = typedQuery(value);
+      return {
+        destinationLayer: "maps-search", waitForReadback: true,
+        apply: () => typing(value),
+        confirmed: () => {
+          const [after, info] = readMapScreen(runtime);
+          const sheet = root.querySelector<HTMLElement>("section[aria-label='Search results']");
+          return root.contains(input) && input.value === value && !info.infoOpen && mode(after) === "Search"
+            && after.link.account === before.link.account && after.types === before.types + 1 && after.typing === query
+            && after.sheet === "Half" && sheet !== null && sheetAtRest(root, sheet);
+        },
+      };
+    });
+    return () => { release(); unbind(); };
+  };
   const leave = back && (() => { if (now === "Search") setTyped(""); back(); });
   const placeName = spot === undefined ? "" : titleOf(spot, kept, state);
   const inside = spotInsideCoverage(spot, coverage);
@@ -526,13 +550,13 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
             : now === "Search" ? { layer: "maps-browse" } : placeExit}
           aria-label="Search Maps"
           data-screen-value-withheld=""
-          data-alpha-thin-control={now === "Search" ? "" : undefined}
+          data-alpha-thin-control={now === "Search" || browseFill ? "" : undefined}
           placeholder="Search"
           maxLength={300}
           // spec/app/maps/index.md, "Story: Look at a place": a place's field holds the query or stays empty under "Search", never the place's name, which the card's title carries, as v119 live (prototype/maps-adapter.ts:456 `q`)
           value={now === "Place" || now === "Search" ? typed : ""}
           readOnly={now === "Place"}
-          ref={now === "Browse" ? (input) => { if (input && input === input.ownerDocument.activeElement) input.blur(); } : undefined}
+          ref={now === "Browse" ? bindBrowse : undefined}
           onFocus={openSearch}
           onChange={(event) => typing(event.target.value)}
           onSubmit={submit}
@@ -1107,8 +1131,10 @@ function bindPlaceNavigation(button: HTMLButtonElement | null, source: "maps-pla
   return thinScreenDestination(button, () => {
     const from = button.closest("[data-alpha-thin-layer]");
     if (from?.getAttribute("data-alpha-thin-layer") !== source || from.getAttribute("data-alpha-maps-place-visit") !== visit) return undefined;
-    return (anchor) => anchor.getAttribute("data-alpha-thin-layer") === destination && anchor.getAttribute("data-alpha-maps-place-visit") === visit;
-  }, JSON.stringify([source, visit]));
+    return (anchor) => anchor.getAttribute("data-alpha-thin-layer") === destination && anchor.getAttribute("data-alpha-maps-place-visit") === visit
+      && (destination !== "maps-place" || (from instanceof HTMLElement && anchor instanceof HTMLElement
+        && sheetAtRest(from, anchor) && visiblePlaceClose(anchor)));
+  }, JSON.stringify([source, visit]), "layout");
 }
 
 const cardVisit = (state: State) => JSON.stringify([placeResizeVisit(state), state.link.session, state.searching, state.search.ticket]);

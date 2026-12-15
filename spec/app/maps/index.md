@@ -364,6 +364,12 @@ input.
 In standalone Maps, Ask Alpha confirms opening Search once the same
 map shows the empty field and the half-height sheet has settled. That
 lets the next press resize it immediately, even without a provider.
+Ask Alpha can also fill **Search Maps** directly from the ordinary map.
+The first edit opens the half-height Search sheet and starts the same
+typing pause as an edit inside Search. The same field must retain the
+text on the same map. A different visit, a disclosure or a covering
+panel cancels the fill. No query or result goes into the control list.
+Coordinates wait for Enter before dropping a pin.
 The quiet location check on opening Maps need not finish before Ask
 Alpha resizes an empty Search, opens its visible map credits or chooses
 a category. Resizing or showing credits leaves that check alone. Choosing
@@ -433,11 +439,12 @@ provider withdraws it immediately, before the typing pause ends.
 pure val typingMs = 350
 
 pure def canTypeQuery(m: Maps, query: str, chars: int, now: int): bool =
-  mode(m) == Search and onScreen(m) and (query == "" or fits(chars))
+  (mode(m) == Search or mode(m) == Browse) and onScreen(m) and (query == "" or fits(chars))
 
 pure def typeQuery(m: Maps, query: str, chars: int, now: int): Stepped =
   val changed = query != m.query
-  val editing = if (changed and m.waitingProvider) { ...m, query: "", waitingProvider: false } else m
+  val editing = if (mode(m) == Browse) openSearch(m)
+    else if (changed and m.waitingProvider) { ...m, query: "", waitingProvider: false } else m
   { state: { ...editing, typing: query, typingChars: chars, typedAt: now, types: m.types + 1, pausing: query != "",
       handedOver: m.handedOver and not(changed), link: withoutFinder(m.link), quiet: false, owedLocate: false },
     out: finderStops(m.link) }
@@ -971,7 +978,8 @@ found and the route asked from it. A pending quiet fix now serves that
 request and reports a timeout like "Use my location". The standalone app offers Directions from
 the current place card and Back to place when it returns directly to that
 same card. The phone confirms either change when the chosen place's
-destination panel is drawn. The Directions panel can be described while
+destination panel is drawn. On returning, the place sheet must have
+settled with its Close place control visible. The Directions panel can be described while
 routing is under way. A Back that first clears the starting-place choices
 stays with the owner. Only the ways of travelling the provider offers are
 listed, and a way it does not offer is refused by name.

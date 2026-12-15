@@ -4110,6 +4110,36 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("Clear search", "Clear recent searches")));
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("Clear search", "Private place")));
         assertNull(ThinNotesObservation.offer(maps, displayed.replace("\"label\":\"Search Maps\"", "\"label\":\"Search Maps\",\"value\":\"private query\"")));
+        String browse = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-browse","revision":3,
+             "controls":[{"role":"field","label":"Search Maps","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """;
+        var field = offered.controls().getFirst();
+        assertEquals(List.of(field), ThinNotesObservation.offer(maps, browse).controls());
+        String both = browse.replace("]}", ",{\"role\":\"button\",\"label\":\"Search\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c3\"}]}");
+        assertEquals(List.of("Search Maps", "Search"), ThinNotesObservation.offer(maps, both).controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.waitsForMapsSheet(maps, "maps-browse", field.role(), field.label()));
+        assertFalse(ThinNotesObservation.waitsForMapsSheet(maps, "maps-search", field.role(), field.label()));
+        assertTrue(ThinNotesObservation.acceptsInput(maps, "maps-browse", field.role(), field.label(), "x".repeat(300)));
+        for (String invalid : List.of("x".repeat(301), "a\nb", "a\tb", "\u2028", "\uD800")) {
+            assertFalse(ThinNotesObservation.acceptsInput(maps, "maps-browse", field.role(), field.label(), invalid));
+        }
+        var app = maps.app();
+        var otherPackage = new ThinNotesObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.maps", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
+            ThinNotesObservation.APP_ACTION);
+        for (var other : List.of(otherCarrier, otherPackage)) {
+            assertNull(ThinNotesObservation.offer(other, browse));
+            assertFalse(ThinNotesObservation.waitsForMapsSheet(other, "maps-browse", field.role(), field.label()));
+            assertFalse(ThinNotesObservation.acceptsInput(other, "maps-browse", field.role(), field.label(), "harbour"));
+        }
+        assertNull(ThinNotesObservation.offer(maps, browse.replace("maps-browse", "maps-unknown")));
+        assertNull(ThinNotesObservation.offer(maps, browse.replace("\"field\"", "\"button\"")));
+        assertNull(ThinNotesObservation.offer(maps, browse.replace("Search Maps", "Search")));
+        assertNull(ThinNotesObservation.offer(maps, browse.replace(",\"id\":\"" + field.id() + "\"", "")));
+        for (String extra : List.of("\"value\":\"private query\"", "\"disabled\":true", "\"consequence\":\"outward\"")) {
+            assertNull(ThinNotesObservation.offer(maps, browse.replace("\"id\":", extra + ",\"id\":")));
+        }
         String raised = displayed.replace("]}", ",{\"role\":\"button\",\"label\":\"Raise the search\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"}]}");
         for (String label : List.of("Raise the search", "Lower the search", "Show half the search")) {
             var resized = ThinNotesObservation.offer(maps, raised.replace("Raise the search", label));
