@@ -56,6 +56,11 @@ If the resident was starting before the owner could be identified, becoming
 ready retries the list on the same visible visit. It leaves a form or
 filter sheet in place.
 
+The periodic read waits while the owner is choosing filters. It checks
+again before requesting the list, so a sheet opened during the owner
+lookup keeps its controls. The next tick after dismissal can read the
+list again. A confirmed change by the agent still refreshes the list.
+
 In standalone Workflows, Ask Alpha can press Refresh list from the open
 Filter workflows sheet. Refresh closes that sheet, leaves the applied filters
 in place and reads the list again. If the read fails, Ask Alpha can press
@@ -71,6 +76,15 @@ refused or left everything as it was starts no new reading.
 
 ```quint
 pure def canReadList(l: Listing): bool = l.list.status != R::Loading and l.owner >= 1
+
+pure def readyForSync(l: Listing, periodic: bool): bool =
+  val place = l.place
+  val visible = match place {
+    | ListingRows => not(periodic and l.sheet)
+    | ListingDetail(_) => true
+    | _ => false
+  }
+  visible and canReadList(l)
 
 pure def readList(l: Listing): Moved =
   val asked = R::ask(l.list)

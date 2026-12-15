@@ -850,7 +850,7 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
     const api = Context.getOption(ctx, WorkflowsApi)
     const rows = Context.getOption(ctx, WorkflowRows)
     if (Option.isSome(workflows) && Option.isSome(api) && Option.isSome(rows)) {
-      try ignore(Effect.provide(syncWorkflowsNow(), Layer.mergeAll(
+      try ignore(Effect.provide(syncWorkflowsNow("ConfirmedChange"), Layer.mergeAll(
         Layer.succeed(WorkflowsList.Machine, workflows.value),
         Layer.succeed(WorkflowsApi, api.value),
         Layer.succeed(WorkflowRows, rows.value),

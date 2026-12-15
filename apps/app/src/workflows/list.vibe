@@ -203,7 +203,7 @@ export function listReadVisit(state: List.Listing): string {
     state.sheet, state.pickedKind, state.pickedStatus].join("/")
 }
 
-export effect function refresh<R = never>(request?: { readonly source: RefreshSource; readonly visit?: string }, sameVisit?: () => boolean!!R): (number | undefined)!!(Agent | WorkflowsApi | Rows | List.Machine | R) {
+export effect function refresh<R = never>(request?: { readonly source: RefreshSource | "Periodic"; readonly visit?: string }, sameVisit?: () => boolean!!R): (number | undefined)!!(Agent | WorkflowsApi | Rows | List.Machine | R) {
   const list = try List.Machine
   const before = try list.get()
   const visit = request?.visit
@@ -225,7 +225,9 @@ export effect function refresh<R = never>(request?: { readonly source: RefreshSo
   if (key === "") try store.clear()
   if (owner !== current.owner) try ignore(list.send({ type: "ownerChanged", owner }))
   const ready = listReadVisit(current)
-  const asked = list.send({ type: "readList" }, visit === undefined ? undefined : (state) => listReadVisit(state) === ready) catch () => undefined
+  const asked = list.send({ type: "readList" }, request?.source === "Periodic"
+    ? (state) => List.readyForSync(state, true)
+    : visit === undefined ? undefined : (state) => listReadVisit(state) === ready) catch () => undefined
   return asked?.state.list.ticket
 }
 
@@ -298,11 +300,11 @@ const home = applying(List.Machine, (state) => ({ owner: state.owner, read: stat
 
 // spec/app/workflows/list.md, "Story: Find a workflow"
 /** Refresh Workflows and Home's Workflows card now when idle on the list or viewing a detail, without disturbing an open add form or digests view. */
-export effect function syncWorkflowsNow(): void!!(Agent | WorkflowsApi | Rows | List.Machine) {
+export effect function syncWorkflowsNow(source: "Periodic" | "ConfirmedChange"): void!!(Agent | WorkflowsApi | Rows | List.Machine) {
   const state = try (try List.Machine).get()
-  if (state.owner > 0 && (state.place.tag === "ListingRows" || state.place.tag === "ListingDetail") && List.canReadList(state)) {
-    try refresh()
-    if (state.place.tag === "ListingDetail") try (try Rows).noteAgentSync()
+  if (List.readyForSync(state, source === "Periodic")) {
+    const ticket = try refresh(source === "Periodic" ? { source } : undefined)
+    if (ticket !== undefined && state.place.tag === "ListingDetail") try (try Rows).noteAgentSync()
   }
 }
 
@@ -322,7 +324,7 @@ const liveSync = started(effect {
     if (!(try device.showing())) return
     const where = try shell.get()
     if (place(where) !== "Workflows" || where.assistant !== "Bar") return
-    try syncWorkflowsNow()
+    try syncWorkflowsNow("Periodic")
   })
 }, "periodic Workflows list sync")
 

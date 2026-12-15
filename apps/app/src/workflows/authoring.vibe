@@ -719,7 +719,7 @@ effect function save(id: number, row: number, version: number, revision: number)
     if (current.owner !== words.owner || current.submission !== submission
       || !box.replace(current, { ...blank, owner: words.owner, catalog, zone: words.zone })) return lost
     if (target === undefined) try refresh()
-    else try syncWorkflowsNow()
+    else try syncWorkflowsNow("ConfirmedChange")
   }
   return { type: "saveAnswered", id, applied: outcome === "accepted" }
 }
@@ -759,7 +759,7 @@ effect function checked(ticket: number, id: number): Build.Event!!Needs {
     if (current.owner !== state.owner || current.submission !== raw
       || !box.replace(current, { ...blank, owner: state.owner, zone: words.zone, catalog: words.catalog })) return failed
     if (words.target === undefined) try refresh()
-    else try syncWorkflowsNow()
+    else try syncWorkflowsNow("ConfirmedChange")
   }
   return { ...failed, ok: true, found: answer !== null, updated }
 }
