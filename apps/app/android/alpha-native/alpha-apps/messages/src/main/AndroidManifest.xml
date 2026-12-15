@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
+    <queries>
+        <package android:name="ai.alphacompute.native.browser" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:fullBackupContent="@xml/exclude_receipt_state_legacy"

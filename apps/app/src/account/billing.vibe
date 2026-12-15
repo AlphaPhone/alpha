@@ -3,7 +3,8 @@ import { type Account as CloudProfile, checkoutFromResponse, CloudError, isCrede
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import type { AccountIdentity } from "./bridge.vibe"
 import { billingReauthStatus } from "../../gen/app__platform.effect.vibe"
-import { changeIsOpen, checkPlanChange, openPlanInvoice, requestPortalVerification } from "./change.vibe"
+import { ChangeReviewPort, changeIsOpen, checkPlanChange, forgetCommand, openPlanInvoice, pendingCommand, requestPortalVerification } from "./change.vibe"
+import { BillingSession } from "./change-authority.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import type { Tier } from "../../gen/app__account__plan.effect.vibe"
 import { type Account, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, Refused, registered, stripePage } from "../platform/index.vibe"
@@ -33,6 +34,9 @@ service Purchases {
   hold(purchase: Purchase | undefined): void!!
 }
 
+/** Only the compact sheet's purchase service loads the catalog when Billing becomes visible. */
+export const sheetOwnsCatalog = Effect.map(Effect.serviceOption(Purchases), Option.isSome)
+
 const custody = Layer.sync(Purchases, () => {
   let held: Purchase | undefined
   return { get: () => sync(() => held), hold: (purchase: Purchase | undefined) => sync(() => { held = purchase }) }
@@ -60,6 +64,13 @@ effect function checkBuyer(cloud: Account, buyer: Buyer): Custody!! {
 
 /** A Settings purchase can already belong to the native sign-in that Session has just adopted. */
 export effect function resetBillingFor(signIn: number, identity: AccountIdentity | undefined) {
+  const review = try Effect.serviceOption(ChangeReviewPort)
+  const proof = try Effect.serviceOption(BillingSession)
+  const owner = signIn > 0 ? identity?.credentialId : undefined
+  if (Option.isSome(review)) try review.value.set({})
+  if (Option.isSome(proof)) try proof.value.retire()
+  const pending = try pendingCommand()
+  if (pending !== undefined && pending.owner !== owner) try forgetCommand(pending)
   const billing = try Billing.Machine
   const slot = try Effect.serviceOption(Purchases)
   if (signIn > 0 && identity !== undefined && Option.isSome(slot)) {

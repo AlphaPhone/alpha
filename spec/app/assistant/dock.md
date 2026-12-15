@@ -688,6 +688,9 @@ Core's floating pill over standalone apps uses the same compact blue mark,
 Type and Talk controls. Its rounded surface ends at the pill, leaving the
 app visible around it. The mark opens the sheet without raising the
 keyboard, Type focuses Message Alpha, and Talk starts a spoken turn.
+On Core's wide resting bar, Chat actions (+) sits beside Alpha's mark
+in the same row. It opens the sheet with the attachment choices and
+Search chat, leaving the keyboard down until the owner chooses to type.
 On a typing entry, including the system assistant gesture, Core requests
 the keyboard once its sheet window has focus. The request belongs to
 that editor on that visit. Closing, replacing or yielding the sheet

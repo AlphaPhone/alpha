@@ -18,7 +18,7 @@ import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/
 import { Time } from "../runtime/index.vibe";
 import { Handles } from "./handles.vibe";
 import { changedOn, folderLocation, itemCount, parentPath, sized, validFileName } from "./entries.vibe";
-import { CategoryGroups } from "./category.vibe";
+import { type CategoryGroup, CategoryGroups } from "./category.vibe";
 import { Machine as PreviewMachine } from "../../gen/app__files__preview.effect.vibe";
 import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe";
@@ -37,7 +37,7 @@ import { fileRowHeld, moveDestinationParent, selectListedFile } from "./files.vi
 import { type scan, startScan } from "./scan.vibe";
 import { scanDocumentLayer, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
-import { bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
@@ -167,8 +167,10 @@ function FilterForm({ draft, read, search, close, bindClose }: {
 
 type FilesMachine = ReturnType<typeof useMachine>;
 type LibraryMove = Extract<FilesEvent, { type: "openCategory" | "openVolume" | "openTop" | "openCrumb" }>;
-type BindLibraryMove = (move: LibraryMove) => RefCallback<HTMLButtonElement>;
+type StorageRow = { readonly kind: "volume"; readonly move: Extract<LibraryMove, { type: "openVolume" }>; readonly index: number; readonly ticket: number };
+type BindLibraryMove = (move: LibraryMove | StorageRow) => RefCallback<HTMLButtonElement>;
 type LibraryMoveSource = { readonly kind: "library"; readonly move: LibraryMove }
+  | StorageRow
   | { readonly kind: "folderPath"; readonly move: Extract<LibraryMove, { type: "openCrumb" }>; readonly path: HTMLElement; readonly handle: number }
   | { readonly kind: "storageMenu"; readonly move: Extract<LibraryMove, { type: "openTop" }>; readonly trigger: () => HTMLButtonElement | null; readonly ticket: number };
 type TrashNavigation = { readonly kind: "open" } | { readonly kind: "return"; readonly ticket: number };
@@ -248,7 +250,17 @@ function filesOptionsMenu(item: HTMLElement, library: HTMLElement, trigger: HTML
     && trigger.getAttribute("aria-controls") === menu.id ? menu : undefined;
 }
 
-const breadcrumbPresses = new WeakMap<HTMLButtonElement, () => void>();
+const libraryRowPresses = new WeakMap<HTMLButtonElement, () => void>();
+
+function libraryRowClick(move: LibraryMove, tell: FileLayersProps["tell"]): ComponentProps<"button">["onClick"] {
+  return (event) => {
+    const button = event.currentTarget;
+    const prepared = event.isTrusted ? undefined : libraryRowPresses.get(button);
+    libraryRowPresses.delete(button);
+    if (prepared === undefined) tell(move);
+    else prepared();
+  };
+}
 
 function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }: {
   element: HTMLElement;
@@ -270,15 +282,21 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
     let accepted = false;
     if (from.kind === "library") {
       if (!source.contains(element) || !takesLibraryMove(before, move)) return undefined;
-    } else if (from.kind === "folderPath") {
-      const { depth } = from.move;
-      if (!(element instanceof HTMLButtonElement)) return undefined;
-      const current = (live: FilesState) => keepsSource(live) && from.path.parentElement === source
-        && element.parentElement === from.path && !element.disabled && !live.inCategory && !live.handed && !live.partial
-        && settledLibrary(live) && live.trail[depth - 1] === from.handle && enabled(live, move, "Owner")
-        && thinScreenRowAt(from.path, element, depth - 1);
+    } else if (from.kind === "folderPath" || from.kind === "volume") {
+      const group = element.parentElement;
+      if (!(element instanceof HTMLButtonElement) || !group) return undefined;
+      const current = (live: FilesState) => {
+        if (!keepsSource(live) || element.parentElement !== group || element.disabled
+          || !settledLibrary(live) || !enabled(live, move, "Owner")) return false;
+        if (from.kind === "volume") return source.contains(group) && group.matches('[role="group"][aria-label="Storage"]')
+          && !isScreenTargetProtected(element) && browse(live) === "AtTop" && live.storage.ticket === from.ticket
+          && live.volumes[from.index]?.id === from.move.target && thinScreenRowAt(group, element, from.index);
+        const { depth } = from.move;
+        return group === from.path && group.parentElement === source && !live.inCategory && !live.handed && !live.partial
+          && live.trail[depth - 1] === from.handle && thinScreenRowAt(group, element, depth - 1);
+      };
       if (!current(before)) return undefined;
-      breadcrumbPresses.set(element, () => {
+      libraryRowPresses.set(element, () => {
         void runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(move, From.owner, current)))
           .then((result) => { accepted = Exit.isSuccess(result); });
       });
@@ -292,11 +310,15 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
       if (!settledLibrary(after) || libraryVisit(after) !== destination) return false;
       if (from.kind === "folderPath") return accepted && anchor === source && from.path.parentElement === anchor
         && from.path.querySelector(":scope > [aria-current='location']") !== null;
+      if (from.kind === "volume") return accepted && anchor.parentElement === frame && !source.isConnected
+        && after.storage.ticket === from.ticket && after.volumes[from.index]?.id === from.move.target
+        && !after.inCategory && after.trail.length === 1 && after.trail[0] === from.move.target
+        && anchor.querySelector('nav[aria-label="Folder path"] > [aria-current="location"]') !== null;
       return from.kind === "library" || (anchor.parentElement === frame && !source.isConnected && !menu?.isConnected
         && after.storage.ticket === from.ticket && anchor.querySelector('[role="group"][aria-label="Categories"]') !== null);
     };
-  }, JSON.stringify([sourceVisit, from.kind, move, from.kind === "storageMenu" ? from.ticket : undefined]),
-  from.kind === "folderPath" ? "read" : undefined);
+  }, JSON.stringify([sourceVisit, from.kind, move, "ticket" in from ? from.ticket : undefined, from.kind === "volume" ? from.index : undefined]),
+  from.kind === "folderPath" || from.kind === "volume" ? "read" : undefined);
 }
 
 function bindTrashNavigation({ element, move, runtime, homeVisit }: {
@@ -503,7 +525,10 @@ interface ListingProps {
   readonly folderNavigation?: { readonly library: RefObject<HTMLDivElement | null>; readonly visit: string; readonly standalone: boolean };
 }
 
-type ListedOpen = Extract<FilesEvent, { type: "openFolder" | "view" }>;
+type ListedSource = Pick<ListingProps, "runtime" | "state" | "folderNavigation">;
+type ListedOpen =
+  | { readonly item: Item; readonly action: Extract<FilesEvent, { type: "openFolder" | "view" }> }
+  | { readonly group: CategoryGroup; readonly action: Extract<FilesEvent, { type: "openCategoryGroup" }> };
 const maxListedPosition = 999_999_999;
 const listedPreviewNames = {
   Pdf: { name: "PDF", layer: "files-preview" },
@@ -513,11 +538,16 @@ const listedPreviewNames = {
 } satisfies Record<ListedPreviewKind, { readonly name: string; readonly layer: string }>;
 
 const listedPresses = new WeakMap<HTMLButtonElement, () => Promise<void>>();
+const noGroups: readonly CategoryGroup[] = [];
 
-function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: Pick<ListingProps, "runtime" | "state" | "folderNavigation">,
-  item: Item, position: number, open: ListedOpen) {
+function readGroups(runtime: FilesProps["runtime"], ticket: number) {
+  return runtime.runSync(Effect.flatMap(CategoryGroups, (groups) => groups.read(ticket)));
+}
+
+function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: ListedSource, position: number, target: ListedOpen) {
   if (folderNavigation === undefined) return undefined;
-  const { library, visit } = folderNavigation;
+  const { library, visit, standalone } = folderNavigation;
+  const open = target.action;
   const source = library.current;
   const listing = button.closest("[data-alpha-files-layout]");
   const row = button.closest("[data-alpha-thin-row]");
@@ -525,13 +555,17 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
   const current = (live: FilesState) => library.current === source && source.contains(listing)
     && listing.contains(button) && row.contains(button) && !button.disabled && !isScreenTargetProtected(button)
     && source.dataset.alphaFilesNavigation === visit && libraryVisit(live) === visit
-    && !live.inCategory && !live.handed && !live.partial && settledLibrary(live)
+    && !live.handed && !live.partial && settledLibrary(live)
     && live.items === state.items && live.layout === state.layout && sortSetting(live) === sortSetting(state)
-    && orderItems(live.items, live)[position] === item && thinScreenRowAt(listing, row, position)
+    && ("group" in target
+      ? grouped(live) && displaysListing(listing, live) && readGroups(runtime, live.listing.ticket)[position] === target.group
+      : !live.inCategory && orderItems(live.items, live)[position] === target.item)
+    && thinScreenRowAt(listing, row, position)
     && enabled(live, open, "Owner");
   const before = readFilesState(runtime);
   if (!current(before)) return undefined;
   if (open.type === "view") {
+    const item = open.file;
     const kind = item.kind;
     if (!isListedPreviewKind(kind)) return undefined;
     let viewer: number | undefined;
@@ -559,21 +593,46 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
       accepted = Exit.isSuccess(result);
     },
     arrived(anchor: Element) {
-      if (!accepted || anchor !== source || anchor !== library.current
-        || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
+      if (!accepted || source !== library.current || (standalone ? anchor !== source : !anchor.contains(source))
+        || source.dataset.alphaFilesNavigation !== destination) return false;
       const after = readFilesState(runtime);
-      return settledLibrary(after) && libraryVisit(after) === destination;
+      return settledLibrary(after) && libraryVisit(after) === destination
+        && (open.type !== "openCategoryGroup" || (!after.partial
+          && source.querySelector('nav[aria-label="Folder path"] > [aria-current="location"]') !== null));
     },
   };
 }
 
-function bindListedOpen(button: HTMLButtonElement, props: ListingProps, item: Item, position: number, open: ListedOpen) {
+function bindListedOpen(button: HTMLButtonElement, props: ListedSource, position: number, target: ListedOpen) {
+  if (!props.folderNavigation) return undefined;
+  if (!props.folderNavigation.standalone) return bindScreenControlVisit(button, props.folderNavigation);
+  const source = "group" in target ? props.folderNavigation
+    : JSON.stringify([props.folderNavigation.visit, props.state.layout, sortSetting(props.state), position, target.item.id, target.item.revision]);
   return thinScreenDestination(button, () => {
-    const pending = captureListedOpen(button, props, item, position, open);
+    const pending = captureListedOpen(button, props, position, target);
     if (pending === undefined) return undefined;
     listedPresses.set(button, () => pending.open());
     return (anchor) => pending.arrived(anchor);
-  }, JSON.stringify([props.folderNavigation?.visit, props.state.layout, sortSetting(props.state), position, item.id, item.revision]), "read");
+  }, source, "read");
+}
+
+function listedClick(props: ListedSource, position: number, target: ListedOpen | undefined, owner: () => void): ComponentProps<typeof FilesRow>["onClick"] {
+  return (event) => {
+    const button = event.currentTarget;
+    const prepared = event.isTrusted ? undefined : listedPresses.get(button);
+    listedPresses.delete(button);
+    if (prepared !== undefined) { void prepared(); return; }
+    if (target !== undefined && claimScreenPress(button, async () => {
+      const pending = captureListedOpen(button, props, position, target);
+      if (pending === undefined) return false;
+      await pending.open();
+      return { destination: "same-view", confirmed: () => {
+        const shown = seeScreen(button.ownerDocument)?.root;
+        return shown !== undefined && pending.arrived(shown);
+      } };
+    })) return;
+    owner();
+  };
 }
 
 /** What a folder or category lists, re-rendered only when the listing, the marks or the machine change, never for a draft or a dialog of Files. */
@@ -600,24 +659,9 @@ const Listing = memo(function Listing(props: ListingProps) {
           : action.type === "view" && isListedPreviewKind(item.kind) ? listedPreviewNames[item.kind] : undefined;
         const offered = folderNavigation !== undefined && position < maxListedPosition && canClick
           && (folderNavigation.standalone || privateMedia) && listedTarget !== undefined && action.type !== "toggle"
-          ? { action, target: listedTarget } : undefined;
+          ? { item, action, target: listedTarget } : undefined;
         const label = offered === undefined ? undefined : `Open ${offered.target.name} in position ${position + 1}`;
-        const onClick: ComponentProps<typeof FilesRow>["onClick"] = canClick ? (event) => {
-          const button = event.currentTarget;
-          const prepared = event.isTrusted ? undefined : listedPresses.get(button);
-          listedPresses.delete(button);
-          if (prepared !== undefined) { void prepared(); return; }
-          if (offered !== undefined && claimScreenPress(button, async () => {
-            const pending = captureListedOpen(button, props, item, position, offered.action);
-            if (pending === undefined) return false;
-            await pending.open();
-            return { destination: "same-view", confirmed: () => {
-              const shown = seeScreen(button.ownerDocument)?.root;
-              return shown !== undefined && pending.arrived(shown);
-            } };
-          })) return;
-          tell(action);
-        } : undefined;
+        const onClick = canClick ? listedClick(props, position, offered, () => tell(action)) : undefined;
         return (
           <div key={item.id} data-alpha-thin-row={folderNavigation === undefined ? undefined : ""} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
             <FilesRow
@@ -629,7 +673,7 @@ const Listing = memo(function Listing(props: ListingProps) {
               data-screen-fully-visible={offered === undefined ? undefined : ""}
               data-screen-press-receipt={offered !== undefined && !folderNavigation?.standalone ? "" : undefined}
               data-alpha-thin-control={offered?.target.layer}
-              ref={offered === undefined || !folderNavigation?.standalone ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, item, position, offered.action)}
+              ref={offered === undefined || !folderNavigation?.standalone ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, position, offered)}
               withholdDetails={privateMedia}
               name={item.name}
               detail={detail}
@@ -1023,7 +1067,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
   readonly state: FilesState;
   readonly shown: ReturnType<typeof browse>;
   readonly groupedCategory: boolean;
-  readonly folderGroups: ReadonlyArray<{ readonly folder: string; readonly name: string; readonly count: number; readonly trail: readonly number[] }>;
+  readonly folderGroups: readonly CategoryGroup[];
   readonly CategoryIcon: LucideIcon;
   readonly category: string | undefined;
   readonly grid: boolean;
@@ -1038,6 +1082,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
   readonly tell: (event: FilesEvent) => void;
   readonly folderNavigation?: ListingProps["folderNavigation"];
 }) {
+  const source = { runtime, state, folderNavigation };
   return (
     <>
       {shown === "Reading" && (state.items.length === 0 || groupedCategory) && <div className="mx-2 my-2"><Spinner label="Loading" /></div>}
@@ -1046,9 +1091,18 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
       {shown === "Showing" && state.partial && <Alert variant="info">Partial listing</Alert>}
       {groupedCategory && folderGroups.length > 0 && (
         <div role="group" aria-label="Folders" data-alpha-files-layout={state.layout} data-alpha-files-sort={sortSetting(state)} className={grid ? "grid grid-cols-3 gap-2" : undefined}>
-          {folderGroups.map((group) => {
+          {folderGroups.map((group, position) => {
             const open = { type: "openCategoryGroup", groupTrail: [...group.trail], ticket: state.listing.ticket } satisfies FilesEvent;
-            return <FilesRow key={group.folder} layout={grid ? "tile" : "row"} name={group.name} detail={group.folder || "Internal storage"} count={String(group.count)} icon={<CategoryIcon />} aria-label={`Open ${group.name}`} disabled={!owner(open)} onClick={() => tell(open)} />;
+            const canOpen = owner(open);
+            const offered = folderNavigation && canOpen && position < maxListedPosition ? { group, action: open } : undefined;
+            return <FilesRow key={group.folder} layout={grid ? "tile" : "row"} name={group.name} detail={group.folder || "Internal storage"}
+              count={String(group.count)} icon={<CategoryIcon />} aria-label={`Open ${group.name}`} withholdDetails
+              data-alpha-thin-row="" data-alpha-thin-control={offered && "files-library"}
+              data-screen-withheld={offered ? undefined : ""} data-screen-fully-visible=""
+              data-screen-label={offered && `Open folder in position ${position + 1}`}
+              data-screen-press-receipt={offered && !folderNavigation?.standalone ? "" : undefined}
+              ref={offered === undefined ? undefined : (button) => button === null ? undefined : bindListedOpen(button, source, position, offered)}
+              disabled={!canOpen} onClick={listedClick(source, position, offered, () => tell(open))} />;
           })}
         </div>
       )}
@@ -1280,9 +1334,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const grid = state.layout === "Grid";
   const category = categories.find(([kind]) => kind === state.category)?.[1];
   const groupedCategory = grouped(state);
-  const folderGroups = groupedCategory
-    ? runtime.runSync(Effect.flatMap(CategoryGroups, (groups) => groups.read(state.listing.ticket)))
-    : [];
+  const folderGroups = groupedCategory ? readGroups(runtime, state.listing.ticket) : noGroups;
   const CategoryIcon = icons[state.category];
   const primary = state.volumes[0];
   const place = state.inCategory ? category : state.trail.length === 1 && state.trail[0] === primary?.id ? "All files" : label(state.trail.at(-1) ?? 0);
@@ -1304,19 +1356,20 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const filterVisit = libraryVisit(state);
   const unblockedLibrary = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined;
   const navigationVisit = unblockedLibrary && settledLibrary(state) ? filterVisit : undefined;
-  const listPositionVisit = !atTop && !state.inCategory && !state.handed && !state.partial ? navigationVisit : undefined;
-  const folderVisit = standalone ? listPositionVisit : undefined;
+  const listPositionVisit = !atTop && (!state.inCategory || groupedCategory) && !state.handed && !state.partial ? navigationVisit : undefined;
+  const folderVisit = standalone && !state.inCategory ? listPositionVisit : undefined;
+  const display = listingDisplayVisit(state);
   const folderNavigation = useMemo(() => listPositionVisit === undefined ? undefined
-    : { library: libraryRef, visit: listPositionVisit, standalone }, [listPositionVisit, standalone]);
+    : { library: libraryRef, visit: listPositionVisit, standalone, display, folderGroups }, [listPositionVisit, standalone, display, folderGroups]);
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
-    : bindLibraryMove({ element, from: { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
+    : bindLibraryMove({ element, from: "move" in move ? move : { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
   const back = <AppBack alpha={alpha} thinDestination={parent !== undefined && navigationVisit !== undefined ? "files-library" : undefined}
     ref={parent === undefined ? undefined : navigationRef?.(parent)} />;
   const listingCovered = previewing || selecting || filtering || activeNaming !== undefined;
   const listingVisit = listingCovered ? undefined : folderListingVisit(state);
   const listingRows = groupedCategory ? folderGroups.length : sorted.length;
-  const layoutVisit = !listingCovered && looked === "NoFilter" && listingRows > 0 ? listingDisplayVisit(state) : undefined;
+  const layoutVisit = !listingCovered && looked === "NoFilter" && listingRows > 0 ? display : undefined;
   const sortVisit = looked === "NoFilter" ? listingVisit : undefined;
   const clearFilter = { type: "clearFilter" } as const;
   const filterTicket = appliedFilterTicket(state);
@@ -1435,13 +1488,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
               const canReturn = owner(crumb);
               const crumbVisit = canReturn && crumb.depth <= maxListedPosition ? folderVisit : undefined;
               return at < state.trail.length - 1
-                ? <Fragment key={handle}><button type="button" className={cn("min-h-11 rounded-sm px-1", focusRing)} disabled={!canReturn} onClick={(event) => {
-                    const button = event.currentTarget;
-                    const prepared = event.isTrusted ? undefined : breadcrumbPresses.get(button);
-                    breadcrumbPresses.delete(button);
-                    if (prepared === undefined) tell(crumb);
-                    else prepared();
-                  }}
+                ? <Fragment key={handle}><button type="button" className={cn("min-h-11 rounded-sm px-1", focusRing)} disabled={!canReturn} onClick={libraryRowClick(crumb, tell)}
                     data-alpha-thin-row={folderVisit === undefined ? undefined : ""}
                     data-alpha-thin-control={crumbVisit === undefined ? undefined : "files-library"}
                     data-screen-label={crumbVisit === undefined ? undefined : `Go to folder in path position ${crumb.depth}`}
@@ -1521,6 +1568,7 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
   readonly openTrashRef?: RefCallback<HTMLButtonElement>;
   readonly retryRef?: RefCallback<HTMLButtonElement>;
 }) {
+  const standalone = useStandaloneAppSurface();
   const primary = state.volumes[0];
   const allFiles = primary && { type: "openVolume", target: primary.id } satisfies LibraryMove;
   const destination = navigationRef === undefined ? undefined : "files-library";
@@ -1544,21 +1592,33 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
           })}
         </div>
         <h2 className="mx-2 mt-3.5 mb-1 text-caption font-semibold text-muted-foreground">Storage</h2>
-        {state.volumes.map((volume) => {
-          const name = label(volume.id);
-          return (
-            <FilesRow
-              key={volume.id}
-              size="place"
-              aria-label={name}
-              name={name}
-              icon={<HardDrive />}
-              detail={volume.total > 0 && <><span className="block">{`${sized(Math.max(0, volume.total - volume.used))} free of ${sized(volume.total)}`}</span><Progress className="mt-2 h-1.5" aria-label={`${name} used`} value={filled(volume.used, volume.total)} /></>}
-              disabled={!owner({ type: "openVolume", target: volume.id })}
-              onClick={() => tell({ type: "openVolume", target: volume.id })}
-            />
-          );
-        })}
+        <div role="group" aria-label="Storage">
+          {state.volumes.map((volume, index) => {
+            const name = label(volume.id);
+            const open = { type: "openVolume", target: volume.id } satisfies LibraryMove;
+            const canOpen = owner(open);
+            const row = standalone && canOpen && index < maxListedPosition
+              ? navigationRef?.({ kind: "volume", move: open, index, ticket: state.storage.ticket }) : undefined;
+            return (
+              <FilesRow
+                key={volume.id}
+                size="place"
+                aria-label={name}
+                name={name}
+                icon={<HardDrive />}
+                detail={volume.total > 0 && <><span className="block">{`${sized(Math.max(0, volume.total - volume.used))} free of ${sized(volume.total)}`}</span><Progress className="mt-2 h-1.5" aria-label={`${name} used`} value={filled(volume.used, volume.total)} /></>}
+                withholdDetails={standalone}
+                data-alpha-thin-row={standalone ? "" : undefined}
+                data-alpha-thin-control={row === undefined ? undefined : destination}
+                data-screen-label={row === undefined ? undefined : `Open volume in position ${index + 1}`}
+                data-screen-fully-visible={row === undefined ? undefined : ""}
+                ref={row}
+                disabled={!canOpen}
+                onClick={libraryRowClick(open, tell)}
+              />
+            );
+          })}
+        </div>
         {owner({ type: "openTrash" }) && <FilesRow size="place" aria-label="Trash" name="Trash" icon={<Trash2 />} count={state.tally.trashed || undefined}
           data-consequence="none" data-alpha-thin-control={destination === undefined ? undefined : "files-trash"} ref={openTrashRef} onClick={() => tell({ type: "openTrash" })} />}
       </>

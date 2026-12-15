@@ -3,7 +3,6 @@ package ai.alphacompute.nativeapp.common.theme
 import ai.alphacompute.ipc.AlphaIpcContract
 import android.content.Context
 import android.database.ContentObserver
-import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -11,6 +10,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.Density
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -31,7 +31,7 @@ private fun readScale(context: Context): Int = runCatching {
         AlphaIpcContract.CORE_PACKAGE
     ) return 100
     context.contentResolver.call(
-        Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING),
+        AlphaIpcContract.PREFERENCES_URI_STRING.toUri(),
         AlphaIpcContract.PREF_METHOD_GET,
         AlphaIpcContract.KEY_TEXT_SCALE,
         null,

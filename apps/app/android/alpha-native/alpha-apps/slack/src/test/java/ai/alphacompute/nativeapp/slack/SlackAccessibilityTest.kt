@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.slack
 
+import ai.alphacompute.nativeapp.chatkit.ChatComposerBar
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,42 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
 class SlackAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun composerKeepsItsLabelAfterTypingAndNamesTheBusySendButton() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val view = ComposeView(controller.get())
+            controller.get().setContentView(view)
+            val placeholder = "Message Private channel"
+            view.setContent {
+                Column {
+                    ChatComposerBar(
+                        visit = Unit, value = "", placeholder = placeholder, fieldLabel = SLACK_MESSAGE_FIELD_LABEL,
+                        onValueChange = {}, onSend = {},
+                    )
+                    ChatComposerBar(
+                        visit = Unit, value = "Unsent", placeholder = "Reply in thread",
+                        onValueChange = {}, onSend = {}, isSending = true,
+                    )
+                }
+            }
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 320, 640)
+            val nodes = (view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk()
+            val fields = nodes.filter { it.config.contains(SemanticsProperties.EditableText) }
+            fun label(text: String) = fields.single {
+                it.config[SemanticsProperties.EditableText].text == text
+            }.config[SemanticsProperties.ContentDescription]
+            assertEquals(listOf(SLACK_MESSAGE_FIELD_LABEL), label(""))
+            assertEquals(listOf("Reply in thread"), label("Unsent"))
+            assertTrue(nodes.any { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Sending") })
+            assertTrue(nodes.none { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == placeholder } == true })
+        }
+    }
 
     // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
     @Test

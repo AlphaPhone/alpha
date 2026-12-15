@@ -200,7 +200,15 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
 
     const driveHits = searchAlphaAppGuide("google drive shared drives empty trash", 2);
     expect(driveHits[0]?.id).toBe("guide.drive");
-    expect(driveHits[0]?.content).toContain("Connect Google Drive");
+    expect(driveHits[0]?.content).toMatch(/separate Android app.*Search Drive.*New folder.*Move to trash.*Restore/u);
+    expect(driveHits[0]?.content).toMatch(/Classic Alpha.*Files tab.*Offline.*Upload.*Manage access.*Empty trash/u);
+    for (const id of ["guide.drive", "guide.connect_accounts"]) {
+      const help = ALPHA_APP_GUIDE_SECTIONS.find((entry) => entry.id === id)?.content;
+      expect(help).toMatch(/separate Android Drive app.*Connect Google or Allow Drive access.*Read only or Read and manage/u);
+      expect(help).toMatch(/Classic Alpha.*Open Settings under Connect Google Drive.*Connect Drive for reading and writing/u);
+      expect(help).toContain("grant write access and turn on Drive changes");
+      expect(help).toContain("Each agent read or change needs your approval on the phone");
+    }
   });
 
   it("registers Path E hybrid settings and owner-exclusive liveContextScopes during plugin init", async () => {

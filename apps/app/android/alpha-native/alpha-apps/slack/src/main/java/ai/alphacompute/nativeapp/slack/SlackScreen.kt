@@ -1414,16 +1414,18 @@ private fun SlackConversationScreen(
                         SlackMentionEdit(uiState.composerText, uiState.directory, uiState.unknownMembers)
                     }
                 } else null
+                val prompt = when {
+                    uiState.editingMessage != null -> "Edit message"
+                    uiState.pendingUpload != null -> "Add a comment (optional)"
+                    isThread -> "Reply in thread"
+                    else -> null
+                }
                 ChatComposerBar(
                     visit = uiState.panelVisit to uiState.activeThreadTs,
                     value = edit?.text ?: uiState.composerText,
                     fieldModifier = Modifier.screenPlacement(mounts.controls, panel, SLACK_MESSAGE_FIELD_LABEL),
-                    placeholder = when {
-                        uiState.editingMessage != null -> "Edit message"
-                        uiState.pendingUpload != null -> "Add a comment (optional)"
-                        isThread -> "Reply in thread"
-                        else -> "Message $conversationTitle"
-                    },
+                    placeholder = prompt ?: "Message $conversationTitle",
+                    fieldLabel = prompt ?: SLACK_MESSAGE_FIELD_LABEL,
                     onValueChange = { onComposerChange(edit?.edited(it) ?: it) },
                     onSend = onSendMessage,
                     onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,

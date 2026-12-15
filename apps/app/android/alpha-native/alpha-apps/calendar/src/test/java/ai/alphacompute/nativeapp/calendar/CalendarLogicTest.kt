@@ -814,6 +814,47 @@ class CalendarLogicTest {
         }
     }
 
+    // spec/app/calendar/index.md, "An event opens from the rows shown, with what it offers"
+    // spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"
+    @Test
+    fun numberedActionsRequireCompleteReadsAndCountOwnerOnlyRowsWithoutOfferingThem() = runTest {
+        val start = fixedToday.atTime(9, 0).atZone(utc).toInstant().toEpochMilli()
+        val phone = CalendarEvent("device", "1", "1", "Personal", CalendarSource.DEVICE, "Private",
+            startEpochMs = start, endEpochMs = start + 3_600_000L)
+        val series = phone.copy(id = "series", eventId = "2", repeating = true,
+            startEpochMs = start - 3_600_000L, endEpochMs = start)
+        val cloud = phone.copy(id = "cloud", eventId = "3", source = CalendarSource.GOOGLE_CLOUD,
+            startEpochMs = start - 7_200_000L, endEpochMs = start - 3_600_000L)
+        var remote = CalendarRemoteSnapshot(cloudConnected = true, events = listOf(cloud), incomplete = true)
+        val store = CalendarStore(
+            systemProvider = FakeCalendarSystemProvider(events = mutableListOf(series, phone)),
+            remoteSyncClient = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+                override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId) = remote
+            },
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+        val caller = Any()
+        val actions = ScreenActions<Any, CalendarScreenFrame> { store.calendarScreenSurface(it) { null } }
+        fun labels(): List<String> {
+            val state = store.uiState.value
+            val rows = state.events.mapIndexed { index, event -> CalendarEventRow(index + 1, event, Any()) }
+            val frame = CalendarScreenFrame(state, fixedToday, emptySet(), visibleEventRows = rows, drawnEvent = state.selectedEvent)
+            return requireNotNull(actions.offer(caller, frame)).targets.map { it.label }
+        }
+        store.refreshLocalCalendar()
+        store.syncRemoteSources()
+        assertEquals(3, store.uiState.value.events.size)
+        assertTrue(labels().none { it.startsWith("Open event in position ") })
+        val cloudId = store.uiState.value.events.first().id
+        assertTrue(store.openEvent(cloudId))
+        assertFalse(EDIT_EVENT_LABEL in labels())
+        store.closeEventDetail()
+        remote = remote.copy(incomplete = false)
+        store.syncRemoteSources()
+        assertEquals(listOf("Open event in position 3"), labels().filter { it.startsWith("Open event in position ") })
+    }
+
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
     @Test
     fun dayScheduleAndSearchOpenOnlyTheRenderedEventOccurrence() = runTest {

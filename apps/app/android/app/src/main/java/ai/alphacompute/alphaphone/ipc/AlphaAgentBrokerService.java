@@ -833,7 +833,8 @@ public final class AlphaAgentBrokerService extends Service {
             else notifyStreamEnd(stream, id, "failed", failCodeName(code));
         };
         String guardedPath = AlphaSuitePolicy.normalizePath(path);
-        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath))
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath)
+            || AlphaSuitePolicy.settingsCalendarSync(callingPkg, guardedPath))
             && (stream != null || !policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)
                 || !AlphaIpcContract.isInteractiveAndUnlocked(this))) {
             closeQuietly(bodyFd);
@@ -900,7 +901,8 @@ public final class AlphaAgentBrokerService extends Service {
         var headers = parsed.headers();
         byte[] body = normalizeRequestBody(PfdStreams.unpack(inlineBody, handle.bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         if (handle.ended || !handle.current()) return FailCode.NOT_READY;
-        if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) || AlphaSuitePolicy.settingsCalendarSync(callingPkg, path))
+            && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
             return FailCode.ROUTE_REFUSED;
         }
         if (request != null) return dispatchSignalSync(handle, unary, request, started);

@@ -17,7 +17,7 @@ import { useSeen } from "./history.tsx";
 import assistant from "./index.tsx";
 import { type Seen, Talk } from "./talk.vibe";
 
-const titlesOf = (seen: Seen) => seen.titles;
+const titlesOf = (seen: Seen) => ({ titles: seen.titles });
 const replyingOf = (talking: ReturnType<typeof useConversation>["state"]) => talking === undefined ? undefined : inFlight(talking.turn);
 /** Whether the composer holds the conversation showing: typing in Ask Alpha over this page draws the list again only when that changes. */
 const heldBy = (writing: ReturnType<typeof useComposer>["state"]) => writing === undefined ? undefined : holds(writing);
@@ -32,7 +32,7 @@ function ConversationActions({ runtime }: AssistantProps) {
   const chats = useChats(runtime);
   const held = useComposer(runtime, heldBy).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
-  const titles = useSeen(board, titlesOf);
+  const { titles } = useSeen(board, titlesOf);
   const [listing, setListing] = useState(false);
   const asked = useStore(chatsRead);
   if (replying === undefined || !chats.state || held === undefined) return null;

@@ -302,8 +302,13 @@ pure def sometimesSendingIsOffForTheAccount(s: Operations): bool = s.offered != 
 A confirmed send lets the composer forget its draft, if it is still as it
 was reviewed. Every other end of a draft's operation is told to the
 draft, and the end of a change to messages to the list. An unknown one's
-notice stays until the owner has seen it. An operation of a session
-before tells nothing.
+notice stays until the owner has seen it. If its draft closes or is
+discarded, a notice without the message or its recipients still tells
+the owner what could not be confirmed. It explains when Send is waiting
+for dismissal. Only the owner can dismiss the outcome shown, never a
+later attempt. Dismissal acknowledges the notice without changing the
+outcome, checking the receipt or repeating the request. An operation of
+a session before tells nothing.
 
 ```quint
 pure def ending(ended: A::Attempt, gmail: int, s: Operations): Done =
@@ -328,9 +333,10 @@ pure def canReplyLost(s: Operations, attempt: int): bool = A::canConclude(s.atte
 
 pure def replyLost(s: Operations, attempt: int): Done = ending(A::conclude(s.attempt, false, false), s.gmail, s)
 
-pure def canDismissOutcome(s: Operations): bool = not(s.noticed)
+pure def canDismissOutcome(s: Operations, attempt: int, by: Actor): bool =
+  by == Owner and live(s) and not(s.noticed) and s.attempt.id == attempt and s.attempt.outcome == A::Unknown
 
-pure def dismissOutcome(s: Operations): Operations = { ...s, noticed: true }
+pure def dismissOutcome(s: Operations, attempt: int, by: Actor): Operations = { ...s, noticed: true }
 
 pure def lawAMismatchedReplyIsUnknown(attempt: int, done: bool, gmail: int): bool =
   answered({ ...initial, attempt: { id: attempt, outcome: A::Sent } }, attempt, done, false, gmail).state.attempt.outcome == A::Unknown
@@ -598,6 +604,35 @@ goes out only under the grant the accounts give after the restart.
 pure def restart(s: Operations): Done =
   val base = { ...s, review: V::dismiss(s.review) }
   if (s.attempt.outcome == A::Sent) ending(A::conclude(s.attempt, false, false), s.gmail, base) else { state: base, out: List() }
+```
+
+### A Gmail operation can outlive the draft's record of its outcome
+
+If Alpha stopped after recording the outcome but before the composer
+kept it, the draft can still show a send, save or deletion in progress. On
+restart the composer can recover only its own outstanding hand-over,
+in the same session, for the same account, Gmail copy and operation.
+A failed read waits for a successful retry. Edits made during a save
+can advance the local revision. Only the edits carried by that save
+belong to Gmail, so newer text stays marked as edited on the phone.
+A refusal releases the draft. When a send ended unknown, the owner
+can check Sent for that exact attempt. A confirmed send never triggers
+cleanup a second time. For a change to a Gmail copy, the owner can
+check the original receipt even if the change finished but the draft
+has no record of the copy. Recovery makes no request, removes no local
+draft and never repeats a change.
+
+```quint
+pure def interruptedDraft(s: Operations, session: int, letter: L::Letter): bool =
+  live(s) and s.session == session and A::ended(s.attempt)
+    and s.requests == 1 and s.approvedBy == Owner and not(s.withdrawn)
+    and ofDraft(s.kind) and (s.kind == Send implies s.attempt.outcome != A::Confirmed)
+    and s.attempt.id > 0 and letter.sending == s.attempt.id and letter.use == useOf(s.kind)
+    and s.draft > 0 and letter.id == s.draft and letter.account == s.account and letter.gmail == s.gmail
+    and s.review.shown >= 1 and letter.revision >= s.review.shown
+    and (s.kind != Send implies ((s.kind == SaveDraft) iff (s.gmail == 0)))
+    and (letter.use == L::ToSave implies
+      (letter.draft.sync == D::Saving and letter.revision - s.review.shown == letter.draft.edits - letter.draft.carried))
 ```
 
 ### A new cloud session closes the review, stops what was recorded and not yet sent, and shows nothing of the session before

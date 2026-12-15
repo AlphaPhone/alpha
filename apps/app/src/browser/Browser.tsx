@@ -40,6 +40,10 @@ import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./li
 import { askAboutPage, PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
 import type { SiteRows } from "./site.vibe";
+import { openSavedLogin } from "./autofill.vibe";
+import { offerOf } from "../../gen/app__browser__autofill.ts";
+import type { Machine as AutofillMachine } from "../../gen/app__browser__autofill.effect.vibe";
+import { useMachine as useAutofill } from "../../gen/app__browser__autofill.react.ts";
 import type { Machine as SafariCopilotMachine } from "../../gen/app__browser__safariCopilot.effect.vibe";
 import type { SafariCopilotShelf } from "./safariCopilot.vibe";
 import { SafariCopilotPanel } from "./SafariCopilotPanel.tsx";
@@ -47,7 +51,7 @@ import { BrowserReadingSheet } from "./BrowserReadingSheet.tsx";
 
 export interface BrowserProps {
   /** Provides the Browser's tabs and each tab's page, `browser` of browser.vibe, over the resident machines and the phone's tab host. */
-  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | SafariCopilotMachine | SafariCopilotShelf | TabHost | BrowserDownloadsHandoff | Shell | Resident, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | AutofillMachine | SafariCopilotMachine | SafariCopilotShelf | TabHost | BrowserDownloadsHandoff | Shell | Resident, unknown>;
   alpha: Alpha;
 }
 
@@ -429,7 +433,7 @@ function useBrowserThinBindings({
         anchor === root && currentLoadedVisit(root, surface.page, "Uncovered", true) !== undefined
           && anchor.querySelector('input[type="search"][data-alpha-thin-control]') !== null : undefined;
       return (anchor) => (to === "Menu" ? root.contains(anchor) : anchor === root) && currentSurface(root, to) !== undefined;
-    }, surfaceSource);
+    }, surfaceSource, to === "Find" ? "layout" : undefined);
   };
   const bindBlankEdit = (button: HTMLButtonElement | null) => {
     if (button === null || !blankEdit) return undefined;
@@ -536,7 +540,7 @@ function useBrowserThinBindings({
       if (root === null || currentLoadedVisit(root, findPage, "Uncovered", true) === undefined) return undefined;
       return (anchor) => anchor === root && currentLoadedVisit(root, findPage, "Uncovered") !== undefined
         && runtime.runSync(pages.sought(tab)) === "";
-    });
+    }, undefined, "layout");
   };
   const bindFindStep = (button: HTMLButtonElement | null, forward: boolean) => {
     if (button === null || !findSteps || findPage?.navigation === undefined) return;
@@ -783,6 +787,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
             <Button variant="outline" consequence="outward" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
           </div>
         )}
+        {native && !privateTab && state.phase === "Shown" && state.secure && tabs.layer === "Uncovered" && tabs.erasing === "Kept"
+          && <BrowserAutofillPill runtime={runtime} tab={tab} />}
       </div>
       <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
         {state.phase === "Blank"
@@ -846,6 +852,28 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
         {native ? "History, cookies, and tabs" : "History and tabs"}
       </BrowserReview>
     </div>
+    </div>
+  );
+}
+
+function BrowserAutofillPill({ runtime, tab }: Pick<BrowserProps, "runtime"> & { tab: number }) {
+  const { state, can, send } = useAutofill(runtime);
+  if (state === undefined || state.tab !== tab) return null;
+  const offer = offerOf(state);
+  if (offer.tag !== "OfferLogin") return null;
+  const dismiss = { type: "dismissOffer", ticket: state.ticket } as const;
+  return (
+    <div data-screen-withheld="" className="flex shrink-0 items-center justify-center gap-2 px-4 py-1.5">
+      <Button variant="outline" size="sm" onClick={() => void runtime.runPromise(openSavedLogin(state.ticket))}>
+        <Lock aria-hidden className="size-3.5" />Fill {offer.host} login
+      </Button>
+      {can(dismiss) && (
+        <Button variant="ghost" size="sm" aria-label="Dismiss login autofill"
+          data-story='spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"'
+          data-quint="dismissOffer" onClick={() => void send(dismiss)}>
+          Dismiss
+        </Button>
+      )}
     </div>
   );
 }

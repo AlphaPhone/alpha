@@ -1,13 +1,13 @@
 // spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/index.md, "Only a card with a positive attachment hint shows a paperclip"; spec/app/inbox/message.md, "Story: Read a message"; spec/app/inbox/marking.md, "Story: Mark mail read or unread"; spec/app/inbox/sending.md, "Story: Archive or trash mail, with Undo"
 import {
-  Alert, Button, InboxAccountList, type InboxAttachmentPreview, InboxAttachmentReview, InboxChangeReview, InboxChangeToast, InboxDiscardDialog, type InboxFolder,
+  Alert, Button, ConfirmDialog, InboxAccountList, type InboxAttachmentPreview, InboxAttachmentReview, InboxChangeReview, InboxChangeToast, InboxDiscardDialog, type InboxFolder,
   InboxLinkReview, type InboxListRow, InboxListScreen, type InboxListStateKind, InboxMessageScreen, type InboxMessageFaultKind, InboxNotice,
-  type InboxNoticeKind, InboxSendOutcome, ToastRegion, dateFormat,
+  type InboxNoticeKind, InboxSendOutcome, ToastRegion, cn, dateFormat, dockClearance,
 } from "@repo/ui";
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
 import { type ReactNode, type RefCallback, type RefObject, use, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type Folder, type Mailbox, accessOf, chooseFolder, closeSearch as leaveSearch, loadMore, readable, refresh as readFirstPage, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
+import { type Folder, type Mailbox, accessOf, chooseFolder, clearSearch, closeSearch as leaveSearch, loadMore, readable, refresh as readFirstPage, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
@@ -36,7 +36,7 @@ import type { Alpha } from "../runtime/ui.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
 import { bindScreenControlVisit, bindScreenFill, fillElement } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
-import { shallow, useTimed } from "../runtime/ui.tsx";
+import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { useStandaloneAppSurface } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import type { Cloud } from "../platform/index.vibe";
@@ -51,6 +51,7 @@ import { type Beginning, Letters, begin, openGmailDraft } from "./composer.vibe"
 import { type Letter, Mail, revisionOf } from "./gmail.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
 import { MailSignIn } from "./mailbox.vibe";
+import { MailQuestions } from "./mail-context.vibe";
 import { connectMailFrame, frameDocument, prepareMessage } from "./mail-html.ts";
 import { AttachmentPreviews, canPreviewAttachment, canSaveAttachment } from "./attachment.vibe";
 import { InboxAttachmentFiles } from "../platform/index.vibe";
@@ -60,7 +61,7 @@ import { From } from "../runtime/index.vibe";
 
 export interface InboxProps {
   /** Provides the list, the message open and its marks, the changes, the shell, Mail, which holds what Gmail said, and the phone's sign-in for mail. */
-  runtime: ManagedRuntime.ManagedRuntime<List | Shown | Marks | Changes | Writing | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Shell | Canvas | Mail | Time | Preferences | Cloud | AttachmentPreviews | InboxAttachmentFiles | MailSignIn | Telephony | ThreadPages, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<List | Shown | Marks | Changes | Writing | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Shell | Canvas | Mail | Time | Preferences | Cloud | AttachmentPreviews | InboxAttachmentFiles | MailSignIn | MailQuestions | Telephony | ThreadPages, unknown>;
 }
 
 type Runtime = InboxProps["runtime"];
@@ -200,6 +201,9 @@ function changeOf(list: Mailbox, kind: Change, messages: number[], history: numb
   } as const;
 }
 
+/** Reserve room under the panes for a persistent outcome so the folder bar and draft remain reachable. */
+const outcomeRegion = cn(dockClearance, "static shrink-0 px-4 empty:pb-0");
+
 /** The review of a change to messages, and the toast of how it stands: Undo while held, then how it ended. */
 function ChangeReview({ runtime, list, cards, selecting = false }: { runtime: Runtime; list: Mailbox; cards: (message: number) => MailCard | undefined; selecting?: boolean }) {
   const { state, can, send } = useTimed(runtime, useChanges);
@@ -209,7 +213,7 @@ function ChangeReview({ runtime, list, cards, selecting = false }: { runtime: Ru
   const confirm = { type: "confirm", revision: list.revision, access: accessOf(list, state.account), now: untimed } as const;
   const undo = { type: "undo", now: untimed } as const;
   const cancel = { type: "cancel" } as const;
-  const dismiss = { type: "dismissOutcome" } as const;
+  const dismiss = { type: "dismissOutcome", attempt: state.attempt.id } as const;
   const restoring = () => {
     if (state.attempt.outcome !== "Confirmed" || (state.kind !== "Archive" && state.kind !== "Trash")) return undefined;
     const event = changeOf(list, state.kind === "Archive" ? "Unarchive" : "Untrash", state.messages, revisionOf(cards(state.messages[0] ?? 0)));
@@ -237,7 +241,7 @@ function ChangeReview({ runtime, list, cards, selecting = false }: { runtime: Ru
           }
         }}
       />
-      <ToastRegion>{toastOf(state, operation, can(undo, "Owner") ? () => void send(undo, From.owner) : restoring(), can(dismiss, "Owner") ? () => void send(dismiss, From.owner) : undefined)}</ToastRegion>
+      <ToastRegion className={outcomeRegion}>{toastOf(state, operation, can(undo, "Owner") ? () => void send(undo, From.owner) : restoring(), can(dismiss, "Owner") ? () => void send(dismiss, From.owner) : undefined)}</ToastRegion>
     </>
   );
 }
@@ -258,15 +262,27 @@ function toastOf(state: Operations, operation: (typeof operationNames)[Change], 
 }
 
 // spec/app/inbox/sending.md, "What the earlier Alpha sent, or never heard the answer to, is taken in as the operation in flight, is never sent again, and ends as Gmail's record of it says"
-/** How a send the earlier Alpha made, taken in here, stands: while Gmail's record is read, then as it said, with Dismiss for an unknown one. */
-function EarlierSend({ runtime }: { runtime: Runtime }) {
+// spec/app/inbox/sending.md, "The answer to the request in flight ends it; a reply that does not match it, or none, leaves it unknown"
+/** An earlier send or an unacknowledged operation whose draft is no longer open. */
+function OtherDraftOutcome({ runtime, open }: { runtime: Runtime; open: number }) {
   const { state, can, send } = useTimed(runtime, useChanges);
-  if (!state || state.kind !== "Send" || state.draft >= 0 || state.of !== state.session) return null;
+  if (!state || state.draft === 0 || state.draft === open || state.of !== state.session) return null;
+  const dismiss = { type: "dismissOutcome", attempt: state.attempt.id } as const;
+  const onDismiss = can(dismiss, "Owner") ? () => void send(dismiss, From.owner) : undefined;
+  if (state.kind !== "Send" || state.draft > 0) {
+    if (!onDismiss) return null;
+    return (
+      <ToastRegion className={outcomeRegion}>
+        <div className="pointer-events-auto">
+          <InboxNotice kind={state.kind === "Send" ? "previousSend" : "previousCopy"} onDismiss={onDismiss} />
+        </div>
+      </ToastRegion>
+    );
+  }
   const outcome = state.attempt.outcome;
   const told = outcome === "Sent" ? "sending" : outcome === "Confirmed" ? "sent" : outcome === "Refused" ? "refused" : outcome === "Unknown" && !state.noticed ? "unknown" : undefined;
   if (told === undefined) return null;
-  const dismiss = { type: "dismissOutcome" } as const;
-  return <InboxSendOutcome earlier outcome={told} onDismiss={can(dismiss, "Owner") ? () => void send(dismiss, From.owner) : undefined} />;
+  return <InboxSendOutcome earlier outcome={told} onDismiss={onDismiss} />;
 }
 
 type LinkReview = (at: number, facts: { readonly secure: boolean; readonly mismatch: boolean }) => void;
@@ -342,8 +358,8 @@ function retryableFolder(list: Mailbox): boolean {
     && list.list.status === "Failed" && list.failure === "Unreachable";
 }
 
-function listedMessageNodes(list: Element, accepted: ReadonlyArray<Letter>): Element[] | undefined {
-  const rows = Array.from(list.children);
+function listedMessageNodes(list: Element, accepted: ReadonlyArray<Letter>, drafts = false): Element[] | undefined {
+  const rows = drafts ? Array.from(list.children).filter((row) => !row.getAttribute("data-inbox-row")?.startsWith("shelf:")) : Array.from(list.children);
   return rows.length === accepted.length && rows.every((row, index) => row.getAttribute("data-inbox-row") === String(accepted[index]?.message))
     ? rows : undefined;
 }
@@ -366,6 +382,33 @@ function ordinaryMessage({ link, attachment }: MessageView): boolean {
 function openedAttachment(state: MessageView): boolean {
   return state.body.status === "Loaded" && !state.fromPhone && !state.images && state.link === 0 && state.unsupported === 0
     && state.attachment > 0 && state.handling === "Opening" && state.file.outcome === "Confirmed" && state.keep.outcome === "Planned";
+}
+
+// spec/app/inbox/message.md, "Story: Ask Alpha about a message"
+function StandaloneChat({ runtime, state }: { runtime: Runtime; state: MessageView }) {
+  const mail = useMemo(() => runtime.runSync(MailQuestions), [runtime]);
+  const { chat } = useStore(mail);
+  const [stage, setStage] = useState<"ready" | "opening" | "failed">("ready");
+  if (!chat || chat.account !== state.account || chat.message !== state.message || chat.ticket !== state.body.ticket) return null;
+  const close = () => {
+    if (mail.snapshot().chat === chat) mail.show({});
+    setStage("ready");
+  };
+  const open = async () => {
+    if (stage === "opening" || mail.snapshot().chat !== chat) return;
+    setStage("opening");
+    const result = await runtime.runPromiseExit(chat.open());
+    if (mail.snapshot().chat !== chat) return setStage("ready");
+    if (result._tag === "Success" && result.value) close();
+    else setStage("failed");
+  };
+  return (
+    <ConfirmDialog open screen="withheld" title={stage === "failed" ? "Ask Alpha couldn’t open" : "Open chat without this email?"}
+      confirmLabel={stage === "failed" ? "Try again" : "Open chat"} onConfirm={() => void open()} loading={stage === "opening"}
+      onCancel={close}>
+      This version of Inbox can’t attach email to chat. You can type a question in Ask Alpha.
+    </ConfirmDialog>
+  );
 }
 
 /** The message open: its body, links and attachments each reviewed before use, its marks, Archive and Trash, Retry and Ask Alpha. */
@@ -589,6 +632,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
           ) : null}
         </div>
       </InboxMessageScreen>
+      {standalone && loaded ? <StandaloneChat key={state.body.ticket} runtime={runtime} state={state} /> : null}
       <InboxLinkReview open={link !== undefined} destination={link?.url ?? ""} claimed={state.warning ? link?.label : undefined}
         onOpen={() => { if (can({ type: "openLink" })) void send({ type: "openLink" }); }}
         onClose={() => { if (can({ type: "closeLink" })) void send({ type: "closeLink" }); }} />
@@ -641,10 +685,7 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
 
 type InboxFolderGuard = { readonly folder: Folder; readonly current: (current: Mailbox) => boolean };
 
-function useInboxThinBindings({
-  runtime, mail, state, standaloneInbox, launcher, readerOpen, covered, selecting, reviewShowing,
-  searching, account, folder, listVisit, hiddenCount, canRefresh, canLoadMore, can, send, setSelection, retainedListRef,
-}: {
+type InboxThinInput = {
   readonly runtime: Runtime;
   readonly mail: Effect.Success<typeof Mail>;
   readonly state: Mailbox;
@@ -665,11 +706,56 @@ function useInboxThinBindings({
   readonly send: ReturnType<typeof useList>["send"];
   readonly setSelection: (value: string | undefined) => void;
   readonly retainedListRef: RefObject<HTMLDivElement | null>;
-}) {
+};
+
+function useInboxSearchActions({ runtime, can, send }: Pick<InboxThinInput, "runtime" | "can" | "send">) {
+  type Action = Extract<Parameters<typeof send>[0], { type: "closeSearch" | "clearSearch" }>;
+  const guardRef = useRef<{ readonly type: Action["type"]; readonly current: (now: Mailbox) => boolean } | undefined>(undefined);
+  const dispatch = (event: Action) => {
+    const guard = guardRef.current;
+    guardRef.current = undefined;
+    if (!can(event)) return;
+    if (guard === undefined) void send(event);
+    else if (guard.type === event.type) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(event, guard.current)));
+  };
+  return {
+    searchGuardRef: guardRef,
+    onCloseSearch: () => dispatch({ type: "closeSearch" }),
+    onSearchChange: (text: string) => { if (text === "") dispatch({ type: "clearSearch" }); },
+  };
+}
+
+function useInboxFolderActions({ runtime, can, send, setSelection }: Pick<InboxThinInput, "runtime" | "can" | "send" | "setSelection">) {
+  const folderGuardRef = useRef<InboxFolderGuard | undefined>(undefined);
+  const selectFolder = (name: InboxFolder) => {
+    const event = { type: "chooseFolder", folder: folderOf[name] } as const;
+    const guard = folderGuardRef.current;
+    folderGuardRef.current = undefined;
+    if (!can(event)) return;
+    setSelection(undefined);
+    if (guard === undefined) void send(event);
+    else if (guard.folder === event.folder) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(event, guard.current)));
+  };
+  // spec/app/inbox/index.md, "Choosing a folder or a search reads its first page"
+  const armFolder = (target: Folder, current: (now: Mailbox) => boolean) => {
+    const machine = runtime.runSync(List);
+    const before = runtime.runSync(machine.get());
+    if (!current(before) || !can({ type: "chooseFolder", folder: target })) return undefined;
+    const ticket = chooseFolder(before, target).state.list.ticket;
+    folderGuardRef.current = { folder: target, current };
+    return { machine, ticket };
+  };
+  return { selectFolder, armFolder };
+}
+
+function useInboxThinBindings({
+  runtime, mail, state, standaloneInbox, launcher, readerOpen, covered, selecting, reviewShowing,
+  searching, account, folder, listVisit, hiddenCount, canRefresh, canLoadMore, can, send, setSelection, retainedListRef,
+}: InboxThinInput) {
   const refreshGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
   const pagingGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
-  const folderGuardRef = useRef<InboxFolderGuard | undefined>(undefined);
-  const closeSearchGuardRef = useRef<((current: Mailbox) => boolean) | undefined>(undefined);
+  const { selectFolder, armFolder } = useInboxFolderActions({ runtime, can, send, setSelection });
+  const { searchGuardRef, onCloseSearch, onSearchChange } = useInboxSearchActions({ runtime, can, send });
   const refreshEvent = { type: "refresh" } as const;
   const nextPage = { type: "loadMore" } as const;
   const refresh = canRefresh ? () => {
@@ -684,24 +770,8 @@ function useInboxThinBindings({
     if (guard !== undefined) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(nextPage, guard)));
     else if (canLoadMore) void send(nextPage);
   };
-  const selectFolder = (name: InboxFolder) => {
-    const event = { type: "chooseFolder", folder: folderOf[name] } as const;
-    const guard = folderGuardRef.current;
-    folderGuardRef.current = undefined;
-    if (!can(event)) return;
-    setSelection(undefined);
-    if (guard === undefined) void send(event);
-    else if (guard.folder === event.folder) void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(event, guard.current)));
-  };
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = { type: "closeSearch" } as const;
-  const onCloseSearch = () => {
-    const guard = closeSearchGuardRef.current;
-    closeSearchGuardRef.current = undefined;
-    if (!can(closeSearch)) return;
-    if (guard === undefined) void send(closeSearch);
-    else void runtime.runPromiseExit(Effect.flatMap(List, (machine) => machine.send(closeSearch, guard)));
-  };
   const owner = mail.generation(), generation = mail.generation(account), grant = mail.grant(account);
   const ownsFolder = (current: Mailbox, currentFolder: Folder) => grant !== undefined && mail.ownerConfirmed()
     && mail.generation() === owner && mail.generation(account) === generation && mail.grant(account) === grant
@@ -730,7 +800,7 @@ function useInboxThinBindings({
       if (departed === null) return undefined;
       if (submitted) {
         const ticket = leaveSearch(before).state.list.ticket;
-        closeSearchGuardRef.current = current;
+        searchGuardRef.current = { type: "closeSearch", current };
         return (anchor) => anchor === pane && retainedListRef.current === pane && !pane.inert && !departed.isConnected
           && firstPageShown(pane, runtime.runSync(machine.get()), folder, ticket);
       }
@@ -755,29 +825,44 @@ function useInboxThinBindings({
     if (!button || searchVisit === undefined) return;
     return thinScreenDestination(button, () => {
       const screen = button.closest("[data-alpha-thin-layer='inbox-search']");
+      const pane = retainedListRef.current;
       const form = button.closest("form");
       const input = form?.querySelector<HTMLInputElement>(searchInput);
       const revision = Number(input?.dataset.alphaDraftRevision);
-      if (!screen || !form || !input?.value || !Number.isSafeInteger(revision)) return undefined;
-      const current = () => screen.parentElement === retainedListRef.current && screen.contains(form) && input.isConnected
-        && form.contains(input) && form.contains(button) && !input.disabled && searchIsCurrent(true);
-      if (!current()) return undefined;
-      return (anchor) => anchor === screen && current() && input.value === ""
+      if (!screen || !pane || !form || !input?.value || !Number.isSafeInteger(revision)) return undefined;
+      const mounted = () => retainedListRef.current === pane && !pane.inert && screen.parentElement === pane && screen.contains(form)
+        && input.isConnected && form.contains(input) && form.contains(button) && !input.disabled && !button.disabled;
+      const current = (now: Mailbox) => mounted() && pane.dataset.inboxSearchVisit === searchVisit && searchIsCurrent(true, now);
+      const machine = runtime.runSync(List);
+      const before = runtime.runSync(machine.get());
+      if (!current(before)) return undefined;
+      const cleared = (anchor: Element) => anchor === screen && mounted() && input.value === ""
         && input.dataset.alphaDraftRevision === String(revision + 1) && !button.hasAttribute("data-alpha-thin-control");
-    }, searchVisit);
+      if (!submitted) return (anchor) => cleared(anchor) && current(runtime.runSync(machine.get()));
+      const ticket = clearSearch(before).state.list.ticket;
+      searchGuardRef.current = { type: "clearSearch", current };
+      return (anchor) => {
+        const after = runtime.runSync(machine.get());
+        return cleared(anchor) && ownsFolder(after, folder) && searchReady(after) && freshPage(after)
+          && searchOpen(after) && after.selected.query === "" && pane.dataset.inboxSearchVisit === listVisitOf(after, owner, generation)
+          && firstPageDrawn(pane, after, ticket);
+      };
+    }, searchSource, submitted ? "read" : undefined);
   };
   const ordinaryFolderVisit = !launcher && !readerOpen && !covered && !selecting && !reviewShowing
     && hiddenCount === 0 ? listVisit : undefined;
   const folderReadVisit = freshFolderReady(state) ? ordinaryFolderVisit : undefined;
   const failedListVisit = canRefresh && retryableFolder(state) ? ordinaryFolderVisit : undefined;
   const ownedFolder = (current: Mailbox, currentFolder: Folder) => ownsFolder(current, currentFolder) && freshFolderReady(current);
-  const firstPageShown = (pane: HTMLElement, current: Mailbox, target: Folder, ticket: number) => {
-    if (!ownedFolder(current, target) || current.list.ticket !== ticket || current.pages !== 1
-      || pane.dataset.alphaThinReady !== listVisitOf(current, owner, generation)) return false;
+  const firstPageDrawn = (pane: HTMLElement, current: Mailbox, ticket: number) => {
+    if (current.list.ticket !== ticket || current.pages !== 1) return false;
     const list = pane.querySelector("ul[aria-label='Email messages']");
-    return current.total === 0 ? pane.querySelector("[data-inbox-empty]") !== null
-      : list !== null && listedMessageNodes(list, mail.shown(current))?.length === current.total;
+    if (!list) return current.total === 0 && pane.querySelector("[data-inbox-empty]") !== null;
+    if (current.total === 0 && (current.selected.folder !== "DraftsFolder" || !list.querySelector("[data-inbox-row^='shelf:']"))) return false;
+    return listedMessageNodes(list, mail.shown(current), current.selected.folder === "DraftsFolder")?.length === current.total;
   };
+  const firstPageShown = (pane: HTMLElement, current: Mailbox, target: Folder, ticket: number) => ownedFolder(current, target)
+    && pane.dataset.alphaThinReady === listVisitOf(current, owner, generation) && firstPageDrawn(pane, current, ticket);
   const armRefresh = (current: (now: Mailbox) => boolean) => {
     const machine = runtime.runSync(List);
     const before = runtime.runSync(machine.get());
@@ -854,6 +939,29 @@ function useInboxThinBindings({
       };
     }, pagingVisit, "read");
   };
+  const bindMenuFolder = (name: InboxFolder): RefCallback<HTMLDivElement> => (item) => {
+    if (!item) return;
+    const target = folderOf[name];
+    const visit = listVisitOf(state, owner, generation);
+    return thinScreenDestination(item, () => {
+      const pane = retainedListRef.current;
+      const trigger = pane?.querySelector<HTMLButtonElement>("button[data-alpha-thin-control='inbox-folders']");
+      const menu = item.closest("[data-alpha-thin-layer='inbox-folders'][data-state='open']");
+      if (!pane || !trigger || !menu?.id || trigger.getAttribute("aria-controls") !== menu.id
+        || trigger.getAttribute("aria-expanded") !== "true" || item.getAttribute("aria-checked") !== "false") return undefined;
+      const mounted = () => retainedListRef.current === pane && !pane.inert && pane.contains(trigger);
+      const current = (now: Mailbox) => mounted() && ownsFolder(now, folder) && !searchOpen(now)
+        && now.revision === state.revision && listVisitOf(now, owner, generation) === visit;
+      const armed = armFolder(target, current);
+      if (!armed) return undefined;
+      return (anchor) => {
+        const after = runtime.runSync(armed.machine.get());
+        return anchor === pane && mounted() && !menu.isConnected && trigger.getAttribute("aria-expanded") === "false"
+          && ownsFolder(after, target) && !searchOpen(after) && after.list.status === "Loaded" && !after.saved && freshPage(after)
+          && pane.dataset.alphaThinReady === listVisitOf(after, owner, generation) && firstPageDrawn(pane, after, armed.ticket);
+      };
+    }, JSON.stringify([visit, state.revision, target]), "read");
+  };
   const bindFolder = (name: InboxFolder): RefCallback<HTMLButtonElement> | undefined => {
     const target = folderOf[name];
     if (folderReadVisit === undefined || !can({ type: "chooseFolder", folder: target })) return undefined;
@@ -862,26 +970,21 @@ function useInboxThinBindings({
       return thinScreenDestination(button, () => {
         const pane = retainedListRef.current;
         if (!pane?.contains(button) || pane.inert || pane.dataset.alphaThinReady !== folderReadVisit) return undefined;
-        const machine = runtime.runSync(List);
-        const before = runtime.runSync(machine.get());
         const mounted = () => retainedListRef.current === pane && !pane.inert && pane.contains(button) && !button.disabled;
         const current = (now: Mailbox) => mounted() && button.getAttribute("aria-pressed") === "false" && ownedFolder(now, folder)
           && listVisitOf(now, owner, generation) === folderReadVisit && now.revision === state.revision;
-        if (!current(before)) return undefined;
-        const ticket = chooseFolder(before, target).state.list.ticket;
-        folderGuardRef.current = { folder: target, current };
-        return (anchor) => {
-          const after = runtime.runSync(machine.get());
-          return anchor === pane && mounted() && button.getAttribute("aria-pressed") === "true" && firstPageShown(pane, after, target, ticket);
-        };
+        const armed = armFolder(target, current);
+        if (!armed) return undefined;
+        return (anchor) => anchor === pane && mounted() && button.getAttribute("aria-pressed") === "true"
+          && firstPageShown(pane, runtime.runSync(armed.machine.get()), target, armed.ticket);
       }, JSON.stringify([folderReadVisit, state.revision, target]), "read");
     };
   };
   return {
     refresh, requestNextPage, selectFolder,
-    searchVisit, onCloseSearch, bindSearchVisit, bindSearchForm, bindSearchClear,
+    searchVisit, onCloseSearch, onSearchChange, bindSearchVisit, bindSearchForm, bindSearchClear,
     folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh,
-    pagingVisit, bindNextPage, bindFolder,
+    pagingVisit, bindNextPage, bindFolder, bindMenuFolder,
   };
 }
 
@@ -1032,12 +1135,11 @@ function InboxReady({
   const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
   const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
   const openSearch = { type: "openSearch" } as const;
-  const clearSearch = { type: "clearSearch" } as const;
   const nextPage = { type: "loadMore" } as const;
   const canLoadMore = can(nextPage);
   const {
-    refresh, requestNextPage, selectFolder, searchVisit, onCloseSearch, bindSearchVisit, bindSearchForm, bindSearchClear,
-    folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh, pagingVisit, bindNextPage, bindFolder,
+    refresh, requestNextPage, selectFolder, searchVisit, onCloseSearch, onSearchChange, bindSearchVisit, bindSearchForm, bindSearchClear,
+    folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh, pagingVisit, bindNextPage, bindFolder, bindMenuFolder,
   } = useInboxThinBindings({
     runtime, mail, state, standaloneInbox, launcher: canvas.launcher, readerOpen, covered, selecting,
     reviewShowing: changes.state?.review.showing !== false, searching, account, folder, listVisit,
@@ -1082,9 +1184,9 @@ function InboxReady({
     && state.saved && state.accounts.status === "Failed" && state.failure === "Fine" && !readable(state) && rows.length > 0;
   const listLayer = searching ? undefined : describeSignedOut ? "inbox-signed-out" : failedListVisit === undefined ? "inbox-list" : "inbox-list-unreachable";
   return (
-    <>
-      <div className="flex h-full min-h-0 min-w-0">
-        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer={listLayer} data-alpha-thin-ready={listVisit}
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer={listLayer} data-alpha-thin-ready={standaloneInbox && draftsFolder ? listVisitOf(state, mail.generation(), mail.generation(account)) : listVisit}
           data-inbox-search-visit={searchVisit}
           data-alpha-thin-describe={describeSignedOut || describeSavedList ? "" : undefined} tabIndex={-1} inert={covered}
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
@@ -1096,6 +1198,7 @@ function InboxReady({
           unavailable={!state.searchable}
           onChooseFolder={readable(state) ? selectFolder : undefined}
           thinChooseFolder={folderReadVisit === undefined ? undefined : bindFolder}
+          thinMenuChoice={standaloneInbox ? bindMenuFolder : undefined}
           searching={searching} search={query}
           onOpenSearch={canOpenSearch && can(openSearch) ? () => {
             finishSelection();
@@ -1104,7 +1207,7 @@ function InboxReady({
           onCloseSearch={onCloseSearch}
           thinSearch={searchVisit === undefined ? undefined : searching ? { to: "inbox-list", navigate: bindSearchVisit, form: bindSearchForm, clear: bindSearchClear }
             : { to: "inbox-search", navigate: bindSearchVisit }}
-          onSearchChange={(text) => { if (text === "" && can(clearSearch)) void send(clearSearch); }}
+          onSearchChange={onSearchChange}
           onSearch={canSearch ? (text) => {
             const event = { type: "search", query: text } as const;
             if (can(event)) void send(event);
@@ -1172,8 +1275,8 @@ function InboxReady({
       ) : null}
       <FileOffer runtime={runtime} />
       <Suggested runtime={runtime} />
-      <EarlierSend runtime={runtime} />
+      <OtherDraftOutcome runtime={runtime} open={composingNow ? draftsState.letter.id : 0} />
       <ChangeReview runtime={runtime} list={state} cards={cards} selecting={selecting} />
-    </>
+    </div>
   );
 }

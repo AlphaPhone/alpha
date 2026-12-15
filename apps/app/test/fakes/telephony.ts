@@ -107,6 +107,7 @@ export interface TelephonyScene {
   report: () => void;
   /** The providers' change notice, as the SMS provider's observer sends it. */
   changed: () => void;
+  voicemailChanged: () => void;
   /** Every part of the send under `operationId` delivered, as the radio's delivery reports say, and the observer told. */
   deliver: (operationId: string) => void;
   /** The carrier's answer to the send under `operationId`: its row leaves the outbox for sent or failed, and the observers are told. */
@@ -192,6 +193,7 @@ export function telephonyScene(): TelephonyScene {
     returned: [],
     report: () => {},
     changed: () => {},
+    voicemailChanged: () => {},
     deliver: () => {},
     settle: () => {},
     hold: undefined,
@@ -230,6 +232,7 @@ function telephony(world: TelephonyScene): Faked {
     acknowledgeSmsDraft(input: { token: string }): Promise<void>;
   }, Record<string, unknown>>((emit) => {
     world.changed = () => emit("messagesChanged", {});
+    world.voicemailChanged = () => emit("voicemailChanged", {});
     world.wakeSmsNotice = () => emit("smsNotice", {});
     world.wakeSmsDraft = () => emit("smsDraft", {});
     const deletionResponse = (response: Record<string, unknown>) => {

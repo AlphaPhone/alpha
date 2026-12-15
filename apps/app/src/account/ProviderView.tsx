@@ -69,8 +69,8 @@ const troubleText: Partial<Record<Trouble, string>> = {
 
 function offerDescription(offer: Offer): string {
   const details = shows(offer);
-  if (details.recipient === "AlphaCloud") return "Sends requests to Alpha Cloud.";
-  if (details.recipient === "Cerebras") return "Sends requests directly to Cerebras with your key.";
+  if (details.recipient === "AlphaCloud") return "Alpha Cloud receives your message, conversation and the context you allow.";
+  if (details.recipient === "Cerebras") return "Cerebras receives your key, message, conversation and the context you allow.";
   if (details.recipient === "VoiceProvider") return "Sends voice audio with your voice key.";
   return "No AI provider selected.";
 }
@@ -3148,15 +3148,77 @@ const useCloudEvent = { type: "offer", what: "UseCloud", origin: "ByOwner" } as 
 const useOwnEvent = { type: "offer", what: "UseText", origin: "ByOwner" } as const;
 const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
 
+function useAccountProvider(runtime: AccountRuntime) {
+  return useTimed(runtime, useProvider);
+}
+
+function ProviderKeyForm({ provider }: { readonly provider: ReturnType<typeof useAccountProvider> }) {
+  const [keyInput, setKeyInput] = useState("");
+  const state = provider.state;
+  if (!state?.form) return null;
+  const enterKeyEvent = { type: "enterKey", key: Schema.decodeUnknownSync(ProviderSchemas.SecretKey)(keyInput) } as const;
+  const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
+
+  return (
+    <Card className="space-y-3 p-4">
+      <CardTitle>{state.kind === "VoiceKey" ? "Enter voice key" : "Enter Cerebras key"}</CardTitle>
+      <form
+        noValidate
+        className="space-y-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!canEnterKey) return;
+          setKeyInput("");
+          void provider.send(enterKeyEvent);
+        }}
+      >
+        <div className="space-y-1.5">
+          <Label htmlFor="account-provider-key">
+            {state.kind === "VoiceKey" ? "Voice API key" : "Cerebras API key"}
+          </Label>
+          <Input
+            id="account-provider-key"
+            type="password"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            disabled={state.work === "CheckingKey"}
+            placeholder={state.kind === "VoiceKey" ? "vk-..." : "csk-..."}
+            value={keyInput}
+            onChange={(event) => setKeyInput(event.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="submit"
+            loading={state.work === "CheckingKey"}
+            disabled={!canEnterKey}
+          >
+            Check key
+          </Button>
+          {state.work === "CheckingKey" ? (
+            <Button variant="secondary" onClick={() => { void provider.send({ type: "withdrawKey" }); }}>
+              Back
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={() => { void provider.send({ type: "closeKeyForm" }); }}>
+              Cancel
+            </Button>
+          )}
+        </div>
+      </form>
+    </Card>
+  );
+}
+
 /** Independent Language Model and Voice provider switchers, local GGUF catalog, and API key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
-  const provider = useTimed(runtime, useProvider);
+  const provider = useAccountProvider(runtime);
   const turn = useProviderTurn(runtime);
   const session = useTimed(runtime, useSession);
   const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const localLlm = useLocalLlmCatalog(runtime);
-  const [keyInput, setKeyInput] = useState("");
   const state = provider.state;
   if (!state) return null;
 
@@ -3165,8 +3227,6 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const choose = (busy: boolean) => ({ type: "choose", busy, origin: "ByOwner", now: untimed } as const);
   const confirmChoice = provider.can(choose(turn.busy)) ? () => { void provider.send(choose(turn.replying())); } : undefined;
   const remove = (kind: Kind, busy: boolean) => ({ type: "removeKey", kind, busy, origin: "ByOwner", now: untimed } as const);
-  const enterKeyEvent = { type: "enterKey", key: Schema.decodeUnknownSync(ProviderSchemas.SecretKey)(keyInput) } as const;
-  const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
 
   if (isIOS()) {
     const signedInContact = shelf.identity?.email || shelf.identity?.phone || shelf.identity?.userId || undefined;
@@ -3180,7 +3240,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         providerError={currentError}
         providerChoiceOpen={state.choice.showing}
         providerOffer={state.offer}
-        canUseCloud={provider.can(useCloudEvent)}
+        canUseCloud={state.mode !== "CloudAi" && provider.can(useCloudEvent)}
         onUseCloud={() => { void provider.send(useCloudEvent); }}
         onConfirmChoice={confirmChoice}
         onDeclineChoice={() => { void provider.send({ type: "decline" }); }}
@@ -3225,7 +3285,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             aria-pressed={aiMode === "local"}
             {...turn.change(
               () => setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); }),
-              selectedNeedsRam || (localLlm.loading && registered("AlphaLocalLlm")),
+              state.work !== "Resting" || state.choice.showing || selectedNeedsRam || (localLlm.loading && registered("AlphaLocalLlm")),
             )}
           >
             On-Device (Gemma 4)
@@ -3234,10 +3294,10 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "cloud" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "cloud"}
-            {...turn.change(() => {
-              void setAccountAiMode(runtime, "cloud").then(() => { localLlm.refresh(); });
-              if (provider.can(useCloudEvent)) void provider.send(useCloudEvent);
-            })}
+            {...turn.change(
+              () => provider.send(useCloudEvent),
+              !provider.can(useCloudEvent) || (aiMode === "cloud" && state.mode === "CloudAi"),
+            )}
           >
             Alpha Cloud
           </Button>
@@ -3245,14 +3305,13 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "own-key" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "own-key"}
-            disabled={state.text && turn.busy}
+            disabled={state.text
+              ? turn.busy || !provider.can(useOwnEvent) || (aiMode === "own-key" && state.mode === "OwnKey")
+              : !provider.can(openTextEvent)}
             onClick={() => {
               if (state.text) {
-                if (turn.replying()) return;
-                void setAccountAiMode(runtime, "own-key").then(() => { localLlm.refresh(); });
-                if (provider.can(useOwnEvent)) void provider.send(useOwnEvent);
+                if (!turn.replying() && provider.can(useOwnEvent)) void provider.send(useOwnEvent);
               } else if (provider.can(openTextEvent)) {
-                setKeyInput("");
                 void provider.send(openTextEvent);
               }
             }}
@@ -3290,7 +3349,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant="secondary"
             size="sm"
             disabled={!provider.can(openTextEvent)}
-            onClick={() => { setKeyInput(""); void provider.send(openTextEvent); }}
+            onClick={() => { void provider.send(openTextEvent); }}
           >
             {state.text ? "Replace" : "Add key"}
           </Button>
@@ -3315,7 +3374,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant="secondary"
             size="sm"
             disabled={!provider.can(openVoiceEvent)}
-            onClick={() => { setKeyInput(""); void provider.send(openVoiceEvent); }}
+            onClick={() => { void provider.send(openVoiceEvent); }}
           >
             {state.voice ? "Replace" : "Add key"}
           </Button>
@@ -3332,52 +3391,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         </div>
       </ListGroup>
 
-      {state.form ? (
-        <Card className="space-y-3 p-4">
-          <CardTitle>{state.kind === "VoiceKey" ? "Enter voice key" : "Enter Cerebras key"}</CardTitle>
-          <form
-            noValidate
-            className="space-y-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!canEnterKey) return;
-              setKeyInput("");
-              void provider.send(enterKeyEvent);
-            }}
-          >
-            <div className="space-y-1.5">
-              <Label htmlFor="account-provider-key">
-                {state.kind === "VoiceKey" ? "Voice API key" : "Cerebras API key"}
-              </Label>
-              <Input
-                id="account-provider-key"
-                type="password"
-                placeholder={state.kind === "VoiceKey" ? "vk-..." : "csk-..."}
-                value={keyInput}
-                onChange={(event) => setKeyInput(event.target.value)}
-              />
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="submit"
-                loading={state.work === "CheckingKey"}
-                disabled={!canEnterKey}
-              >
-                Check key
-              </Button>
-              {state.work === "CheckingKey" ? (
-                <Button variant="secondary" onClick={() => { void provider.send({ type: "withdrawKey" }); }}>
-                  Back
-                </Button>
-              ) : (
-                <Button variant="secondary" onClick={() => { setKeyInput(""); void provider.send({ type: "closeKeyForm" }); }}>
-                  Cancel
-                </Button>
-              )}
-            </div>
-          </form>
-        </Card>
-      ) : null}
+      {state.form ? <ProviderKeyForm key={state.kind} provider={provider} /> : null}
 
       {state.work === "Waiting" ? (
         <Banner

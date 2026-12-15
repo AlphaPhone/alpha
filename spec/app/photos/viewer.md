@@ -164,6 +164,16 @@ title 2px after it. The editor keeps its own layout. Its
 controls carry v119's names: Back from photo, Edit photo or Edit video, and
 a viewer that says how to zoom, pan and browse.
 
+In standalone Photos, Ask Alpha can press **Photo actions** while the
+owner's library photo or video is loaded, its controls are showing and
+its Library or album grid is still mounted. A swipe, a new read or a
+changed item revision retires the press. It succeeds when that button
+opens its own menu over the same item. Ask Alpha sees only **Photo
+actions** while the menu is open. The owner chooses or dismisses it.
+The filename, media and menu commands stay private. The button stays
+out of Ask Alpha's controls in Trash, on the lock screen, in a Camera
+preview, in the editor and under Info.
+
 ### An item opens from what Photos lists, and is read from the phone; from the lock screen only one of that session's captures opens
 
 The owner opens an item Photos lists. The agent opens only an item listed

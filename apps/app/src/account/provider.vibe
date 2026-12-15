@@ -2,7 +2,7 @@
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
-import { type Job, answer, contained, due, following, reacting, run, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, filledStore, following, reacting, run, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf } from "./bridge.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -35,25 +35,25 @@ effect function unusedKey(ticket: number): Provider.Event!!AccountShelf {
 effect function selectProviderMode(ticket: number, mode: Provider.Mode, expected: number): Provider.Event!!AccountShelf {
   const shelf = try AccountShelf
   const current = try shelf.readProviderMeta()
-  if (current.revision !== expected || (mode === "OwnKey" && !current.text)) {
+  if (current.revision !== expected || mode === "Undecided" || (mode === "OwnKey" && !current.text)) {
     return { type: "selected", ticket, ok: false, revision: current.revision }
   }
   const nextRevision = current.revision + 1
-  const ok = try shelf.writeProviderMeta({ ...current, mode, revision: nextRevision })
+  const ok = try shelf.writeProviderMeta({ ...current, mode, revision: nextRevision }, true)
   return { type: "selected", ticket, ok, revision: ok ? nextRevision : current.revision }
 }
 
 effect function removeSavedKey(ticket: number, kind: Provider.Kind, expected: number): Provider.Event!!AccountShelf {
   const shelf = try AccountShelf
   const current = try shelf.readProviderMeta()
-  if (current.revision !== expected) {
+  if (current.revision !== expected || !(kind === "TextKey" ? current.text : current.voice)) {
     return { type: "removed", ticket, ok: false, revision: current.revision }
   }
   const nextRevision = current.revision + 1
   const next = kind === "TextKey"
     ? { mode: current.mode === "OwnKey" ? ("Undecided" as const) : current.mode, text: false, voice: current.voice, revision: nextRevision }
     : { mode: current.mode, text: current.text, voice: false, revision: nextRevision }
-  const ok = try shelf.writeProviderMeta(next)
+  const ok = try shelf.writeProviderMeta(next, false)
   return { type: "removed", ticket, ok, revision: ok ? nextRevision : current.revision }
 }
 
@@ -97,8 +97,22 @@ const ownKeyEndsRequiredSignIn = following(
   (ownKey): SignIn.Event | undefined => (ownKey ? { type: "keyInUse", ownKey: true } : undefined),
 )
 
+// spec/app/account/provider.md, "Story: Restart or erase"
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+function storedProvider(key: string, start = Provider.initial) {
+  return Layer.provide(Provider.stored(key, start), filledStore(key, (kept) => {
+    const report = kept.report
+    if (typeof report !== "object" || report === null || Array.isArray(report) || !("status" in report) ||
+        (report.status !== "Idle" && report.status !== "Loading" && report.status !== "Failed")) return kept
+    if (kept.work !== "Waiting" && kept.work !== "Using" && kept.work !== "Selecting" && kept.work !== "Removing") return kept
+    const earlier = Provider.parseState({ ...kept, report: { ...report, status: "Loaded" } })
+    if (!earlier) return kept
+    return { ...Provider.cleared("Interrupted", earlier), report: { ...earlier.report, status: "Idle" } }
+  }, Provider.parseState))
+}
+
 /** AI provider selection machine supporting Alpha Cloud, own Cerebras key, and independent voice key swaps. */
 export const providerMachine = together(
-  reacting(Provider, { keep: 1, open: [{ type: "restart" }], carry: carryProvider, timers: providerTimers }),
+  reacting({ ...Provider, stored: storedProvider }, { keep: 1, open: [{ type: "restart" }], carry: carryProvider, timers: providerTimers }),
   ownKeyEndsRequiredSignIn,
 )

@@ -141,12 +141,16 @@ class AlphaAutofillEngineTest {
                 AutofillNodeSnapshot(nodeId = "search", className = "android.widget.EditText", idEntry = "search_query", autofillType = View.AUTOFILL_TYPE_TEXT),
                 AutofillNodeSnapshot(
                     nodeId = "user",
+                    webDomain = "login.github.com",
+                    webScheme = "https",
                     htmlTag = "input",
                     htmlAttrs = mapOf("type" to "text", "name" to "login", "autocomplete" to "username"),
                     textValue = "nubs@alpha.test",
                 ),
                 AutofillNodeSnapshot(
                     nodeId = "pass",
+                    webDomain = "login.github.com",
+                    webScheme = "https",
                     htmlTag = "input",
                     htmlAttrs = mapOf("type" to "password", "autocomplete" to "current-password"),
                     textValue = "Secret!Pass123",
@@ -186,7 +190,7 @@ class AlphaAutofillEngineTest {
     }
 
     @Test
-    fun matchCredentialsRanksExactDomainOverSubdomainMatchesNativeAppsAndBlocksDomainlessBrowser() {
+    fun matchesOnlyExactSitesAndExplicitNativeAppBindings() {
         val records = listOf(
             VaultCredentialRecord(
                 id = "1",
@@ -247,9 +251,28 @@ class AlphaAutofillEngineTest {
             isSignUpForm = false,
         )
         val webMatches = AlphaAutofillEngine.matchCredentials(gistForm, records)
-        assertEquals(listOf("2", "1"), webMatches.map { it.record.id })
+        assertEquals(listOf("2"), webMatches.map { it.record.id })
         assertEquals(100, webMatches[0].score)
-        assertEquals(85, webMatches[1].score)
+        val otherSites = listOf(
+            gistForm.copy(webDomain = "www.gist.github.com"),
+            gistForm.copy(webDomain = "gist.github.com:8443"),
+            gistForm.copy(webDomain = "owner@gist.github.com"),
+            gistForm.copy(webDomain = "gist.github.com/login"),
+            gistForm.copy(webDomain = "http://gist.github.com"),
+            gistForm.copy(webScheme = null),
+            gistForm.copy(packageName = "com.unlisted.browser"),
+            gistForm.copy(packageName = "com.github"),
+        )
+        for (form in otherSites) {
+            assertTrue(AlphaAutofillEngine.matchCredentials(form, records).isEmpty())
+        }
+        assertEquals(webMatches.map { it.record.id }, AlphaAutofillEngine.matchCredentials(
+            gistForm.copy(webDomain = "GIST.github.com.:443"), records,
+        ).map { it.record.id })
+        val securePort = gistForm.copy(webDomain = "gist.github.com:8443")
+        val portRecord = records[1].copy(website = "https://gist.github.com:8443/login")
+        assertEquals(1, AlphaAutofillEngine.matchCredentials(securePort, listOf(portRecord)).size)
+        assertTrue(AlphaAutofillEngine.matchCredentials(gistForm, listOf(portRecord)).isEmpty())
 
         val domainlessBrowserForm = gistForm.copy(webDomain = null)
         assertTrue(AlphaAutofillEngine.matchCredentials(domainlessBrowserForm, records).isEmpty())
@@ -266,8 +289,11 @@ class AlphaAutofillEngineTest {
             isSignUpForm = false,
         )
         val slackMatches = AlphaAutofillEngine.matchCredentials(nativeSlackForm, records)
-        assertEquals(listOf("3"), slackMatches.map { it.record.id })
-        assertEquals(75, slackMatches.first().score)
+        // A reversed package, a label or a bare website is not an app binding.
+        assertTrue(slackMatches.isEmpty())
+        assertTrue(AlphaAutofillEngine.matchCredentials(
+            nativeSlackForm, listOf(records[2].copy(label = "Slack", website = "com.slack")),
+        ).isEmpty())
 
         val explicitAppForm = nativeSlackForm.copy(packageName = "com.acme.banking")
         val bankingMatches = AlphaAutofillEngine.matchCredentials(explicitAppForm, records)
@@ -313,7 +339,17 @@ class AlphaAutofillEngineTest {
         val duplicateDecision = AlphaAutofillEngine.buildSaveDraft(signInForm, vault.loadAll())
         assertEquals(AutofillSaveDecision.Unchanged, duplicateDecision)
 
-        val rotatedForm = signInForm.copy(webDomain = "linear.app", passwordValue = "RotatedPass!2027")
+        val rotatedForm = signInForm.copy(passwordValue = "RotatedPass!2027")
+        for (other in listOf(
+            rotatedForm.copy(webDomain = "linear.app"),
+            rotatedForm.copy(webDomain = "www.accounts.linear.app"),
+            rotatedForm.copy(webDomain = "accounts.linear.app:8443"),
+            rotatedForm.copy(webScheme = "http"),
+        )) {
+            val separate = AlphaAutofillEngine.buildSaveDraft(other, vault.loadAll()) as AutofillSaveDecision.Upsert
+            assertFalse(separate.isUpdate)
+            assertNull(separate.draft.editingId)
+        }
         val updateDecision = AlphaAutofillEngine.buildSaveDraft(rotatedForm, vault.loadAll())
         assertTrue(updateDecision is AutofillSaveDecision.Upsert)
         val updateUpsert = updateDecision as AutofillSaveDecision.Upsert
@@ -353,6 +389,39 @@ class AlphaAutofillEngineTest {
             AutofillSaveDecision.Skip,
             AlphaAutofillEngine.buildSaveDraft(nativeAppForm.copy(packageName = AlphaAutofillEngine.SELF_PACKAGE), afterUpdate),
         )
+    }
+
+    @Test
+    fun everyFillRequiresItsOwnAuthenticationBeforeReadingEvenAnEmptyVault() {
+        val form = ParsedAutofillForm(
+            packageName = "ai.alphacompute.native.browser",
+            webDomain = "example.test",
+            webScheme = "https",
+            usernameNodeId = "user",
+            passwordNodeId = "password",
+            confirmPasswordNodeId = null,
+            usernameValue = "",
+            passwordValue = "",
+            isSignUpForm = false,
+        )
+        var reads = 0
+        fun request(approved: Boolean) = AlphaAutofillEngine.matchesForFill(form, approved) {
+            reads++
+            emptyList()
+        }
+
+        AlphaAutofillSession.lock()
+        try {
+            assertNull(request(false))
+            AlphaAutofillSession.markUnlocked()
+            assertNull(request(false))
+            assertEquals(0, reads)
+            assertTrue(requireNotNull(request(true)).isEmpty())
+            assertNull(request(false))
+            assertEquals(1, reads)
+        } finally {
+            AlphaAutofillSession.lock()
+        }
     }
 
     @Test
@@ -484,6 +553,16 @@ class AlphaAutofillEngineTest {
         assertTrue(savedHttpDecision is AutofillSaveDecision.Upsert)
         val savedHttpDraft = (savedHttpDecision as AutofillSaveDecision.Upsert).draft
         assertEquals("http://printer.local", savedHttpDraft.website)
+        val vault = AlphaKeystorePasswordVault(
+            vaultFile = File(tempFolder.newFolder("http-vault"), "vault.enc"),
+            cipher = AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        vault.save(savedHttpDraft)
+        val reloaded = vault.loadAll()
+        assertEquals("http://printer.local", reloaded.single().website)
+        val printer = httpRouterForm.copy(webDomain = "printer.local")
+        assertEquals(1, AlphaAutofillEngine.matchCredentials(printer, reloaded).size)
+        assertTrue(AlphaAutofillEngine.matchCredentials(printer.copy(webScheme = "https"), reloaded).isEmpty())
         val savedHttpRecord = VaultCredentialRecord(
             id = "http-saved",
             label = savedHttpDraft.label,
@@ -507,6 +586,8 @@ class AlphaAutofillEngineTest {
                 AutofillNodeSnapshot(nodeId = "root", webDomain = "http://github.com", webScheme = "", isFocusable = false),
                 AutofillNodeSnapshot(
                     nodeId = "p",
+                    webDomain = "github.com",
+                    webScheme = "http",
                     htmlTag = "input",
                     htmlAttrs = mapOf("type" to "password", "autocomplete" to "current-password"),
                 ),
@@ -514,6 +595,37 @@ class AlphaAutofillEngineTest {
         )
         assertEquals("http", parsedHttpFromDomain.webScheme)
         assertTrue(AlphaAutofillEngine.matchCredentials(parsedHttpFromDomain, records).isEmpty())
+    }
+
+    @Test
+    fun unverifiedAndMixedWebClaimsNeverReachTheVault() {
+        val page = AutofillNodeSnapshot("root", webDomain = "site.test", webScheme = "https", isFocusable = false)
+        val password = AutofillNodeSnapshot(
+            "field", htmlTag = "input", htmlAttrs = mapOf("type" to "password"), textValue = "test",
+            webDomain = "site.test", webScheme = "https",
+        )
+        for (other in listOf(
+            page.copy(webDomain = "other.site.test"), page.copy(webScheme = "http"),
+            page.copy(webScheme = ""), page.copy(webDomain = "site.test:8443"),
+        )) {
+            val form = AlphaAutofillEngine.parseForm("ai.alphacompute.native.browser", listOf(page, password, other))
+            assertFalse(form.hasCredentialFields)
+            val result = AlphaAutofillEngine.evaluateSaveRequest(true, listOf(form), { error("read a refused target") })
+            assertEquals(AutofillSaveOutcome.Skipped, result)
+        }
+        val browser = "ai.alphacompute.native.browser"
+        val native = password.copy(webDomain = "", webScheme = "", htmlTag = "", autofillHints = listOf("password"))
+        assertTrue(AlphaAutofillEngine.parseForm(browser, listOf(page, password)).hasCredentialFields)
+        assertFalse(AlphaAutofillEngine.parseForm(browser, listOf(page, password, native)).hasCredentialFields)
+        assertFalse(AlphaAutofillEngine.parseForm(browser, listOf(page, password.copy(isVisible = false))).hasCredentialFields)
+        assertTrue(AlphaAutofillEngine.parseForm(browser, listOf(page, password.copy(isVisible = false)), forSave = true).hasCredentialFields)
+        val hinted = password.copy(autofillHints = listOf("password"))
+        assertNull(AlphaAutofillEngine.classifyNode(hinted.copy(htmlAttrs = mapOf("type" to "hidden"))))
+        assertNull(AlphaAutofillEngine.classifyNode(hinted.copy(htmlAttrs = mapOf("autocomplete" to "off"))))
+        assertNull(AlphaAutofillEngine.classifyNode(hinted.copy(htmlAttrs = mapOf("autocomplete" to "one-time-code"))))
+        assertNull(AlphaAutofillEngine.classifyNode(password.copy(htmlAttrs = mapOf("type" to "text", "name" to "password"))))
+        assertFalse(AlphaAutofillEngine.parseForm("fake.browser", listOf(page, password)).hasCredentialFields)
+        assertFalse(AlphaAutofillEngine.parseForm("com.site", listOf(page, password)).hasCredentialFields)
     }
 
     @Test
@@ -548,6 +660,16 @@ class AlphaAutofillEngineTest {
         val crossDomainPage2 = page2Google.copy(webDomain = "github.com")
         val mergedCrossDomain = requireNotNull(AlphaAutofillEngine.mergeSaveContexts(listOf(page1Google, crossDomainPage2)))
         assertEquals("", mergedCrossDomain.usernameValue)
+        for (other in listOf(
+            page1Google.copy(webDomain = "google.com"),
+            page1Google.copy(webDomain = "www.accounts.google.com"),
+            page1Google.copy(webDomain = "accounts.google.com:8443"),
+            page1Google.copy(webScheme = "http"),
+            page1Google.copy(packageName = "com.android.chrome"),
+        )) {
+            val mixed = requireNotNull(AlphaAutofillEngine.mergeSaveContexts(listOf(page1Google, other, page2Google)))
+            assertEquals("", mixed.usernameValue)
+        }
 
         var readVaultAttempted = false
         val insecureOutcome = AlphaAutofillEngine.evaluateSaveRequest(

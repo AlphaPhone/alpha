@@ -20,6 +20,7 @@ interface ChatActionsSheetProps {
   title: string;
   closeLabel: string;
   sheetDataAttr: string;
+  screen?: "withheld" | undefined;
   triggerId?: string;
   disabled?: boolean;
   tiles: readonly AttachSheetTile[];
@@ -35,6 +36,7 @@ function ChatActionsSheet({
   title,
   closeLabel,
   sheetDataAttr,
+  screen,
   triggerId,
   disabled,
   tiles,
@@ -83,6 +85,7 @@ function ChatActionsSheet({
         title={title}
         closeLabel={closeLabel}
         sheetDataAttr={sheetDataAttr}
+        screen={screen}
         menuRole
         menuLabel={label}
         tiles={wrap(tiles)}
@@ -109,6 +112,7 @@ export function AssistantChatActions({ triggerId, disabled, onAttach, onSearch }
       title="Ask Alpha"
       closeLabel="Close chat actions"
       sheetDataAttr="assistant"
+      screen="withheld"
       triggerId={triggerId}
       disabled={disabled || tiles.length === 0}
       tiles={tiles}
@@ -117,11 +121,12 @@ export function AssistantChatActions({ triggerId, disabled, onAttach, onSearch }
 }
 
 export interface MessageAttachmentsMenuProps {
+  privateSheet?: boolean;
   media?: { camera: () => void; files: () => void };
 }
 
 /** The media actions beside a text field, when the current message can use them. Pass a stable `media` object so typing does not draw the sheet trigger again. */
-export const MessageAttachmentsMenu = memo(function MessageAttachmentsMenu({ media }: MessageAttachmentsMenuProps) {
+export const MessageAttachmentsMenu = memo(function MessageAttachmentsMenu({ media, privateSheet }: MessageAttachmentsMenuProps) {
   if (!media) return null;
   const tiles: AttachSheetTile[] = [
     { id: "media", label: "Add media", icon: <Image aria-hidden className="size-5 text-primary" />, onSelect: media.files },
@@ -133,6 +138,7 @@ export const MessageAttachmentsMenu = memo(function MessageAttachmentsMenu({ med
       title="Add to message"
       closeLabel="Close message attachments"
       sheetDataAttr="messages"
+      screen={privateSheet ? "withheld" : undefined}
       tiles={tiles}
       footerHint={<span>Up to 5 pictures per MMS message</span>}
     />

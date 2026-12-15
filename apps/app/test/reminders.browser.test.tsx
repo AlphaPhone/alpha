@@ -275,6 +275,9 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   const world = { ...scene(), phone: true, image: true };
   holdHomeRole(world);
   const title = "Pack passport";
+  const list = { id: "private-travel", name: "Confidential travel", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now } as const;
+  world.reminders.lists.push(list);
+  const schedules = [...world.reminders.scheduled];
   const review = textReview(world.notes.owner, "fill-reminder-title", { type: "screen_fill", label: "Title", value: title });
   world.telephony.textReview = review;
   world.ask.metadata = [];
@@ -333,8 +336,30 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await expect.element(form.getByRole("button", { name: /^Repeat.*Weekends/ })).toBeVisible();
   expect(world.reminders.items).toEqual([]);
 
-  await send("Press Save", propose("stale-reminder-save", { type: "screen_press", label: "Save" }));
+  await send("Press List", propose("open-reminder-list", { type: "screen_press", label: "List" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-reminder-list", outcome: "applied" }));
+  const picker = page.getByRole("main", { name: "List", exact: true });
+  const choice = picker.getByRole("button", { name: list.name, exact: true });
+  await expect.element(choice).toBeVisible();
+  const label = "Select list in position 2";
+  await send(`Press ${label}`, propose("choose-reminder-list", { type: "screen_press", label }));
   const approve = dock.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(choice).toBeVisible();
+  const offered = world.ask.metadata.at(-1);
+  expect(offered).toHaveProperty("screen.controls", expect.arrayContaining([1, 2].map((position) => ({
+    role: "button", label: `Select list in position ${position}`, consequence: "destructive",
+  }))) as unknown);
+  expect(JSON.stringify(offered)).not.toMatch(/private-travel|Confidential travel/u);
+  await approve.click();
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "choose-reminder-list", outcome: "applied" }));
+  await expect.element(form.getByText(list.name, { exact: true })).toBeVisible();
+  await expect.element(name).toHaveValue(title);
+  await expect.element(dueTime).toHaveValue("14:30");
+  expect([world.reminders.items, [...world.reminders.scheduled]]).toEqual([[], schedules]);
+
+  await send("Press Save", propose("stale-reminder-save", { type: "screen_press", label: "Save" }));
+  expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/private-travel|Confidential travel/u);
   await expect.element(approve).toBeVisible();
   await expect.element(dock.getByText(`Title: ${title}`, { exact: false })).toBeVisible();
   const updated = "Pack passport and tickets";

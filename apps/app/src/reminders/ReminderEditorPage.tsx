@@ -1,20 +1,21 @@
 // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"; spec/app/reminders/editor.md, "Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date"; spec/app/reminders/index.md, "A dated reminder with no time comes due at nine in the morning of its date"
-import type { ReminderListRecord, ReminderPriority } from "@repo/launcher-records";
+import type { ReminderPriority } from "@repo/launcher-records";
 import { Alert, Button, Input, ListGroup, ListRow, Screen, Switch, Textarea } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { Check, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
-import { type ReactNode, type RefCallback, useSyncExternalStore } from "react";
-import type { Machine as Desk } from "../../gen/app__reminders.effect.vibe";
-import { morningMinute } from "../../gen/app__reminders.ts";
-import type * as Editor from "../../gen/app__reminders__editor.effect.vibe";
+import { type ReactNode, type RefCallback, useMemo, useSyncExternalStore } from "react";
+import { Machine as Desk } from "../../gen/app__reminders.effect.vibe";
+import { hasList, morningMinute, type Reminders } from "../../gen/app__reminders.ts";
+import * as Editor from "../../gen/app__reminders__editor.effect.vibe";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
 import type { EditorPage } from "../../gen/app__reminders__editor.ts";
 import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
-import { backFromReminderEditor, keepMineReminderDraft, takeSavedReminderDraft, updateEditorDraft } from "./editor.vibe";
+import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { backFromReminderEditor, keepMineReminderDraft, selectReminderDraftList, takeSavedReminderDraft, updateEditorDraft } from "./editor.vibe";
 import { formatMinuteOfDay, inputTimeToMinute, minuteToInputTime, quickDatePresets, reminderRecurrences } from "./recurrence.ts";
-import { EditorDraftShelf, type ReminderEditorFields, RemindersNowShelf, type RemindersShelf } from "./shelf.vibe";
+import { EditorDraftShelf, type ReminderEditorFields, RemindersNowShelf, RemindersShelf } from "./shelf.vibe";
+import { DEFAULT_LIST_ID, type RemindersStoreView } from "./store.ts";
 import { REPEAT_LABELS } from "./visuals.tsx";
 
 type Choice = { readonly value: string; readonly label: string };
@@ -72,7 +73,7 @@ function ChoiceList({ choices, value, disabled, onChoose, expected }: {
   readonly value: string;
   readonly disabled: boolean;
   readonly onChoose: (value: string) => void;
-  readonly expected?: (value: string) => string;
+  readonly expected: (value: string) => string;
 }) {
   return (
     <ListGroup>
@@ -81,8 +82,8 @@ function ChoiceList({ choices, value, disabled, onChoose, expected }: {
           key={choice.value}
           title={choice.label}
           aria-pressed={choice.value === value}
-          data-alpha-thin-control={expected === undefined ? undefined : EDITOR_LAYERS.FormPage}
-          data-alpha-thin-ready={expected?.(choice.value)}
+          data-alpha-thin-control={EDITOR_LAYERS.FormPage}
+          data-alpha-thin-ready={expected(choice.value)}
           disabled={disabled}
           trailing={choice.value === value ? <Check aria-hidden className="text-primary" /> : undefined}
           onClick={() => onChoose(choice.value)}
@@ -108,19 +109,108 @@ function SwitchRow({ id, title, detail, checked, disabled, onCheckedChange }: {
   );
 }
 
+type EditorSource = {
+  readonly runtime: ManagedRuntime.ManagedRuntime<Editor.Machine | Desk | EditorDraftShelf | RemindersNowShelf | RemindersShelf | KeyValueStore.KeyValueStore, unknown>;
+  readonly desk: Reminders;
+  readonly storeView: RemindersStoreView;
+  readonly standalone: boolean;
+};
+
+function ListChoices({ runtime, desk, storeView, standalone, state, fields }: EditorSource & {
+  readonly state: Editor.Editor;
+  readonly fields: ReminderEditorFields;
+}) {
+  const { lists } = storeView.snapshot;
+  const canEdit = Editor.canEditTitle(state);
+  const draftShelf = runtime.runSync(Effect.map(EditorDraftShelf, (service) => service.shelf));
+  const picker = useMemo(() => ({ state, fields, desk, storeView }), [state, fields, desk, storeView]);
+  const store = runtime.runSync(Effect.map(RemindersShelf, (service) => service.store));
+  const readEditor = () => runtime.runSync(Effect.flatMap(Editor.Machine, (machine) => machine.get()));
+  const sameLists = () => store.snapshot() === storeView && runtime.runSync(Effect.flatMap(Desk, (machine) => machine.get())) === desk;
+  const ready = desk.front && desk.owner > 0 && desk.sync.status === "Loaded" && desk.write.outcome !== "Sent" && storeView.syncError === null
+    && state.draft.sync !== "Saving" && state.draft.sync !== "Conflicted" && state.draft.base === fields.revision
+    && storeView.listSpecIds.get(fields.listId) === state.listId
+    && (fields.itemId === null ? state.itemId === 0 : storeView.itemSpecIds.get(fields.itemId) === state.itemId
+      && !storeView.hiddenIds.has(fields.itemId) && store.findItem(fields.itemId)?.revision === fields.revision);
+  return (
+    <ListGroup>
+      {lists.map((list, index) => {
+        const listId = storeView.listSpecIds.get(list.id);
+        const offered = ready && index < 32 && listId !== undefined && hasList(desk.lists, listId);
+        const selected = list.id === fields.listId;
+        const capture = (button: HTMLButtonElement) => {
+          const panel = button.closest(`[data-alpha-thin-layer='${EDITOR_LAYERS.ListPage}']`);
+          const app = panel?.closest("[data-alpha-view='Reminders']");
+          if (!offered || !panel || !app) return undefined;
+          const current = () => sameLists() && draftShelf.snapshot() === fields && readEditor() === state
+            && !button.disabled && !isScreenTargetProtected(button) && thinScreenRowAt(panel, button, index);
+          if (!current()) return undefined;
+          let returned: Editor.Editor | undefined;
+          return {
+            select: async () => {
+              returned = await runtime.runPromise(selectReminderDraftList(list.id, current));
+              return returned !== undefined;
+            },
+            arrived(form = app.querySelector(`[data-alpha-thin-layer='${reminderDraftLayer}']`)) {
+              const value = form?.querySelector(`[data-alpha-thin-control='${EDITOR_LAYERS.ListPage}'] [data-screen-value]`);
+              return returned !== undefined && readEditor() === returned && returned.page === "FormPage" && returned.listId === listId
+                && sameLists() && draftShelf.snapshot().listId === list.id && !button.isConnected && form !== null && app.contains(form)
+                && value?.textContent === list.name;
+            },
+          };
+        };
+        let runReviewed: (() => Promise<boolean>) | undefined;
+        const bind: RefCallback<HTMLButtonElement> = (button) => {
+          if (!button || !offered) return;
+          if (!standalone) return bindScreenControlVisit(button, picker);
+          return thinScreenDestination(button, () => {
+            const held = capture(button);
+            if (!held) return undefined;
+            runReviewed = held.select;
+            return (form) => held.arrived(form);
+          }, picker, "local-draft");
+        };
+        return (
+          <ListRow key={list.id} title={<span data-screen-withheld="">{list.name}</span>} selected={selected} disabled={!canEdit}
+            trailing={selected ? <Check aria-hidden className="text-primary" /> : undefined}
+            ref={bind} data-alpha-thin-row="" data-screen-fully-visible="" data-screen-value-withheld=""
+            data-screen-withheld={offered ? undefined : ""} data-consequence="destructive"
+            data-screen-label={offered ? `Select list in position ${index + 1}` : undefined}
+            data-screen-press-receipt={offered ? "" : undefined}
+            data-alpha-thin-control={offered ? reminderDraftLayer : undefined}
+            onClick={({ currentTarget: button }) => {
+              if (runReviewed) {
+                const perform = runReviewed;
+                runReviewed = undefined;
+                void perform();
+                return;
+              }
+              if (claimScreenPress(button, async () => {
+                const held = capture(button);
+                if (!held || !await held.select()) return false;
+                return { destination: "same-view", confirmed: () => held.arrived() };
+              })) return;
+              void runtime.runPromise(selectReminderDraftList(list.id));
+            }} />
+        );
+      })}
+    </ListGroup>
+  );
+}
+
 /** The whole-screen page that creates or edits a reminder, backed by the persisted Editor draft machine; each choice is a page of its own with Back. */
 export function ReminderEditorPage({
   runtime,
-  lists,
+  desk,
+  storeView,
+  standalone,
   returnLayer,
   returnMark,
   returnDrawn,
   canDelete,
   onSave,
   onDelete,
-}: {
-  readonly runtime: ManagedRuntime.ManagedRuntime<Editor.Machine | Desk | EditorDraftShelf | RemindersNowShelf | RemindersShelf | KeyValueStore.KeyValueStore, unknown>;
-  readonly lists: readonly ReminderListRecord[];
+}: EditorSource & {
   readonly returnLayer: "reminders-lists" | "reminders-items" | "reminders-search";
   readonly returnMark?: string;
   readonly returnDrawn?: (root: Element) => boolean;
@@ -142,10 +232,10 @@ export function ReminderEditorPage({
   const savedMark = fields.itemId === null || state.draft.base !== fields.revision || state.draft.edits !== 0
     ? undefined : savedReminderEditorMark(fields.itemId, fields.revision);
   const exactBack = page === "FormPage" && savedMark !== undefined && returnMark !== undefined;
-  const listChoices: readonly Choice[] = lists.map((list) => ({ value: list.id, label: list.name }));
+  const { lists } = storeView.snapshot;
   const publicChoices: PublicChoices = { RepeatPage: fields.recurrence, AlertPage: alertValue(fields), PriorityPage: fields.priority };
 
-  const patch = (next: Partial<ReminderEditorFields>) => {
+  const patch = (next: Parameters<typeof updateEditorDraft>[0]) => {
     if (canEdit) void runtime.runPromise(updateEditorDraft(next));
   };
   const back = () => runtime.runPromise(backFromReminderEditor());
@@ -163,7 +253,7 @@ export function ReminderEditorPage({
   const open = (to: EditorPage) => {
     if (can({ type: "openPage", page: to })) void send({ type: "openPage", page: to });
   };
-  const chosen = (next: Partial<ReminderEditorFields>) => {
+  const chosen = (next: Parameters<typeof updateEditorDraft>[0]) => {
     patch(next);
     void back();
   };
@@ -191,9 +281,17 @@ export function ReminderEditorPage({
       }}><ChevronLeft aria-hidden /></Button>,
   });
 
+  if (page === "ListPage") {
+    return (
+      <Screen {...header(PAGE_TITLES[page])} screenScrollport>
+        <ListChoices runtime={runtime} desk={desk} storeView={storeView} standalone={standalone} state={state} fields={fields} />
+      </Screen>
+    );
+  }
+
   if (page !== "FormPage") {
-    const choices = page === "RepeatPage" ? REPEAT_CHOICES : page === "AlertPage" ? ALERT_CHOICES : page === "ListPage" ? listChoices : PRIORITY_CHOICES;
-    const value = page === "ListPage" ? fields.listId : publicChoices[page];
+    const choices = page === "RepeatPage" ? REPEAT_CHOICES : page === "AlertPage" ? ALERT_CHOICES : PRIORITY_CHOICES;
+    const value = publicChoices[page];
     const choose = (picked: string) => {
       switch (page) {
         case "RepeatPage": {
@@ -203,9 +301,6 @@ export function ReminderEditorPage({
         }
         case "AlertPage":
           chosen({ alertMinutes: picked === "none" ? null : Number(picked) });
-          return;
-        case "ListPage":
-          chosen({ listId: picked });
           return;
         case "PriorityPage": {
           const priority = PRIORITY_CHOICES.find((one) => one.value === picked)?.value;
@@ -217,7 +312,7 @@ export function ReminderEditorPage({
     return (
       <Screen {...header(PAGE_TITLES[page])}>
         <ChoiceList choices={choices} value={value} disabled={!canEdit} onChoose={choose}
-          expected={page === "ListPage" ? undefined : (picked) => choiceWitness({ ...publicChoices, [page]: picked })} />
+          expected={(picked) => choiceWitness({ ...publicChoices, [page]: picked })} />
       </Screen>
     );
   }
@@ -232,7 +327,7 @@ export function ReminderEditorPage({
   const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
   const setting = (to: ChoicePage, value: string) => (
     <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-thin-control={EDITOR_LAYERS[to]}
-      data-screen-value-withheld={to === "ListPage" ? savedValueWithheld : undefined}
+      data-screen-value-withheld={to === "ListPage" && (standalone || fields.itemId !== null || fields.listId !== DEFAULT_LIST_ID || value !== "Reminders") ? "" : undefined}
       disabled={!can({ type: "openPage", page: to })} trailing={<><span data-screen-value="">{value}</span><ChevronRight aria-hidden /></>} onClick={() => open(to)} />
   );
   return (
@@ -300,7 +395,7 @@ export function ReminderEditorPage({
       </ListGroup>
 
       <ListGroup>
-        {setting("ListPage", labelOf(listChoices, fields.listId))}
+        {setting("ListPage", lists.find((list) => list.id === fields.listId)?.name ?? "")}
         {setting("PriorityPage", labelOf(PRIORITY_CHOICES, fields.priority))}
       </ListGroup>
 

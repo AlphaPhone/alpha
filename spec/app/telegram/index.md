@@ -23,12 +23,20 @@ This spec holds only what the phone decides beyond them.
 From the ordinary signed-in list in the launcher or standalone Telegram, Ask Alpha can
 press New chat, fill Username or phone number in that sheet, and press
 Close new chat. The launcher keeps Ask Alpha in the sheet while the
-owner types. Closing clears the unsubmitted draft and returns to
+owner types. It confirms a fill only while that exact edit is still
+drawn in the same field. If the owner changes the name and then restores
+it, the earlier fill stays unconfirmed. Closing clears the unsubmitted draft and returns to
 the same mounted list and filter. Only the owner's Open starts a contact
 lookup. A change of sign-in clears the draft and any sign-out confirmation
 and prevents a queued lookup or sign-out from acting on the new account.
 The screen offer uses the fixed labels and keeps account identity, the
 draft and chat rows private.
+
+In the standalone app, Ask Alpha can press **Telegram options** on the
+loaded chat list with an empty search and no draft or review open. The
+same account, filter, list and search edit must still be current when
+the button's own menu appears. Only the menu title is shared. The
+account name, menu actions and chats underneath stay private.
 
 The signed native Telegram activity offers its mounted search, ordinary
 chat filters and **New chat**. The native dialog offers **Username

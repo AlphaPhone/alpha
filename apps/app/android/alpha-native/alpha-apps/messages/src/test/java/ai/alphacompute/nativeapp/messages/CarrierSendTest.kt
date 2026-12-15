@@ -34,6 +34,20 @@ class CarrierSendTest {
         assertEquals(listOf(first, mine, second), group.conversation("5550197"))
     }
 
+    // spec/app/messages/composer.md, "An addressed send names the exact number, text and SIM before it can send"
+    @Test
+    fun aMissingOrPlaceholderSubscriptionNeverBecomesAnActualSim() {
+        assertNull(mmsLineId(null))
+        assertNull(mmsLineId(-1L))
+        assertNull(mmsLineId(Int.MAX_VALUE.toLong()))
+        assertNull(mmsLineId(1L shl 32))
+        assertEquals(0, mmsLineId(0L))
+        assertEquals(3, mmsLineId(3L))
+        val ambiguous = SmsLines(listOf(SmsLine(Int.MAX_VALUE, "Automatic"), line), line.id, true)
+        assertNull(ambiguous.selected(Int.MAX_VALUE))
+        assertEquals(line, ambiguous.selected(null))
+    }
+
     @Test
     fun lineChangesRequireAReviewAndNoFallbackToTheFirstSim() {
         val both = listOf(line, SmsLine(4, "SIM two"))

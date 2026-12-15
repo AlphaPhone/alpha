@@ -736,6 +736,11 @@ export const openPasswords: void!!(Tabs.Machine | Shell | Settings) = effect {
   const tabs = try Tabs.Machine
   if (!showing(try shell.get(), "Browser") || (try tabs.get()).layer !== "Menu") return
   if (!(try contained(tabs.send({ type: "uncover" }, (before) => before.layer === "Menu"), "closing the Browser menu"))) return
+  try showPasswordManager
+}
+
+export const showPasswordManager: void!!(Shell | Settings) = effect {
+  const shell = try Shell
   if (try contained(shell.send({ type: "openView", view: "Settings" }, (before) => showing(before, "Browser")), "opening Settings")) {
     if (showing(try shell.get(), "Settings")) try contained((try Settings).send({ type: "openBrowserPasswords" }), "opening Password manager")
   }

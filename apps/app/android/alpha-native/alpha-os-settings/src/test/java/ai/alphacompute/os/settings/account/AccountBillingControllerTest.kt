@@ -29,6 +29,15 @@ class AccountBillingControllerTest {
             """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":$epoch}""",
         ))
         override val residentSession = MutableStateFlow<ResidentSession?>(session(1))
+        val mail = mutableListOf<Pair<String, Set<String>>>()
+        override suspend fun reconcileMail(owner: String, readable: Set<String>, current: suspend () -> Boolean) {
+            mail += owner to readable
+        }
+        val pauses = mutableMapOf<String, String>()
+        override suspend fun calendarPause(owner: String) = pauses[owner]
+        override suspend fun keepCalendarPause(owner: String, receipt: String?) {
+            if (receipt == null) pauses.remove(owner) else pauses[owner] = receipt
+        }
         override val agentStartReview = MutableStateFlow<String?>(null)
         var beforeLifecycle: () -> Unit = {}
         var beforeSignIn: suspend () -> Unit = {}
@@ -1185,6 +1194,8 @@ class AccountBillingControllerTest {
 
         controller.connectGoogleAccount()
         advanceUntilIdle()
+        controller.onActivityResumed()
+        advanceUntilIdle()
         controller.disconnectGoogleAccount("grant-fallback")
         advanceUntilIdle()
         assertTrue(controller.state.value.googleAccounts.isEmpty())
@@ -1291,7 +1302,7 @@ class AccountBillingControllerTest {
                     "identity":{"email":"owner@example.invalid","id":"$subject"},
                     "grantedCapabilities":${SettingsJson.stringArray(caps.toList())}}]""",
             ).singleOrNull()
-        val editor = requireNotNull(account("google.drive.read", "google.drive.write", "google.gmail.mailbox", "google.gmail.send"))
+        val editor = requireNotNull(account("google.drive.read", "google.drive.write", "google.gmail.triage", "google.gmail.mailbox", "google.gmail.send"))
         assertTrue(editor.canDisconnect)
         assertFalse(editor.copy(grantId = "invalid grant").canDisconnect)
         assertTrue(editor.driveAvailable)
@@ -1299,7 +1310,17 @@ class AccountBillingControllerTest {
         assertEquals(listOf("Gmail · Read, manage and send", "Drive · Read and manage"), editor.permissionLines)
         val reader = requireNotNull(account("google.drive.read", "google.gmail.drafts", "google.calendar.read"))
         assertTrue(reader.driveAvailable)
+        assertFalse(reader.canReadMail)
         assertFalse(reader.canModifyMail)
+        for (cap in listOf("google.gmail.manage", "google.gmail.mailbox")) {
+            val limited = requireNotNull(account(cap, "google.gmail.send"))
+            assertFalse(limited.canReadMail)
+            assertFalse(limited.canModifyMail)
+            assertEquals(listOf("Gmail · Manage, Send"), limited.permissionLines)
+            val full = requireNotNull(account("google.gmail.triage", cap))
+            assertTrue(full.canReadMail)
+            assertTrue(full.canModifyMail)
+        }
         assertEquals(listOf("Gmail · Drafts", "Calendar · Read only", "Drive · Read only"), reader.permissionLines)
         val incomplete = requireNotNull(account("google.drive.write"))
         assertTrue(incomplete.canReadDrive)
@@ -1396,6 +1417,7 @@ class AccountBillingControllerTest {
         assertEquals(AgentGoogleConsent(true, false, true), parse("true", true))
     }
 
+    // spec/app/account/google.md, "Story: Disconnect a Google account"
     @Test
     fun disconnectRequiresTheReviewedAccountAndGrantBeforeAndAfterDispatch() = runTest {
         var owner = "first"
@@ -1436,6 +1458,202 @@ class AccountBillingControllerTest {
         assertEquals("third", controller.state.value.signIn.credentialId)
         assertEquals("grant-1", controller.state.value.googleAccounts.single().grantId)
         assertFalse(controller.state.value.statusMessage == "Google account disconnected.")
+        controller.close()
+    }
+
+    // spec/app/account/google.md, "Story: Disconnect a Google account"
+    @Test
+    fun incompleteGoogleListsDoNotTellInboxToForgetMail() = runTest {
+        val bridge = populatedAccountBridge()
+        val cloud = bridge.cloudHandler
+        val row = """{"connected":true,"connectionId":"grant","grantedCapabilities":["google.gmail.triage"]}"""
+        var listing = "[$row]"
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            if (path == AccountBillingController.PATH_GOOGLE_ACCOUNTS) SettingsBrokerReply(200, listing)
+            else cloud(method, path, query, headers, body)
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        val (owner, readable) = bridge.mail.single()
+        assertEquals("d97be5173ae9fea8919c98f7fd0fc27ed9b92e0d02abc34b458f35a60a2a1f41", owner)
+        assertTrue(readable.single().matches(Regex("[a-f0-9]{64}")))
+        val limited = "[$row]".replace("google.gmail.triage", "google.gmail.mailbox")
+        for (broken in listOf(
+            "{}", "[$row,$row]", """[{"connected":true,"connectionId":"grant"}]""",
+            limited.replace("connectionId", "grantId"),
+            limited.replace("connected", "unknown"),
+            limited.replace("connectionId", """provider":true,"connectionId"""),
+            limited.replace("google.gmail.mailbox", " google.gmail.triage"),
+        )) {
+            listing = broken
+            controller.refresh(force = true)
+            advanceUntilIdle()
+            assertEquals(1, bridge.mail.size)
+        }
+        for (limitedGrant in listOf(limited, limited.replace("google.gmail.mailbox", "google.gmail.send"))) {
+            listing = limitedGrant
+            controller.refresh(force = true)
+            advanceUntilIdle()
+            assertEquals(owner to emptySet<String>(), bridge.mail.last())
+        }
+        controller.close()
+    }
+
+    // spec/app/account/google.md, "Story: Disconnect a Google account"
+    @Test
+    fun disconnectPausesOnlyTheReviewedCalendarAndRestoresOnlyItsOwnConfirmedPause() = runTest {
+        for (scenario in listOf("still linked", "removed", "unconfirmed", "relinked", "other grant", "other owner",
+            "already paused", "no grant", "stale pause", "control unavailable", "manual change",
+        )) {
+            val bridge = populatedAccountBridge()
+            val owner = "d97be5173ae9fea8919c98f7fd0fc27ed9b92e0d02abc34b458f35a60a2a1f41"
+            if (scenario != "other owner") {
+                bridge.residentSession.value = requireNotNull(ResidentSession.read(
+                    """{"state":"running","ownerScope":"$owner","epoch":1}""",
+                ))
+            }
+            val account = """[{"connectionId":"grant-1","identity":{"email":"a@example.org"},"connected":true,
+                "linkedAt":"original","grantedCapabilities":["google.calendar.write"]}]"""
+            var listing = account
+            var revision = 7L
+            var paused = scenario == "already paused"
+            val calls = mutableListOf<String>()
+            val agent = bridge.agentHandler
+            bridge.agentHandler = { method, path, body ->
+                if (path != "/api/lifeops/calendar/sync-control") agent(method, path, body)
+                else if (scenario == "control unavailable") SettingsBrokerReply(errorCode = "network")
+                else {
+                    if (method == "POST") {
+                        val command = org.json.JSONObject(requireNotNull(body))
+                        val operation = command.getString("operation")
+                        calls += operation
+                        assertEquals(revision, command.getLong("expectedRevision"))
+                        if (scenario != "stale pause") revision++
+                        paused = operation == "pause"
+                    }
+                    val grant = when (scenario) {
+                        "other grant" -> "grant-2"
+                        "no grant" -> ""
+                        else -> "grant-1"
+                    }
+                    SettingsBrokerReply(200, """{"revision":$revision,"paused":$paused,"pendingDispatch":null,
+                        "destination":{"connectorAccountId":"link","providerCalendarId":"primary","grantId":"$grant"}}""")
+                }
+            }
+            val cloud = bridge.cloudHandler
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                when (path) {
+                    AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(200, listing)
+                    AccountBillingController.PATH_GOOGLE_DISCONNECT -> {
+                        calls += "disconnect"
+                        when (scenario) {
+                            "removed" -> listing = "[]"
+                            "unconfirmed" -> listing = "{}"
+                            "relinked" -> listing = account.replace("original", "replacement")
+                            "manual change" -> revision++
+                        }
+                        SettingsBrokerReply(errorCode = "network")
+                    }
+                    else -> cloud(method, path, query, headers, body)
+                }
+            }
+            fun controller() = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+            val first = controller()
+            first.refresh()
+            advanceUntilIdle()
+            first.disconnectGoogleAccount("grant-1")
+            advanceUntilIdle()
+            val expected = when (scenario) {
+                "still linked" -> listOf("pause", "disconnect", "resume")
+                "removed", "unconfirmed", "relinked", "manual change", "stale pause" -> listOf("pause", "disconnect")
+                else -> listOf("disconnect")
+            }
+            assertEquals(scenario, expected, calls)
+            first.close()
+            if (scenario == "unconfirmed") {
+                assertTrue(paused)
+                assertFalse(bridge.pauses.values.single().contains("grant-1"))
+                listing = account
+                val reopened = controller()
+                reopened.refresh()
+                advanceUntilIdle()
+                assertEquals(listOf("pause", "disconnect", "resume"), calls)
+                assertFalse(paused)
+                reopened.close()
+            }
+            assertTrue(scenario, bridge.pauses.isEmpty())
+        }
+    }
+
+    // spec/app/account/google.md, "Story: Disconnect a Google account"
+    @Test
+    fun disconnectUsesTheReviewedLinkAndTellsOnlyWhatTheAccountListConfirms() = runTest {
+        val bridge = populatedAccountBridge()
+        val cloud = bridge.cloudHandler
+        val row = """{"connectionId":"grant-1","identity":{"email":"a@example.org"},"connected":true,"linkedAt":"2026-01-01T00:00:00.000Z"}"""
+        var links = "[$row]"
+        var next = links
+        var response = SettingsBrokerReply(200, """{"ok":true}""")
+        var writes = 0
+        bridge.cloudHandler = { method, path, query, headers, body ->
+            when (path) {
+                AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(200, links)
+                AccountBillingController.PATH_GOOGLE_DISCONNECT -> {
+                    writes++
+                    links = next
+                    response
+                }
+                else -> cloud(method, path, query, headers, body)
+            }
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        val first = controller.state.value
+        controller.disconnectGoogleAccount("grant-1")
+        advanceUntilIdle()
+        assertEquals(1, writes)
+        assertEquals(first.googleAccounts, controller.state.value.googleAccounts)
+        assertNull(controller.state.value.statusMessage)
+        assertEquals(GoogleStep.DISCONNECT, controller.state.value.googleError?.step)
+
+        links = links.replace("2026-01-01", "2026-01-02")
+        controller.disconnectGoogleAccount("grant-1")
+        advanceUntilIdle()
+        assertEquals(1, writes)
+        assertEquals("2026-01-02T00:00:00.000Z", controller.state.value.googleAccounts.single().linkedAt)
+        val reviewed = controller.state.value
+        controller.disconnectGoogleAccount("grant-1", first)
+        var visible = true
+        controller.disconnectGoogleAccount("grant-1", reviewed) { visible }
+        visible = false
+        advanceUntilIdle()
+        assertEquals(1, writes)
+
+        val replacement = links
+        for (damaged in listOf("{}", "[null]", "[$row,$row]", """[{"connectionId":" "}]""")) {
+            next = damaged
+            controller.disconnectGoogleAccount("grant-1")
+            advanceUntilIdle()
+            assertEquals(reviewed.googleAccounts, controller.state.value.googleAccounts)
+            assertFalse(controller.state.value.googleAccountsKnown)
+            assertNull(controller.state.value.statusMessage)
+            assertEquals(GoogleStep.DISCONNECT, controller.state.value.googleError?.step)
+            links = replacement
+            controller.refresh(force = true)
+            advanceUntilIdle()
+        }
+        assertEquals(5, writes)
+        next = "[]"
+        response = SettingsBrokerReply(errorCode = "network")
+        controller.disconnectGoogleAccount("grant-1")
+        advanceUntilIdle()
+        assertEquals(6, writes)
+        assertTrue(controller.state.value.googleAccountsKnown)
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+        assertNotNull(controller.state.value.statusMessage)
+        assertNull(controller.state.value.googleError)
         controller.close()
     }
 
@@ -1642,6 +1860,12 @@ class AccountBillingControllerTest {
         controller.refresh()
         advanceUntilIdle()
 
+        assertFalse(controller.state.value.googleAccountsKnown)
+        assertFalse(controller.state.value.canConnectGoogle)
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+        serverAccounts.removeAt(2)
+        controller.refresh(force = true)
+        advanceUntilIdle()
         assertEquals(
             listOf("personal@gmail.com", "work@company.com"),
             controller.state.value.googleAccounts.map { it.email },
@@ -2959,6 +3183,27 @@ class AccountBillingControllerTest {
         welcome.close()
         assertTrue(disk.keys.single().matches(Regex("[a-f0-9]{64}")))
         assertTrue(disk.values.single().matches(Regex("[a-f0-9-]{36}:86401000")))
+        val saved = disk
+        val (owner, receipt) = saved.entries.single()
+        val id = receipt.substringBefore(':')
+        for (damaged in listOf(
+            mapOf(owner.dropLast(1) to receipt),
+            mapOf(owner to "1"),
+            mapOf(owner to "invalid:1"),
+            mapOf(owner to "$id:-1"),
+            mapOf(owner to "$id:01"),
+        )) {
+            disk = damaged
+            val blocked = screen(store())
+            advanceUntilIdle()
+            assertFalse(blocked.state.value.canChoosePlan(stale.offers.first()))
+            blocked.chooseBillingPlan("plus_monthly")
+            advanceUntilIdle()
+            assertEquals(1, starts)
+            assertEquals(damaged, disk)
+            blocked.close()
+        }
+        disk = saved
         val restarted = screen(store())
         advanceUntilIdle()
         assertNotNull(restarted.state.value.checkoutNotice)
@@ -4563,7 +4808,7 @@ class AccountBillingControllerTest {
                     )
                     "GET" to "/api/v1/eliza/google/status" -> SettingsBrokerReply(
                         status = 200,
-                        body = """{"data":{"connected":true,"connectionId":"conn-1","identity":{"email":"nubs@elizaresearch.ai"},"grantedCapabilities":["google.gmail.mailbox","google.calendar.read"]}}""",
+                        body = """{"data":{"connected":true,"connectionId":"conn-1","identity":{"email":"nubs@elizaresearch.ai"},"grantedCapabilities":["google.gmail.triage","google.gmail.mailbox","google.calendar.read"]}}""",
                     )
                     "POST" to "/api/v1/eliza/google/connect/initiate" -> SettingsBrokerReply(
                         status = 200,
@@ -4599,6 +4844,8 @@ class AccountBillingControllerTest {
 
         controller.connectGoogleAccount()
         advanceUntilIdle()
+        controller.onActivityResumed()
+        advanceUntilIdle()
         controller.disconnectGoogleAccount("conn-1")
         advanceUntilIdle()
 
@@ -4611,7 +4858,9 @@ class AccountBillingControllerTest {
                 "/api/v1/eliza/google/disconnect",
             ),
         ))
-        assertTrue(googleCreds.all { it.second == null })
+        assertTrue(googleCreds.all { (path, credential) ->
+            if (path == AccountBillingController.PATH_GOOGLE_DISCONNECT) credential == "cred-device-only" else credential == null
+        })
         val userCred = bridge.recordedCloudCredPairs.first { it.first == "/api/v1/user" }.second
         assertEquals("cred-device-only", userCred)
 

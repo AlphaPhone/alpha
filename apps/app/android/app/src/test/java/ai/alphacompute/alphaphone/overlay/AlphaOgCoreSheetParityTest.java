@@ -624,6 +624,80 @@ public final class AlphaOgCoreSheetParityTest {
         }
     }
 
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void anUnfocusedFallbackOpeningExpiresButAnAdmittedSheetCanTemporarilyLoseFocus() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var controller = new AlphaFloatingOverlayController(app, () -> new AlphaAgentService.Session(1L, "owner"));
+        try {
+            controller.chatClientForTest().configureAgentForTest(() -> null, () -> {}, ready -> () -> {}, 15_000L, 200L);
+            controller.attachFallbackService(app);
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            var windowLimit = Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS);
+            controller.expandFromAssist("gesture", null, false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            assertFalse(controller.debugSheetWindowRoot().hasWindowFocus());
+            ShadowLooper.shadowMainLooper().idleFor(windowLimit);
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.isTurnInFlight());
+
+            controller.expandFromAssist("gesture", null, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(windowLimit.dividedBy(2));
+            controller.expandFromAssist("gesture", null, false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            ShadowLooper.shadowMainLooper().idleFor(windowLimit.dividedBy(2));
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.isTurnInFlight());
+
+            controller.expandFromAssist("gesture", null, false);
+            drainFrame();
+            EditText input = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            input.setText("Unsent while waiting for focus");
+            ShadowLooper.shadowMainLooper().idleFor(windowLimit);
+            assertTrue(controller.isSheetExpanded());
+            assertEquals("Unsent while waiting for focus", input.getText().toString());
+            controller.collapseToPill();
+            drainFrame();
+            controller.expandFromAssist("gesture", null, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(windowLimit);
+            assertTrue(controller.isSheetExpanded());
+            assertEquals("Unsent while waiting for focus", input.getText().toString());
+            input.setText("");
+            controller.collapseToPill();
+            drainFrame();
+
+            controller.expandFromAssist("gesture", null, false);
+            drainFrame();
+            var sheet = controller.debugSheetWindowRoot();
+            Object host = org.robolectric.util.ReflectionHelpers.callInstanceMethod(sheet, "getViewRootImpl");
+            org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(host);
+            window.callWindowFocusChanged(true);
+            drainFrame();
+            assertTrue(sheet.hasWindowFocus());
+            window.callWindowFocusChanged(false);
+            drainFrame();
+            assertFalse(sheet.hasWindowFocus());
+            ShadowLooper.shadowMainLooper().idleFor(windowLimit);
+            assertTrue(controller.isSheetExpanded());
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test
     public void messageTapActionsSupportReplyCopyEditReadAloudAndNewChatFromHere() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);

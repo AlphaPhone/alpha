@@ -1,7 +1,9 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -29,6 +31,7 @@ import android.service.voice.VisibleActivityInfo;
 import android.service.voice.VoiceInteractionSession;
 import android.service.voice.VoiceInteractionSession.ActivityId;
 import android.util.Base64;
+import android.util.Log;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.DayOfWeek;
@@ -57,6 +60,7 @@ import org.json.JSONObject;
 final class AlphaNativeScreen {
     private static final String PROTOCOL = "ai.alphacompute.screen.v1";
     private static final long CALL_TIMEOUT_MS = 5_000;
+    private static final long WEBVIEW_READ_TIMEOUT_MS = 9_000;
     private static final long CAMERA_DESTINATION_TIMEOUT_MS = 12_000;
     private static final long MEDIA_START_CALL_TIMEOUT_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS
         + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
@@ -423,7 +427,9 @@ final class AlphaNativeScreen {
     /** These signed activities can offer their own controls, never a generic screen observation. */
     static boolean requiresAppControls(ComponentName target) {
         return NATIVE_ASSISTANT.equals(target) || NATIVE_CALENDAR.equals(target) || NATIVE_WORKFLOWS.equals(target)
-            || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target);
+            || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target)
+            || (target != null && AlphaSuitePolicy.defaults().ruleForThinActivity(target.getPackageName(), target.getClassName()) != null
+                && AlphaControlPolicy.isBlockedTarget(target.getPackageName(), target.getClassName()));
     }
 
     private static final List<App> APPS = List.of(
@@ -1311,7 +1317,6 @@ final class AlphaNativeScreen {
     }
 
     private record Prefetched(Lease lease, BooleanSupplier current) {}
-    private record PendingRead(BooleanSupplier current, Runnable timeout) {}
     private record Prepared(Lease lease, DirectAction action, String nonce) {}
 
     /** The pinned SDK's screen observation with no Android action handles or credentials. */
@@ -1488,7 +1493,8 @@ final class AlphaNativeScreen {
                     return "Reminders\n\nChanging “" + control.label()
                         + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
                 }
-                if (REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches()) {
+                if ((REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches())
+                    || ThinNotesObservation.selectsReminderList(layer, control.role(), control.label())) {
                     return "Reminders\n\n" + control.label() + " for this draft. The reminder stays unsaved.";
                 }
                 if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
@@ -1733,7 +1739,8 @@ final class AlphaNativeScreen {
 
     private boolean readBusy() {
         PendingRead previous = pendingRead;
-        if (previous != null && !previous.current().getAsBoolean()) runNow(previous.timeout());
+        if (previous != null && !previous.live.getAsBoolean()) previous.cancel(ReadOutcome.CANCELLED);
+        if (pendingRead != null) pendingRead.trace(ReadOutcome.BUSY);
         return pendingRead != null || cancelAction != null;
     }
 
@@ -1767,11 +1774,17 @@ final class AlphaNativeScreen {
     void describe(DescriptionRequest request) {
         var reply = request.reply();
         if (!request.current().getAsBoolean()) {
+            if (BuildConfig.DEBUG) Log.d("AlphaNativeScreen", "event=screen_read reason=RETIRED_TURN");
             reply.accept(null);
             return;
         }
         Target target = foreground;
-        if (!current(target) || target.app().localAssistant() || readBusy()) {
+        if (!current(target)) {
+            if (BuildConfig.DEBUG) Log.d("AlphaNativeScreen", "event=screen_read reason=" + (target == null ? "NO_TARGET" : "NOT_CURRENT"));
+            reply.accept(null);
+            return;
+        }
+        if (target.app().localAssistant() || readBusy()) {
             reply.accept(null);
             return;
         }
@@ -1874,34 +1887,78 @@ final class AlphaNativeScreen {
         return new Lease(target, UUID.randomUUID().toString(), expires, offer);
     }
 
-    private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
-        CancellationSignal signal = new CancellationSignal();
-        Runnable timeout = () -> {
+    private enum ReadOutcome {
+        BUSY, TIMEOUT, CANCELLED, INVALIDATED, REQUEST_FAILED, LOST_REQUEST, NOT_CURRENT,
+        EMPTY, REJECTED, MALFORMED, DESCRIPTION_ONLY, CURRENT
+    }
+
+    private final class PendingRead {
+        private final long started = SystemClock.elapsedRealtime();
+        private final long expires;
+        private final BooleanSupplier live;
+        private final Consumer<Offer> reply;
+        private final CancellationSignal signal = new CancellationSignal();
+        private final Runnable timeout = () -> cancel(ReadOutcome.TIMEOUT);
+
+        private PendingRead(long budget, BooleanSupplier live, Consumer<Offer> reply) {
+            this.expires = started + budget;
+            this.live = live;
+            this.reply = reply;
+        }
+
+        private void trace(ReadOutcome reason) {
+            if (BuildConfig.DEBUG) Log.d("AlphaNativeScreen", "event=screen_read reason=" + reason
+                + " elapsedMs=" + (SystemClock.elapsedRealtime() - started));
+        }
+
+        private boolean detach() {
+            if (pendingRead != this) return false;
             pendingRead = null;
+            handler.removeCallbacks(timeout);
+            return true;
+        }
+
+        private void cancel(ReadOutcome reason) {
+            if (!detach()) return;
+            trace(reason);
             signal.cancel();
             reply.accept(null);
-        };
-        PendingRead reading = new PendingRead(live, timeout);
-        pendingRead = reading;
-        handler.postDelayed(timeout, CALL_TIMEOUT_MS);
-        try {
-            session.requestDirectActions(target.activity(), signal, context.getMainExecutor(), actions -> {
-                if (pendingRead != reading) return;
-                handler.removeCallbacks(timeout);
-                pendingRead = null;
-                Offer offer = null;
-                if (live.getAsBoolean() && current(target)) {
-                    try {
-                        offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
-                    } catch (RuntimeException malformed) {
-                        reply.accept(null);
-                        return;
-                    }
+        }
+
+        private void receive(Target target, List<DirectAction> actions) {
+            if (!detach()) {
+                trace(ReadOutcome.LOST_REQUEST);
+                return;
+            }
+            ReadOutcome outcome;
+            Offer offer = null;
+            if (SystemClock.elapsedRealtime() >= expires) outcome = ReadOutcome.TIMEOUT;
+            else if (!live.getAsBoolean()) outcome = ReadOutcome.CANCELLED;
+            else if (!current(target)) outcome = ReadOutcome.NOT_CURRENT;
+            else {
+                try {
+                    offer = Offer.parse(target.app().activity(), actions, foregroundGeneration);
+                    if (offer != null) outcome = offer.actions().isEmpty() ? ReadOutcome.DESCRIPTION_ONLY : ReadOutcome.CURRENT;
+                    else outcome = actions == null || actions.isEmpty() ? ReadOutcome.EMPTY : ReadOutcome.REJECTED;
+                } catch (RuntimeException malformed) {
+                    offer = null;
+                    outcome = ReadOutcome.MALFORMED;
                 }
-                reply.accept(offer);
-            });
+            }
+            trace(outcome);
+            reply.accept(offer);
+        }
+    }
+
+    private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
+        long budget = ThinNotesObservation.profileFor(target.app().activity()) == null ? CALL_TIMEOUT_MS : WEBVIEW_READ_TIMEOUT_MS;
+        PendingRead reading = new PendingRead(budget, live, reply);
+        pendingRead = reading;
+        handler.postDelayed(reading.timeout, budget);
+        try {
+            session.requestDirectActions(target.activity(), reading.signal, context.getMainExecutor(), actions -> reading.receive(target, actions));
         } catch (RuntimeException unavailable) {
-            if (pendingRead == reading) runNow(timeout);
+            reading.cancel(ReadOutcome.REQUEST_FAILED);
         }
     }
 
@@ -1940,7 +1997,7 @@ final class AlphaNativeScreen {
         });
     }
 
-    void commit(String leaseId, String nonce, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+    void commit(String leaseId, String nonce, AlphaCoreScreenTurn turn, Consumer<Boolean> reply, Runnable unconfirmed) {
         Prepared pending = prepared;
         if (pending == null || !pending.nonce().equals(nonce) || pending.lease() != lease
             || !hasLease(leaseId) || cancelAction != null) {
@@ -1948,16 +2005,24 @@ final class AlphaNativeScreen {
             return;
         }
         clearLease();
-        Runnable restoreFocus = yieldFocus.get();
+        Runnable restoreFocus = turn.yieldFocus();
         if (restoreFocus == null) {
             reply.accept(false);
             return;
         }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.COMMIT, nonce);
+        if (!turn.beginAction()) {
+            restoreFocus.run();
+            reply.accept(false);
+            return;
+        }
         dispatch(pending.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
-            completeAction(result, reply, unconfirmed);
+            completeAction(result, applied -> {
+                turn.settleAction(applied);
+                reply.accept(applied);
+            }, unconfirmed);
         }, () -> {
             restoreFocus.run();
             unconfirmed.run();
@@ -1984,7 +2049,7 @@ final class AlphaNativeScreen {
             ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
     }
 
-    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview, BooleanSupplier cameraTurnCurrent,
+    void perform(JSONObject input, AlphaCoreScreenTurn turn, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview, BooleanSupplier cameraTurnCurrent,
         Consumer<Boolean> reply, Runnable unconfirmed) {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
@@ -2017,19 +2082,28 @@ final class AlphaNativeScreen {
             reply.accept(false);
             return;
         }
+        if (turn != null && !turn.beginAction()) {
+            restoreFocus.run();
+            reply.accept(false);
+            return;
+        }
+        Consumer<Boolean> outcome = applied -> {
+            if (turn != null) turn.settleAction(applied);
+            reply.accept(applied);
+        };
         if (captureKind != null) {
-            prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, outcome, unconfirmed);
             return;
         }
         if (cameraReturn) {
-            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, outcome, unconfirmed);
             return;
         }
         long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
             ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
         dispatch(action.action(), action.arguments(operation.value(), thinReview), timeout, result -> {
             restoreFocus.run();
-            completeAction(result, reply, unconfirmed);
+            completeAction(result, outcome, unconfirmed);
         }, () -> {
             restoreFocus.run();
             unconfirmed.run();
@@ -2295,7 +2369,7 @@ final class AlphaNativeScreen {
     private void invalidateOffer() {
         foregroundGeneration += 1;
         clearLease();
-        if (pendingRead != null) runNow(pendingRead.timeout());
+        if (pendingRead != null) pendingRead.cancel(ReadOutcome.INVALIDATED);
     }
 
     private void clearLease() {

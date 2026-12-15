@@ -455,7 +455,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo, current: () -> Boolean) =
         accountController.connectGoogleAccount(drive, reviewed, unlocked(current))
 
-    fun disconnectGoogleAccount(grantId: String) = accountController.disconnectGoogleAccount(grantId)
+    fun disconnectGoogleAccount(grantId: String, reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.disconnectGoogleAccount(grantId, reviewed, unlocked(current))
 
     fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) =
         accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits, driveChanges, reviewed)
@@ -612,6 +613,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun openAndroidSettings(): Boolean = oobeSystemAdapter.openAndroidSettings()
 
     fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
+
+    fun observeOobeConnectivity(): () -> Unit = oobeController.observeConnectivity()
 
     fun refreshOobeSecurityStatus() = oobeController.refreshSecurityStatus()
 

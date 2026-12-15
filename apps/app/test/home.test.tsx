@@ -12,8 +12,8 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
-import { pressElement, seeScreen } from "../src/assistant/screen-dom.ts";
-import { screenReadCommand, screenReadReply, screenShown } from "../src/assistant/screen-control.vibe";
+import { pressElement, pressWithScreenReceipt, seeScreen } from "../src/assistant/screen-dom.ts";
+import { screenReadCommand, screenReadReply, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, coverLifted, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
@@ -184,6 +184,59 @@ describe("Home on a phone", () => {
     expect([tiles(), localStorage.getItem(savedKey)]).toEqual([alphaApps, "{invalid"]);
   });
 
+  it('Can edit an empty Home without losing a missing app (spec/app/home/index.md, "Story: Edit Home")', async () => {
+    const world = holdingHome({ ...scene(), phone: true });
+    const clock = { tag: "Installed", app: "org.fixture.clock/org.fixture.clock.Main" } as const;
+    localStorage.setItem(savedKey, written([clock]));
+    const { alpha } = await open(world, only("home"));
+    const homes = home.runtime(alpha);
+    await until(alpha, homes, Home.Machine, (h) => h.installed.read.status === "Loaded");
+    expect(tiles()).toEqual([`app:${clock.app}`]);
+    expect(button("Edit Home")).toBeUndefined();
+
+    const listed = world.launcher.apps;
+    world.launcher.apps = [];
+    world.launcher.changed();
+    await vi.waitFor(() => expect(button("Edit Home")).toBeDefined());
+    expect([tiles(), button("Apps")]).toEqual([[], undefined]);
+    await press("Edit Home", "beginEditing");
+    await until(alpha, homes, Home.Machine, (h) => h.editing);
+    expect(button("Edit Home")).toBeUndefined();
+    await hardware("back");
+    await until(alpha, homes, Home.Machine, (h) => !h.editing);
+    for (let visit = 0; visit < 2; visit += 1) {
+      await drawn(() => held("Edit Home"));
+      await until(alpha, homes, Home.Machine, (h) => h.editing);
+      await hardware("back");
+      await until(alpha, homes, Home.Machine, (h) => !h.editing);
+    }
+    expect(localStorage.getItem(savedKey)).toBe(written([clock]));
+
+    const edit = button("Edit Home");
+    if (!edit) throw new Error("Edit Home did not return");
+    let confirmed: (() => boolean) | undefined;
+    await drawn(async () => {
+      const receipt = await pressWithScreenReceipt(edit);
+      if (typeof receipt === "function") confirmed = receipt;
+    });
+    await until(alpha, homes, Home.Machine, (h) => h.editing);
+    expect(confirmed?.()).toBe(true);
+    await press("Add to Home");
+    await vi.waitFor(() => expect(button("Notes")).toBeDefined());
+    await press("Notes");
+    await until(alpha, homes, Home.Machine, (h) => h.tiles.save.outcome === "Confirmed");
+    await hardware("back");
+    await until(alpha, homes, Home.Machine, (h) => !h.adding);
+    await press("Done");
+    await until(alpha, homes, Home.Machine, (h) => !h.editing);
+    expect(tiles()).toEqual(["view:Notes"]);
+    expect(button("Edit Home")).toBeUndefined();
+    world.launcher.apps = listed;
+    world.launcher.changed();
+    await vi.waitFor(() => expect(tiles()).toEqual([`app:${clock.app}`, "view:Notes"]));
+    expect(localStorage.getItem(savedKey)).toBe(written([clock, { tag: "Own", view: "Notes" }]));
+  });
+
   it('Keeps my existing Clock and Reminders pins on the phone (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {
     const chosen = written([{ tag: "Own", view: "Reminders" }, { tag: "Own", view: "Clock" }, { tag: "Own", view: "Notes" }]);
     localStorage.setItem(savedKey, chosen);
@@ -264,6 +317,7 @@ describe("Home on a phone", () => {
     const clock = "org.fixture.clock/org.fixture.clock.Main";
     localStorage.setItem(savedKey, written([{ tag: "Own", view: "Notes" }, { tag: "Installed", app: clock }]));
     const { alpha } = await open(world, only("home", "assistant", "view:Notes", "view:Workflows"));
+    await coverLifted(alpha);
     const rotate = async (landscape: boolean) => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: landscape ? 844 : 390 });
       Object.defineProperty(window, "innerHeight", { configurable: true, value: landscape ? 390 : 844 });
@@ -351,6 +405,8 @@ describe("Home on a phone", () => {
       expect(tileButton("view:Notes")?.closest("[inert]")).toBeInstanceOf(HTMLElement);
       expect(tileButton(`app:${clock}`)?.closest("[inert]")).toBeInstanceOf(HTMLElement);
       expect(button("Remove Clock")).toBeUndefined();
+      expect(seeScreen(document)?.controls.find(({ element }) => element === tileButton("view:Notes"))?.control)
+        .toEqual({ role: "button", label: "Notes", disabled: true });
     });
     await press("Done");
     await until(alpha, homes, Home.Machine, (state) => !state.editing);
@@ -745,7 +801,12 @@ describe("Home on a phone", () => {
     ];
     await later(alpha, 24 * hour);
     await until(alpha, homes, Cards.Machine, (c) => c.agent.source === "Unavailable");
-    expect(agendaHeard()).toMatch(/^\S+ \d+Design Review/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Design Review.*Not up to date/);
+
+    // spec/app/home/cards.md, "The agenda card shows its item current, marks it not up to date, or is not drawn"
+    const items = [agendaReminder("Call the bank", world.now - hour)];
+    await drawn(() => pushToHomeAgenda({ ...world.reminders, items }, new Set(), world.now));
+    expect(agendaHeard()).toMatch(/^1 overdueCall the bank.*Not up to date.*Design Review/);
   });
 
   it('Inline drawer notice clears when the drawer closes or retrying succeeds (spec/app/home/index.md, "A notice shows as a toast on bare Home and in the edit bar while editing")', async () => {
@@ -852,7 +913,14 @@ describe("Home on a phone", () => {
     await hardware("home");
     await showing();
     await vi.waitFor(() => expect(card("Latest brief")?.textContent).toMatch(/Failed.*The morning brief could not run\./), { timeout: 5_000 });
-    await pressCard("Latest brief");
+    const brief = seeScreen(document)?.controls.find(({ element }) => element === card("Latest brief"));
+    if (!brief) throw new Error("Ask Alpha could not see the brief");
+    expect(brief.control).toEqual({ role: "button", label: "Latest brief" });
+    const visit = (words: string) => screenVisit(screenShown("home", 1, false, true, false, words), words);
+    const openBrief = { type: "screen_press", label: brief.control.label } as const;
+    expect(screenRunNow(openBrief, false, visit("Press Latest brief."))).toBe("ControlRunsNow");
+    expect(screenRunNow(openBrief, false, visit("Press brief"))).toBe("ControlNotRun");
+    await drawn(() => pressElement(brief.element));
     await showing("Workflows");
   });
 

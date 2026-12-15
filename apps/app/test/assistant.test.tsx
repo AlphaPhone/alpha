@@ -1724,6 +1724,11 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await chatsList(third.alpha);
     await until(third.alpha, runtime, Chats, (s) => s.list.status === "Loaded");
     await drawn(() => vi.waitFor(() => expect(restorable()).toEqual(["Dinner", "Lunch"])));
+    const lunch = world.ask.kept.get("c7");
+    if (!lunch) throw new Error("The saved lunch conversation was lost");
+    world.ask.kept.set("c7", { ...lunch, title: "Friday lunch" });
+    await press("Load conversations");
+    await drawn(() => vi.waitFor(() => expect(restorable()).toEqual(["Dinner", "Friday lunch"])));
     await hardware("back");
     await until(third.alpha, third.alpha.runtime, Pages.Machine, (s) => s.page === "About");
     const kept = await runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.get()));

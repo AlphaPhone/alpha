@@ -759,6 +759,10 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
 
       leaseRequest = { packageName: "com.android.chrome", requestedOp: "ui_click", requestedAt: 1_000 };
       await polled((state) => state.shown.asked === "com.android.chrome");
+      const description = document.getElementById(button("Approve")?.getAttribute("aria-describedby") ?? "");
+      expect(description?.textContent).toContain("Allow Alpha in com.android.chrome");
+      expect(description?.textContent).toContain("Up to 40 steps for 5 minutes");
+      expect(description?.closest("[data-screen-withheld]")).toBe(host.querySelector("[data-alpha-control-lease-request]"));
       leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 2_000 };
       await drawn(() => button("Approve")?.click());
       await settled((state) => state.grant.outcome === "Refused" && state.shown.asked === "org.mozilla.firefox");
@@ -779,6 +783,26 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
       await drawn(() => button("Stop")?.click());
       await settled((state) => state.stopping.outcome === "Confirmed");
       expect(host.querySelector("[data-alpha-control-banner]")).toBeNull();
+      expect(stopReasons).toEqual(["kill_switch"]);
+
+      leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 2_500 };
+      await polled((state) => state.shown.askedAt === 2_500);
+      await drawn(() => button("Approve")?.click());
+      await settled((state) => state.shown.leased && state.grant.outcome === "Confirmed");
+      leaseRequest = { packageName: "com.android.chrome", requestedOp: "ui_click", requestedAt: 3_000 };
+      await polled((state) => !state.shown.acting && state.shown.asked === "com.android.chrome");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in org.mozilla.firefox");
+      expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Allow Alpha in com.android.chrome");
+      expect(host.querySelector("[data-alpha-control-banner]")?.hasAttribute("data-screen-withheld")).toBe(true);
+      expect(button("Stop")?.hasAttribute("data-screen-withheld")).toBe(true);
+      expect(document.getElementById(button("Approve")?.getAttribute("aria-describedby") ?? "")?.textContent)
+        .toContain("Up to 40 steps for 5 minutes");
+      expect(button("Dismiss")).toBeDefined();
+      expect(button("Approve")).toBeDefined();
+      await drawn(() => button("Approve")?.click());
+      await settled((state) => state.shown.app === "com.android.chrome" && state.grant.outcome === "Confirmed");
+      expect(host.querySelector("[data-alpha-control-lease-request]")).toBeNull();
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in com.android.chrome");
       expect(stopReasons).toEqual(["kill_switch"]);
     } finally {
       await drawn(() => root.unmount());
@@ -840,6 +864,64 @@ describe("Thin-app sibling launch extras, theme pack polarity, and standalone Re
     } finally {
       delete root.dataset.alphaTheme;
       root.style.removeProperty("color-scheme");
+      await opened.close();
+    }
+  });
+
+  async function dispatchSiblingIntent(
+    replies: Array<Record<string, unknown>>, uri: string, claimId: string, ticket: number, payloadJson: string,
+  ) {
+    await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+      detail: { uri, claimId, ticket, nonce: claimId, payloadJson },
+    })));
+    await expect.poll(() => replies.find((entry) => entry.claimId === claimId), { timeout: 20_000 }).toBeDefined();
+    return replies.find((entry) => entry.claimId === claimId);
+  }
+
+  it('opens a standalone Messages link once in Browser and rejects unsafe links and mismatched routes (spec/app/messages/index.md, "Story: Act on a message")', async () => {
+    const replies: Array<Record<string, unknown>> = [];
+    const opened = await mountStandaloneView("Browser", recordingContextPlugin(replies));
+    try {
+      const open = async (ticket: number, url: string, uri = "alpha://browser/open") => {
+        const claimId = `message-link-${ticket}`;
+        const payloadJson = JSON.stringify({ view: "Browser", action: "open_link", from: "Messages", url });
+        return dispatchSiblingIntent(replies, uri, claimId, ticket, payloadJson);
+      };
+      const url = "https://lumen.example/flows";
+      expect(await open(1, url)).toMatchObject({ switched: true });
+      const pages = () => [...opened.world.browser.tabs.values()].flatMap((tab) => tab.history);
+      await expect.poll(() => pages().filter((entry) => entry === url)).toEqual([url]);
+      const before = pages();
+      expect(await open(2, "https://user:secret@lumen.example/private")).toMatchObject({ switched: false });
+      expect(await open(3, "https://lumen.example/other", "alpha://browser/history")).toMatchObject({ switched: false });
+      expect(pages()).toEqual(before);
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('addresses one standalone text without sending or replacing an open draft (spec/app/messages/index.md, "Story: Start a new message")', async () => {
+    const replies: Array<Record<string, unknown>> = [];
+    const world = { ...scene(), phone: true, image: true };
+    const surface = { mode: "app", view: "Messages" } as const;
+    const opened = await openOver(fakeWorld(world, { nativePlugins: recordingContextPlugin(replies) }), mountsFor(surface, mounts), { surface, world });
+    try {
+      const request = async (ticket: number, fields: Record<string, string>) => {
+        const claimId = `compose-${ticket}`;
+        const payloadJson = JSON.stringify({ view: "Messages", action: "compose", from: "Phone", to: "+12125550100", ...fields });
+        return dispatchSiblingIntent(replies, "alpha://messages/compose", claimId, ticket, payloadJson);
+      };
+      const recipients = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value);
+      await expect.poll(() => document.querySelector("[data-alpha-messages-header]"), { timeout: 20_000 }).not.toBeNull();
+      expect(await request(1, { body: "Unexpected text" })).toMatchObject({ switched: false });
+      expect(await request(2, { to: "+12125550100,+15035550110" })).toMatchObject({ switched: false });
+      expect(await request(3, { from: "Browser" })).toMatchObject({ switched: false });
+      expect(await request(4, {})).toMatchObject({ switched: true, result: JSON.stringify({ view: "Messages", addressed: true }) });
+      await expect.poll(recipients).toEqual(["+12125550100"]);
+      expect(await request(5, { from: "Contacts", to: "+15035550110" })).toMatchObject({ switched: false });
+      expect(recipients()).toEqual(["+12125550100"]);
+      expect(world.telephony.sent).toEqual([]);
+    } finally {
       await opened.close();
     }
   });

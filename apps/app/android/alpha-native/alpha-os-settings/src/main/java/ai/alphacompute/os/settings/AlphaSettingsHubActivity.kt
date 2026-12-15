@@ -384,7 +384,11 @@ private fun AlphaSettingsNavApp(
                     onShareReferralCode = { viewModel.shareReferralCode(reviewed, accountCurrent) },
                     onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, accountCurrent) },
                     onConnectGoogle = { drive, owner -> viewModel.connectGoogleAccount(drive, owner, accountCurrent) },
-                    onDisconnectGoogle = viewModel::disconnectGoogleAccount,
+                    onDisconnectGoogle = { grantId ->
+                        viewModel.disconnectGoogleAccount(grantId, reviewed) {
+                            visit != null && foregroundVisit() === visit && navController.presents(entry)
+                        }
+                    },
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
                     serving = resident != null,
                     onStartResidentAgent = { viewModel.startResidentAgent(reviewed, accountCurrent) },

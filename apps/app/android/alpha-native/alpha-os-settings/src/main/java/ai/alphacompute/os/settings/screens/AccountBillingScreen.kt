@@ -231,7 +231,7 @@ fun AccountBillingScreen(
                         disconnectTarget = null
                         onDisconnectGoogle(grantId)
                     },
-                    enabled = state.canEditGoogle && account.canDisconnect && state.googleAccounts.singleOrNull { it.grantId == account.grantId } == account,
+                    enabled = state.canConnectGoogle && account.canDisconnect && state.googleAccounts.singleOrNull { it.grantId == account.grantId } == account,
                 ) {
                     Text("Disconnect", color = MaterialTheme.colorScheme.error)
                 }
@@ -598,7 +598,7 @@ fun AccountBillingScreen(
                                     }
                                     TextButton(
                                         onClick = { disconnectTarget = account },
-                                        enabled = state.canEditGoogle && account.canDisconnect,
+                                        enabled = state.canConnectGoogle && account.canDisconnect,
                                     ) { Text("Disconnect", color = MaterialTheme.colorScheme.error) }
                                 }
                                 GoogleError(state, GoogleStep.DISCONNECT, account.grantId)

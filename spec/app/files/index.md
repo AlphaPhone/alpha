@@ -379,6 +379,14 @@ own listing to settle, or for the start page to be mounted again. The
 screen offer includes fixed control names and carries no volume names,
 paths, or listed file and folder names.
 
+On that start page, Open volume in position N presses a fully visible
+Storage row. Positions start at one and count every volume in Storage
+order, including rows outside the visible area. All files still opens the
+primary volume. The same row must represent the same volume at that
+position in the same storage read when the press is accepted. Ask Alpha
+confirms only when that volume's root and its own listing are ready.
+Volume names, identifiers and space measurements stay private.
+
 In an ordinary loaded standalone folder, Go to folder in path position N
 presses a fully visible ancestor in the breadcrumb path. Positions count
 from the storage root, including ancestors outside the visible part of the
@@ -444,6 +452,14 @@ The phone supplies the folder counts with its latest answer, or groups
 the entries that answer actually read. The owner opens a group from that
 answer's ticket. The group opens the full folder at its path, and the
 filter, when used, still shows individual results.
+
+In Launcher and standalone Files, Ask Alpha can press Open folder in
+position N on a fully visible group in a complete, unfiltered Images or
+Videos listing. Positions count every group in display order from one,
+including groups outside the viewport. Names, paths and counts stay out of
+the offer. The button must still show that same group at that position in
+the same read and layout. Confirmation waits for the full folder at its
+exact path to finish loading, including when it is empty.
 
 ```quint
 pure def grouped(s: Files): bool =

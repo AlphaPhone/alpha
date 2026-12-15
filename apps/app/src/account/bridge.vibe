@@ -130,6 +130,7 @@ export interface PendingSignIn {
 
 /** Display record for one connected Google account. */
 export interface ConnectedGoogleAccount {
+  readonly mailCapabilities?: ReadonlyArray<string>
   readonly id: number
   readonly grantId: string
   readonly email: string
@@ -158,7 +159,6 @@ export interface AccountDetailsSnapshot {
   readonly googleAccounts: ReadonlyArray<ConnectedGoogleAccount>
   readonly pausedSyncAccounts: ReadonlyArray<number>
   readonly forgottenMailAccounts: ReadonlyArray<number>
-  readonly billingAuthorized: boolean
   readonly verifyOwnerRequested: boolean
   readonly lastExternalUrl: string | undefined
   readonly online: boolean
@@ -183,7 +183,6 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
   googleAccounts: [],
   pausedSyncAccounts: [],
   forgottenMailAccounts: [],
-  billingAuthorized: true,
   verifyOwnerRequested: false,
   lastExternalUrl: undefined,
   online: true,
@@ -247,7 +246,7 @@ export service AccountShelf {
   recordsToken(): (string | undefined)!!
   setRecordsToken(token: string | undefined): void!!
   readProviderMeta(): StoredProvider!!
-  writeProviderMeta(meta: StoredProvider): boolean!!
+  writeProviderMeta(meta: StoredProvider, select: boolean): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
   setVoiceMode(mode: VoiceMode): boolean!!
   followAccount(open: boolean): void!!
@@ -267,9 +266,35 @@ schema StoredProviderSchema {
 
 const defaultProviderMeta: StoredProvider = { mode: "Undecided", text: false, voice: false, revision: 0 }
 
+function providerFrom(raw: string | undefined): StoredProvider | undefined {
+  if (raw === undefined) return defaultProviderMeta
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredProviderSchema))(raw)
+  if (Option.isNone(decoded)) return undefined
+  const meta = decoded.value
+  return { ...meta, mode: meta.mode === "OwnKey" ? "Undecided" : meta.mode, text: false, voice: false }
+}
+
 function placeOf(mode: AiMode | undefined): SessionGen.AiPlace {
   if (mode === "local") return "OnPhone"
   return mode === "own-key" ? "WithKey" : "InCloud"
+}
+
+// spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+function withoutPreviousAccount(next: AccountDetailsSnapshot): AccountDetailsSnapshot {
+  return {
+    ...next,
+    snapshot: undefined,
+    subscription: undefined,
+    offers: [],
+    invoices: [],
+    quote: undefined,
+    lastExternalUrl: undefined,
+    referral: undefined,
+    verifyOwnerRequested: false,
+    googleAccounts: [],
+    pausedSyncAccounts: [],
+    forgottenMailAccounts: [],
+  }
 }
 
 /** Live layer for AccountShelf backed by in-memory custody and KeyValueStore for non-secret metadata. */
@@ -328,11 +353,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       : authorityOf(before) !== authorityOf(next.identity)
     // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     if (changed) paymentUrl = undefined
-    current = changed ? {
-      ...next, snapshot: undefined, subscription: undefined, offers: [], invoices: [], quote: undefined,
-      lastExternalUrl: undefined, referral: undefined, billingAuthorized: true, verifyOwnerRequested: false,
-      googleAccounts: [], pausedSyncAccounts: [], forgottenMailAccounts: [],
-    } : next
+    current = changed ? withoutPreviousAccount(next) : next
     notify()
   }
 
@@ -369,11 +390,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
         ...(prefs.localModel !== undefined ? { localModel: prefs.localModel } : {}),
       }))
     }
-    if (raw === undefined) return defaultProviderMeta
-    const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredProviderSchema))(raw)
-    if (Option.isNone(decoded)) return defaultProviderMeta
-    const meta = decoded.value
-    return { ...meta, mode: meta.mode === "OwnKey" ? "Undecided" : meta.mode, text: false, voice: false }
+    return providerFrom(raw) ?? defaultProviderMeta
   }
 
   /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */
@@ -391,15 +408,25 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     keepEarlierChoice(VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY),
   ], { concurrency: "unbounded" })
 
+  effect function restoreSetting(key: string, staged: string, previous: string | undefined): void!! {
+    if (previous === staged || (store.get(key) catch () => undefined) !== staged) return
+    if (previous === undefined) try ignore(store.remove(key))
+    else try ignore(store.set(key, previous))
+  }
+
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
     const selectedModel = localModel !== undefined && localModel.trim() !== "" ? localModel.trim() : current.localModel
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
-      if (!(try writeModeChosen(LLM_MODE_CHOSEN_KEY, true))) return false
-      const ok = try setLocalLlmMode(mode, selectedModel)
-      if (ok) {
+      return effect {
+        const previous = try store.get(LLM_MODE_CHOSEN_KEY)
+        if (!(try writeModeChosen(LLM_MODE_CHOSEN_KEY, true))) return false
+        if (!(try setLocalLlmMode(mode, selectedModel))) {
+          try restoreSetting(LLM_MODE_CHOSEN_KEY, "true", previous)
+          return false
+        }
         mutate((now) => ({ ...now, aiMode: mode, localModel: selectedModel }))
-      }
-      return ok
+        return true
+      } catch () => false
     }
   }
 
@@ -432,25 +459,25 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     }
   }
 
-  effect function writeProviderMeta(meta: StoredProvider): boolean!! {
+  effect function writeProviderMeta(meta: StoredProvider, select: boolean): boolean!! {
     const ok = effect {
-      try store.set(providerStorageKey, JSON.stringify(meta))
-      return true
+      const previous = try store.get(providerStorageKey)
+      const prior = providerFrom(previous)
+      if (!prior || prior.revision + 1 !== meta.revision) return false
+      if (select && (meta.mode === "Undecided" || (meta.mode === "OwnKey" && !prior.text))) return false
+      const staged = JSON.stringify(meta)
+      try store.set(providerStorageKey, staged)
+      if ((try store.get(providerStorageKey)) !== staged) return false
+      if (!select) return true
+      if (!(try setAiMode(meta.mode === "OwnKey" ? "own-key" : "cloud"))) {
+        try restoreSetting(providerStorageKey, staged, previous)
+        return false
+      }
+      return (try store.get(providerStorageKey)) === staged
     } catch () => false
     if (ok) {
-      const nextAiMode: AiMode = meta.mode === "OwnKey"
-        ? "own-key"
-        : meta.mode === "CloudAi"
-          ? "cloud"
-          : current.aiMode === "local"
-            ? "local"
-            : "cloud"
-      provide KeyValueStore.KeyValueStore = store, Agent = agent {
-        try ignore(setLocalLlmMode(nextAiMode, current.localModel))
-      }
       mutate((now) => ({
         ...now,
-        aiMode: nextAiMode,
         providerMode: meta.mode,
         hasTextKey: meta.text,
         hasVoiceKey: meta.voice,
@@ -606,10 +633,12 @@ export interface NativeVerdict {
  * store gives it; a pass whose account cannot be read is unanswered.
  */
 export effect function verdictFromNative(bridge: SignInClient, verdict: SignInReceipt["verdict"]): NativeVerdict!! {
-  if (verdict.kind === "SignedInAs" || verdict.kind === "AccountConfirmed") {
+  if (verdict.kind === "SignedInAs") {
     const status = try Effect.option(timeout(tryPromise(() => bridge.status({ environment: productionEnvironment })), "8 seconds"))
     const identity = Option.isSome(status) ? identityFromSignInAccount(status.value.account) : undefined
-    if (identity === undefined) return { verdict: "Unreachable", account: 0, factor: "Totp", identity }
+    if (identity?.credentialId !== verdict.credentialId) {
+      return { verdict: "Unreachable", account: 0, factor: "Totp", identity: undefined }
+    }
     return { verdict: "Passed", account: identity.id, factor: "Totp", identity }
   }
   if (verdict.kind === "FactorAsked") {

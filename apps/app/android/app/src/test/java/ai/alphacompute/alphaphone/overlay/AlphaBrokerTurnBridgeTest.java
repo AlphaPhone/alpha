@@ -68,6 +68,8 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public final class AlphaBrokerTurnBridgeTest {
+    private static final String CALLER_DRIVE_TURN = "11111111-2222-4333-8444-555555555555";
+
     @Test
     public void retiringAChatTurnUsesSynchronousBinderSoCoreCanIdentifyTheCallingProcess() throws Exception {
         List<String> retired = new ArrayList<>();
@@ -468,6 +470,7 @@ public final class AlphaBrokerTurnBridgeTest {
 
             byte[] followUpBody = new JSONObject()
                 .put("text", "Approve that Slack draft")
+                .put("metadata", new JSONObject().put("driveReviewTurn", CALLER_DRIVE_TURN))
                 .toString()
                 .getBytes(StandardCharsets.UTF_8);
             try (AlphaBrokerTurnBridge.PreparedTurn second = bridge.prepareTurn(
@@ -506,18 +509,21 @@ public final class AlphaBrokerTurnBridgeTest {
                 JSONObject sensitivePayload = new JSONObject(new String(sensitiveTurn.body(), StandardCharsets.UTF_8));
                 JSONObject sensitiveMeta = sensitivePayload.optJSONObject("metadata");
                 assertTrue(sensitiveMeta == null || !sensitiveMeta.has("pendingReviews"));
+                assertTrue(sensitiveMeta == null || !sensitiveMeta.has("driveReviewTurn"));
             }
 
             var stale = coordinator.captureSnapshot(false);
             assertTrue(stale.containsId("slack:slack-draft-1"));
             byte[] replay = new JSONObject().put("text", "New conversation")
-                .put("metadata", new JSONObject().put("pendingReviews", stale.toJsonArray()))
+                .put("metadata", new JSONObject().put("pendingReviews", stale.toJsonArray())
+                    .put("driveReviewTurn", CALLER_DRIVE_TURN))
                 .toString().getBytes(StandardCharsets.UTF_8);
             try (var other = bridge.prepareTurn(DEFAULT_SCOPE, null, "POST",
                 "/api/conversations/22222222-3333-4444-8555-666666666666/messages",
                 replay, Map.of(), "alpha-headless-client-4", false, () -> true)) {
                 var outgoing = new JSONObject(new String(other.body(), StandardCharsets.UTF_8));
                 assertFalse(outgoing.getJSONObject("metadata").has("pendingReviews"));
+                assertFalse(outgoing.getJSONObject("metadata").has("driveReviewTurn"));
                 assertTrue(coordinator.captureSnapshot(false).isEmpty());
             }
         } finally {
@@ -641,6 +647,7 @@ public final class AlphaBrokerTurnBridgeTest {
 
             byte[] turnBody = new JSONObject()
                 .put("text", "List my Drive files")
+                .put("metadata", new JSONObject().put("driveReviewTurn", CALLER_DRIVE_TURN))
                 .toString()
                 .getBytes(StandardCharsets.UTF_8);
 
@@ -658,6 +665,7 @@ public final class AlphaBrokerTurnBridgeTest {
                 JSONObject outgoing = new JSONObject(new String(streamed.body(), StandardCharsets.UTF_8));
                 String driveTurn = outgoing.getJSONObject("metadata").getString("driveReviewTurn");
                 assertFalse(driveTurn.isBlank());
+                assertFalse(CALLER_DRIVE_TURN.equals(driveTurn));
 
                 String sse = "data: " + new JSONObject()
                     .put("type", "tool")
@@ -971,6 +979,7 @@ public final class AlphaBrokerTurnBridgeTest {
 
             byte[] turnBody = new JSONObject()
                 .put("text", "List my Drive files")
+                .put("metadata", new JSONObject().put("driveReviewTurn", CALLER_DRIVE_TURN))
                 .toString()
                 .getBytes(StandardCharsets.UTF_8);
 

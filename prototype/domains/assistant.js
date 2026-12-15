@@ -233,7 +233,6 @@ function defaultVoiceState() {
     interimUser: "",
     interimAlpha: "",
     cloudMode: "device", // "device" | "cloud" | "own-key"
-    cloudConsentAsked: false,
     waveTick: 0,
     phaseTicks: 0,
     replyChat: null,
@@ -795,20 +794,21 @@ function renderDictationControls(S) {
   </div>`;
 }
 
-function renderComposerAction(A) {
+function renderComposerAction(S) {
+  const A = S.assistant;
   const canSend = (A.draftText || "").trim().length > 0 || A.attachments.length > 0;
   const busy = A.turnStatus === "sending" || A.turnStatus === "thinking" || A.turnStatus === "working";
   const local = !busy && nativeFill(A.draftText)
     ? ` data-story='spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"' data-quint="nativeDraftFillAllowed"` : "";
-  return canSend || busy ? `
-        <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn"${local}>
-          ${busy ? P.voiceStopIcon("ico-sm") : ui.icon("arrowUp")}
-        </button>
-      ` : `
-        <button type="button" class="icon-btn primary" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-talk-btn">
-          ${ui.icon("audioLines")}
-        </button>
-      `;
+  if (canSend || busy) return `
+    <button type="button" class="icon-btn primary" data-act="${busy ? "asst-stop-turn" : "asst-send"}" aria-label="${busy ? "Stop reply" : "Send"}" data-proto-id="asst-send-btn"${local}>
+      ${busy ? P.voiceStopIcon("ico-sm") : ui.icon("arrowUp")}
+    </button>`;
+  if (S.scenario === "dictation") return ui.iconBtn({
+    icon: "mic", ariaLabel: "Dictate message", act: "dictation-open", id: "asst-dictation-btn",
+    attrs: { "data-story": 'spec/app/voice/index.md, "Story: Dictate into a field"', "data-quint": "openRecorder" },
+  });
+  return ui.iconBtn({ icon: "mic", ariaLabel: "Talk to Alpha", act: "voice-start", id: "asst-talk-btn" });
 }
 
 function inferenceNotice(S) {
@@ -822,6 +822,10 @@ function inferenceNotice(S) {
   const recipient = cloud ? "Alpha Cloud" : "Cerebras";
   return `<div id="asst-inference" class="asst-inference" data-proto-id="asst-inference"
     data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">${recipient}</div>`;
+}
+
+function chatActionsButton() {
+  return ui.iconBtn({ icon: "plus", ariaLabel: "Chat actions", act: "asst-actions-open", id: "asst-plus-btn" });
 }
 
 function renderComposerFooter(S) {
@@ -868,10 +872,9 @@ function renderComposerFooter(S) {
     ${editBar}
     ${attachStrip}
     <div class="asst-composer-row">
-      <button type="button" class="icon-btn" data-act="asst-actions-open" aria-label="Chat actions" data-proto-id="asst-plus-btn">${ui.icon("plus")}</button>
-      <input type="text" class="asst-composer-input" placeholder="Ask Alpha…" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha"${notice ? ' aria-describedby="asst-inference"' : ""} />
-      <button type="button" class="icon-btn" data-act="dictation-open" aria-label="Dictate message" data-proto-id="asst-dictation-btn">${ui.icon("mic")}</button>
-      ${renderComposerAction(A)}
+      ${chatActionsButton()}
+      <input type="text" class="asst-composer-input" placeholder="${S.assistantDetent === "Typing" ? "Ask Alpha" : "Message Alpha"}" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha"${notice ? ' aria-describedby="asst-inference"' : ""} />
+      ${renderComposerAction(S)}
     </div>
   </div>`;
 }
@@ -894,22 +897,6 @@ function renderChatActionsSheet(S) {
       trailing: ui.icon("chevronRight", "ico-sm"),
       act: "asst-search-open",
       id: "asst-act-search-chat",
-    }),
-    ui.listRow({
-      title: "Share current email",
-      detail: "Ask before sharing Inbox content",
-      leading: `<span class="list-row-icon">${ui.icon("inbox")}</span>`,
-      trailing: ui.icon("chevronRight", "ico-sm"),
-      act: "asst-mail-share-open",
-      id: "asst-act-share-mail",
-    }),
-    ui.listRow({
-      title: S.voice.cloudMode === "cloud" ? "Voice: Alpha Cloud" : "Voice: On this phone",
-      detail: "Choose on-device or cloud speech",
-      leading: `<span class="list-row-icon">${ui.icon("audioLines")}</span>`,
-      trailing: ui.icon("chevronRight", "ico-sm"),
-      act: "voice-cloud-prompt",
-      id: "asst-act-voice-cloud",
     }),
   ];
 
@@ -1179,17 +1166,39 @@ function renderRecordingSummarySheet(S) {
   });
 }
 
+function focusComposer(ctx) {
+  ctx.render();
+  document.querySelector('[data-input="asst-draft"]')?.focus();
+  return false;
+}
+
+function offerMailReview(S, ctx, expectedId) {
+  const mail = P.selectedInboxMail(S);
+  if (!mail || (expectedId && mail.id !== expectedId)) {
+    ctx.showToast("Open an email first");
+    return;
+  }
+  S.assistant.mailShareDialog = mail;
+  if (S.assistantDetent !== "Full") S.assistantDetent = "Sheet";
+}
+
+function mailStillOpen(S, reviewed) {
+  const current = P.selectedInboxMail(S);
+  return current && Object.keys(reviewed).every((key) => reviewed[key] === current[key]);
+}
+
 function renderMailShareDialog(S) {
   const m = S.assistant.mailShareDialog;
   if (!m) return "";
   return ui.dialog({
     id: "asst-mail-share-dialog",
     title: "Share this email with Alpha?",
-    description: `${m.subject} · from ${m.sender}`,
+    description: m.subject,
+    body: `<div data-screen-withheld style="max-height:35vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.sender)}\n${esc(m.to)}\n\n${esc(m.body)}</div>`,
     scrimAct: "asst-mail-share-cancel",
     actions: [
       ui.button({ label: "Don't share", variant: "secondary", act: "asst-mail-share-cancel", id: "asst-mail-share-no" }),
-      ui.button({ label: "Share email", variant: "primary", act: "asst-mail-share-confirm", id: "asst-mail-share-yes" }),
+      ui.button({ label: "Add to chat", variant: "primary", act: "asst-mail-share-confirm", id: "asst-mail-share-yes" }),
     ].join(""),
   });
 }
@@ -1259,7 +1268,7 @@ function renderAssistantSlot(S, ctx) {
         <div class="asst-dock-pill">
           <button type="button" class="asst-pill-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-pill-open">${ui.alphaMark()}</button>
           <button type="button" class="asst-pill-type" data-act="asst-open-typing" data-proto-id="asst-pill-type">Type</button>
-          <button type="button" class="icon-btn asst-pill-mic" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-pill-mic">${ui.icon("audioLines", "ico-sm")}</button>
+          <button type="button" class="icon-btn asst-pill-mic" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-pill-mic">${ui.icon("mic", "ico-sm")}</button>
         </div>
       </div>`;
     }
@@ -1267,9 +1276,9 @@ function renderAssistantSlot(S, ctx) {
       ${inferenceNotice(S)}
       <div class="asst-dock-bar">
         <button type="button" class="asst-dock-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-dock-mark">${ui.alphaMark()}</button>
+        ${chatActionsButton()}
         <button type="button" class="asst-dock-prompt" data-act="asst-open-typing" data-proto-id="asst-dock-prompt">Ask Alpha…</button>
-        <button type="button" class="icon-btn" data-act="dictation-open" aria-label="Dictate" data-proto-id="asst-dock-dictate">${ui.icon("mic")}</button>
-        <button type="button" class="icon-btn primary asst-dock-talk" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-dock-talk">${ui.icon("audioLines")}</button>
+        <button type="button" class="icon-btn asst-dock-talk" data-act="voice-start" aria-label="Talk to Alpha" data-proto-id="asst-dock-talk">${ui.icon("mic")}</button>
       </div>
     </div>`;
   }
@@ -1578,10 +1587,21 @@ P.registerDomain("assistant", {
     "asst-send": (S, el, ctx, event) => {
       if (!el.isConnected || event.repeat || event.isComposing) return false;
       const A = S.assistant;
+      if (A.mailShareDialog) return false;
       const fill = nativeFill(A.draftText);
       if (fill) return fillComposer(S, el, fill);
       const text = (A.draftText || "").trim();
       if (!text && A.attachments.length === 0) return false;
+      const mail = A.attachments.find((a) => a.kind === "mail");
+      if (mail && !mailStillOpen(S, mail.source)) {
+        A.attachments = A.attachments.filter((a) => a !== mail);
+        ctx.showToast("Review the email again");
+        return;
+      }
+      if (!mail && !A.editingMessageId && S.view === "Inbox" &&
+          /^(?:(?:can you|please) )?summari[sz]e this e-?mail[?.]?$/iu.test(text)) {
+        return offerMailReview(S, ctx);
+      }
       const conv = activeConv(S);
 
       if (A.editingMessageId) {
@@ -1602,7 +1622,7 @@ P.registerDomain("assistant", {
         text: text || "Shared attachments",
         time: "Now",
         quote: A.quotedMessage ? { ...A.quotedMessage } : undefined,
-        attachments: A.attachments.length ? [...A.attachments] : undefined,
+        attachments: A.attachments.length ? A.attachments.map(({ id, kind, label }) => ({ id, kind, label })) : undefined,
       };
       conv.messages.push(userMsg);
       A.draftText = "";
@@ -1828,6 +1848,7 @@ P.registerDomain("assistant", {
 
     /* Chat Actions, AttachmentSources, SearchSheet, MailReviewDialogs */
     "asst-actions-open": (S) => {
+      if (S.assistantDetent === "Bar" || !S.assistantDetent) S.assistantDetent = "Sheet";
       S.assistant.chatActionsOpen = true;
     },
     "asst-actions-close": (S) => {
@@ -1932,23 +1953,23 @@ P.registerDomain("assistant", {
       S.assistant.forkedFrom = null;
       ctx.showToast("Jumped to conversation");
     },
-    "asst-mail-share-open": (S) => {
-      S.assistant.chatActionsOpen = false;
-      S.assistant.mailShareDialog = {
-        subject: "Q2 design tokens & review notes",
-        sender: "Maya Lin",
-      };
-    },
+    "inbox-ask-alpha": (S, el, ctx) => offerMailReview(S, ctx, el.dataset.id),
     "asst-mail-share-cancel": (S) => {
       S.assistant.mailShareDialog = null;
     },
     "asst-mail-share-confirm": (S, _el, ctx) => {
-      const m = S.assistant.mailShareDialog;
-      if (m) {
-        S.assistant.attachments.push({ id: `mail-${Date.now()}`, kind: "mail", label: m.subject });
+      const A = S.assistant;
+      const source = A.mailShareDialog;
+      if (!source) return false;
+      A.mailShareDialog = null;
+      if (!mailStillOpen(S, source)) {
+        ctx.showToast("Review the email again");
+        return;
       }
-      S.assistant.mailShareDialog = null;
-      ctx.showToast("Email attached to Ask Alpha");
+      A.attachments = A.attachments.filter((a) => a.kind !== "mail");
+      A.attachments.push({ id: "mail", kind: "mail", label: source.subject, source });
+      if (!A.draftText.trim()) A.draftText = "Summarize this email";
+      return focusComposer(ctx);
     },
 
     /* Voice TalkControls actions */
@@ -1991,26 +2012,6 @@ P.registerDomain("assistant", {
       if (V.interimUser) return sendVoiceTurn(S);
       V.phase = "listening";
       V.interimUser = "What is next on my schedule today?";
-    },
-    "voice-cloud-prompt": (S, _el, ctx) => {
-      S.assistant.chatActionsOpen = false;
-      ctx.openConfirm({
-        id: "voice-cloud-consent-dialog",
-        title: "Use cloud speech?",
-        description: "Voice recordings and replies will be sent to Alpha Cloud instead of staying on this phone.",
-        confirmLabel: "Use cloud speech",
-        cancelLabel: "Use on-device speech",
-        onConfirm: () => {
-          S.voice.cloudMode = "cloud";
-          S.voice.cloudConsentAsked = true;
-          ctx.showToast("Voice set to Alpha Cloud");
-        },
-        onCancel: () => {
-          S.voice.cloudMode = "device";
-          S.voice.cloudConsentAsked = true;
-          ctx.showToast("Voice kept on this phone");
-        },
-      });
     },
     "voice-cycle-privacy": (S, _el, ctx) => {
       const order = ["device", "cloud", "own-key"];
@@ -2056,10 +2057,9 @@ P.registerDomain("assistant", {
       S.dictation.seconds = 0;
       S.dictation.playingAudio = false;
     },
-    "dictation-switch-kb": (S) => {
-      S.dictation.active = false;
-      S.dictation.stage = "ready";
-      S.dictation.playingAudio = false;
+    "dictation-switch-kb": (S, _el, ctx) => {
+      S.dictation = defaultDictationState();
+      return focusComposer(ctx);
     },
     "dictation-discard": (S, _el, ctx) => {
       S.dictation.active = false;
@@ -2072,14 +2072,13 @@ P.registerDomain("assistant", {
     "dictation-toggle-audio": (S) => {
       S.dictation.playingAudio = !S.dictation.playingAudio;
     },
-    "dictation-use": (S) => {
+    "dictation-use": (S, _el, ctx) => {
       const t = (S.dictation.text || "").trim();
       if (t) {
         S.assistant.draftText = S.assistant.draftText ? `${S.assistant.draftText} ${t}` : t;
       }
-      S.dictation.active = false;
-      S.dictation.stage = "ready";
-      S.dictation.playingAudio = false;
+      S.dictation = defaultDictationState();
+      return focusComposer(ctx);
     },
   },
 
@@ -2098,8 +2097,8 @@ P.registerDomain("assistant", {
       S.assistant.localEdit = nextLocal ? composerEdit(S, el.value) : null;
       const isEmpty = !(S.assistant.draftText || "").trim();
       if (wasEmpty !== isEmpty || local !== nextLocal) {
-        const action = el.parentElement.querySelector('[data-act="asst-send"],[data-act="voice-start"]');
-        if (action) action.outerHTML = renderComposerAction(S.assistant);
+        const action = el.parentElement.querySelector('[data-act="asst-send"],[data-act="voice-start"],[data-act="dictation-open"]');
+        if (action) action.outerHTML = renderComposerAction(S);
       }
       return false;
     },
@@ -2237,6 +2236,8 @@ P.registerDomain("assistant", {
 
   onNavigate: (S, nextView) => {
     S.assistant.invocation = null;
+    S.assistant.mailShareDialog = null;
+    if (nextView !== "Inbox") S.assistant.attachments = S.assistant.attachments.filter((a) => a.kind !== "mail");
     S.assistant.attachedPhoto = null;
     if (P.COMMS_VIEWS.has(nextView)) {
       S.assistant.commsReturnView = nextView;

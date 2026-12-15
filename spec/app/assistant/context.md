@@ -526,6 +526,8 @@ the ones described; the first heading; and the visible text beside the
 controls, with the visible words of a frame Alpha draws itself but no
 control in it. A control with
 no name is not described, so a view names each control it wants reachable.
+When I ask to name the view and list controls, the answer keeps the
+view name even when a tab is selected or a section is open.
 Controls that would share a name (two “New note” buttons, or two fields
 both labeled “Name”) are told apart by their order on the screen: the
 first keeps its name and the next gets an unused number, such as “New
@@ -539,6 +541,12 @@ order. A hidden, disabled or ambiguous control receives no preference
 from an explicit request. Read-only fields and controls available only to
 the owner keep their labels and public states and are marked unavailable
 to the agent.
+
+When a control or sheet must be fully visible, a difference of one
+single-precision rounding step at the visual viewport edge counts as
+flush with that edge. The entire control must still fit its scrollport.
+Clipping by a fraction of a CSS pixel beyond that step prevents the offer
+or confirmation.
 
 On a split Android install the Ask Alpha tile opens the elected Core
 assistant before any other activity opens. The signed OS overlay may ask
@@ -640,6 +648,11 @@ signed foreground offer for its Recents, Contacts, Keypad and Voicemail
 navigation buttons. The active tab is named, with its labeled search field
 where drawn. Voicemail exposes navigation and search only. Recordings,
 transcripts, playback and deletion stay with the owner.
+In standalone WebView Phone, when the carrier is ready and Phone knows no
+call or dial is active, Ask Alpha can press the Voicemail tab from Recents
+or Keypad. It waits for the selected tab and the corresponding list read,
+with the same digits and no message open or playing. No digits or message
+details leave the phone.
 Contacts can open New contact. While that draft is in front, it offers
 Name, Phone, Label (optional) and Cancel. Filling any of these single-line
 fields keeps the draft open. Cancel drops the draft without saving. The
@@ -683,8 +696,16 @@ unchanged. The attachment sheet, a different dialog, or a verification-code
 conversation withholds the whole offer.
 It shares no address, typed value, conversation content, attachment, or send
 control.
-The packaged WebView Notes app can report the visible list heading and its public header
-buttons through the same elected Assistant gesture. Its foreground list
+The packaged WebView Notes app can report the visible list heading, its public header
+buttons and eligible rows through the same elected Assistant gesture. On a
+settled list, **Open note in position 2** opens the second row if fully visible
+and eligible. Positions count all rows of the filtered list, pinned first,
+including rows the agent cannot open. The offer carries no note words or
+stored identifiers. Only a saved, unlinked text note or checklist with content
+or a saved voice note can open this way. The owner, read, filter, shelf, row
+and revision must still match. Opening is confirmed only when that note's
+editor or voice detail is on screen with its return control.
+The foreground list
 can offer Notes options, its Notes options menu can offer New folder, and
 its open new-folder draft can offer Folder name and Cancel. An offer can
 be used once, on the activity and screen that drew it. Filling the folder
@@ -696,7 +717,7 @@ one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
 The More menu on a new note reports **Note actions** without publishing
 draft words or offering to share, pin or delete the note.
-An owner-opened saved checklist can offer New item and More. Filling New
+A saved checklist can offer New item and More. Filling New
 item confirms the pending field without adding a row or saving the note.
 More opens the same Note actions menu as a saved text note and keeps the
 pending item. An owner edit to the pending field requires a new offer.
@@ -726,6 +747,10 @@ in place. The title value stays out of screen descriptions.
 An approved fill of an existing checklist Item changes that row's text while
 keeping its tick and the neighboring rows. The Item labels distinguish the
 rows by order without carrying the previous text in the description.
+While a saved checklist is saving, only those fields and an empty New item
+can be offered for the exact draft being written. Approval still applies to
+one Title or Item replacement. A change or the end of that save retires the
+offer. Filling confirms the local field and makes no claim about the write.
 Check item and Uncheck item need approval for one row and confirm its visible
 checkmark. Their labels use the row’s position and keep its text on the phone.
 Note titles, contents, privately entered values, recording, linked
@@ -764,6 +789,19 @@ Slack offers Back to conversations for a loaded conversation in the
 current workspace's list with an empty draft. If the owner types while
 Slack is closing, the phone keeps the new draft open. A return settles
 when the same account's list and its original filter are drawn again.
+Ask Alpha can open Slack options from the unfiltered workspace or Conversation
+options in a loaded conversation with an empty draft. The button must still
+belong to that workspace and visit, and the open menu must belong to that
+button. The offer reports only the menu title. Workspace and conversation
+names, menu items and controls behind the menu stay private.
+From the unfiltered, loaded Slack list in the launcher or app, Ask Alpha can
+open New message, fill Find a person and close the same sheet. The
+field searches the workspace directory. A fill confirms the local
+edit only. The search text, directory matches and workspace identity
+stay out of the offer. Only the owner can choose a recipient. If only
+private directory results arrive, the original Close button still
+works on that same sheet. Editing the query, even to restore the
+original text, or leaving the sheet retires the button.
 An ordinary loaded Slack thread with an empty reply draft offers Back to
 channel. The same workspace's conversation confirms the return when it is
 drawn again. A thread visit and its reply draft stay on the phone.
@@ -802,13 +840,21 @@ the phone. Inbox can choose which mailbox folder to show. On the same loaded
 mailbox, Inbox can open Search email, fill its visible Search mail draft and
 go Back to inbox. The owner submits a search. Once the submitted results
 have loaded, even when empty, Ask Alpha can replace the local draft with
-a nonempty search or go Back to inbox. The offer omits the query and
-result rows. Back waits for the same mailbox to load and draw its
-first page. It never submits another search. The elected Assistant carries these
+a nonempty search, press Clear search on a nonempty field or go Back to inbox.
+The offer omits the query and result rows. Clearing an unsubmitted draft
+leaves the folder read alone. Clearing after submission or going Back waits
+for the same mailbox and folder to load and draw the first page. Clear keeps
+the empty field open. Neither action submits another search. The elected Assistant carries these
 observations from the actual app and can dispatch a named field, button,
 tab, toggle, link or option only when that exact displayed control offers
 an action. An open review or sensitive surface withholds its controls and
-content. The original native offer and its renderer handle each last at
+content. A signed standalone WebView can take up to nine seconds to
+return its current controls within Core's ten-second request. This wait
+applies only to reading. Losing the foreground visit, withdrawing consent
+or reaching the deadline discards the response. A late response cannot
+replace a later reading or repeat an action.
+
+The original native offer and its renderer handle each last at
 most three minutes, within the original Core screen turn's deadline.
 Leaving that visit, changing the control, withdrawing screen access or
 using the offer can end it sooner. A late proposal never takes a new
@@ -959,6 +1005,10 @@ folder has no button. The offer omits folder names and paths. Changing
 the listing or scrolling the button out of view retires it. A press
 clears the filter and succeeds once that ancestor's listing is drawn
 in the same visit.
+In the standalone Files app, **Open volume in position 2** opens the
+second Storage row. The row must still be fully visible in the same
+storage listing. Alpha confirms the root of that volume without sharing
+the volume name, path or identifier.
 The thin Files tools menu can
 open Filter files for the folder or category it shows. The resulting
 form offers the Filter field, Apply filter and Close filter controls. Its offer follows
@@ -969,6 +1019,10 @@ The receipt confirms the next complete answer for that exact filter in the
 same mounted form. A changed draft or folder retires the offer.
 In the launcher, a Reminders list is offered under its name. Its count
 is a separate value, so a change in count does not rename the control.
+The standalone WebView instead offers **Open list in position 2** for
+the second fully drawn row in My Lists, counting from the start of the
+list even when scrolled. Alpha confirms the same list opened and leaves
+its name and count out of the offer. Manage stays with the owner.
 On the native overview, typing in Ask Alpha leaves an idle **Search
 reminders** field unfocused. Minimizing chat keeps the default list
 visible for **Press Reminders**. If the owner was searching, the field
@@ -985,10 +1039,14 @@ In the native quick reminder card, the visible **Today** and **Tomorrow**
 switches report which override is on. After review a press switches the
 override or clears it. The title stays private and only the owner can add
 the reminder.
-In a native reminder's List picker, **Select list in position N** uses the
-fully visible row's position in the displayed order. After review it
-selects that list on the same draft without sharing names or identifiers
-or saving the reminder. A change of order or visit cancels the offer.
+In a reminder's List picker in the launcher, standalone app or native
+editor, **Select list in position N** uses the fully visible row's
+position in the displayed order, counting from the first row even
+after scrolling. After review it selects that list on the same draft
+without sharing names or identifiers or saving the reminder. A change
+of order, draft or visit cancels the offer. The standalone WebView can
+offer the first 32 positions and Back. A selection succeeds only when
+the same draft returns to the form with that list selected.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 In the native app only the new list's name is editable by Ask Alpha.
@@ -998,11 +1056,36 @@ their values, and saving is consequential. Calendar and Maps can offer
 their open search fields without attaching the search query to the turn.
 When Maps needs the owner to sign in, its search draft still offers the
 same visible field. Any Cloud search still requires an account.
+On a drawn map in standalone Maps, **Recenter** is available while
+browsing or on empty Search if the phone already grants location.
+Ask Alpha checks the grant again without prompting. Only a fresh fix
+shown on the same map confirms the press. The offer includes no location.
+On the empty Search sheet in standalone Maps, a ready provider lets
+Ask Alpha press a fully visible Coffee, Food, Gas, Pharmacy, Groceries
+or Gym button. The same sheet must show that category's search starting
+or completing. The offer omits the query, coordinates and results.
+Typing a draft or changing the sheet retires the previous buttons.
+For a completed search, both the launcher and standalone Maps can offer
+each fully visible result as **Open result in position N**. The number counts from the start
+of the results even after scrolling. Only the same result in the same
+search can open its place card. The labels omit place details, recent
+searches, saved places and coordinates.
+In the launcher and the signed Calendar app, Ask Alpha can open a fully
+visible saved phone event by its position in Day, Schedule or Search.
+The position counts every row, including rows only the owner can open.
+The event and the reads behind the list must still match. Editing or
+resetting Search retires the previous offer. Event details, search
+words and identities stay on the phone. The matching event card must
+appear before Ask Alpha reports success.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event. A standalone new-event draft for
 This phone's calendar can offer its Video link switch. The owner completes
 the event or opens it in Android Calendar.
-Photos can switch between its Library and Albums. On an open clip, the
+Photos can switch between its Library and Albums. In the ordinary library
+viewer with controls showing, Ask Alpha can open Photo actions. It checks
+the same media visit and the open menu tied to that button. Only the title
+is reported. File information and the actions in that menu stay private.
+On an open clip, the
 floating sheet yields focus so Photos can open Edit video for that same
 clip and confirm when its new editor is ready. On a paused library clip,
 the signed Photos viewer can offer **Video position** as a field. The
@@ -1040,7 +1123,11 @@ settled. Displayed address, name, messages, and composer contents stay on
 the phone. An incomplete conversation or a conversation with verification
 codes, account credentials or private financial alerts withholds its offer. A reply, attachment, send in progress or open message menu retires
 the Back offer. Camera can switch between Photo and Video when it has a live
-preview and confirms the mode. On an idle native Video preview with a light,
+preview and confirms the mode. In the standalone viewfinder, **Focus at
+center** uses the middle of the visible idle native preview. Camera
+confirms the focus request only after the same lens and preview accept
+that tap. A newer tap supersedes it. The action takes no picture and
+shares no image or coordinates. On an idle native Video preview with a light,
 Camera can offer Light off and Light on and confirms the same preview's
 light write. During ordinary standalone video recording, the only public
 state is **Recording video**. No timer value, picture, sound, control or
@@ -1053,7 +1140,11 @@ shows a hint. Filling that field, pressing **Clear address** and then
 On a current normal secure loaded
 tab, Edit address opens the local Address draft. Clear address empties the
 current draft in place on a blank or loaded tab. Cancel editing returns to
-the same tab and page, if any. The screen offer withholds original and draft
+the same tab and page, if any. When Edit address, Clear address or Cancel
+editing is bound to a loaded or failed page, the standalone app allows
+up to four seconds for that exact visit to confirm the result. It checks
+the original action without pressing again. A replaced visit or an expired
+deadline cannot confirm a change. The screen offer withholds original and draft
 addresses, suggestions and page contents. The owner submits the address.
 In standalone Browser, a normal tab can report **Loading page** while
 navigation is in progress, without an address, page content or actions.
@@ -1094,6 +1185,10 @@ button and the switcher from Ask Alpha.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.
+On the loaded standalone Telegram chat list with an empty search and
+no pending draft review, **Telegram options** opens the workspace menu.
+Alpha confirms the menu on the same account and describes its fixed
+title only. Profile edits and sign-out stay with the owner.
 On a normal Browser page, a question about its contents can use the
 page the owner allowed Browser to share. A URL alone does not permit an
 image or page text. The same tab, revision and page must still be shared
@@ -1311,10 +1406,11 @@ an unrelated window or losing consent ends the wait permanently.
 Once admitted, the visit stays current while consent holds and that
 same eligible, authenticated activity remains alone in front. A retired
 visit needs a fresh request. An approval or draft never moves to a
-different activity. Calendar, Settings, Wallet and Workflows can offer
-only their own signed controls. If the keyboard interrupts a draft there,
-a new read at submission must confirm the original, continuously visible
-activity before any control is offered.
+different activity. Both the native and standalone versions of Calendar,
+Settings, Wallet and Workflows can offer only their own signed controls.
+If the keyboard interrupts the focused composer there, even before the
+first character, a new read at submission must confirm the original,
+continuously visible activity before any control is offered.
 
 **What controls are on the Ask Alpha sheet?** names the controls on the
 current header, open panels and composer after the request clears. It reports
@@ -1438,7 +1534,13 @@ cannot send the draft to chat. In the native Browser, a fill addressed to a loca
 field that fails the single-line command format stays on the phone.
 Neither the refusal nor later control descriptions repeat the draft.
 The split fallback sheet keeps the ambient Ask Alpha pill from covering its
-composer on Android 12 or later. With See screen on, the sheet accepts both
+composer on Android 12 or later. With Accessibility off, a plain Assist
+gesture while that signed sheet owns the dock leaves the owner in the
+existing editor. Core skips a second hidden editor and retires an empty
+one still waiting for its first focus if the signed report arrives late.
+The visit grants no screen access. Leaving the app does not replay the
+gesture.
+With See screen on, the sheet accepts both
 forms of **Fill Message Alpha** from an owner edit in its current unlocked,
 focused composer. A pending approval, open attachment panel or active
 voice session keeps the draft unchanged.
@@ -1895,7 +1997,12 @@ ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
 held as typing does and submits nothing, and never into a read-only field,
 so the view's own handlers, and every guard of its machine, decide what
-happens. While Ask Alpha stands at full height over the view, where no tap
+happens. Before reporting a fill as applied, the phone checks what the
+field kept after the view updated. For an ordinary text field the same
+visible field must still hold the requested text. If the editor assigns
+a new draft to each edit, only that exact edit can confirm the fill.
+Replacing it and restoring the same text does not confirm the original.
+While Ask Alpha stands at full height over the view, where no tap
 of the owner's reaches the control either, the phone lowers Ask Alpha to its sheet, as
 Back does, once it has found the control and that it may run, then finds
 it again and presses or fills it; a step that may not run leaves Ask Alpha

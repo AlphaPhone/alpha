@@ -313,12 +313,12 @@ class MapsStore(
         } catch (e: CancellationException) {
             if (request == requestId) _uiState.update { it.copy(isSearching = false) }
             throw e
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             if (request != requestId) return emptyList()
             _uiState.update {
                 it.copy(
                     isSearching = false,
-                    statusMessage = "Search failed. Check your connection.",
+                    statusMessage = if (failure is MapsCloudWaiting) null else "Search failed. Check your connection.",
                 )
             }
             return emptyList()
@@ -357,7 +357,11 @@ class MapsStore(
         if (!generic && place.providerId !in openPlaceProviders) return place
         val request = requestId
         val before = uiState.value
-        val verified = remoteService.readPlace(place.id)
+        val verified = try {
+            remoteService.readPlace(place.id)
+        } catch (_: MapsCloudWaiting) {
+            return null
+        }
         if (request != requestId || !uiState.value.showsPlace(before.selectedPlace)) return null
         if (verified == null || !verified.canRequestDirections || verified.providerId !in openPlaceProviders ||
             (!generic && verified.providerId != place.providerId) || verified.id != place.id || verified.point != place.point
@@ -545,12 +549,12 @@ class MapsStore(
         } catch (e: CancellationException) {
             if (request == requestId) _uiState.update { it.copy(isLoadingRoute = false) }
             throw e
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             if (request != requestId) return null
             _uiState.update {
                 it.copy(
                     isLoadingRoute = false,
-                    statusMessage = "Unable to compute directions.",
+                    statusMessage = if (failure is MapsCloudWaiting) null else "Unable to compute directions.",
                 )
             }
             return null
@@ -726,12 +730,12 @@ class MapsStore(
         } catch (e: CancellationException) {
             if (request == requestId) _uiState.update { it.copy(isLoadingRoute = false) }
             throw e
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             if (request != requestId) return null
             _uiState.update {
                 it.copy(
                     isLoadingRoute = false,
-                    statusMessage = "Unable to reroute right now.",
+                    statusMessage = if (failure is MapsCloudWaiting) null else "Unable to reroute right now.",
                 )
             }
             return RerouteOutcome.Unavailable

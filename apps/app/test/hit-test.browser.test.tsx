@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Camera } from "../gen/app__camera.effect.vibe";
 import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as TrashMachine } from "../gen/app__files__trash.effect.vibe";
+import { Machine as MapScreen } from "../gen/app__maps.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Passes } from "../gen/app__wallet__passes.effect.vibe";
@@ -21,6 +22,7 @@ import { draftContact } from "../src/contacts/contacts.vibe";
 import { showReviewedContact } from "../src/contacts/reads.vibe";
 import files from "../src/files/index.tsx";
 import { savedKey, written } from "../src/home/saved.vibe";
+import mapsArea from "../src/maps/index.tsx";
 import { Player } from "../src/phone/voicemail.vibe";
 import { From } from "../src/runtime/index.vibe";
 import { watchChrome } from "../src/shell/chrome.vibe";
@@ -30,15 +32,16 @@ import wallet from "../src/wallet/index.tsx";
 import workflows from "../src/workflows/index.tsx";
 import { closeAll, coverLifted, hardware, later, only, open, openOver, until } from "./alpha.tsx";
 import { countClockSheets } from "./bombadil/clock-sheets.ts";
+import { agentEvent } from "./fakes/calendar.ts";
 import { letter } from "./fakes/inbox.ts";
 import type { Faked } from "./fakes/phone.ts";
 import { plugins } from "./fakes/plugins.ts";
-import { cloudRoute } from "./fakes/maps.ts";
+import { cloudPlace, cloudRoute, gallery, harbour as cafe, move as movePhone } from "./fakes/maps.ts";
 import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { elizaSystem } from "./fakes/settings.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
-import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
+import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, proposeDirect, setAskFirst } from "./review-support.tsx";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -827,7 +830,13 @@ describe("Browser hit-test", () => {
       await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
     };
     await openAsk();
-    await expect.poll(() => seeScreen(document)?.controls.filter(({ control }) => ["Add to Home", "Done", "Notes"].includes(control.label)).map(({ control }) => control.label), { timeout: 3_000 }).toEqual(["Add to Home", "Done"]);
+    await expect.poll(() => seeScreen(document)?.controls
+      .filter(({ control }) => ["Add to Home", "Done", "Notes"].includes(control.label))
+      .map(({ control }) => control), { timeout: 3_000 }).toEqual([
+      { role: "button", label: "Add to Home" },
+      { role: "button", label: "Done" },
+      { role: "button", label: "Notes", disabled: true },
+    ]);
     for (const locator of [add, done]) {
       const control = locator.element();
       const { x, y } = centerOf(control);
@@ -952,11 +961,19 @@ describe("Browser hit-test", () => {
     expect(worldButtons()).toEqual(["Rome options", "Paris options"]);
     await expect.element(add).toBeVisible();
     await expect.poll(() => thinOffer()?.layer).toBe("clock-world");
-    await actThin("Add city");
-
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
     const close = sheet.getByRole("button", { name: "Close add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
+    const staleAdd = thinOffer()?.controls.find(({ label }) => label === "Add city")?.id ?? "";
+    expect(staleAdd).not.toBe("");
+    await add.click();
+    await expect.element(search).toBeVisible();
+    await close.click();
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(staleAdd)).toBe("refused");
+    const opened = await actThin("Add city");
+    await expect.element(search).toHaveValue("");
+    expect(thinBridge()?.perform(opened)).toBe("refused");
     const london = sheet.getByRole("button", { name: /^London\b/ });
     const firstCity = sheet.getByRole("button", { name: /^New York\b/ });
     const resultLabel = (position: number) => `Add city in result position ${position}`;
@@ -1168,6 +1185,36 @@ describe("Browser hit-test", () => {
     expect(worldClock.element()).toBe(retainedWorld);
     expect(cards()).toEqual([]);
     await expect.poll(persisted).toEqual([]);
+
+    const pendingAdd = thinOffer()?.controls.find(({ label }) => label === "Add city")?.id ?? "";
+    expect(bridge.perform(pendingAdd)).toBe("pending");
+    await expect.element(search).toBeVisible();
+    await search.fill("London");
+    await search.fill("");
+    await expect.element(firstCity).toBeVisible();
+    expect(bridge.status(pendingAdd)).not.toBe("applied");
+    await close.click();
+    await expect.element(sheet).not.toBeInTheDocument();
+    await add.click();
+    await expect.element(search).toHaveValue("");
+    expect(bridge.status(pendingAdd)).not.toBe("applied");
+    await close.click();
+    await expect.element(sheet).not.toBeInTheDocument();
+    const viewport = window.visualViewport;
+    if (!viewport) throw new Error("Expected a visual viewport around the Clock sheet");
+    const height = viewport.height;
+    const visualHeight = vi.spyOn(viewport, "height", "get").mockReturnValue(height - 2 ** -14);
+    try {
+      await actThin("Add city");
+      await expect.poll(() => sheet.element().getBoundingClientRect().bottom - viewport.height).toBe(2 ** -14);
+    } finally {
+      visualHeight.mockRestore();
+    }
+    await expect.element(search).toHaveValue("");
+    await expect.element(firstCity).toBeEnabled();
+    await actThin("Close add city");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect([worldClock.element() === retainedWorld, persisted()]).toEqual([true, []]);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -1663,6 +1710,32 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Keeps Clock navigation in reach at the last ready timer (spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    await page.viewport(390, 640);
+    const world = { ...scene(), phone: true };
+    for (let i = 0; i < 16; i += 1) {
+      const durationMs = (i + 2) * 60_000;
+      world.clock.timers.push({ id: `timer-${i}`, label: `Private timer ${i}`, durationMs, remainingMs: durationMs, status: "ready",
+        startedAtMs: null, endAtMs: null, ringStartedAtMs: null, revision: 1, updatedAtMs: Date.now() });
+      world.clock.version += 1;
+    }
+    await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    await actThin("Timers");
+    const last = page.getByRole("button", { name: /^Delete Private timer /u }).nth(15);
+    await expect.element(last).toBeInTheDocument();
+    last.element().scrollIntoView({ block: "center" });
+    await expect.poll(() => last.element().contains(hitAtCenter(last.element())[0] ?? null)).toBe(true);
+    const worldTab = page.getByRole("tab", { name: "World", exact: true });
+    await expect.poll(() => worldTab.element().contains(hitAtCenter(worldTab.element())[0] ?? null)).toBe(true);
+    const offer = thinOffer();
+    expect(offer?.layer).toBe("clock-timers");
+    expect(JSON.stringify(offer)).not.toMatch(/Private timer|Start|Delete/u);
+    await actThin("World");
+    await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
+    expect(world.clock.timers).toHaveLength(16);
+    expect(world.clock.timers.every((timer) => timer.status === "ready")).toBe(true);
+  });
+
   it('Works the Clock timer draft and Stopwatch (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -3003,7 +3076,17 @@ describe("Browser hit-test", () => {
     await opened.close();
 
     const inbox = { ...scene(), phone: true };
-    await openOver(fakeWorld(inbox), only("view:Inbox", "notice"), { world: inbox, surface: { mode: "app", view: "Inbox" } });
+    const mailServer = services(inbox).cloud;
+    let draftReads = 0;
+    const draftsReady = Promise.withResolvers<void>();
+    await openOver(fakeWorld(inbox, { cloud: async (request) => {
+      const result = await mailServer(request);
+      if (new URL(request.url).pathname.endsWith("/gmail/inbox-v1/drafts")) {
+        draftReads += 1;
+        await draftsReady.promise;
+      }
+      return result;
+    } }), only("view:Inbox", "notice"), { world: inbox, surface: { mode: "app", view: "Inbox" } });
     const more = page.getByRole("button", { name: "More folders", exact: true });
     await expect.element(more).toBeEnabled();
     const privateMail = inbox.inbox.mail[0]?.card.subject;
@@ -3015,8 +3098,27 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toMatchObject({ view: "inbox", layer: "inbox-folders", controls: expect.arrayContaining([
       expect.objectContaining({ role: "option", label: "Drafts" }) as unknown,
     ]) as unknown });
-    await actThin("Drafts");
-    await expect.element(page.getByRole("button", { name: "Drafts, more folders", exact: true })).toBeVisible();
+    const staleDrafts = thinOffer()?.controls.find(({ label }) => label === "Drafts")?.id;
+    if (!staleDrafts) throw new Error("The folder menu did not offer Drafts");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(draft).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(staleDrafts)).toBe("refused");
+    await actThin("More folders");
+    await expect.element(draft).toBeVisible();
+    const chooseDrafts = thinOffer()?.controls.find(({ label }) => label === "Drafts")?.id ?? "";
+    try {
+      expect(thinBridge()?.perform(chooseDrafts)).toBe("pending");
+      await expect.poll(() => draftReads).toBe(1);
+      await expect.element(draft).not.toBeInTheDocument();
+      await expect.element(page.getByRole("button", { name: "Drafts, more folders", exact: true })).toBeVisible();
+      expect(thinBridge()?.status(chooseDrafts)).toBe("pending");
+      draftsReady.resolve();
+      await expect.element(page.getByText("No drafts", { exact: true })).toBeVisible();
+      await expect.poll(() => thinBridge()?.status(chooseDrafts)).toBe("applied");
+      expect(thinBridge()?.perform(chooseDrafts)).toBe("refused");
+    } finally {
+      draftsReady.resolve();
+    }
     expect(inbox.inbox.changes).toEqual([]);
     expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
   });
@@ -3094,9 +3196,14 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Send email", exact: true })).toBeDisabled();
 
     const contacts = page.getByRole("button", { name: "Choose contacts", exact: true });
+    const beforeContacts = thinOffer()?.controls.find(({ label }) => label === "Subject")?.id;
+    expect(beforeContacts).toBeTruthy();
     await contacts.click();
     await expect.element(contacts).toHaveAttribute("aria-expanded", "true");
-    expect(thinOffer()).toBeUndefined();
+    expect(thinBridge()?.read()).toBeNull();
+    expect(seeScreen(document)).toMatchObject({ text: "", controls: [] });
+    expect(thinBridge()?.perform(beforeContacts ?? "", "Changed during lookup")).toBe("refused");
+    await expect.element(subject).toHaveValue(words.subject);
     await contacts.click();
     await expect.element(contacts).toHaveAttribute("aria-expanded", "false");
     await later(alpha, 2_000);
@@ -3472,12 +3579,16 @@ describe("Browser hit-test", () => {
     }
     await expect.element(page.getByText("No messages match this search", { exact: true })).toBeVisible();
     const emptyResults = thinOffer();
-    expect(emptyResults?.controls.find(({ label }) => label === "Clear search")).toBeUndefined();
-    expect(emptyResults?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail"]);
+    expect(emptyResults?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail", "Clear search"]);
     expect(JSON.stringify(emptyResults)).not.toContain(query);
     const submittedReads = world.inbox.pageReads.length;
     expect(thinBridge()?.perform(emptyResults?.controls.find(({ label }) => label === "Search mail")?.id ?? "", "")).toBe("refused");
     await expect.element(search).toHaveValue(query);
+    const retiredClear = thinOffer()?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    expect(retiredClear).not.toBe("");
+    await search.fill("Owner changed the search");
+    await search.fill(query);
+    expect(thinBridge()?.perform(retiredClear)).toBe("refused");
     await actThin("Search mail", "Standup");
     await expect.element(search).toHaveValue("Standup");
     expect(world.inbox.pageReads).toHaveLength(submittedReads);
@@ -3488,23 +3599,45 @@ describe("Browser hit-test", () => {
     await expect.element(standup).toBeEnabled();
     expect(thinBridge()?.perform(staleBack)).toBe("refused");
     await expect.element(closeSearch).toBeEnabled();
-    const matchingResults = thinOffer();
-    expect(JSON.stringify(matchingResults)).not.toContain("Standup");
-    const leaveResults = matchingResults?.controls.find(({ label }) => label === "Back to inbox")?.id ?? "";
-    const beforeLeaving = inboxReads();
-    const heldReturn = Promise.withResolvers<void>();
-    refreshedInbox = heldReturn.promise;
-    try {
-      expect(thinBridge()?.perform(leaveResults)).toBe("pending");
-      await expect.poll(inboxReads).toBe(beforeLeaving + 1);
-      expect(thinBridge()?.status(leaveResults)).toBe("pending");
-      heldReturn.resolve();
-      await expect.poll(() => thinBridge()?.status(leaveResults)).toBe("applied");
-    } finally {
-      refreshedInbox = undefined;
-      heldReturn.resolve();
-    }
-    expect(inboxReads()).toBe(beforeLeaving + 1);
+    const returnFromResults = async (action: "Clear search" | "Back to inbox") => {
+      const matchingResults = thinOffer();
+      expect(JSON.stringify(matchingResults)).not.toContain("Standup");
+      const leaveResults = matchingResults?.controls.find(({ label }) => label === action)?.id ?? "";
+      const beforeLeaving = inboxReads();
+      const heldReturn = Promise.withResolvers<void>();
+      refreshedInbox = heldReturn.promise;
+      try {
+        expect(thinBridge()?.perform(leaveResults)).toBe("pending");
+        await expect.poll(inboxReads).toBe(beforeLeaving + 1);
+        expect(thinBridge()?.status(leaveResults)).toBe("pending");
+        expect(thinBridge()?.perform(leaveResults)).toBe("refused");
+        heldReturn.resolve();
+        await expect.poll(() => thinBridge()?.status(leaveResults)).toBe("applied");
+      } finally {
+        refreshedInbox = undefined;
+        heldReturn.resolve();
+      }
+      expect(inboxReads()).toBe(beforeLeaving + 1);
+    };
+    const resultField = search.element();
+    // spec/app/inbox/index.md, "Inbox reads ahead only from a fresh list on screen"
+    const readBeforeClear = world.inbox.bodyReads.length;
+    const changesBeforeClear = [...world.inbox.changes];
+    const ahead = world.inbox.mail.slice(0, 2).map(({ card }) => card.id).sort();
+    await returnFromResults("Clear search");
+    expect(search.element()).toBe(resultField);
+    await expect.element(search).toHaveValue("");
+    await expect.element(revised).toBeEnabled();
+    await expect.poll(() => world.inbox.bodyReads.slice(readBeforeClear).sort()).toEqual(ahead);
+    expect(world.inbox.changes).toEqual(changesBeforeClear);
+    await expect.element(revisedMessage).not.toBeInTheDocument();
+    await expect.element(standupMessage).not.toBeInTheDocument();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail"]);
+    await search.fill("Standup");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(revised).not.toBeInTheDocument();
+    await expect.element(standup).toBeEnabled();
+    await returnFromResults("Back to inbox");
     await expect.element(search).not.toBeInTheDocument();
     await expect.element(standup).toBeEnabled();
     await page.getByRole("button", { name: "More folders", exact: true }).click();
@@ -3683,6 +3816,49 @@ describe("Browser hit-test", () => {
       library, paths, original, filesApp, unindexedName, folderName, sections, browseRows, pressBeforeRead, ownerSortFolderRows,
       ownerCancel, ownerSelect, ownerSelectAll, checkDraft, trashedName, discarded,
     } = await openThinFiles();
+    const storage = page.getByRole("group", { name: "Storage", exact: true });
+    const card = storage.getByRole("button", { name: "SD card", exact: true });
+    await expect.element(card).toBeEnabled();
+    const volumeRows = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open volume in position "));
+    const primaryVolume = "Open volume in position 1";
+    const secondVolume = "Open volume in position 2";
+    expect(volumeRows()?.map(({ label }) => label)).toEqual([primaryVolume, secondVolume]);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Internal storage|SD card|primary|free of|song\.mp3/u);
+    const clippedCard = volumeRows()?.[1]?.id ?? "";
+    expect(clippedCard).not.toBe("");
+    const beforeClip = library.files.calls.length;
+    const storagePort = storage.element().closest<HTMLElement>("[data-screen-scrollport]");
+    if (storagePort === null) throw new Error("Storage rows need their scrolling viewport");
+    const storageHeight = storagePort.style.maxHeight;
+    const cardBox = card.element().getBoundingClientRect();
+    try {
+      storagePort.style.maxHeight = `${cardBox.top + cardBox.height / 2 - storagePort.getBoundingClientRect().top}px`;
+      const clip = storagePort.getBoundingClientRect().bottom;
+      expect(card.element().getBoundingClientRect().top).toBeLessThan(clip);
+      expect(card.element().getBoundingClientRect().bottom).toBeGreaterThan(clip);
+      expect(thinBridge()?.perform(clippedCard)).toBe("refused");
+      expect(volumeRows()?.map(({ label }) => label)).toEqual([primaryVolume]);
+      expect(library.files.calls.slice(beforeClip)).not.toContain("storageList");
+    } finally {
+      storagePort.style.maxHeight = storageHeight;
+    }
+    const previousCard = volumeRows()?.[1]?.id ?? "";
+    expect(previousCard).not.toBe("");
+    const storageRuntime = files.runtime(filesApp.alpha);
+    await storageRuntime.runPromise(Effect.flatMap(Storage, (machine) => machine.send({ type: "refresh" }, From.owner)));
+    await until(filesApp.alpha, storageRuntime, Storage, (state) => state.storage.status === "Loaded");
+    expect(thinBridge()?.perform(previousCard)).toBe("refused");
+    await pressBeforeRead(secondVolume);
+    const folderPath = page.getByRole("navigation", { name: "Folder path", exact: true });
+    await expect.element(folderPath.getByText("SD card", { exact: true })).toHaveAttribute("aria-current", "location");
+    await expect.element(browseRows.getByRole("button", { name: "song.mp3", exact: true })).toBeVisible();
+    expect(JSON.stringify(thinOffer())).not.toMatch(/SD card|song\.mp3/u);
+    await actThin("Back");
+    await expect.element(card).toBeEnabled();
+    await pressBeforeRead(primaryVolume);
+    await expect.element(browseRows.getByRole("button", { name: "Download", exact: true })).toBeVisible();
+    await actThin("Back");
+    expect(paths()).toEqual(original);
     const trash = page.getByRole("button", { name: "Trash", exact: true });
     trash.element().scrollIntoView({ block: "center" });
     await expect.element(trash).toBeVisible();
@@ -4260,6 +4436,7 @@ describe("Browser hit-test", () => {
     await expect.element(retryStorage).toBeEnabled();
     const retryOffer = thinOffer();
     expect(retryOffer?.controls.find(({ label }) => label === "Retry")).toEqual({ role: "button", label: "Retry", id: expect.any(String) as unknown });
+    expect(volumeRows()).toEqual([]);
     expect(JSON.stringify(retryOffer)).not.toMatch(/Internal storage|Private download folder|Unindexed download/u);
     await failFilesRead("storageState", unreadableStorage, () => retryStorage.click());
     await expect.element(retryStorage).toBeEnabled();
@@ -4319,6 +4496,7 @@ describe("Browser hit-test", () => {
       ownerCancel, ownerSelect, ownerSelectAll, checkDraft,
     } = await openThinFiles();
     for (const category of ["Downloads", "Images", "Videos", "Audio", "Documents"]) {
+      if (category === "Videos") library.files.stored.push({ volume: "primary", path: "Documents/Old/Private clip.mp4", directory: false, mimeType: "video/mp4", size: 6, modified: 9 });
       await actThin(category);
       await expect.element(page.getByRole("heading", { name: category, exact: true })).toBeVisible();
       if (category === "Downloads") await expect.element(browseRows.getByRole("button", { name: unindexedName, exact: true })).toBeVisible();
@@ -4349,6 +4527,58 @@ describe("Browser hit-test", () => {
         await actThin("Files options");
         await actThin("List view");
         expect([sameRows(), getComputedStyle(originalListing).display, library.files.calls.slice(callsBeforeLayout)]).toEqual([true, "block", []]);
+      }
+      if (category === "Images" || category === "Videos") {
+        const images = category === "Images";
+        const groups = page.getByRole("group", { name: "Folders", exact: true });
+        const row = groups.getByRole("button", { name: images ? "Open Download" : "Open Old", exact: true });
+        await expect.element(row).toBeEnabled();
+        const label = "Open folder in position 1";
+        const held = () => thinOffer()?.controls.find((control) => control.label === label);
+        await expect.poll(held).toEqual({ role: "button", label, id: expect.any(String) as unknown });
+        expect(JSON.stringify(thinOffer())).not.toMatch(/Download|Documents|Old|Private clip|beach\.jpg|Internal storage/u);
+        const old = held()?.id ?? "";
+        expect(old).not.toBe("");
+        const reads = library.files.calls.filter((call) => call === "storageList").length;
+        if (images) {
+          const viewport = row.element().closest<HTMLElement>("[data-screen-scrollport]");
+          if (!viewport) throw new Error("Missing folder group scrollport");
+          const { maxHeight, paddingBlock } = viewport.style;
+          try {
+            viewport.style.paddingBlock = "0px";
+            viewport.style.maxHeight = `${row.element().getBoundingClientRect().bottom - viewport.getBoundingClientRect().top - 2}px`;
+            expect(row.element().getBoundingClientRect().bottom).toBeGreaterThan(viewport.getBoundingClientRect().bottom);
+            expect(thinBridge()?.perform(old)).toBe("refused");
+            expect(held()).toBeUndefined();
+          } finally {
+            viewport.style.maxHeight = maxHeight;
+            viewport.style.paddingBlock = paddingBlock;
+          }
+          const replaced = held()?.id ?? "";
+          expect(replaced).not.toBe("");
+          const before = library.files.calls.length;
+          library.files.changed();
+          await expect.poll(() => library.files.calls.slice(before)).toContain("storageCategory");
+          await expect.element(row).toBeEnabled();
+          expect(thinBridge()?.perform(replaced)).toBe("refused");
+        } else {
+          await ownerSortFolderRows("Grid view");
+          await expect.element(row).toBeEnabled();
+          expect(thinBridge()?.perform(old)).toBe("refused");
+          library.files.stored.pop();
+        }
+        expect(library.files.calls.filter((call) => call === "storageList")).toHaveLength(reads);
+        await expect.poll(held).toBeDefined();
+        await pressBeforeRead(label);
+        await expect.poll(() => library.files.watching).toBe(images ? "primary:Download" : "primary:Documents/Old");
+        if (images) {
+          await expect.element(browseRows.getByRole("button", { name: "lease.pdf", exact: true })).toBeVisible();
+        } else {
+          await expect.element(page.getByText("Empty folder", { exact: true })).toBeVisible();
+          await actThin("Back");
+          await ownerSortFolderRows("List view");
+        }
+        await actThin("Back");
       }
       await actThin("Back");
       await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
@@ -4728,6 +4958,43 @@ describe("Browser hit-test", () => {
     const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
     const home = search.element().closest("[data-alpha-thin-layer='reminders-lists']");
     const schedules = [...world.reminders.scheduled];
+    const listRows = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open list in position "));
+    await expect.poll(listRows).toHaveLength(2);
+    const listed = listRows();
+    expect(listed).toEqual([1, 2].map((position) => ({
+      role: "button", label: `Open list in position ${position}`, id: expect.any(String) as unknown,
+    })));
+    const staleList = listed?.[1]?.id ?? "";
+    await search.fill(" ");
+    await search.fill("");
+    await expect.element(overview).toBeVisible();
+    expect(thinBridge()?.perform(staleList)).toBe("refused");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/private|Confidential packing|Manage|Alphabetical errand|Zipper repair/u);
+    const panel = overview.element().closest<HTMLElement>("[data-screen-scrollport]");
+    if (!panel) throw new Error("The Reminders overview has no scrolling panel");
+    const firstList = page.getByRole("button", { name: "Reminders 0", exact: true }).element();
+    const rowHeight = firstList.getBoundingClientRect().height;
+    const beforeScroll = listRows()?.[0]?.id ?? "";
+    expect(beforeScroll).not.toBe("");
+    const padding = panel.style.paddingBottom;
+    try {
+      panel.style.paddingBottom = `${panel.clientHeight}px`;
+      panel.scrollTop += Math.floor(firstList.getBoundingClientRect().top - panel.getBoundingClientRect().top + rowHeight / 4);
+      const clippedList = firstList.getBoundingClientRect();
+      expect(clippedList.top).toBeGreaterThan(0);
+      expect(clippedList.top).toBeLessThan(panel.getBoundingClientRect().top);
+      expect(clippedList.bottom).toBeGreaterThan(panel.getBoundingClientRect().top);
+      expect(thinBridge()?.perform(beforeScroll)).toBe("refused");
+      expect(listRows()?.map(({ label }) => label)).toEqual(["Open list in position 2"]);
+    } finally {
+      panel.scrollTop = 0;
+      panel.style.paddingBottom = padding;
+    }
+    await actThin("Open list in position 1");
+    await expect.element(page.getByRole("heading", { name: "Reminders", exact: true })).toBeVisible();
+    await expect.element(page.getByText(alphabetical.title, { exact: true })).not.toBeInTheDocument();
+    await actThin("Back");
+    await expect.element(overview).toBeVisible();
     await actThin("Search reminders", "Zipper repair");
     await expect.element(search).toHaveValue("Zipper repair");
     await expect.element(page.getByText("Zipper repair", { exact: true })).toBeVisible();
@@ -4807,9 +5074,40 @@ describe("Browser hit-test", () => {
     await expect.element(form.getByText("High", { exact: true })).toBeVisible();
     await actThin("List");
     const lists = page.getByRole("main", { name: "List", exact: true });
-    await expect.element(lists.getByRole("button", { name: privateList, exact: true })).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    const privateChoice = lists.getByRole("button", { name: privateList, exact: true });
+    await expect.element(privateChoice).toBeVisible();
+    const picker = thinBridge()?.read();
+    const listControls = [
+      { role: "button", label: "Back", id: expect.any(String) as unknown },
+      ...[1, 2].map((position) => ({
+        role: "button", label: `Select list in position ${position}`, consequence: "destructive", id: expect.any(String) as unknown,
+      })),
+    ];
+    expect(picker?.offer?.layer).toBe("reminders-task-list");
+    expect(picker?.offer?.controls).toEqual(listControls);
+    expect(JSON.stringify(picker)).not.toMatch(/private|Confidential packing|Pack before the train|front pocket/u);
+    const clippedChoice = picker?.offer?.controls[2]?.id ?? "";
+    await page.viewport(412, Math.floor(privateChoice.element().getBoundingClientRect().bottom - 2));
+    expect(thinBridge()?.perform(clippedChoice, undefined, true)).toBe("refused");
+    await expect.poll(() => thinOffer()?.controls).toEqual(listControls.slice(0, 2));
+    await page.viewport(412, 915);
+    await actThin("Select list in position 1", undefined, true);
+    await expect.element(form.getByText("Reminders", { exact: true })).toBeVisible();
+    await actThin("List");
+    const staleChoice = thinOffer()?.controls[2]?.id ?? "";
+    expect(staleChoice).not.toBe("");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await form.getByRole("button", { name: /^List/u }).click();
+    await expect.element(privateChoice).toBeVisible();
+    expect(thinBridge()?.perform(staleChoice, undefined, true)).toBe("refused");
+    await actThin("Select list in position 2", undefined, true);
+    await expect.element(form.getByText(privateList, { exact: true })).toBeVisible();
+    await expect.element(notesField).toHaveValue(notes);
+    await actThin("List");
+    expect(thinOffer()?.controls).toEqual(listControls);
     await actThin("Back");
+    await expect.element(form.getByText(privateList, { exact: true })).toBeVisible();
+    expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
     await expect.element(titleField).toHaveValue(title);
     const capture = thinBridge()?.read();
     expect(JSON.stringify(capture)).not.toMatch(/Confidential packing|Pack before the train|front pocket/u);
@@ -4826,8 +5124,11 @@ describe("Browser hit-test", () => {
     await actThin("Back");
     await expect.element(openDraft).toBeVisible();
 
-    await page.getByRole("button", { name: `${privateList} 2`, exact: true }).click();
+    await expect.element(page.getByRole("button", { name: `${privateList} 2`, exact: true })).toBeVisible();
+    await actThin("Open list in position 2");
     await expect.poll(() => thinOffer()?.layer).toBe("reminders-items");
+    await expect.element(page.getByRole("heading", { name: privateList, exact: true })).toBeVisible();
+    await expect.element(page.getByText(alphabetical.title, { exact: true })).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toContain(privateList);
     await actThin("New reminder");
     await expect.element(titleField).toHaveValue("");
@@ -5108,6 +5409,7 @@ describe("Browser hit-test", () => {
     expect(folders().map(({ path }) => path)).toEqual(["Documents/Review fixture approved"]);
   }, 30_000);
 
+  // spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
   it('Drives standalone heard voicemail playback (spec/app/phone/voicemail.md, "Story: Listen to a voicemail")', async () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true, now: 1_700_000_400_000 };
@@ -5118,8 +5420,14 @@ describe("Browser hit-test", () => {
     phone.telephony.voicemails = [{ id: 11, number: "+14155550123", date: phone.now, seconds, heard: false, deleted: false, name: caller, transcript }];
     const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
     await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.front && state.voicemail && state.telecom === "NoCall");
-    await page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u }).click();
+    const tab = page.getByRole("tab", { name: /^Voicemail(?: Unheard voicemail)?$/u });
+    const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
+    await actThin("Voicemail");
+    await expect.element(tab).toHaveAttribute("aria-selected", "true");
     const voicemailRow = page.getByRole("button", { name: /^Voicemail from Private voicemail caller,/u });
+    await expect.element(voicemailRow).toHaveAttribute("aria-expanded", "false");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Private voicemail caller|Private fixture transcript|14155550123|Unheard voicemail/u);
+    expect([player.paused, phone.telephony.voicemailHeardWrites, phone.telephony.dialed, phone.telephony.placed]).toEqual([true, [], [], []]);
     await voicemailRow.click();
     const voicemail = page.getByRole("region", { name: "Open voicemail", exact: true });
     const play = voicemail.getByRole("button", { name: "Play", exact: true });
@@ -5127,7 +5435,6 @@ describe("Browser hit-test", () => {
     await expect.element(play).toBeEnabled();
     expect(thinOffer()?.controls.some(({ label }) => label === "Play" || label === "Pause")).toBe(false);
     expect(phone.telephony.voicemailHeardWrites).toEqual([]);
-    const player = phoneView.alpha.runtime.runSync(Effect.flatMap(Player, (service) => service.element()));
     const expectPlayback = async (after: number) => {
       await expect.poll(() => player.currentTime, { timeout: 3_500 }).toBeGreaterThan(after);
       expect([player.duration, player.paused, player.error]).toEqual([seconds, false, null]);
@@ -5158,6 +5465,32 @@ describe("Browser hit-test", () => {
     await expect.poll(() => player.paused).toBe(true);
     expect([phone.telephony.voicemailHeardWrites, phone.telephony.dialed, phone.telephony.placed, phone.telephony.deletionAttempts])
       .toEqual([["11"], [], [], []]);
+  });
+
+  it.each([
+    ["inbox", "Your code is 482 910"],
+    ["inbox", "Code ٤٨٢‑٩١٠"],
+    ["inbox", "Verification code is Q3RA91"],
+    ["sent", "Recovery phrase for my account"],
+    ["sent", "My temporary password is juniper"],
+    ["inbox", "Card ending in 0193 was charged today"],
+    ["inbox", "Payment received for your order"],
+    ["inbox", "Balance is $28.00"],
+    ["inbox", "Charged 84.01 at checkout"],
+  ] as const)('Withholds a private %s conversation containing %s (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async (box, body) => {
+    const messages = { ...scene(), phone: true, image: true };
+    const [ordinary] = messages.telephony.texts;
+    if (!ordinary) throw new Error("The Messages fixture needs an ordinary conversation");
+    messages.telephony.texts.push({ ...ordinary, id: 8311, date: messages.now, box, body });
+    await openOver(fakeWorld(messages), only("view:Messages", "notice"), { world: messages, surface: { mode: "app", view: "Messages" } });
+    const maya = page.getByRole("button", { name: "Maya Chen", exact: true });
+    await expect.poll(() => thinOffer()?.layer).toBe("messages-list");
+    await maya.click();
+    await expect.element(page.getByText(body, { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("textbox", { name: "Text Maya", exact: true })).toBeVisible();
+    expect(thinBridge()?.read()).toBeNull();
+    expect(seeScreen(document)).toMatchObject({ text: "", controls: [] });
+    expect(messages.telephony.sent).toEqual([]);
   });
 
   it('Pages thin Messages (spec/app/messages/index.md, "Story: See my conversations")', async () => {
@@ -5455,6 +5788,7 @@ describe("Browser hit-test", () => {
     await page.viewport(390, 844);
     const phone = { ...scene(), phone: true, image: true };
     phone.telephony.callStateKnown = false;
+    phone.telephony.voicemails = [];
     const phoneView = await openOver(fakeWorld(phone), only("view:Phone", "notice"), { world: phone, surface: { mode: "app", view: "Phone" } });
     const keypad = page.getByRole("tab", { name: "Keypad", exact: true });
     const phoneNumber = page.getByRole("textbox", { name: "Phone number", exact: true });
@@ -5469,11 +5803,11 @@ describe("Browser hit-test", () => {
 
     phone.telephony.callStateKnown = true;
     phone.telephony.report();
-    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.telecom === "NoCall");
+    await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.voicemail && state.telecom === "NoCall");
     await expect.element(zero).toBeEnabled();
     expect(thinOffer()?.controls.find(({ label }) => label === "0")?.id).toBeTypeOf("string");
     expect(thinOffer()?.layer).toBe("phone-keypad");
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "Voicemail", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]);
     await actThin("0");
     await expect.element(phoneNumber).toHaveValue("0");
     await actThin("5");
@@ -5489,7 +5823,7 @@ describe("Browser hit-test", () => {
     await phoneNumber.fill(mayaNumber);
     await expect.element(page.getByRole("button", { name: "Call Maya Chen", exact: true })).toBeVisible();
     const ownedKeys = thinOffer();
-    expect(ownedKeys?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Delete digit"]);
+    expect(ownedKeys?.controls.map(({ label }) => label)).toEqual(["Recents", "Keypad", "Voicemail", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Delete digit"]);
     for (const secret of [mayaNumber, "Maya Chen", "Phone number", "Call"]) expect(JSON.stringify(ownedKeys)).not.toContain(secret);
     const replaced = ownedKeys?.controls.find(({ label }) => label === "5")?.id;
     expect(replaced).toBeTypeOf("string");
@@ -5497,6 +5831,21 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Call Ben Ortiz", exact: true })).toBeVisible();
     expect(thinBridge()?.perform(replaced ?? "")).toBe("refused");
     await expect.element(phoneNumber).toHaveValue(benNumber);
+
+    // spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
+    const oldVoicemail = thinOffer()?.controls.find(({ label, role }) => label === "Voicemail" && role === "tab")?.id;
+    expect(oldVoicemail).toBeTypeOf("string");
+    await phoneNumber.fill(mayaNumber);
+    await phoneNumber.fill(benNumber);
+    await expect.element(page.getByRole("button", { name: "Call Ben Ortiz", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(oldVoicemail ?? "")).toBe("refused");
+    await expect.element(keypad).toHaveAttribute("aria-selected", "true");
+    const entered = await actThin("Voicemail");
+    await expect.element(page.getByText("No voicemails", { exact: true })).toBeVisible();
+    await actThin("Keypad");
+    await expect.element(phoneNumber).toHaveValue(benNumber);
+    expect(thinBridge()?.perform(entered)).toBe("refused");
+    expect([phone.telephony.dialed, phone.telephony.placed, phone.telephony.voicemailHeardWrites]).toEqual([[], [], []]);
 
     const beforeCall = thinOffer()?.controls.find(({ label }) => label === "6")?.id;
     expect(beforeCall).toBeTypeOf("string");
@@ -5511,6 +5860,7 @@ describe("Browser hit-test", () => {
     phone.telephony.report();
     await until(phoneView.alpha, phoneView.alpha.runtime, Phone, (state) => state.telecom === "MaybeEmergencyCall");
     expect(thinOffer()?.controls.some(({ role }) => role === "button") ?? false).toBe(false);
+    expect(thinOffer()?.controls.some(({ label }) => label === "Voicemail") ?? false).toBe(false);
     phone.telephony.emergency = false;
     phone.telephony.live = [];
     phone.telephony.report();
@@ -6365,6 +6715,8 @@ describe("Browser hit-test", () => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: Math.floor(edge) });
       visualWidth.mockReturnValue(edge);
       expect(positions(thinOffer())).toEqual(expectedPositions);
+      visualWidth.mockReturnValue(edge - 2 ** -15);
+      expect(positions(thinOffer())).toEqual(expectedPositions);
       visualWidth.mockReturnValue(edge - 0.25);
       expect(positions(thinOffer())).toEqual([]);
     } finally {
@@ -6533,13 +6885,19 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+  // spec/app/calendar/index.md, "Schedule and Search open an event in the loaded window without changing the selected day"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Resets Calendar search (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 800);
     const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     calendar.calendar.granted = true;
-    const starts = dayStart(civilDay(calendar.now)) + 9 * 3_600_000;
-    calendar.calendar.phoneEvents.push({ id: "preview", calendarId: "local", title: "Afternoon design review", begin: starts, end: starts + 3_600_000, allDay: false, recurring: false });
-    const calendarView = await openOver(fakeWorld(calendar), only("view:Calendar", "notice"), { world: calendar, surface: { mode: "app", view: "Calendar" } });
+    const hour = 3_600_000;
+    const starts = dayStart(civilDay(calendar.now) + 1) + 9 * hour;
+    const title = "Afternoon design review";
+    calendar.calendar.phoneEvents.push({ id: "preview", calendarId: "local", title, begin: starts, end: starts + hour, allDay: false, recurring: false });
+    calendar.calendar.events.push(agentEvent("Private remote planning", starts - hour, starts),
+      ...Array.from({ length: 12 }, (_, at) => agentEvent(`Private remote slot ${at}`, starts + (at + 1) * hour, starts + (at + 2) * hour)));
+    const launch = () => openOver(fakeWorld(calendar), only("view:Calendar", "notice"), { world: calendar, surface: { mode: "app", view: "Calendar" } });
+    const calendarView = await launch();
     await expect.element(page.getByRole("button", { name: "Search events", exact: true })).toBeVisible();
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
@@ -6578,11 +6936,63 @@ describe("Browser hit-test", () => {
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByRole("button", { name: "Reset event search", exact: true })).toBeVisible();
     await actThin("Reset event search");
-    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("");
-    await expect.element(page.getByRole("region", { name: "Search results" }).getByRole("button", { name: /Afternoon design review/ })).toBeVisible();
+    const field = page.getByRole("searchbox", { name: "Search events", exact: true });
+    await expect.element(field).toHaveValue("");
+    const results = page.getByRole("region", { name: "Search results" });
+    const local = results.getByRole("button", { name: /Afternoon design review/ });
+    const remote = results.getByRole("button", { name: /Private remote planning/ });
+    await expect.element(local).toBeVisible();
+    await expect.element(remote).toBeVisible();
+    const eventControls = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open event in position "));
+    const second = "Open event in position 2";
+    await expect.poll(eventControls).toEqual([{ role: "button", label: second, id: expect.any(String) as unknown }]);
+    const mixed = seeScreen(document);
+    expect(JSON.stringify([mixed?.text, mixed?.controls.map(({ control }) => control)])).not.toMatch(/Afternoon design review|Private remote/u);
+    const clipped = eventControls()?.[0]?.id ?? "";
+    expect(clipped).not.toBe("");
+    const list = results.element();
+    list.scrollTop += local.element().getBoundingClientRect().top - list.getBoundingClientRect().top + 5;
+    expect(thinBridge()?.perform(clipped)).toBe("refused");
+    await expect.poll(eventControls).toEqual([]);
+    list.scrollTop = 0;
+    await expect.poll(() => eventControls()?.[0]?.label).toBe(second);
+    await fillThin({ label: "Search events", value: "DESIGN", layer: "calendar-search", role: "searchbox" });
+    await expect.element(remote).not.toBeInTheDocument();
+    const first = "Open event in position 1";
+    await expect.poll(() => eventControls()?.[0]?.label).toBe(first);
+    const firstVisible = () => seeScreen(document)?.controls.some(({ control }) => control.label === first);
+    const stale = eventControls()?.[0]?.id ?? "";
+    expect(stale).not.toBe("");
+    await field.fill("REVIEW");
+    await field.fill("DESIGN");
+    await expect.poll(firstVisible).toBe(true);
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    const screen = seeScreen(document);
+    expect(JSON.stringify([thinOffer(), screen?.text, screen?.controls.map(({ control }) => control)])).not.toMatch(/Afternoon design review|Private remote|REVIEW|DESIGN/u);
+    const beforeReset = eventControls()?.[0]?.id ?? "";
+    expect(beforeReset).not.toBe("");
+    await page.getByRole("button", { name: "Reset event search", exact: true }).click();
+    await expect.element(field).toHaveValue("");
+    await field.fill("DESIGN");
+    await expect.poll(firstVisible).toBe(true);
+    expect(thinBridge()?.perform(beforeReset)).toBe("refused");
+    await actThin(first);
+    await expect.element(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("calendar-event-detail");
+    await actThin("Back to calendar");
+    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+      .toHaveAttribute("aria-current", "date");
+    await actThin("Search events");
     await actThin("Close search");
     expect(calendar.calendar.phoneEvents).toHaveLength(1);
     await calendarView.close();
+    calendar.calendar.truncated = true;
+    await launch();
+    await actThin("Search events");
+    await expect.element(local).toBeVisible();
+    await expect.element(page.getByText("Partial phone events", { exact: true })).toBeVisible();
+    expect(eventControls()).toEqual([]);
+    expect([calendar.calendar.phoneSaves, calendar.calendar.writes]).toEqual([0, []]);
   }, 30_000);
 
   function seedSavedPlace() {
@@ -6598,6 +7008,19 @@ describe("Browser hit-test", () => {
     const searchSheet = page.getByRole("region", { name: "Search results", exact: true });
     const kinds = searchSheet.getByRole("navigation", { name: "Kinds of place", exact: true });
     return { mapsSearch, searchSheet, kinds };
+  }
+
+  const privateMapDetails = /harbour|gallery|quai|monaco|grimaldi|private lookout|43\.73|7\.42|7\.4167|test-open/iu;
+
+  async function refreshMapResult({ alpha, world, next }: {
+    alpha: Awaited<ReturnType<typeof open>>["alpha"]; world: Scene; next: typeof gallery;
+  }) {
+    world.maps.places = world.maps.places.map((place) => place.id === next.id ? next : place);
+    const runtime = mapsArea.runtime(alpha);
+    await runtime.runPromise(Effect.flatMap(MapScreen, (machine) => machine.send({ type: "agentSearch", query: next.name })));
+    const refreshed = mapSearchControls().searchSheet.getByRole("button", { name: next.name, exact: true });
+    await expect.element(refreshed).toBeVisible();
+    return refreshed.element();
   }
 
   async function openSavedMap(maps: ReturnType<typeof scene>) {
@@ -6863,6 +7286,7 @@ describe("Browser hit-test", () => {
   it('Clears a map search in place (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
+    maps.maps.places.push(cloudPlace("test:station", "Hill Gas Station", 43.7305, 7.422));
     const { savedKey, savedPlaces, mapsView } = await openSavedMap(maps);
     await actThin("Search");
     const { mapsSearch, searchSheet, kinds } = mapSearchControls();
@@ -6919,6 +7343,117 @@ describe("Browser hit-test", () => {
     await actThin("Clear search");
     await later(mapsView.alpha, 400);
     expect(searchActivity()).toEqual(beforeClear);
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const categories = ["Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"];
+    const chips = () => thinOffer()?.controls.filter(({ label }) => categories.includes(label));
+    await expect.poll(chips).toEqual(categories.map((label) => ({ role: "button", label, id: expect.any(String) as unknown })));
+    const gym = kinds.getByRole("button", { name: "Gym", exact: true }).element();
+    const port = gym.closest<HTMLElement>("[data-screen-scrollport]");
+    if (!port) throw new Error("The search sheet has no scrolling viewport");
+    const clipped = chips()?.find(({ label }) => label === "Gym")?.id ?? "";
+    expect(clipped).not.toBe("");
+    const { maxHeight, paddingBottom } = port.style;
+    const box = gym.getBoundingClientRect();
+    try {
+      port.style.paddingBottom = "0px";
+      port.style.maxHeight = `${box.top + box.height / 2 - port.getBoundingClientRect().top}px`;
+      const edge = port.getBoundingClientRect().bottom;
+      expect(gym.getBoundingClientRect().top).toBeLessThan(edge);
+      expect(gym.getBoundingClientRect().bottom).toBeGreaterThan(edge);
+      expect(thinBridge()?.perform(clipped)).toBe("refused");
+      const visible = chips()?.map(({ label }) => label);
+      expect(visible).toContain("Coffee");
+      expect(visible).not.toContain("Gym");
+    } finally {
+      port.style.maxHeight = maxHeight;
+      port.style.paddingBottom = paddingBottom;
+    }
+    const stale = chips()?.find(({ label }) => label === "Gas")?.id ?? "";
+    expect(stale).not.toBe("");
+    await mapsSearch.fill("private replacement");
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("private replacement");
+    expect(chips()).toEqual([]);
+    await actThin("Clear search");
+    await later(mapsView.alpha, 400);
+    expect(searchActivity()).toEqual(beforeClear);
+    const pressed = await actThin("Gas");
+    expect(thinBridge()?.perform(pressed)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("gas station");
+    await expect.element(searchSheet.getByRole("button", { name: "Hill Gas Station", exact: true })).toBeVisible();
+    const searches = maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search");
+    expect(searches.slice(beforeClear.provider)).toMatchObject([{ body: { query: "gas station" } }]);
+    expect(chips()).toEqual([]);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/station|harbour|private|43\.73/iu);
+    await actThin("Clear search");
+    await expect.element(kinds).toBeVisible();
+    expect(searchSheet.element()).toBe(openedSearch);
+    expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
+    // spec/app/maps/index.md, "A result opens its place"
+    await searchSheet.getByRole("button", { name: "Search harbour", exact: true }).click();
+    await expect.element(harbour).toBeVisible();
+    const rows = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open result in position "));
+    const resultId = (position: number) => {
+      const id = rows()?.find(({ label }) => label === `Open result in position ${position}`)?.id;
+      if (!id) throw new Error(`Missing result in position ${position}`);
+      return id;
+    };
+    await expect.poll(rows).toEqual([1, 2].map((position) => ({
+      role: "button", label: `Open result in position ${position}`, id: expect.any(String) as unknown,
+    })));
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
+    const first = harbour.element();
+    expect(port.contains(first)).toBe(true);
+    const clippedResult = resultId(1);
+    try {
+      port.style.paddingBottom = `${port.clientHeight}px`;
+      port.scrollTop = first.getBoundingClientRect().height / 2;
+      const top = port.getBoundingClientRect().top;
+      expect(first.getBoundingClientRect().top).toBeLessThan(top);
+      expect(first.getBoundingClientRect().bottom).toBeGreaterThan(top);
+      expect(thinBridge()?.perform(clippedResult)).toBe("refused");
+      expect(rows()?.map(({ label }) => label)).toEqual(["Open result in position 2"]);
+    } finally {
+      port.scrollTop = 0;
+      port.style.paddingBottom = paddingBottom;
+    }
+    const edited = resultId(2);
+    await mapsSearch.fill("43.73, 7.42");
+    expect(thinBridge()?.perform(edited)).toBe("refused");
+    await expect.element(mapsSearch).toHaveValue("43.73, 7.42");
+    await expect.element(harbour).toBeVisible();
+    expect(rows()).toEqual([]);
+    await mapsSearch.fill("harbour");
+    await later(mapsView.alpha, 400);
+    await expect.poll(() => rows()?.length).toBe(2);
+    const second = searchSheet.getByRole("button", { name: gallery.name, exact: true }).element();
+    const replaced = resultId(2);
+    const renamed = { ...gallery, name: "Harbour Art Gallery" };
+    // spec/app/maps/index.md, "Story: Let the agent help with Maps"
+    // spec/app/maps/index.md, "The agent's search shows its cards in the conversation and leaves the screen alone"
+    const beforeAgent = maps.maps.asked.length;
+    expect(await refreshMapResult({ alpha: mapsView.alpha, world: maps, next: renamed })).toBe(second);
+    const agentSearches = maps.maps.asked.slice(beforeAgent).filter(({ path }) => path === "/api/v1/maps/places/search");
+    expect(agentSearches.map(({ body }) => body)).toContainEqual(expect.objectContaining({ query: renamed.name }));
+    await expect.element(mapsSearch).toHaveValue("harbour");
+    expect(thinOffer()?.layer).toBe("maps-search");
+    expect(thinBridge()?.perform(replaced)).toBe("refused");
+    expect(searchSheet.element()).toBe(openedSearch);
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
+    const current = resultId(2);
+    expect(await refreshMapResult({ alpha: mapsView.alpha, world: maps, next: { ...cafe, name: "Harbour Corner Cafe" } })).toBe(first);
+    const outcome = thinBridge()?.perform(current);
+    await expect.poll(() => outcome === "pending" ? thinBridge()?.status(current) : outcome).toBe("applied");
+    expect(thinBridge()?.perform(current)).toBe("refused");
+    const details = page.getByRole("region", { name: "Place details", exact: true });
+    await expect.element(details.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("maps-place");
+    expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
+    await actThin("Close place");
+    await expect.element(mapsSearch).toHaveValue("harbour");
+    await expect.element(searchSheet.getByRole("button", { name: renamed.name, exact: true })).toBeVisible();
+    await actThin("Clear search");
+    await expect.element(kinds).toBeVisible();
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
     await actThin("Back");
     expect(thinOffer()?.layer).toBe("maps-browse");
@@ -6945,6 +7480,7 @@ describe("Browser hit-test", () => {
     await actThin("Clear search");
     await expect.element(mapsSearch).toHaveValue("");
     await expect.element(kinds).toBeVisible();
+    expect(thinOffer()?.controls.some(({ label }) => label === "Gas")).toBe(false);
     expect(signedOut.maps.asked.filter(({ path }) => path.includes("search"))).toEqual([]);
 
     // spec/app/maps/index.md, "Story: Look at a place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -7009,6 +7545,7 @@ describe("Browser hit-test", () => {
   it('Works Launcher Map credits (spec/app/maps/credits.md, "Story: See the map for what I am looking at")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
+    world.maps.here = { latitude: 43.741, longitude: 7.431, accuracy: 8 };
     holdHomeRole(world);
     const operation = { type: "screen_press", label: "Map credits" } as const;
     const review = textReview(world.notes.owner, "launcher-map-credits-unused", operation);
@@ -7027,6 +7564,7 @@ describe("Browser hit-test", () => {
       const credits = page.getByRole("button", { name: "Map credits", exact: true });
       const panel = page.getByRole("dialog", { name: "Map credits", exact: true });
       await expect.element(credits).toBeEnabled();
+      await expect.element(page.getByRole("link", { name: "OpenFreeMap", exact: true })).toBeVisible();
       const drawn = map.element();
       const canvas = drawn.querySelector("canvas.maplibregl-canvas");
       expect(canvas).toBeInstanceOf(HTMLCanvasElement);
@@ -7039,18 +7577,25 @@ describe("Browser hit-test", () => {
       await ask.getByRole("button", { name: "Open conversation" }).click();
       const composer = ask.getByRole("textbox", { name: "Message Alpha", exact: true });
       world.ask.metadata = [];
-      const request = async (id: string) => {
-        world.ask.nextReplyChunks = ["Working the credits on this map."];
-        world.ask.nextActions = () => { alsoPending(review, id, operation, lastOwnerTurn(world).messageId); return [directProposal(id)]; };
-        await composer.fill("Press Map credits");
+      const request = async (id: string, label: string = operation.label) => {
+        world.ask.nextReplyChunks = ["Working on this map."];
+        world.ask.nextActions = proposeDirect(world, review, id, { type: "screen_press", label });
+        await composer.fill(`Press ${label}`);
         await ask.getByRole("button", { name: "Send", exact: true }).click();
       };
       const mapActivity = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
+      const expectPrivateCredits = () => {
+        const metadata = world.ask.metadata?.at(-1);
+        expect(metadata).toMatchObject({ screen: { view: "maps", controls: expect.arrayContaining([
+          { role: "button", label: "Map credits" },
+        ]) as unknown } });
+        expect(JSON.stringify(metadata)).not.toMatch(/OpenFreeMap|OpenMapTiles|OpenStreetMap|Map data from the test provider|Test search|receive searches and route points|Routes share selected points/u);
+      };
       const activity = mapActivity();
       await request("launcher-map-credits-close");
       await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", layer: "maps-credits", text: "Map credits",
         controls: [{ role: "button", label: "Map credits" }] } });
-      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/receive searches and route points|Routes share selected points/u);
+      expectPrivateCredits();
       await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" })]);
       expect(original.isConnected).toBe(false);
       await expect.element(credits).toHaveAttribute("aria-expanded", "false");
@@ -7061,6 +7606,7 @@ describe("Browser hit-test", () => {
       ]);
       await expect.element(panel).toBeVisible();
       expect(panel.element()).not.toBe(original);
+      expectPrivateCredits();
       const previousReads = review.pendingReads;
       let replacement: Element | undefined;
       await withHeldProposals(alpha, review, async () => {
@@ -7080,6 +7626,59 @@ describe("Browser hit-test", () => {
       expect(review.claims).not.toContain("launcher-map-credits-retired");
       expect(panel.element()).toBe(replacement);
       expect([map.element(), drawn.querySelector("canvas.maplibregl-canvas"), credits.element(), mapActivity()]).toEqual([drawn, canvas, trigger, activity]);
+      // spec/app/maps/index.md, "A result opens its place"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+      await credits.click();
+      await expect.element(panel).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      const { mapsSearch, searchSheet } = mapSearchControls();
+      await mapsSearch.fill("harbour");
+      await userEvent.keyboard("{Enter}");
+      const row = searchSheet.getByRole("button", { name: gallery.name, exact: true });
+      await expect.element(row).toBeVisible();
+      const mounted = row.element();
+      const result = "Open result in position 2";
+      const renamed = { ...gallery, name: "Harbour City Gallery" };
+      const place = page.getByRole("region", { name: "Place details", exact: true });
+      await ask.getByRole("button", { name: "Open conversation" }).click();
+      const reads = review.pendingReads;
+      await withHeldProposals(alpha, review, async () => {
+        await request("launcher-map-replaced-result", result);
+        await expect.poll(() => review.pendingReads).toBeGreaterThan(reads);
+        expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { location: { latitude: 43.741, longitude: 7.431 } } });
+        expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", controls: expect.arrayContaining([
+          { role: "button", label: "Open result in position 1" }, { role: "button", label: result },
+        ]) as unknown } });
+        expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toMatch(privateMapDetails);
+        expect(await refreshMapResult({ alpha, world, next: renamed })).toBe(mounted);
+      });
+      expect(review.claims).not.toContain("launcher-map-replaced-result");
+      await expect.element(place).not.toBeInTheDocument();
+      await expect.element(mapsSearch).toHaveValue("harbour");
+      const appliedReceipts = (...ids: readonly string[]): unknown[] =>
+        ids.map((operationId) => expect.objectContaining({ outcome: "applied", operationId }) as unknown);
+      const baseReceipts = ["launcher-map-credits-close", "launcher-map-credits-open", "launcher-map-current-result"] as const;
+      await request("launcher-map-current-result", result);
+      await deviceReceipts(alpha, review).toEqual(appliedReceipts(...baseReceipts));
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
+      await expect.element(place.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
+      await expect.element(searchSheet).not.toBeInTheDocument();
+      const card = place.element();
+      await expect.element(credits).toBeEnabled();
+      await request("launcher-place-credits-open");
+      await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-open" }));
+      expectPrivateCredits();
+      expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { controls: expect.arrayContaining([
+        { role: "button", label: "Close place" },
+      ]) as unknown } });
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
+      await expect.element(panel).toBeVisible();
+      await request("launcher-place-credits-close");
+      await deviceReceipts(alpha, review).toEqual(appliedReceipts(...baseReceipts, "launcher-place-credits-open", "launcher-place-credits-close"));
+      await expect.element(panel).not.toBeInTheDocument();
+      expect(place.element()).toBe(card);
+      expect(drawn.querySelector("canvas.maplibregl-canvas")).toBe(canvas);
+      expectPrivateCredits();
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
     } finally {
       window.fetch = fetchFromPage;
     }
@@ -7107,14 +7706,16 @@ describe("Browser hit-test", () => {
       return answer();
     };
     try {
-      await openOver(fakeWorld(world), only("view:Maps", "notice"), { world, surface: { mode: "app", view: "Maps" } });
+      const { alpha } = await openOver(fakeWorld(world), only("view:Maps", "notice"), { world, surface: { mode: "app", view: "Maps" } });
       const parent = page.getByRole("region", { name: "Maps", exact: true });
       const map = page.getByRole("application", { name: "Map", exact: true });
       const retry = page.getByRole("button", { name: "Retry map", exact: true });
       const handle = () => thinOffer()?.controls.find(({ label }) => label === "Retry map")?.id;
+      const recenter = () => thinOffer()?.controls.find(({ label }) => label === "Recenter")?.id;
       await expect.element(retry).toBeEnabled();
       await expect.poll(() => styles).toBeGreaterThan(0);
       await expect.poll(handle, { timeout: 4_000 }).toBeDefined();
+      expect(recenter()).toBeUndefined();
       const before = () => ({ coverage: world.maps.coverageReads, asked: [...world.maps.asked], location: [...world.maps.watches] });
       const activity = before();
       const section = parent.element();
@@ -7190,6 +7791,160 @@ describe("Browser hit-test", () => {
       expect(map.element()).toBe(mounted);
       expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
       expect(before()).toEqual(activity);
+
+      // spec/app/maps/index.md, "Story: Use my location"; spec/app/maps/index.md, "A fix goes to whoever holds the location"
+      const dot = map.getByRole("img", { name: "Your location", exact: true });
+      const recenterAt = async (latitude: number, longitude: number) => {
+        await expect.poll(recenter).toBeDefined();
+        world.maps.here = undefined;
+        const ticket = recenter() ?? "";
+        expect(thinBridge()?.perform(ticket)).toBe("pending");
+        await expect.poll(() => world.maps.watches.size).toBe(1);
+        expect(thinBridge()?.status(ticket)).toBe("pending");
+        movePhone(world.maps, latitude, longitude, 8, world.now);
+        await expect.poll(() => thinBridge()?.status(ticket), { timeout: 5_000 }).toBe("applied");
+        await expect.poll(() => world.maps.watches.size).toBe(0);
+        await expect.element(dot).toBeVisible();
+        await expect.poll(() => {
+          const phone = centerOf(dot.element());
+          const centre = centerOf(mounted);
+          return Math.hypot(phone.x - centre.x, phone.y - centre.y);
+        }).toBeLessThanOrEqual(1);
+        expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
+        expect(JSON.stringify(thinOffer())).not.toMatch(/43\.7|7\.4|latitude|longitude/u);
+      };
+      await recenterAt(43.742, 7.435);
+      const replaced = recenter() ?? "";
+      expect(replaced).not.toBe("");
+      world.maps.here = undefined;
+      await page.getByRole("button", { name: "Recenter", exact: true }).click();
+      await expect.poll(() => world.maps.watches.size).toBe(1);
+      movePhone(world.maps, 43.735, 7.415, 8, world.now);
+      await expect.poll(() => world.maps.watches.size).toBe(0);
+      expect(thinBridge()?.perform(replaced)).toBe("refused");
+
+      // spec/app/maps/index.md, "Story: Search for a place"
+      await actThin("Search");
+      const { mapsSearch, searchSheet } = mapSearchControls();
+      expect(recenter()).toBeUndefined();
+      await actThin("Raise the search");
+      expect(recenter()).toBeUndefined();
+      await actThin("Lower the search");
+      await recenterAt(43.736, 7.419);
+      await expect.element(mapsSearch).toHaveValue("");
+      expect(centerOf(dot.element()).y).toBeLessThan(searchSheet.element().getBoundingClientRect().top);
+      const beforeTyping = recenter() ?? "";
+      expect(beforeTyping).not.toBe("");
+      await mapsSearch.fill("owner edit");
+      expect(thinBridge()?.perform(beforeTyping)).toBe("refused");
+      expect(recenter()).toBeUndefined();
+      await actThin("Show half the search");
+      await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
+      await mapsSearch.click();
+      await userEvent.keyboard("{Enter}");
+      const result = searchSheet.getByRole("button", { name: "Harbour Cafe", exact: true });
+      await expect.element(result).toBeVisible();
+      const searchActivity = before();
+      const field = mapsSearch.element();
+      const sheet = searchSheet.element();
+      const recent = result.element();
+      const searchOffer = thinOffer();
+      expect(searchOffer?.layer).toBe("maps-search");
+      expect(searchOffer?.controls.some(({ label }) => label === "Recenter")).toBe(false);
+      expect(JSON.stringify(searchOffer)).not.toMatch(/harbour|openfreemap|43\.73/iu);
+      await actThin("Map credits");
+      await expect.element(panel).toBeVisible();
+      const creditsOffer = thinOffer();
+      expect(creditsOffer).toMatchObject({ layer: "maps-credits", controls: [{ role: "button", label: "Map credits" }] });
+      expect(JSON.stringify(creditsOffer)).not.toMatch(/harbour|openfreemap|43\.73/iu);
+      await actThin("Map credits");
+      await expect.element(panel).not.toBeInTheDocument();
+      expect(thinOffer()?.layer).toBe("maps-search");
+      expect(mapsSearch.element()).toBe(field);
+      await expect.element(mapsSearch).toHaveValue("harbour");
+      expect(searchSheet.element()).toBe(sheet);
+      expect(result.element()).toBe(recent);
+      expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
+      expect(before()).toEqual(searchActivity);
+      const oldOpen = thinOffer()?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
+      expect(oldOpen).not.toBe("");
+      await mapsSearch.fill("owner edit");
+      expect(thinBridge()?.perform(oldOpen)).toBe("refused");
+      await expect.element(panel).not.toBeInTheDocument();
+      await expect.element(mapsSearch).toHaveValue("owner edit");
+      await actThin("Clear search");
+      await expect.element(searchSheet.getByRole("button", { name: "Search harbour", exact: true })).toBeVisible();
+      expect(before()).toEqual(searchActivity);
+      await searchSheet.getByRole("button", { name: "Search harbour", exact: true }).click();
+      await expect.element(result).toBeVisible();
+      await actThin("Open result in position 1");
+      const place = page.getByRole("region", { name: "Place details", exact: true });
+      await expect.element(place.getByRole("heading", { name: "Harbour Cafe", exact: true })).toBeVisible();
+      const card = place.element();
+      await expect.poll(() => Math.abs(card.getBoundingClientRect().bottom - section.getBoundingClientRect().bottom)).toBeLessThanOrEqual(1);
+      const placeActivity = before();
+      const placeOffer = thinOffer();
+      expect(placeOffer?.layer).toBe("maps-place");
+      expect(placeOffer?.controls.map(({ label }) => label)).toEqual(expect.arrayContaining(["Close place", "Map credits"]));
+      expect(JSON.stringify(placeOffer)).not.toMatch(privateMapDetails);
+      await actThin("Map credits");
+      await expect.element(panel).toBeVisible();
+      expect(thinOffer()).toMatchObject({ layer: "maps-credits", controls: [{ role: "button", label: "Map credits" }] });
+      const closeCredits = await actThin("Map credits");
+      await expect.element(panel).not.toBeInTheDocument();
+      expect(place.element()).toBe(card);
+      expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
+      expect(before()).toEqual(placeActivity);
+      expect(thinBridge()?.perform(closeCredits)).toBe("refused");
+      const returned = thinOffer();
+      expect(returned?.layer).toBe("maps-place");
+      const staleCredits = returned?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
+      expect(staleCredits).not.toBe("");
+      await place.getByRole("button", { name: "Close place", exact: true }).click();
+      await expect.element(result).toBeVisible();
+      expect(thinBridge()?.perform(staleCredits)).toBe("refused");
+      await expect.element(panel).not.toBeInTheDocument();
+      await actThin("Clear search");
+      // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"
+      await actThin("Back");
+      const maps = mapsArea.runtime(alpha);
+      const grantLocation = MapScreen.use((machine) => machine.send({ type: "observeLocation", grant: "Granted" }));
+      for (const revoke of ["before the press", "before the watch"]) {
+        await expect.poll(recenter).toBeDefined();
+        const request = recenter() ?? "";
+        const network = [...world.platform.network.asked];
+        if (revoke === "before the press") world.maps.allowed = "denied";
+        else world.maps.permissionRead = () => {
+          delete world.maps.permissionRead;
+          world.maps.allowed = "prompt";
+          return Promise.resolve();
+        };
+        expect(thinBridge()?.perform(request)).toBe("pending");
+        const grant = revoke === "before the press" ? "Denied" : "Unasked";
+        await expect.poll(() => maps.runPromise(MapScreen.use((machine) => machine.get()))).toMatchObject({
+          link: { locator: "Nobody", prompting: false, location: { grant } },
+        });
+        await expect.poll(() => seeScreen(document)?.controls.some(({ control }) => control.label === "Recenter")).toBe(false);
+        await later(alpha, 5_000);
+        await expect.poll(() => thinBridge()?.status(request), { timeout: 5_000 }).toBe("uncertain");
+        expect(thinBridge()?.perform(request)).toBe("refused");
+        expect(recenter()).toBeUndefined();
+        expect(world.maps.watches.size).toBe(0);
+        expect(world.platform.network.asked).toEqual(network);
+        expect(world.settings.opened).not.toContain("location");
+        world.maps.allowed = "granted";
+        await maps.runPromise(grantLocation);
+      }
+      await expect.poll(recenter).toBeDefined();
+      const revoked = recenter() ?? "";
+      expect(revoked).not.toBe("");
+      world.maps.allowed = "denied";
+      await maps.runPromise(MapScreen.use((machine) => machine.send({ type: "observeLocation", grant: "Denied" })));
+      await expect.poll(() => seeScreen(document)?.controls.some(({ control }) => control.label === "Recenter")).toBe(false);
+      expect(thinBridge()?.perform(revoked)).toBe("refused");
+      expect(recenter()).toBeUndefined();
+      expect(world.settings.opened).not.toContain("location");
+      expect(world.maps.watches.size).toBe(0);
     } finally {
       ownerRetry.resolve(unavailable());
       failed.resolve(unavailable());
@@ -7197,8 +7952,9 @@ describe("Browser hit-test", () => {
       if (originalFetch) Object.defineProperty(window, "fetch", originalFetch);
       else window.fetch = fetchFromPage;
     }
-  });
+  }, 30_000);
 
+  // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
   it('Thin Camera controls (spec/app/camera/index.md, "Story: Take photos and videos")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
@@ -7213,8 +7969,56 @@ describe("Browser hit-test", () => {
     await expect.element(flashOn).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
     const before = await runtime.runPromise(Camera.use((machine) => machine.get()));
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
+    const focusLabel = "Focus at center";
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual([focusLabel, "Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Video mode", "Photo mode", "Open last photo"]);
     expect(id("Flash off")).toBeUndefined();
+    const finder = page.getByRole("button", { name: "Viewfinder. Tap to focus or pinch to zoom", exact: true }).element();
+    const box = finder.getBoundingClientRect();
+    const center = {
+      x: (box.left + box.width / 2) / document.documentElement.clientWidth,
+      y: (box.top + box.height / 2) / document.documentElement.clientHeight,
+    };
+    const preview = world.camera.preview;
+    const focused = page.getByRole("status", { name: "Camera focus applied", exact: true });
+    const pressFocus = async (reply: "applied" | "rejected" | "superseded") => {
+      const token = id(focusLabel) ?? "";
+      expect(token).not.toBe("");
+      const writes = world.camera.focus.length;
+      const gate = Promise.withResolvers<void>();
+      world.camera.focusGate = gate.promise;
+      try {
+        expect(bridge?.perform(token)).toBe("pending");
+        await expect.poll(() => world.camera.focus.slice(writes)).toEqual([center]);
+        expect(bridge?.status(token)).toBe("pending");
+        if (reply === "superseded") {
+          await userEvent.click(finder, { position: { x: 90, y: 160 } });
+          await until(alpha, runtime, Camera, (state) => state.writing > 0 && state.focus > state.writing);
+          expect(world.camera.focus.slice(writes)).toEqual([center]);
+        }
+        if (reply === "rejected") gate.reject(new Error("Camera refused focus"));
+      } finally {
+        delete world.camera.focusGate;
+        gate.resolve();
+      }
+      await expect.poll(() => bridge?.status(token)).toBe(reply === "applied" ? "applied" : "uncertain");
+      expect(bridge?.perform(token)).toBe("refused");
+    };
+    await pressFocus("applied");
+    await expect.element(focused).toBeVisible();
+    const staleFocus = id(focusLabel) ?? "";
+    expect(staleFocus).not.toBe("");
+    await userEvent.click(finder, { position: { x: 290, y: 360 } });
+    await expect.poll(() => world.camera.focus.length).toBe(2);
+    await expect.element(focused).toBeVisible();
+    expect(bridge?.perform(staleFocus)).toBe("refused");
+    await pressFocus("superseded");
+    await expect.poll(() => world.camera.focus.length).toBe(4);
+    await expect.element(focused).toBeVisible();
+    expect(world.camera.focus.at(-1)).not.toEqual(center);
+    await pressFocus("rejected");
+    await expect.element(focused).not.toBeInTheDocument();
+    expect(world.camera.preview).toBe(preview);
+    expect([world.camera.focus.length, world.camera.photos, world.camera.savedVideos]).toEqual([5, [], []]);
     const zoomTwo = page.getByRole("radio", { name: "Zoom 2x", exact: true });
     await expect.element(zoomTwo).toBeEnabled();
     const zoom = Promise.withResolvers<void>();
@@ -7368,13 +8172,17 @@ describe("Browser hit-test", () => {
     await actThin("Switch to back camera");
     await expect.element(video).toHaveAttribute("aria-checked", "true");
     await expect.poll(() => world.camera.modes.at(-1)).toBe("video");
-    const idleLight = id("Light on") ?? "";
+    const idleOffer = thinOffer();
+    const idleLight = idleOffer?.controls.find(({ label }) => label === "Light on")?.id ?? "";
+    const idleFocus = idleOffer?.controls.find(({ label }) => label === focusLabel)?.id ?? "";
     expect(idleLight).not.toBe("");
+    expect(idleFocus).not.toBe("");
     world.camera.videoBytes = 0;
     await page.getByRole("button", { name: "Start recording", exact: true }).click();
     await expect.element(page.getByRole("timer", { name: "Recording", exact: true })).toBeVisible();
     await expect.element(lightOn).toBeEnabled();
     expect(bridge?.perform(idleLight)).toBe("refused");
+    expect(bridge?.perform(idleFocus)).toBe("refused");
     expect(thinOffer()).toMatchObject({ view: "camera", layer: "camera-recording", controls: [] });
     await page.getByRole("button", { name: "Stop recording", exact: true }).click();
     await until(alpha, runtime, Camera, (state) => state.film.stage === "Empty");
@@ -7412,7 +8220,7 @@ describe("Browser hit-test", () => {
     const on = page.getByRole("radio", { name: "Flash on", exact: true });
     await expect.element(on).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Open last photo", exact: true })).toBeEnabled();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Switch to front camera", "Flash off", "Flash auto", "Flash on", "Zoom 1x", "Zoom 2x", "Zoom 5x", "Open last photo"]);
     const bridge = thinBridge();
     const flash = thinOffer()?.controls.find(({ label }) => label === "Flash on")?.id ?? "";
     const write = Promise.withResolvers<void>();
@@ -7452,13 +8260,29 @@ describe("Browser hit-test", () => {
     await expect.element(on).not.toBeInTheDocument();
     expect(world.camera.preview?.direction).toBe("front");
     expect(bridge?.perform(flip)).toBe("refused");
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Switch to back camera", "Open last photo"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Focus at center", "Switch to back camera", "Open last photo"]);
     await actThin("Switch to back camera");
     await expect.element(front).toBeEnabled();
     await expect.element(on).toBeEnabled();
     const returned = await runtime.runPromise(Camera.use((machine) => machine.get()));
     expect(returned).toMatchObject({ visit: before.visit, preview: before.preview + 2, lens: "Back", mode: "Photo", permission: before.permission, mic: before.mic, film: before.film });
     expect([world.camera.preview?.direction, prompts, world.camera.photos, world.camera.savedVideos]).toEqual(["back", 0, [], []]);
+    const beforeShot = thinOffer()?.controls.find(({ label }) => label === "Focus at center")?.id ?? "";
+    expect(beforeShot).not.toBe("");
+    const saving = Promise.withResolvers<void>();
+    world.camera.photoGate = saving.promise;
+    try {
+      await page.getByRole("button", { name: "Take photo", exact: true }).click();
+      await expect.poll(() => world.camera.photos.length).toBe(1);
+      expect(bridge?.perform(beforeShot)).toBe("refused");
+      expect(thinOffer()?.controls.some(({ label }) => label === "Focus at center") ?? false).toBe(false);
+    } finally {
+      delete world.camera.photoGate;
+      saving.resolve();
+    }
+    await until(alpha, runtime, Camera, (state) => state.shot === 0);
+    await actThin("Focus at center");
+    expect([world.camera.focus.length, world.camera.photos.length, world.camera.savedVideos, prompts]).toEqual([1, 1, [], 0]);
   }, 30_000);
 
   it.each(["only the back lens", "no lens inventory"] as const)('Keeps the thin Camera preview with %s (spec/app/camera/index.md, "Story: Frame the shot")', async (inventory) => {
@@ -8172,6 +8996,7 @@ describe("Browser hit-test", () => {
     const mainTab = page.getByRole("tab", { name: "All", exact: true });
     const otherChat = page.getByRole("button", { name: new RegExp(channelTitle) });
     expect(mainOffer).toMatchObject({ layer: "telegram-chat-filters", controls: expect.arrayContaining([
+      { role: "button", label: "Telegram options", id: expect.any(String) as unknown },
       { role: "field", label: "Search Telegram", id: expect.any(String) as unknown },
       { role: "tab", label: "Unread", id: expect.any(String) as unknown },
     ]) as unknown });
@@ -8188,6 +9013,7 @@ describe("Browser hit-test", () => {
       const filtered = thinOffer();
       const olderClear = filtered?.controls.find(({ label }) => label === "Clear search");
       expect(olderClear).toMatchObject({ role: "button", label: "Clear search", id: expect.any(String) as unknown });
+      expect(filtered?.controls.some(({ label }) => label === "Telegram options")).toBe(false);
       expect(JSON.stringify(filtered)).not.toMatch(/Fixture confidential|701067|701073|user:82|channel:92/u);
       await listSearch.fill("Different owner draft");
       await listSearch.fill(title);
@@ -8233,7 +9059,26 @@ describe("Browser hit-test", () => {
     await switchTelegramAccount(701071);
     expect(thinBridge()?.perform(beforeSwitch, "Old account draft")).toBe("refused");
     await expect.element(listSearch).toHaveValue("");
+    const optionsId = () => thinOffer()?.controls.find(({ label }) => label === "Telegram options")?.id ?? "";
+    const otherOptions = optionsId();
+    expect(otherOptions).not.toBe("");
     await switchTelegramAccount(701067);
+    expect(thinBridge()?.perform(otherOptions)).toBe("refused");
+    const beforeTyping = optionsId();
+    expect(beforeTyping).not.toBe("");
+    await listSearch.fill("Private local edit");
+    await listSearch.fill("");
+    expect(thinBridge()?.perform(beforeTyping)).toBe("refused");
+    const telegramOptions = await actThin("Telegram options");
+    const signOut = page.getByRole("menuitem", { name: "Sign out", exact: true });
+    await expect.element(signOut).toBeVisible();
+    const optionsMenu = thinBridge()?.read();
+    expect(optionsMenu?.offer).toMatchObject({ view: "telegram", layer: "telegram-options", controls: [] });
+    expect(JSON.stringify(optionsMenu)).not.toMatch(/Sign out|Edit profile|New chat|Owner|Private local edit|Fixture confidential|701067|701073|user:82|channel:92/u);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(signOut).not.toBeInTheDocument();
+    await expect.element(contact).toBeVisible();
+    expect(thinBridge()?.perform(telegramOptions)).toBe("refused");
     const newChatButton = page.getByRole("button", { name: "New chat", exact: true });
     await expect.element(newChatButton).toBeEnabled();
     const finderParent = newChatButton.element().closest("[data-alpha-telegram-list]");
@@ -8602,6 +9447,7 @@ describe("Browser hit-test", () => {
     const workspace = "Fixture confidential workspace";
     const slackAccount = "T724311", slackOwner = "U724392";
     slack.slack.accounts = [{ accountId: slackAccount, teamId: slackAccount, teamName: workspace, userId: slackOwner, userName: "fixtureOwner" }];
+    slack.slack.users.set(slackAccount, [{ id: "U3", name: "ben", realName: "Ben Ito" }]);
     slack.slack.conversations.set(slackAccount, [{
       id: "C1", kind: "channel", name: "fixture-confidential-channel", title: "fixture-confidential-channel",
       latestTs: "1700000100.000100", lastRead: "", counted: true, unread: 2, unreadAtLeast: false, mentions: 1, threadReplies: 1, muted: false,
@@ -8615,8 +9461,88 @@ describe("Browser hit-test", () => {
     await expect.element(channel).toBeVisible();
     const slackSearch = page.getByRole("searchbox", { name: "Search Slack", exact: true });
     await expect.element(slackSearch).toBeEnabled();
+    const inspectSlackMenu = async (label: string, layer: string, item: string) => {
+      const opener = await actThin(label);
+      const ownerAction = page.getByRole("menuitem", { name: item, exact: true });
+      await expect.element(ownerAction).toBeVisible();
+      const menu = thinBridge()?.read();
+      expect(menu?.offer).toMatchObject({ view: "slack", layer, controls: [] });
+      expect(JSON.stringify(menu)).not.toMatch(/Sign out|Mute conversation|Fixture confidential|fixture-confidential-channel|Slack history|T724311|U724392/u);
+      await userEvent.keyboard("{Escape}");
+      await expect.element(ownerAction).not.toBeInTheDocument();
+      expect(thinBridge()?.perform(opener)).toBe("refused");
+    };
+    await inspectSlackMenu("Slack options", "slack-options", `Sign out ${workspace}`);
+    const newMessage = page.getByRole("dialog", { name: "New message", exact: true });
+    const person = newMessage.getByRole("searchbox", { name: "Find a person", exact: true });
+    const closeFinder = newMessage.getByRole("button", { name: "Close new message", exact: true });
+    const openPerson = await actThin("New message");
+    await expect.element(person).toHaveValue("");
+    const firstPerson = thinOffer()?.controls.find(({ role }) => role === "field")?.id ?? "";
+    expect(firstPerson).not.toBe("");
+    await person.fill("owner");
+    await person.fill("");
+    expect(thinBridge()?.perform(firstPerson, "stale")).toBe("refused");
+    await actThin("Find a person", "ben");
+    await expect.element(person).toHaveValue("ben");
+    await expect.element(newMessage.getByRole("button", { name: /Ben Ito/ })).toBeVisible();
+    const peopleOffer = thinOffer();
+    expect(peopleOffer?.layer).toBe("slack-new-dm");
+    expect(peopleOffer?.controls.map(({ label, role }) => [label, role])).toEqual([
+      ["Close new message", "button"], ["Find a person", "field"],
+    ]);
+    expect(JSON.stringify(peopleOffer)).not.toMatch(/ben|ito|fixture|T724311|U724392|U3\b/iu);
+    const personClose = peopleOffer?.controls.find(({ role }) => role === "button")?.id ?? "";
+    expect(personClose).not.toBe("");
+    await closeFinder.click();
+    await expect.element(channel).toBeVisible();
+    expect(thinBridge()?.perform(openPerson)).toBe("refused");
+    await actThin("New message");
+    await expect.element(person).toHaveValue("");
+    expect(thinBridge()?.perform(personClose)).toBe("refused");
+    await actThin("Close new message");
+    await expect.element(newMessage).not.toBeInTheDocument();
+    await expect.element(channel).toBeVisible();
+    await actThin("New message");
+    const unchangedClose = thinOffer()?.controls.find(({ label }) => label === "Close new message")?.id;
+    if (!unchangedClose) throw new Error("Expected Close for the empty finder");
+    await person.fill("owner");
+    await person.fill("");
+    expect(thinBridge()?.perform(unchangedClose)).toBe("refused");
+    const lookup = Promise.withResolvers<void>();
+    slack.slack.holdUsers = new Map([["ben", lookup.promise]]);
+    let waitingClose: string | undefined;
+    try {
+      await actThin("Find a person", "ben");
+      await expect.poll(() => slack.slack.holdUsers?.has("ben")).toBe(false);
+      waitingClose = thinOffer()?.controls.find(({ label }) => label === "Close new message")?.id;
+    } finally {
+      lookup.resolve();
+    }
+    await expect.element(newMessage.getByRole("button", { name: /Ben Ito/ })).toBeVisible();
+    if (!waitingClose) throw new Error("Expected Close while the directory search was pending");
+    const closing = thinBridge()?.perform(waitingClose);
+    await expect.poll(() => closing === "pending" ? thinBridge()?.status(waitingClose) : closing).toBe("applied");
+    await expect.element(channel).toBeVisible();
+    expect(thinBridge()?.perform(waitingClose)).toBe("refused");
+    expect(slack.slack.posted).toEqual([]);
+    const unreadSection = page.getByRole("tab", { name: /^Unread\s*1$/u });
+    const mentionsSection = page.getByRole("tab", { name: /^Mentions\s*1$/u });
+    await expect.element(unreadSection).toBeVisible();
+    await expect.element(mentionsSection).toBeVisible();
+    expect(seeScreen(document)?.controls.filter(({ control }) => control.role === "tab").map(({ control }) => control.label))
+      .toEqual(["All", "Unread", "Mentions", "Channels", "DMs"]);
+    await actThin("Unread");
+    await expect.element(unreadSection).toHaveAttribute("aria-selected", "true");
+    await expect.element(channel).toBeVisible();
+    await actThin("Mentions");
+    await expect.element(mentionsSection).toHaveAttribute("aria-selected", "true");
+    await expect.element(channel).toBeVisible();
+    await actThin("All");
+    await expect.element(page.getByRole("tab", { name: "All", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => thinOffer()?.controls.some(({ label }) => label === "Slack options")).toBe(true);
     const slackSearchOffer = thinOffer();
-    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["Search Slack", "All", "Channels", "DMs"]);
+    expect(slackSearchOffer?.controls.map(({ label }) => label)).toEqual(["New message", "Slack options", "Search Slack", "All", "Unread", "Mentions", "Channels", "DMs"]);
     const searchId = slackSearchOffer?.controls.find(({ label }) => label === "Search Slack")?.id ?? "";
     const heldSearch = Promise.withResolvers<void>();
     slack.slack.holdConversations = new Map([[slackAccount, heldSearch.promise]]);
@@ -8640,6 +9566,9 @@ describe("Browser hit-test", () => {
     const onSearch = thinOffer();
     const retiredClear = onSearch?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
     expect(retiredClear).not.toBe("");
+    expect(onSearch?.controls.some(({ label }) => label === "Slack options")).toBe(false);
+    expect(onSearch?.controls.some(({ label }) => label === "New message")).toBe(false);
+    expect(onSearch?.controls.some(({ label }) => label === "Unread" || label === "Mentions")).toBe(false);
     expect(JSON.stringify(onSearch)).not.toMatch(/Slack history|fixture-confidential-channel|T724311|U724392/u);
     await slackSearch.fill("No matching confidential results");
     await expect.poll(async () => {
@@ -8659,20 +9588,27 @@ describe("Browser hit-test", () => {
     await expect.element(channel).not.toBeInTheDocument();
     await actThin("Channels");
     await expect.element(channel).toBeVisible();
+    const workspaceOptions = thinOffer()?.controls.find(({ label }) => label === "Slack options")?.id;
+    expect(workspaceOptions).toBeDefined();
     await channel.click();
     const slackField = page.getByRole("textbox", { name: "Message #fixture-confidential-channel", exact: true });
     await expect.element(slackField).toBeVisible();
     const slackBack = page.getByRole("button", { name: "Back to conversations", exact: true });
     await expect.element(slackBack).toBeEnabled();
     await expect.element(page.getByText("Slack history stays private", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(workspaceOptions ?? "")).toBe("refused");
+    await inspectSlackMenu("Conversation options", "slack-conversation-options", "Mute conversation");
     const slackConversation = thinBridge()?.read();
     expect(slackConversation?.offer).toMatchObject({ view: "slack", layer: "slack-composer", controls: [
       { role: "button", label: "Back to conversations", id: expect.any(String) as unknown },
+      { role: "button", label: "Conversation options", id: expect.any(String) as unknown },
       { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown },
     ] });
     expect(JSON.stringify(slackConversation)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Attach media|T724311|U724392/u);
     const slackBackId = slackConversation?.offer?.controls[0]?.id ?? "";
+    const conversationOptions = slackConversation?.offer?.controls[1]?.id ?? "";
     await slackField.fill(" ");
+    expect(thinBridge()?.perform(conversationOptions)).toBe("refused");
     expect(thinBridge()?.perform(slackBackId)).toBe("refused");
     await expect.element(slackField).toHaveValue(" ");
     const slackDraft = await draftId(slackField, "slack-composer", "fixture-confidential-channel");
@@ -9175,15 +10111,18 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
+  // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
   it('Works Calendars from the Launcher date chooser (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 900);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     holdHomeRole(world);
     world.calendar.granted = true;
     world.ask.metadata = [];
-    const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
+    const begin = dayStart(civilDay(world.now) + 1) + 9 * 3_600_000;
     const calendarId = "private-launcher-calendar-fixture";
-    world.calendar.phoneEvents.push({ id: "launcher-sources-event", calendarId, title: "Private Calendar Event", begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    const eventTitle = "Private Calendar Event";
+    world.calendar.phoneEvents.push({ id: "launcher-sources-event", calendarId, title: eventTitle, begin, end: begin + 3_600_000, allDay: false, recurring: false });
+    world.calendar.events.push(agentEvent("Earlier private appointment", begin - 3_600_000, begin));
     const review = textReview(world.notes.owner, "calendars-open", { type: "screen_press", label: "Calendars" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
@@ -9196,14 +10135,11 @@ describe("Browser hit-test", () => {
     const sheet = page.getByRole("dialog", { name: "Calendars", exact: true });
     await expect.element(chooser.getByRole("button", { name: "Calendars", exact: true })).toBeEnabled();
     await chooser.getByRole("button", { name: "Open conversation", exact: true }).click();
-    const ask = async (id: string, label: string) => {
+    const ask = async (id: string, label: string, value?: string) => {
       const count = review.receipts.length;
       world.ask.nextReplyChunks = ["Opening the requested Calendar control."];
-      world.ask.nextActions = () => {
-        alsoPending(review, id, { type: "screen_press", label }, lastOwnerTurn(world).messageId);
-        return [directProposal(id)];
-      };
-      await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.nextActions = proposeDirect(world, review, id, value === undefined ? { type: "screen_press", label } : { type: "screen_fill", label, value });
+      await page.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(value === undefined ? `Press ${label}` : `Fill ${label} with ${value}`);
       await page.getByRole("button", { name: "Send", exact: true }).click();
       await deviceReceipts(alpha, review).toHaveLength(count + 1);
       expect(review.receipts.at(-1)).toMatchObject({ outcome: "applied", operationId: id });
@@ -9222,6 +10158,36 @@ describe("Browser hit-test", () => {
       expect(JSON.stringify(metadata)).not.toContain(calendarId);
     };
     await visit("launcher");
+    const openEvent = async (source: "search" | "schedule", position: number) => {
+      const label = `Open event in position ${position}`;
+      await ask(`launcher-calendar-${source}-event`, label);
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([{ role: "button", label }]) as unknown);
+      expect(JSON.stringify(metadata)).not.toMatch(/Private Calendar Event|Earlier private appointment|private-launcher-calendar-fixture|CALENDAR EVENT/u);
+      await expect.element(page.getByRole("heading", { name: eventTitle, exact: true })).toBeVisible();
+      await ask(`launcher-calendar-${source}-back`, "Back to calendar");
+      expect(JSON.stringify(world.ask.metadata?.at(-1))).not.toContain(eventTitle);
+    };
+    await ask("launcher-calendar-search", "Search events");
+    await ask("launcher-calendar-query", "Search events", "CALENDAR EVENT");
+    await expect.element(page.getByRole("searchbox", { name: "Search events", exact: true })).toHaveValue("CALENDAR EVENT");
+    const results = page.getByRole("region", { name: "Search results", exact: true });
+    await expect.element(results.getByRole("button", { name: /Private Calendar Event/ })).toBeVisible();
+    await expect.element(results.getByRole("button", { name: /Earlier private appointment/ })).not.toBeInTheDocument();
+    await openEvent("search", 1);
+    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+      .toHaveAttribute("aria-current", "date");
+    const choose = async (layout: "Schedule" | "Day") => {
+      await openAfterAskSheet(alpha, page.getByRole("button", { name: "Choose date: November", exact: true }));
+      await chooser.getByRole("button", { name: layout, exact: true }).click();
+      await page.getByRole("button", { name: "Open conversation", exact: true }).click();
+    };
+    await choose("Schedule");
+    const schedule = page.getByRole("region", { name: "Schedule", exact: true });
+    await expect.element(schedule.getByRole("button", { name: /Earlier private appointment/ })).toBeVisible();
+    await openEvent("schedule", 2);
+    await expect.element(schedule.getByRole("button", { name: /Private Calendar Event/ })).toBeVisible();
+    await choose("Day");
     await page.viewport(390, 844);
     await expect.element(page.getByRole("button", { name: "Calendars", exact: true })).toBeVisible();
     await visit("portrait");
@@ -9407,9 +10373,17 @@ describe("Browser hit-test", () => {
     await expect.element(scheduleView.getByRole("button", { name: /Private event on today's date$/ })).toBeVisible();
     expect(scheduleView.element().closest("[data-alpha-calendar-root]")).toBe(retainedCalendar);
     expect(JSON.stringify(thinOffer())).not.toContain("Private event on today's date");
-
+    const opened = await actThin("Open event in position 1");
+    await expect.element(page.getByRole("heading", { name: "Private event on today's date", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(opened)).toBe("refused");
+    expect(thinOffer()?.layer).toBe("calendar-event-detail");
+    await actThin("Back to calendar");
+    await expect.element(scheduleView).toBeVisible();
+    const previousSchedule = thinOffer()?.controls.find(({ label }) => label === "Open event in position 1")?.id ?? "";
+    expect(previousSchedule).not.toBe("");
     await page.getByRole("button", { name: "Choose date: November", exact: true }).click();
     await expect.element(scheduleChoice).toHaveAttribute("aria-pressed", "true");
+    expect(thinBridge()?.perform(previousSchedule)).toBe("refused");
     expect(thinOffer()?.controls.some(({ label }) => label === "Schedule")).toBe(false);
     await actThin("Day");
     await expect.element(scheduleView).not.toBeInTheDocument();
@@ -10379,6 +11353,40 @@ describe("Browser hit-test", () => {
     expect(visits()).toEqual(before);
     await closeFind.click();
     await expect.element(findBar).not.toBeInTheDocument();
+
+    // spec/app/browser/address.md, "Closing the find bar clears the search"
+    const pressFindControl = async (label: "Find in page" | "Close find in page") => {
+      const id = thinOffer()?.controls.find((control) => control.role === "button" && control.label === label)?.id ?? "";
+      expect(id).not.toBe("");
+      const started = performance.now();
+      expect(["pending", "applied"]).toContain(thinBridge()?.perform(id));
+      if (label === "Find in page") await expect.element(findField).toHaveValue("");
+      else await expect.element(findBar).not.toBeInTheDocument();
+      await expect.poll(() => performance.now() - started, { timeout: 3_000 }).toBeGreaterThan(1_300);
+      await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+      expect(thinBridge()?.perform(id)).toBe("refused");
+    };
+    await openMenu();
+    await pressFindControl("Find in page");
+    await expect.element(previousMatch).toBeDisabled();
+    await expect.element(nextMatch).toBeDisabled();
+    const retiredFind = thinOffer()?.controls.find(({ role }) => role === "field")?.id ?? "";
+    expect(retiredFind).not.toBe("");
+    expect(thinOffer()).toMatchObject({ view: "browser", layer: "browser-find", controls: [
+      { role: "field", label: "Find in page", id: expect.any(String) as unknown },
+      { role: "button", label: "Close find in page", id: expect.any(String) as unknown },
+    ] });
+    expect(thinBridge()?.perform(retiredFind, "stale query")).toBe("refused");
+    await expect.element(findField).toHaveValue("");
+    await actThin("Find in page", "article");
+    await expect.element(findStatus).toHaveTextContent("1 of 1");
+    const filledFind = thinOffer();
+    expect(JSON.stringify(filledFind)).not.toContain("article");
+    await pressFindControl("Close find in page");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
+    loadedControls("browser-page", "Tabs");
+
     await openMenu();
     await actThin("Find in page");
     await expect.element(findField).toHaveValue("");

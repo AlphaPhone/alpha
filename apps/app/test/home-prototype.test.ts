@@ -11,6 +11,28 @@ async function home() {
   return { page, phone, control, jump };
 }
 
+it('Restores an app after the last tile leaves Classic Home (spec/app/home/index.md, "Story: Edit Home")', async () => {
+  const page = await openPage("index.html", "launcher");
+  const phone = page.getByRole("main");
+  const edit = phone.getByRole("button", { name: "Edit Home", exact: true });
+  expect(await edit.count()).toBe(0);
+  await page.getByRole("combobox", { name: "State scenario" }).selectOption("edit-home");
+  const remove = phone.getByRole("button", { name: /^Remove / });
+  await remove.first().waitFor();
+  for (let left = await remove.count(); left > 0; left -= 1) await remove.first().press("Enter");
+  await phone.getByRole("button", { name: "Done", exact: true }).click();
+  await edit.and(phone.locator('[data-story][data-quint="beginEditing"]')).click();
+  expect(await edit.count()).toBe(0);
+  await phone.getByRole("button", { name: "Add to Home", exact: true }).click();
+  const sheet = phone.getByRole("dialog", { name: "Add to Home" });
+  await sheet.getByRole("button", { name: "Notes", exact: true }).click();
+  await sheet.getByRole("button", { name: "Close Add to Home" }).click();
+  await phone.getByRole("button", { name: "Done", exact: true }).click();
+  expect(await edit.count()).toBe(0);
+  expect(await phone.locator("[data-home-tile]").count()).toBe(1);
+  expect(await phone.locator("[data-home-tile]").getAttribute("data-home-tile")).toBe("view:Notes");
+});
+
 it(`Keeps app placement in the owner’s hands (spec/app/home/index.md, "Story: What Alpha's agent may do on Home")`, async () => {
   const { phone, control } = await home();
   const tiles = control("home-tile-grid").locator("[data-home-cell]");

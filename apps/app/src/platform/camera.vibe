@@ -208,7 +208,7 @@ export service CameraPort {
   light(change: CameraLight): boolean!!
   volume(enabled: boolean): void!!
   zoom(ticket: number, level: number): boolean!!
-  focus(point: Point): boolean!!
+  focus(ticket: number, point: Point): boolean!!
   capture(save: boolean): (CameraMedia | undefined)!!
   record(sound: boolean): (Stream.Stream<"failed"> | undefined)!!
   finish(): (CameraMedia | "failed" | undefined)!!
@@ -361,7 +361,12 @@ export const phoneCamera = Layer.effect(CameraPort, effect {
     zoom: (ticket: number, level: number) => Semaphore.withPermit(turn, effect {
       return ticket === owner && (try writeZoom(level))
     }),
-    focus: ({ x, y, viewportX, viewportY }: Point) => tried(() => camera().setFocusPoint({ x: viewportX ?? x, y: viewportY ?? y })),
+    effect focus(ticket: number, point: Point): boolean!! {
+      if (ticket !== owner || ticket !== latest) return false
+      const { x, y, viewportX, viewportY } = point
+      const applied = try tried(() => camera().setFocusPoint({ x: viewportX ?? x, y: viewportY ?? y }))
+      return applied && ticket === owner && ticket === latest
+    },
     effect capture(save: boolean): (CameraMedia | undefined)!! {
       const reply = tryPromise(() => camera().capturePhoto(save
         ? { format: "jpeg", saveToGallery: true, thumbnailOnly: true }
@@ -504,13 +509,13 @@ export const browserCamera = Layer.effect(CameraPort, effect {
       framing = { ...framing, zoom: level / 10 }
       return true
     }),
-    effect focus(point: Point): boolean!! {
+    effect focus(ticket: number, point: Point): boolean!! {
       const video = view
       const track = opened?.track
-      if (video === null || track === undefined) return false
+      if (ticket !== owner || video === null || track === undefined) return false
       const currentFraming = framing
       const applied = tryPromise(() => focusAt(video, track, point, currentFraming)) catch () => false
-      return applied && view === video && opened?.track === track
+      return applied && ticket === owner && view === video && opened?.track === track
     },
     effect capture(): (CameraMedia | undefined)!! {
       const video = view

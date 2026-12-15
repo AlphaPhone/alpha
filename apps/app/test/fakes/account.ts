@@ -56,6 +56,7 @@ export interface AccountScene {
   confirmCheckoutStatus: "open" | "completed" | "expired";
   holdAccountReply?: { readonly target: string | RegExp; readonly wait: Promise<void> };
   planChangeFault?: "wrong command" | "stale revision" | "wrong invoice origin" | "immediate downgrade" | "downgrade charge";
+  changeReviews: number;
   changeRequests: number;
   changeCommand?: SubscriptionCommand;
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
@@ -104,6 +105,7 @@ export interface AccountScene {
   agentStreamEnd?: () => "error" | "aborted";
   /** Holds the next answer to the phone's sign-in status read until it settles. */
   holdSignInStatus?: Promise<void>;
+  holdReauthentication?: Promise<void>;
   emitSignInSettledOnVerify?: boolean;
   retainedRecords: number;
   archivedRecords: number;
@@ -216,6 +218,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     portalStatus: 200,
     confirmCheckoutStatus: "completed",
     planChangeOutcome: "succeeded",
+    changeReviews: 0,
     changeRequests: 0,
     referral: { code: "ALPHA-REF", total_referrals: 2, is_active: true },
     redeemOutcome: "ok",
@@ -340,6 +343,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     },
     (req, url) => {
       if (req.method !== "POST" || (url.pathname !== "/api/v1/subscriptions/upgrade/review" && url.pathname !== "/api/v1/subscriptions/downgrade/review")) return undefined;
+      scene.changeReviews += 1;
       const upgrade = url.pathname.includes("upgrade");
       return Response.json({
         quoteId: upgrade ? "quote-up-1" : "quote-down-1",
@@ -469,6 +473,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const elizaSignInFake = plugin<ElizaSignInPlugin, { signInSettled: unknown }>((emit) => {
     const googleStarts: ((receipt: unknown) => void)[] = [];
     scene.emitSignInSettled = (receipt) => {
+      if (googleStarts.length > 0 && typeof receipt === "object" && receipt !== null && "attempt" in receipt &&
+        "verdict" in receipt && receipt.verdict === "factor-asked") {
+        activeAttempts.set(Number(receipt.attempt), { secondFactorPending: true, reauth: false });
+      }
       emit("signInSettled", receipt);
       for (const answer of googleStarts.splice(0)) answer(receipt);
     };
@@ -533,7 +541,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         if (!entry) return Promise.resolve({ request: requestCounter, attempt, verdict: "try-again", retry: "expired" });
         const settleConfirmed = () => {
           if (entry.reauth) {
-            return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
+            const held = scene.holdReauthentication;
+            scene.holdReauthentication = undefined;
+            const request = requestCounter;
+            return Promise.resolve(held).then(() => ({ request, attempt, verdict: "account-confirmed" as const }));
           }
           scene.signedIn = true;
           const receipt = { request: requestCounter, attempt, verdict: "signed-in-as" as const, credentialId: scene.credentialId, google: "not-requested" as const };

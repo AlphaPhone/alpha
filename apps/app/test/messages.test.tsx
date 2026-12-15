@@ -18,7 +18,7 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as FilesBrowser } from "../gen/app__files.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
-import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import files from "../src/files/index.tsx";
 import { readAgentSms } from "../src/messages/agent-send.vibe";
@@ -281,6 +281,13 @@ describe("Messages on an Alpha image", () => {
 
     // spec/app/messages/index.md, "Returning from Phone restores the conversation the Ask Alpha stage held"
     await ready(alpha.runtime, Composer, "The message draft is saved", (state) => state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const call = button("Call Maya Chen");
+    const draftSend = document.querySelector<HTMLButtonElement>("[data-alpha-draft-send]");
+    if (!call || !draftSend) throw new Error("Missing the contact's Call or the draft's Send");
+    expect(isScreenTargetProtected(call)).toBe(true);
+    expect(isScreenTargetProtected(draftSend)).toBe(true);
+    expect(seeScreen(document)?.controls.some(({ element }) => element === call || element === draftSend)).toBe(false);
     const beforePhone = alpha.runtime.runSync(Messages.use((machine) => machine.get()));
     await press("Call Maya Chen");
     await ready(alpha.runtime, Shell, "Phone on the same Ask Alpha sheet", (state) => state.trail.at(-1) === "Phone" && state.assistant === "Sheet");
@@ -332,6 +339,10 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Composer, "The dictated draft is saved again", (state) => state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
 
     // spec/app/messages/composer.md, "Only the owner's Send sends: a draft or a picture, with send access, a SIM where there is a choice, and never during a call that may be an emergency call"
+    const replySend = document.querySelector<HTMLButtonElement>("[data-alpha-bar-send]");
+    if (!replySend) throw new Error("Missing the reply's Send");
+    expect(isScreenTargetProtected(replySend)).toBe(true);
+    expect(seeScreen(document)?.controls.some(({ element }) => element === replySend)).toBe(false);
     await press("Send");
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.outgoing.op.outcome === "Confirmed" && s.slot.author === "Nobody");
     expect(world.telephony.sent.map(({ recipients, body }) => ({ recipients, body }))).toEqual([{ recipients: ["+14155550100"], body: dictated }]);
@@ -948,6 +959,7 @@ describe("Messages on an Alpha image", () => {
     await press("Send this text");
     try {
       const confirmation = await exactSmsConfirmation(review, sms);
+      await vi.waitFor(() => expect([button("Send this text")?.disabled, button("Decline")?.disabled]).toEqual([true, true]));
       expect([review.decisions, review.claims, world.telephony.sent]).toEqual([[review.proposal.id], [review.proposal.id], []]);
       expect(review.journal.get(review.proposal.id)).toMatchObject({
         ownerId: world.notes.owner, agentId: world.notes.owner, installationId: world.notes.owner,
@@ -958,6 +970,26 @@ describe("Messages on an Alpha image", () => {
     } finally {
       for (const confirmation of review.confirmations) confirmation.confirm();
     }
+  });
+
+  it("Keeps the reviewed SMS inert until Decline finishes (spec/app/contacts/agent.md, \"A text's review shows the recipient and body with separate Send and Decline controls\")", async () => {
+    const world = image();
+    const sms = { type: "sms_send", recipients: ["+14155550100"], body: "Meet at the front door", subscriptionId: 1 } as const;
+    const review = textReview(world.notes.owner, "declined-text", sms);
+    const gate = Promise.withResolvers<void>();
+    review.decisionGate = gate.promise;
+    await proposeText(world, review, "Use SIM 1 to send +14155550100 the text Meet at the front door", "The proposal is read");
+    await vi.waitFor(() => expect(button("Send this text")?.disabled).toBe(false));
+    try {
+      await press("Decline");
+      await vi.waitFor(() => expect(review.rejections).toEqual([review.proposal.id]));
+      expect([button("Send this text")?.disabled, button("Decline")?.disabled]).toEqual([true, true]);
+      expect(button("Send this text")?.closest("[data-alpha-sms-review]")?.textContent).toContain(sms.body);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Declined"));
+    expect([button("Send this text"), review.rejections, review.decisions, world.telephony.sent]).toEqual([undefined, [review.proposal.id], [], []]);
   });
 
   it('Uses the sole Android SIM when Ask Alpha opens over the Messages list (spec/app/messages/composer.md, "The phone says how many SIMs it has, and with more than one the owner picks one, which needs SIM access")', async () => {

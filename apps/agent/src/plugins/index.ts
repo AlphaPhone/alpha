@@ -15,6 +15,13 @@ import { createDecisionModelFromEnv, type DecisionModelClient, pickDecisionModel
 import { driveReviewRoute } from "./drive-review.vibe";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
+import {
+  ALPHA_PASSWORDS_BRIDGE_TOKEN_ENV,
+  ALPHA_PASSWORDS_BRIDGE_URL_ENV,
+  createAlphaKnownSecretRedactorService,
+  createLoopbackPasswordsRedactorBackend,
+  type KnownSecretRedactorBackend,
+} from "./local-pii-engine.ts";
 import { AlphaLocalPiiController, localPiiRoutes } from "./local-pii.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
 import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
@@ -38,6 +45,7 @@ export function createAlphaAppsPlugin(options: {
   readonly control?: AlphaControlCoordinator;
   readonly localLlm?: AlphaLocalLlmController;
   readonly localPii?: AlphaLocalPiiController;
+  readonly knownSecretRedactor?: KnownSecretRedactorBackend;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
   readonly decisionClient?: DecisionModelClient;
   readonly enableMemoryGraph?: boolean;
@@ -77,6 +85,10 @@ export function createAlphaAppsPlugin(options: {
     stateDirectory: options.stateDirectory,
     runtime: options.runtime,
   });
+  const knownSecretBackend = options.knownSecretRedactor ?? createLoopbackPasswordsRedactorBackend(
+    options.environment?.[ALPHA_PASSWORDS_BRIDGE_URL_ENV],
+    options.environment?.[ALPHA_PASSWORDS_BRIDGE_TOKEN_ENV],
+  );
   const contacts = selectContactsBackend({
     backend: options.contacts,
     environment: options.environment,
@@ -89,6 +101,7 @@ export function createAlphaAppsPlugin(options: {
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
     description: "Alpha first-party Clock, Reminders, Contacts, Weather, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
+    ...(knownSecretBackend === undefined ? {} : { services: [createAlphaKnownSecretRedactorService(knownSecretBackend)] }),
     init: async (_config, runtime) => {
       guardSlackHistory(runtime);
       guardFilesPlaces(runtime);
@@ -237,6 +250,13 @@ export {
   AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, isBlockedTarget, parseControlOp,
 } from "./control.ts";
 export { AlphaLocalLlmController } from "./local-llm.ts";
+export {
+  createAlphaKnownSecretRedactorService,
+  createLoopbackPasswordsRedactorBackend,
+  KNOWN_SECRET_REDACTOR_SERVICE_NAME,
+  type KnownSecretRedactorBackend,
+  localInferenceEngineFor,
+} from "./local-pii-engine.ts";
 export { AlphaLocalPiiController, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, PII_ENTITY_RECOGNIZER_SERVICE_NAME } from "./local-pii.ts";
 export {
   AlphaMemoryGraphCoordinator,

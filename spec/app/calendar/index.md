@@ -176,8 +176,10 @@ pure def googleAnswered(s: Calendar, ticket: int, ok: bool, rows: int, limited: 
 
 Android gives at most two thousand events to one read and says when it
 stopped there; the agent says when Google gave only part of its window. The
-rows given are shown with that said; a day shown as limited is never shown
-as empty, even where Google's part held none of it.
+rows given are shown with that said. The window stays marked partial even
+when none of its rows fall on the selected day. Calendar never calls that
+day free. The owner can still open the rows shown. Ask Alpha gets no
+numbered event actions from an incomplete list.
 
 ```quint
 pure def alwaysOnlyRowsShownAreLimited(s: Calendar): bool =
@@ -606,11 +608,15 @@ event shows its people other than the owner, whose own answer it offers
 instead, the organizer named as such and each other's reply in Alpha's
 words.
 
-From a loaded single-day phone timeline, Ask Alpha can press **Open event
-in position N** on a fully visible ordinary saved event. The number is its
-position among the timeline's timed rows and stays the same when other
-rows scroll out of view. Calendar checks the same read, row and position
-before opening and confirms when that exact event's detail is drawn.
+From a loaded single-day phone timeline, Schedule or Search, Ask Alpha can
+press **Open event in position N** on a fully visible ordinary saved phone
+event. The number counts every timed row on the timeline or every result
+in the displayed list, including rows that scrolled out of view and rows
+only the owner can open. On Schedule and Search a connected calendar must
+have finished its read for the same owner and day. Its events stay private.
+Calendar checks the same reads, row and position before opening and
+confirms when that exact event's detail is drawn. Editing or resetting a
+search retires its earlier results, even if the words match again.
 Ask Alpha can use **Back to calendar** and open **Event actions** where
 the event offers an ordinary local edit. The screen description keeps
 the event's title, time and contents in Calendar.
@@ -623,6 +629,31 @@ pure def canOpenEvent(s: Calendar, id: int, local: bool, web: bool): bool =
 pure def openEvent(s: Calendar, id: int, place: bool, video: bool, local: bool, web: bool): Viewed =
   val opened = { ...s, open: id, place: place, video: video, local: local, web: web, detail: Showing }
   inspectFor(shownInspection(opened), opened)
+```
+
+### Schedule and Search open an event in the loaded window without changing the selected day
+
+The selected day can be empty even when the list shows an event on
+another day. Calendar opens the event in the current source's window
+and dismisses Search in the same step. Back returns to the same day
+and layout.
+
+```quint
+pure def eventWindowLoaded(s: Calendar, local: bool): bool =
+  if (local) P::allows(s.access) and s.phoneDay == s.anchor and s.phone.status == R::Loaded
+  else s.connected and s.googleDay == s.anchor and s.google.status == R::Loaded
+
+pure def canOpenFoundEvent(s: Calendar, id: int, local: bool, web: bool): bool =
+  s.front and not(s.covered) and uncovered(s) and s.open == 0 and s.reminder == 0
+    and ((s.overlay == Search and canCloseOverlay(s)) or (s.overlay == NoOverlay and s.layout == Agenda))
+    and id > 0 and not(local and web) and eventWindowLoaded(s, local)
+
+pure def openFoundEvent(s: Calendar, id: int, place: bool, video: bool, local: bool, web: bool): Viewed =
+  openEvent(if (s.overlay == Search) closeOverlay(s) else s, id, place, video, local, web)
+
+pure def stepAListPickKeepsTheSelectedDay(before: Calendar, via: str, after: Calendar): bool =
+  via == "openFoundEvent" implies (after.anchor == before.anchor and after.layout == before.layout
+    and after.overlay == NoOverlay and after.phone == before.phone and after.google == before.google)
 ```
 
 ### An event in a loaded neighboring column opens without changing the selected day
@@ -638,8 +669,7 @@ pure def canOpenColumnEvent(s: Calendar, id: int, local: bool, web: bool, day: i
   s.front and s.wide and s.layout != Agenda and s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and uncovered(s)
     and id > 0 and not(local and web) and columns >= 2 and columns <= 7 and day != s.anchor
     and day >= Panel::firstColumnDay(s.anchor, columns) and day < Panel::firstColumnDay(s.anchor, columns) + columns
-    and (if (local) P::allows(s.access) and s.phoneDay == s.anchor and s.phone.status == R::Loaded
-         else s.connected and s.googleDay == s.anchor and s.google.status == R::Loaded)
+    and eventWindowLoaded(s, local)
 
 pure def openColumnEvent(s: Calendar, id: int, place: bool, video: bool, local: bool, web: bool, day: int, columns: int): Viewed =
   openEvent(s, id, place, video, local, web)

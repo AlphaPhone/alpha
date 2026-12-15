@@ -15,9 +15,11 @@ import { Effect } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
-  AlphaAppsStore, AlphaControlCoordinator, AlphaLocalPiiController, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, MAX_LEASE_OPS,
+  AlphaAppsStore, AlphaControlCoordinator, AlphaLocalPiiController, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME,
+  KNOWN_SECRET_REDACTOR_SERVICE_NAME, LOCAL_PII_ENABLED_SETTING, LOCAL_PII_ROUTE_PATH, MAX_LEASE_OPS,
   MEMORY_GRAPH_ACTION_NAME, PII_ENTITY_RECOGNIZER_SERVICE_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
-  createAlphaAppsPlugin, isBlockedTarget, isSensitiveSafariDomain, notesTranscriptionRoutes, parseControlOp,
+  createAlphaAppsPlugin, createAlphaKnownSecretRedactorService, createLoopbackPasswordsRedactorBackend,
+  isBlockedTarget, isSensitiveSafariDomain, localInferenceEngineFor, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import { guardFilesPlaces } from "../src/plugins/screen-premodel.ts";
@@ -2918,7 +2920,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly maxTokens?: number;
             readonly system?: string;
             readonly view?: "home" | "launcher" | "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows" | "clock"
-              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera";
+              | "reminders" | "messages" | "drive" | "calendar" | "browser" | "camera" | "slack" | "telegram";
             readonly reading?: { readonly layer?: string; readonly text: string; readonly tab?: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -3182,9 +3184,26 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
         });
         expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
+        const personFinder = { view: "slack", reading: { layer: "slack-new-dm", text: "New message" },
+          displayed: [{ role: "button", label: "Close new message" }, { role: "field", label: "Find a person" }] } as const;
+        const finderAnswer = await ask("What is on this screen", personFinder);
+        expect(finderAnswer).toHaveProperty("text", expect.stringContaining("New message is open in Slack."));
+        expect(finderAnswer).toMatchObject({ toolCalls: [] });
+        expect(await ask("Fill Find a person with ben", personFinder)).toMatchObject(
+          proposal({ type: "screen_fill", label: "Find a person", value: "ben" }),
+        );
         // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
         const homeMenu = { view: "launcher", displayed: [{ role: "button", label: "Apps list" }],
           reading: { layer: "launcher-home-menu", text: "Home menu" } } as const;
+        for (const [view, layer, text] of [
+          ["photos", "photos-viewer-actions", "Photo actions"],
+          ["slack", "slack-options", "Slack options"],
+          ["telegram", "telegram-options", "Telegram options"],
+          ["slack", "slack-conversation-options", "Conversation options"],
+        ] as const) {
+          expect(await ask("Which menu is open?", { view, displayed: [], reading: { layer, text } }))
+            .toMatchObject({ text: `[answer] ${text} is open.`, toolCalls: [] });
+        }
         expect(await ask("Which menu is open?", homeMenu))
           .toMatchObject({ text: "[answer] Home menu is open.", toolCalls: [] });
         expect(await ask("Which menu is open?", { ...homeMenu, sensitive: true })).toMatchObject(unavailable);
@@ -3351,9 +3370,30 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(`Press ${back}`, {
           view: "workflows", displayed: [{ role: "button", label: back }], reading: { layer: "workflows-detail", text: "Workflow details" },
         })).toMatchObject(proposal({ type: "screen_press", label: back }));
-        for (const label of ["Raise the search", "Lower the search", "Show half the search"]) {
+        for (const label of ["Raise the search", "Lower the search", "Show half the search", "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"]) {
           expect(await ask(`Press ${label}`, {
             view: "maps", displayed: [{ role: "button", label }], reading: { layer: "maps-search", text: "Map search" },
+          })).toMatchObject(proposal({ type: "screen_press", label }));
+        }
+        for (const [view, layer, text, label] of [
+          ["notes", "notes-list", "Notes", "Open note in position 2"],
+          ["files", "files-library", "", "Open volume in position 2"],
+          ["camera", "camera-mode", "", "Focus at center"],
+          ["calendar", "calendar-search", "", "Open event in position 2"],
+          ["maps", "maps-browse", "", "Recenter"],
+          ["maps", "maps-search", "Map search", "Recenter"],
+          ["maps", "maps-search", "Map search", "Open result in position 2"],
+          ["reminders", "reminders-lists", "", "Open list in position 2"],
+          ["inbox", "inbox-search", "Search mail", "Clear search"],
+          ["photos", "photos-still-viewer", "", "Photo actions"],
+          ["slack", "slack-sections", "", "Slack options"],
+          ["slack", "slack-sections", "", "New message"],
+          ["slack", "slack-new-dm", "New message", "Close new message"],
+          ["telegram", "telegram-chat-filters", "", "Telegram options"],
+          ["slack", "slack-composer", "", "Conversation options"],
+        ] as const) {
+          expect(await ask(`Press ${label}`, {
+            view, displayed: [{ role: "button", label }], reading: { layer, text },
           })).toMatchObject(proposal({ type: "screen_press", label }));
         }
         expect(inferred).toBe(priorInferences);
@@ -3405,6 +3445,15 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(driveHome).toMatchObject({ toolChoice: "none", tools: [] });
         expect(JSON.stringify(driveHome)).toMatch(/current view is Drive.*section is Home.*Starred.*Shared/u);
         expect(JSON.stringify(driveHome)).not.toContain("Search in Drive");
+        const slackList = {
+          view: "slack", reading: { tab: "All", text: "Channels" },
+          displayed: [{ role: "button", label: "Back" }, { role: "button", label: "New message" },
+            { role: "tab", label: "All", value: "selected" }],
+          hostScreen: 'view: slack\n- button "Back"\n- button "New message"\n- tab "All"',
+        } as const;
+        const slackRead = await ask(availableQuestion, { ...slackList, hosted: true, renderer: true });
+        expect(slackRead).toMatchObject({ toolChoice: "none", tools: [] });
+        expect(JSON.stringify(slackRead)).toMatch(/current view is Slack.*All.*Back.*New message/u);
         expect(JSON.stringify(await ask("What controls are visible?", homeWithSheet))).toMatch(/Phone, 4 waiting.*disabled/u);
         const retry = await ask(cityQuestion, { ...picker, retryCue: "Note from the agent host, not the person: try again" });
         expect(JSON.stringify(retry)).toEqual(JSON.stringify(readOnly));
@@ -3554,6 +3603,9 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         await expectUnavailable(draftRequest, { ...draftControl, sensitive: true });
         const keypad = { view: "phone", displayed: [{ role: "tab", label: "Keypad" }] } as const;
         expect(await ask("Tap the keypad tab", keypad)).toMatchObject(proposal({ type: "screen_press", label: "Keypad" }));
+        expect(await ask("Press Voicemail", {
+          view: "phone", displayed: [{ role: "tab", label: "Voicemail" }], reading: { layer: "phone-keypad", text: "" },
+        })).toMatchObject(proposal({ type: "screen_press", label: "Voicemail" }));
         await expectUnavailable("Tap the Keypad button", keypad);
         const tabs = { view: "clock", displayed: [{ role: "tab", label: "Timers" }] } as const;
         expect(await ask("Tap the Timer tab", tabs)).toMatchObject(proposal({ type: "screen_press", label: "Timers" }));
@@ -4042,6 +4094,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask(fields, { ...city, sensitive: true })).toMatchObject(unavailable);
         expect(await ask(fields, { ...city, reading: { ...city.reading, revisionOffset: -1 } })).toMatchObject(unavailable);
         expect(selections).toHaveLength(2);
+        selection = () => ({ text: "2,3" });
+        expect(await ask(availableQuestion, slackList)).toMatchObject({
+          text: "[answer] The current view is Slack with the “All” tab selected. Button “Back”. Button “New message”.", toolCalls: [],
+        });
         selection = () => ({ text: "3,4" });
         expect(await ask("Which fields and buttons are visible?", clockDraft)).toMatchObject({
           text: "[answer] Field “Alarm time”. Field “Alarm label”.", toolCalls: [],
@@ -4065,6 +4121,37 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(enabled).toMatchObject({ tools: [], toolChoice: "none" });
         expect(JSON.stringify(enabled)).toContain("Search cities");
         expect(JSON.stringify(enabled)).not.toMatch(/Region|Close add city|London|description is partial/u);
+        const oneButton = "Name one enabled button here in two words";
+        const browserTabs = {
+          view: "browser", reading: { layer: "browser-switcher", text: "Tabs" },
+          displayed: [
+            { role: "button", label: "Back to page" }, { role: "button", label: "New tab", disabled: true },
+            { role: "button", label: "Open tab in position 1" },
+          ],
+        } as const;
+        expect(await ask(oneButton, browserTabs)).toMatchObject({ text: "[answer] No match", toolCalls: [] });
+        expect(await ask("Identify an available button on this screen", browserTabs))
+          .toMatchObject({ text: "[answer] Back to page", toolCalls: [] });
+        const canAdd = { ...browserTabs, displayed: [
+          { role: "field", label: "Find tabs", value: "private query" },
+          { role: "button", label: "Close all", consequence: "destructive" },
+          { role: "button", label: "New tab" },
+        ] } as const;
+        expect(await ask(oneButton, canAdd)).toMatchObject({ text: "[answer] New tab", toolCalls: [] });
+        expect(await ask("Name one enabled field here", canAdd)).toMatchObject({ text: "[answer] Find tabs", toolCalls: [] });
+        for (const change of [{ sensitive: true }, { staleReadback: true }, { signed: false }, { expired: true }]) {
+          expect(await ask(oneButton, { ...canAdd, ...change })).toMatchObject(unavailable);
+        }
+        const sharedButton = { ...canAdd, hosted: true, hostScreen: 'view: browser\n- button "New tab"' };
+        for (const options of [sharedButton, { ...sharedButton, retryCue: "Note from the agent host, not the person: try again" }]) {
+          const planned = await ask(oneButton, options);
+          expect(planned).toMatchObject({ toolChoice: "none", tools: [] });
+          expect(JSON.stringify(planned)).toContain("New tab");
+          expect(JSON.stringify(planned)).not.toMatch(/Find tabs|Close all|private query/u);
+        }
+        expect(JSON.stringify(await ask(oneButton, { ...sharedButton, hostScreen: 'view: browser\n- button "Close all"' })))
+          .not.toContain("New tab");
+        expect(await ask(oneButton + " and press it", sharedButton)).toMatchObject({ toolChoice: "auto" });
         selection = () => ({ text: "2" });
         for (const askForNames of ["List the field names", cityQuestion]) {
           expect(await ask(askForNames, busyPicker)).toMatchObject({ text: "[answer] Field “Search cities”.", toolCalls: [] });
@@ -4835,5 +4922,197 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const failed = new AlphaLocalPiiController({ stateDirectory: dir, runtime: after.runtime });
     expect((await failed.setEnabled(false)).available).toBe(false);
     expect(after.service.isEnabled()).toBe(false);
+  });
+
+  // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+  it("routes warmPii, scanPii, scanPiiBatch, and unloadPii over one keep-alive UDS even without a speech engine", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pii-uds-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const socketPath = path.join(dir, "local-llm.sock");
+    let connections = 0;
+    const frames: { op: string }[] = [];
+    const activeSockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      connections += 1;
+      activeSockets.add(socket);
+      socket.on("close", () => { activeSockets.delete(socket); });
+      socket.setEncoding("utf8");
+      let buf = "";
+      socket.on("data", (chunk: string) => {
+        buf += chunk;
+        while (true) {
+          const nl = buf.indexOf("\n");
+          if (nl < 0) break;
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const req = JSON.parse(line) as { id: string; op: string; text?: string; texts?: string[] };
+          frames.push(req);
+          if (req.op === "warmPii" || req.op === "unloadPii") {
+            socket.write(`${JSON.stringify({ id: req.id, ok: true })}\n`);
+          } else if (req.op === "scanPii") {
+            const text = req.text ?? "";
+            const needle = "alice@example.com";
+            const idx = text.indexOf(needle);
+            const startByte = idx >= 0 ? Buffer.byteLength(text.slice(0, idx), "utf8") : 0;
+            const endByte = idx >= 0 ? startByte + Buffer.byteLength(needle, "utf8") : 0;
+            const spans = idx >= 0 ? [{ kind: "EMAIL", value: needle, startByte, endByte, score: 0.99 }] : [];
+            socket.write(`${JSON.stringify({ id: req.id, ok: true, routed: spans.length > 0, spans })}\n`);
+          } else if (req.op === "scanPiiBatch") {
+            const results = (req.texts ?? []).map((text) => {
+              const needle = "555-0199";
+              const idx = text.indexOf(needle);
+              const startByte = idx >= 0 ? Buffer.byteLength(text.slice(0, idx), "utf8") : 0;
+              const endByte = idx >= 0 ? startByte + Buffer.byteLength(needle, "utf8") : 0;
+              const spans = idx >= 0 ? [{ kind: "PHONE", value: needle, startByte, endByte, score: 0.95 }] : [];
+              return { ok: true, routed: spans.length > 0, spans };
+            });
+            socket.write(`${JSON.stringify({ id: req.id, ok: true, results })}\n`);
+          }
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    onTestFinished(() => new Promise<void>((resolve) => {
+      for (const s of activeSockets) s.destroy();
+      server.close(() => resolve());
+    }));
+
+    const engine = localInferenceEngineFor(undefined, socketPath);
+    if (!engine || !engine.scanPiiBatch) throw new Error("expected local PII engine with batch scan");
+    const detector = { model: { name: "pii-detector" }, directory: dir, files: ["detector.gguf"] };
+    await Effect.runPromise(engine.warmPii({ detector }));
+
+    const emojiText = "👋 reach alice@example.com soon";
+    const single = await Effect.runPromise(engine.scanPii({ detector, text: emojiText }));
+    expect(single.routed).toBe(true);
+    expect(single.spans).toHaveLength(1);
+    const singleSpan = single.spans[0];
+    if (!singleSpan) throw new Error("expected single PII span");
+    expect(emojiText.slice(singleSpan.start, singleSpan.end)).toBe("alice@example.com");
+
+    const batch = await Effect.runPromise(engine.scanPiiBatch({
+      detector,
+      router: { model: { name: "router" }, directory: dir, files: ["router.gguf"] },
+      routeThreshold: 0,
+      nerThreshold: 0.65,
+      mode: "argmax",
+      texts: ["no secrets here", "call 555-0199 today"],
+    }));
+    expect(batch.results).toHaveLength(2);
+    expect(batch.results[0]?.spans).toEqual([]);
+    expect(batch.results[1]?.spans).toHaveLength(1);
+    const batchSpan = batch.results[1]?.spans[0];
+    if (!batchSpan) throw new Error("expected batch PII span");
+    expect("call 555-0199 today".slice(batchSpan.start, batchSpan.end)).toBe("555-0199");
+
+    expect(await Effect.runPromise(engine.scanPiiBatch({ detector, texts: [] }))).toEqual({ results: [] });
+    await Effect.runPromise(engine.unloadPii());
+    expect(connections).toBe(1);
+    expect(frames.map(({ op }) => op)).toEqual(["warmPii", "scanPii", "scanPiiBatch", "unloadPii"]);
+    const file = path.join(dir, "detector.gguf");
+    const routerFile = path.join(dir, "router.gguf");
+    expect(frames[0]).toMatchObject({ detectorPath: file, file });
+    expect(frames[1]).toMatchObject({ detectorPath: file, file, text: emojiText, mode: "recall_first", recallFirst: true });
+    expect(frames[1]).not.toHaveProperty("routeThreshold");
+    expect(frames[1]).not.toHaveProperty("routerPath");
+    expect(frames[2]).toMatchObject({
+      detectorPath: file, file, routerPath: routerFile, routerFile,
+      routeThreshold: 0, nerThreshold: 0.65, mode: "argmax", recallFirst: false,
+    });
+  });
+
+  // spec/app/settings/localPii.md, "Story: Enable or disable local PII redaction and load or unload its model"
+  it("fails closed when pii_entity_recognizer reports isLoaded() false", async () => {
+    const { runtime, service } = piiRuntime();
+    let loaded = false;
+    const serviceWithLoaded = {
+      ...service,
+      isLoaded: () => loaded,
+    };
+    const runtimeWithLoaded = {
+      ...runtime,
+      getService: (name: string) => name === PII_ENTITY_RECOGNIZER_SERVICE_NAME ? serviceWithLoaded : null,
+    };
+    const { plugin } = createAlphaAppsPlugin({ runtime: runtimeWithLoaded as never });
+    const post = (enabled: boolean) => callRoute(plugin.routes ?? [], "POST", LOCAL_PII_ROUTE_PATH, { body: { enabled } });
+    expect((await post(true)).status).toBe(503);
+    loaded = true;
+    const okRes = await post(true);
+    expect(okRes.status).toBe(200);
+    expect(okRes.body).toEqual({ enabled: true, loaded: true, available: true });
+    loaded = false;
+    const statusRes = await callRoute(plugin.routes ?? [], "GET", LOCAL_PII_ROUTE_PATH);
+    expect(statusRes.body).toEqual({ enabled: true, loaded: false, available: true });
+  });
+
+  // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+  it("redacts known vault secrets via the loopback passwords bridge with bearer auth and fails safe when unreachable", async () => {
+    const token = "a".repeat(64);
+    const seenAuth: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenAuth.push(req.headers.authorization ?? "");
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, code: "UNAUTHORIZED" }));
+        return;
+      }
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const { text } = JSON.parse(body) as { text: string };
+        const secret = "s3cr3t-vau1t-pw";
+        const start = text.indexOf(secret);
+        if (start < 0) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true, redacted: text, replacementCount: 0, matches: [] }));
+          return;
+        }
+        const end = start + secret.length;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          ok: true,
+          redacted: `${text.slice(0, start)}__ELIZA_SECRET_1__${text.slice(end)}`,
+          replacementCount: 1,
+          matches: [{ start, end, kind: "password", key: "entry-1" }],
+        }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const addr = server.address() as net.AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    expect(createLoopbackPasswordsRedactorBackend("https://evil.example", token)).toBeUndefined();
+    const backend = createLoopbackPasswordsRedactorBackend(baseUrl, token);
+    expect(backend).toBeDefined();
+    const ServiceCtor = createAlphaKnownSecretRedactorService(backend!);
+    expect(ServiceCtor.serviceType).toBe(KNOWN_SECRET_REDACTOR_SERVICE_NAME);
+    const svc = await ServiceCtor.start({} as never);
+
+    const custom = await svc.redactKnownSecrets("my password is s3cr3t-vau1t-pw!", (_value, kind) => `<REDACTED:${kind}>`);
+    expect(custom).toEqual({ redacted: "my password is <REDACTED:password>!", replacementCount: 1 });
+    const nativeRedacted = await svc.redactKnownSecrets("my password is s3cr3t-vau1t-pw!");
+    expect(nativeRedacted).toEqual({ redacted: "my password is __ELIZA_SECRET_1__!", replacementCount: 1 });
+    const redactor = svc.getRedactor();
+    expect(redactor.name).toBe("alpha-native-vault-redactor");
+    expect(redactor.redactKnownSecrets("my password is s3cr3t-vau1t-pw!").replacementCount).toBe(0);
+    const asyncResult = await redactor.redactKnownSecretsAsync?.(
+      "my password is s3cr3t-vau1t-pw!",
+      (span) => `<${span.kind}:${span.rawMatch.length}>`,
+    );
+    expect(asyncResult).toMatchObject({
+      redacted: "my password is <password:15>!",
+      replacementCount: 1,
+    });
+    const session = new SecretSwapSession({ knownSecretRedactor: redactor });
+    const swapped = await session.applyExternalKnownRedactorAsync("use s3cr3t-vau1t-pw now");
+    expect(swapped).not.toContain("s3cr3t-vau1t-pw");
+    expect(swapped).toMatch(/__ELIZA_SECRET_/);
+    expect(seenAuth).toEqual([`Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
+
+    const badAuthSvc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, "wrong")!).start({} as never);
+    expect(await badAuthSvc.redactKnownSecrets("keep s3cr3t-vau1t-pw")).toEqual({ redacted: "keep s3cr3t-vau1t-pw", replacementCount: 0 });
   });
 });
