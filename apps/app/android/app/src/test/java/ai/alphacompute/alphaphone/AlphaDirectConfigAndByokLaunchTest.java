@@ -126,6 +126,18 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertFalse(removed.getBoolean("text"));
         assertEquals("Undecided", removed.getString("mode"));
         assertEquals("own-key", AlphaAgentService.resolvedLlmMode(app));
+
+        int paused = removed.getInt("revision");
+        assertEquals("Accepted", session.check(app, session.visit(), 9, paused, "TextKey", input, cerebras));
+        var saveOnly = new JSONObject().put("action", "use").put("kind", "TextKey")
+            .put("expected", paused).put("ticket", 10);
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, saveOnly));
+        assertFalse(session.status(app).getBoolean("text"));
+        assertEquals("own-key", AlphaAgentService.resolvedLlmMode(app));
+        assertEquals("Accepted", session.check(app, session.visit(), 11, paused, "TextKey", input, cerebras));
+        var resumed = session.apply(app, () -> true, saveOnly.put("ticket", 12).put("mode", "OwnKey"));
+        assertEquals("OwnKey", resumed.getString("mode"));
+        assertTrue(resumed.getBoolean("text"));
     }
 
     // spec/app/account/provider.md, "Story: Choose Cloud or my key"

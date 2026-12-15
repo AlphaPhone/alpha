@@ -1794,6 +1794,57 @@ it('Keeps incompatible downloads removable and out of use (spec/app/account/prov
   expect(await absent.getByRole("button", { name: "Download" }).isDisabled()).toBe(true);
 });
 
+it.each(accountBuilds)('Reviews a %s key before saving and never silently resumes a paused engine (spec/app/account/provider.md, "Story: Use my own key")', async (build) => {
+  const { page, phone } = await preview("account");
+  if (build === "native") await selectNativeBuild(page);
+  await phone.getByRole("tab", { name: "AI", exact: true }).click();
+  const slot = phone.locator('[data-proto-id="ai-key-cerebras"]');
+  const card = phone.locator('[data-proto-id="ai-model-mode-card"]');
+  const check = async () => {
+    await slot.getByRole("button", { name: "Add key" }).click();
+    await slot.getByPlaceholder("Paste API key").fill("sample-key");
+    await slot.getByRole("button", { name: "Check key" }).click();
+  };
+  const review = phone.locator('[data-proto-id="ai-switch-key-dialog"]');
+  await slot.getByRole("button", { name: "Add key" }).click();
+  await slot.getByPlaceholder("Paste API key").fill("withdrawn-sample");
+  await phone.getByRole("tab", { name: "Overview", exact: true }).click();
+  await phone.getByRole("tab", { name: "AI", exact: true }).click();
+  expect(await slot.getByPlaceholder("Paste API key").count()).toBe(0);
+  await check();
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await slot.getByText("None", { exact: true }).waitFor();
+  await check();
+  if (build === "launcher") {
+    await review.getByRole("button", { name: "Save without switching" }).click();
+    const save = phone.locator('[data-proto-id="ai-save-key-dialog"]');
+    await save.getByRole("button", { name: "Save key" }).click();
+    await slot.getByText("Saved on device").waitFor();
+    expect(await card.getByRole("tab", { name: "Alpha Cloud" }).getAttribute("aria-selected")).toBe("true");
+    await card.getByRole("tab", { name: "Own API Key" }).click();
+    await review.getByRole("button", { name: "Confirm" }).click();
+  } else {
+    await review.getByRole("button", { name: "Use key" }).click();
+  }
+  await slot.getByRole("button", { name: "Remove" }).click();
+  await check();
+  await review.getByText("Cerebras receives your key, message, conversation and the context you allow.").waitFor();
+  expect(await review.getByRole("button", { name: "Save without switching" }).count()).toBe(0);
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await card.getByText("Save a text key to finish setup.").waitFor();
+  await check();
+  await review.getByRole("button", { name: "Use key" }).click();
+  await card.getByText("Using your saved Cerebras text key.").waitFor();
+  const voice = phone.locator('[data-proto-id="ai-key-voice"]');
+  await voice.getByRole("button", { name: "Add key" }).click();
+  await voice.getByPlaceholder("Paste API key").fill("sample-voice-key");
+  await voice.getByRole("button", { name: "Check key" }).click();
+  const saveVoice = phone.locator('[data-proto-id="ai-save-voice-dialog"]');
+  await saveVoice.getByRole("button", { name: "Save voice key" }).click();
+  await voice.getByText("Saved on device").waitFor();
+  await card.getByText("Using your saved Cerebras text key.").waitFor();
+});
+
 it('Shows the installed model only while it is active on this phone (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
   const { phone } = await preview("account");
   await phone.getByRole("tab", { name: "AI", exact: true }).click();

@@ -141,11 +141,19 @@ internal class FilesScreenHandlers(
     val newFolder: () -> Unit,
 )
 
+// spec/app/files/index.md, "The owner selects items of the place showing, all of them, or none, and a changed selection closes the sheets, telling the owner a share sheet sent nothing, and voids the delete confirmation"
+private fun FilesUiState.volumeRootListing(): Boolean =
+    currentDirectoryPath == rootPath && rootPath.startsWith('/') && rootPath.length > 1 &&
+        rootPath == FilesOrganizer.normalizePath(rootPath) && entries.all { row ->
+            row.name.isNotEmpty() && '/' !in row.name && row.name != "." && row.name != ".." &&
+                row.path == "$rootPath/${row.name}"
+        }
+
 private fun FilesUiState.selectionFolder(): Boolean =
     hasAllFilesAccess && !isOpenDocumentMode && !isHomeScreen && section == FilesSection.BROWSE &&
         listing == FilesListing.READY && !showsFilter && kindFilter == null && !hasOwnerDialog &&
         selectedInfoEntry == null && previewState == null && entries.isNotEmpty() &&
-        FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null &&
+        (FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null || volumeRootListing()) &&
         currentDirectoryPath.split('/').none { it == "." || it == ".." }
 
 internal fun FilesStore.filesScreenSurface(
@@ -243,7 +251,9 @@ internal fun FilesStore.filesScreenSurface(
         state.selection != null -> {
             if (!state.selectionFolder() || state.menu != null || FILES_CANCEL_SELECTION_LABEL !in frame.visible) return null
             selectionChange(FILES_CANCEL_SELECTION_LABEL, ::cancelSelection) { null }
-            if (state.canSelectAll) selectionChange(FILES_SELECT_ALL_LABEL, ::selectAll) { state.entries.toSet() }
+            if (state.currentDirectoryPath != state.rootPath && state.canSelectAll) {
+                selectionChange(FILES_SELECT_ALL_LABEL, ::selectAll) { state.entries.toSet() }
+            }
             "files-selection"
         }
         draft != null -> {

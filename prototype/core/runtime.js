@@ -564,6 +564,7 @@ function renderConfirmDialog(S) {
     title: c.title || "Confirm",
     description: c.description || "",
     scrimAct: "shell-confirm-cancel",
+    body: c.alternative ? ui.button(c.alternative) : "",
     actions: [
       ui.button({ label: c.cancelLabel || "Cancel", variant: "secondary", act: "shell-confirm-cancel", id: c.cancelId || "confirm-cancel-btn" }),
       ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: c.confirmId || "confirm-ok-btn", attrs: c.confirmAttrs }),

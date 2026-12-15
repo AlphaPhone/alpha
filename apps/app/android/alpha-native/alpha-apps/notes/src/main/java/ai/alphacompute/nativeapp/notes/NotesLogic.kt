@@ -53,6 +53,7 @@ data class VoiceNoteClip(
     val durationMs: Long,
     val createdEpochSec: Long,
     val transcript: String = "",
+    val draftTranscript: String = "",
 )
 
 internal data class PendingVoiceSave(val noteId: String, val revision: Long, val clips: List<VoiceNoteClip>)
@@ -71,7 +72,14 @@ data class VoiceRecordingUiState(
     val paused: Boolean = false,
     val resumeBlocked: Boolean = false,
     val discardReview: Any? = null,
+    val recoveredClip: String? = null,
+    val damaged: Boolean = false,
     val errorMessage: String? = null,
+)
+
+internal fun VoiceRecordingUiState.withLevel(elapsed: Long, level: Float) = copy(
+    elapsedMs = elapsed.coerceAtLeast(0L),
+    levels = (levels + level.coerceIn(0.08f, 1f)).takeLast(NotesVoiceContract.MAX_WAVEFORM_BARS),
 )
 
 data class VoicePlaybackUiState(
@@ -229,6 +237,7 @@ data class NotesUiState(
     val voiceRecording: VoiceRecordingUiState? = null,
     val voicePlayback: VoicePlaybackUiState = VoicePlaybackUiState(),
     val transcribingClipId: String? = null,
+    val retryTranscription: String? = null,
     val voiceStatusMessage: String? = null,
     val hasRecordAudioPermission: Boolean = false,
     val displayedRevision: Int? = null,
@@ -278,7 +287,7 @@ object NotesShareFormatter {
         }
         val transcriptLines = note.voiceClips
             .map { it.transcript.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !body.contains(it) }
         if (transcriptLines.isNotEmpty()) {
             parts += transcriptLines.joinToString("\n")
         }
@@ -424,7 +433,7 @@ class NotesStore(
     private val agentClient: NotesAgentClient? = null,
     trashClock: () -> Long = System::currentTimeMillis,
     eraseDeviceClip: (String) -> Boolean = { false },
-    private val onSyncEvent: ((NotesSyncEvent) -> Unit)? = null,
+    internal var onSyncEvent: ((NotesSyncEvent) -> Unit)? = null,
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
     val uiState: StateFlow<NotesUiState>
@@ -1144,7 +1153,7 @@ class NotesStore(
         _uiState.update { it.copy(hasRecordAudioPermission = granted) }
     }
 
-    fun beginVoiceRecording(noteId: String) {
+    fun beginVoiceRecording(noteId: String, foregroundOnly: Boolean = false) {
         _uiState.update { state ->
             state.copy(
                 voiceRecording = VoiceRecordingUiState(
@@ -1153,7 +1162,9 @@ class NotesStore(
                     elapsedMs = 0L,
                     levels = emptyList(),
                 ),
-                voiceStatusMessage = null,
+                voiceStatusMessage = if (foregroundOnly) {
+                    "Recording stops when you leave Notes. Allow notifications to keep recording in the background."
+                } else null,
             )
         }
     }
@@ -1169,8 +1180,12 @@ class NotesStore(
         return true
     }
 
-    internal fun confirmVoiceDiscard(shown: VoiceRecordingUiState): Boolean {
+    internal fun confirmVoiceDiscard(shown: VoiceRecordingUiState, retire: () -> Boolean = { true }): Boolean {
         if (shown.discardReview == null || !reviewVoiceDiscard(shown, false)) return false
+        if (!retire()) {
+            _uiState.update { it.copy(voiceStatusMessage = "Could not discard this recording. Try again.") }
+            return false
+        }
         cancelVoiceRecording("Voice recording discarded.")
         return true
     }
@@ -1189,18 +1204,56 @@ class NotesStore(
         _uiState.update { state ->
             val active = state.voiceRecording ?: return@update state
             if (!active.isRecording || active.paused) return@update state
-            val clamped = normalizedLevel.coerceIn(0.08f, 1f)
-            val nextLevels = (active.levels + clamped).takeLast(NotesVoiceContract.MAX_WAVEFORM_BARS)
-            state.copy(
-                voiceRecording = active.copy(
-                    elapsedMs = elapsedMs.coerceAtLeast(0L),
-                    levels = nextLevels,
-                ),
-            )
+            state.copy(voiceRecording = active.withLevel(elapsedMs, normalizedLevel))
         }
     }
 
     private val pendingVoiceSaves = mutableMapOf<String, Long>()
+    internal var voiceStored: ((VoiceNoteClip) -> Unit)? = null
+
+    // spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"
+    internal fun offerInterrupted(recorder: NotesVoiceRecorder) {
+        val state = uiState.value
+        if (state.voiceRecording != null || pendingVoiceSaves.isNotEmpty()) return
+        val known = state.notes.flatMap { it.voiceClips } + state.trashedNotes.flatMap { it.note.voiceClips }
+        val found = recorder.recover(known) ?: return
+        val note = state.notes.singleOrNull { it.id == found.note }
+        val id = if (note != null) {
+            if (state.editingNoteId != note.id) openNote(note.id)
+            note.id
+        } else {
+            createNote(folderId = null)
+        }
+        _uiState.update {
+            it.copy(
+                voiceRecording = VoiceRecordingUiState(
+                    noteId = id, isRecording = true, paused = true, elapsedMs = found.elapsed,
+                    recoveredClip = found.clip, damaged = found.damaged, resumeBlocked = found.damaged,
+                ),
+                voiceStatusMessage = if (found.damaged) "Recording damaged. Only Discard is available." else null,
+            )
+        }
+    }
+
+    internal fun keepInterrupted(shown: VoiceRecordingUiState, recorder: NotesVoiceRecorder) {
+        val state = uiState.value
+        val id = shown.recoveredClip ?: return
+        if (shown.damaged || state.voiceRecording !== shown || shown.noteId != state.editingNoteId) return
+        val saved = recorder.submitRecovered()
+        if (saved == null) {
+            _uiState.update { it.copy(voiceStatusMessage = "Could not save this recording. Check free storage.") }
+            return
+        }
+        finishVoiceRecording(shown.noteId, saved.filePath, saved.durationMs, id)
+    }
+
+    internal fun recoverable(visit: NotesEditorVisit): VoiceRecordingUiState? {
+        val state = uiState.value
+        return state.voiceRecording?.takeIf {
+            state.editor?.visit === visit && state.editingNoteId == it.noteId && it.paused &&
+                it.recoveredClip != null && !it.damaged
+        }
+    }
 
     internal fun pendingVoiceSave(): PendingVoiceSave? {
         val note = _uiState.value.editingNote ?: return null
@@ -1223,7 +1276,10 @@ class NotesStore(
 
     private fun keepVoiceNote(note: NoteEntry): Boolean = try {
         keepEdit(note)
-        note.voiceClips.forEach { pendingVoiceSaves.remove(it.id) }
+        note.voiceClips.forEach {
+            pendingVoiceSaves.remove(it.id)
+            voiceStored?.invoke(it)
+        }
         true
     } catch (_: Exception) {
         false
@@ -1326,84 +1382,106 @@ class NotesStore(
         return saved
     }
 
-    suspend fun transcribeVoiceClip(noteId: String, clipId: String): Boolean {
-        if (_uiState.value.transcribingClipId != null) return false
-        val note = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return false
-        val clip = note.voiceClips.firstOrNull { it.id == clipId } ?: return false
+    private var speechAttempt: Any? = null
+
+    // spec/app/notes/voice.md, "The owner cancels a transcription, and only the owner's Try again transcribes after a failure or a cancel"
+    internal fun cancelTranscription() {
+        val clip = uiState.value.transcribingClipId ?: return
+        speechAttempt = null
+        _uiState.update { it.copy(transcribingClipId = null, retryTranscription = clip, voiceStatusMessage = null) }
+    }
+
+    suspend fun transcribeVoiceClip(
+        noteId: String, clipId: String,
+        transcriber: NotesVoiceTranscriber = voiceTranscriber,
+        current: () -> Boolean = { true },
+    ): Boolean {
+        val start = uiState.value
+        val visit = start.editor?.visit ?: return false
+        if (start.editingNoteId != noteId || start.transcribingClipId != null || start.voicePlayback.isPlaying ||
+            start.voiceRecording != null || clipId in pendingVoiceSaves || !current()
+        ) return false
+        val clip = start.editingNote?.voiceClips?.singleOrNull { it.id == clipId } ?: return false
+        if (clip.draftTranscript.isNotEmpty()) return false
+        val attempt = Any()
+        speechAttempt = attempt
+        _uiState.update { it.copy(transcribingClipId = clipId, voiceStatusMessage = null) }
+        val result = try {
+            transcriber.transcribeFile(clip.filePath)
+        } catch (cancelled: CancellationException) {
+            if (speechAttempt === attempt) cancelTranscription()
+            throw cancelled
+        } catch (_: Exception) {
+            VoiceTranscriptionResult.Unavailable("Local transcription is unavailable.")
+        }
+        if (speechAttempt !== attempt) return false
+        val state = uiState.value
+        val target = state.editingNote
+        if (!current() || state.editor?.visit !== visit || target == null || target.voiceClips.none { it === clip } ||
+            state.voiceRecording != null
+        ) {
+            cancelTranscription()
+            return false
+        }
+        speechAttempt = null
+        val words = (result as? VoiceTranscriptionResult.Success)?.takeIf { it.local }?.text?.trim().orEmpty()
+        val staged = target.copy(voiceClips = target.voiceClips.map {
+            if (it === clip) it.copy(draftTranscript = words) else it
+        })
+        if (words.isEmpty() || !keepVoiceNote(staged)) {
+            val reason = (result as? VoiceTranscriptionResult.Unavailable)?.reason ?: "Could not keep the transcript on this device."
+            _uiState.update { it.copy(transcribingClipId = null, retryTranscription = clipId, voiceStatusMessage = reason) }
+            return false
+        }
         _uiState.update {
             it.copy(
-                transcribingClipId = clipId,
-                voiceStatusMessage = null,
+                notes = it.notes.map { note -> if (note === target) staged else note },
+                transcribingClipId = null,
+                retryTranscription = null,
+                voiceStatusMessage = "Transcript ready to review.",
             )
         }
-        val outcome = try {
-            voiceTranscriber.transcribeFile(clip.filePath)
-        } catch (cancelled: CancellationException) {
-            _uiState.update { it.copy(transcribingClipId = null) }
-            throw cancelled
-        } catch (_: Throwable) {
-            _uiState.update {
-                it.copy(
-                    transcribingClipId = null,
-                    voiceStatusMessage = "Transcription failed unexpectedly.",
-                )
-            }
+        return true
+    }
+
+    // spec/app/notes/voice.md, "The owner reads the new transcript, and adding it writes it to the note only as it was shown"
+    internal fun addTranscript(note: NoteEntry, clip: VoiceNoteClip, visit: NotesEditorVisit): Boolean {
+        val state = uiState.value
+        if (state.editor?.visit !== visit || state.editingNote !== note || note.voiceClips.none { it === clip } ||
+            clip.draftTranscript.isBlank() || state.transcribingClipId != null || state.voiceRecording != null
+        ) return false
+        val words = clip.draftTranscript
+        val body = when {
+            note.body.isBlank() -> words
+            words in note.body -> note.body
+            else -> note.body.trimEnd() + "\n\n" + words
+        }
+        val changed = note.copy(
+            body = body,
+            voiceClips = note.voiceClips.map {
+                if (it === clip) it.copy(transcript = words, draftTranscript = "") else it
+            },
+            updatedEpochSec = ++epochClock,
+            editedLabel = "Edited just now",
+        )
+        if (!keepVoiceNote(changed)) {
+            _uiState.update { it.copy(voiceStatusMessage = "Could not add the transcript. Check free storage and try again.") }
             return false
         }
-        val target = _uiState.value.notes.singleOrNull { current -> current.voiceClips.any { it === clip } }
-        if (target == null) {
-            _uiState.update { it.copy(transcribingClipId = null) }
-            return false
+        _uiState.update {
+            it.copy(
+                notes = it.notes.map { entry -> if (entry === note) changed else entry },
+                voiceStatusMessage = "Transcript added to note.",
+            )
         }
-        return when (outcome) {
-            is VoiceTranscriptionResult.Unavailable -> {
-                _uiState.update {
-                    it.copy(
-                        transcribingClipId = null,
-                        voiceStatusMessage = outcome.reason,
-                    )
-                }
-                false
-            }
-            is VoiceTranscriptionResult.Success -> {
-                val transcript = outcome.text.trim()
-                if (transcript.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            transcribingClipId = null,
-                            voiceStatusMessage = "No speech detected in this recording.",
-                        )
-                    }
-                    return false
-                }
-                mutateNote(target.id) { current ->
-                    val updatedClips = current.voiceClips.map { item ->
-                        if (item.id == clipId) item.copy(transcript = transcript) else item
-                    }
-                    val nextBody = when {
-                        current.body.isBlank() -> transcript
-                        current.body.contains(transcript) -> current.body
-                        else -> "${current.body.trimEnd()}\n\n$transcript"
-                    }
-                    current.copy(
-                        body = nextBody,
-                        voiceClips = updatedClips,
-                        editedLabel = "Edited just now",
-                    )
-                }
-                _uiState.update {
-                    it.copy(
-                        transcribingClipId = null,
-                        voiceStatusMessage = if (outcome.local) {
-                            "Transcribed and added to note"
-                        } else {
-                            "Transcript added to note"
-                        },
-                    )
-                }
-                true
+        if (body != note.body) {
+            try {
+                markDirty(note.id, immediate = false, fields = setOf(NoteField.BODY))
+            } catch (_: Exception) {
+                _uiState.update { it.copy(voiceStatusMessage = "Transcript saved on this device. Sync is pending.") }
             }
         }
+        return true
     }
 
     fun clearVoiceStatusMessage() {
@@ -2205,7 +2283,9 @@ object NotesAgentOpenHandler {
         syncTimeoutMs: Long = NotesStore.COLD_OPEN_SYNC_TIMEOUT_MS,
     ): Boolean {
         val target = verified.parseTarget()
-        if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "notes")) {
+        if (store.uiState.value.voiceRecording != null ||
+            target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "notes")
+        ) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
@@ -2273,6 +2353,7 @@ object NotesAgentOpenHandler {
                     throw e
                 }
             }
+            if (store.uiState.value.voiceRecording != null) return null
             return store.uiState.value.notes.singleOrNull(needle::matches)
                 ?.takeIf { !it.ownerOnly && (original == null || original.id == it.id) }
         }

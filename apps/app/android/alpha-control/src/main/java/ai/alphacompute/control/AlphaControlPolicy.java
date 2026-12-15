@@ -45,6 +45,8 @@ public final class AlphaControlPolicy {
 
     /** Activity substring markers blocked inside packages such as Play Store and GMS. */
     public static final Map<String, List<String>> BLOCKED_ACTIVITY_SUBSTRINGS;
+    public static final String FILES_PACKAGE = "ai.alphacompute.native.files";
+    static final String FILES_ACTIVITY = "ai.alphacompute.nativeapp.files.FilesActivity";
 
     /** Allowlisted keycode names mapped to Android KeyEvent constants. */
     public static final Map<String, Integer> ALLOWLISTED_KEY_CODES;
@@ -107,6 +109,7 @@ public final class AlphaControlPolicy {
         BLOCKED_PACKAGES = Collections.unmodifiableSet(blocked);
 
         Map<String, List<String>> activities = new HashMap<>();
+        activities.put(FILES_PACKAGE, List.of("DriveActivity"));
         activities.put("com.android.vending", List.of("PurchaseActivity", "BillingActivity", "FinskyBilling", "AuthActivity", "VerifyApps"));
         activities.put("com.google.android.gms", List.of("Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"));
         BLOCKED_ACTIVITY_SUBSTRINGS = Collections.unmodifiableMap(activities);
@@ -257,6 +260,17 @@ public final class AlphaControlPolicy {
             if (activity.contains(marker.toLowerCase(Locale.ROOT))) return true;
         }
         return false;
+    }
+
+    /** Files and secure Drive share one package. Only the actual Files activity can be observed. */
+    public static boolean isBlockedObservation(String packageName, String activityName) {
+        return isBlockedTarget(packageName, activityName)
+            || (FILES_PACKAGE.equals(packageName.trim()) && !FILES_ACTIVITY.equals(activityName));
+    }
+
+    /** A known activity is part of the original source even when Android reuses the window ID. */
+    public static boolean matchesObservedActivity(String expected, String actual) {
+        return expected == null || expected.isBlank() || expected.equals(actual);
     }
 
     public static boolean isEmergencySurface(String packageName, String activityName) {

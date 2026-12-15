@@ -135,6 +135,7 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
 
 /** Sensitive activity substrings blocked within otherwise installable packages such as Play Store and GMS. */
 export const BLOCKED_ACTIVITY_SUBSTRINGS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["ai.alphacompute.native.files", ["DriveActivity"]],
   ["com.android.vending", ["PurchaseActivity", "BillingActivity", "FinskyBilling", "AuthActivity", "VerifyApps"]],
   ["com.google.android.gms", ["Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"]],
 ]);
@@ -1234,6 +1235,7 @@ export class AlphaControlCoordinator {
     const targetKind: TargetKind = packageName === ""
       ? "NoTarget"
       : isBlockedTarget(packageName, activityName)
+        || (packageName === "ai.alphacompute.native.files" && activityName !== "ai.alphacompute.nativeapp.files.FilesActivity")
         ? "BlockedApp"
         : "AllowedApp";
     const suppressContent = tier === "TierNone" || protection !== "ScreenClear" || targetKind !== "AllowedApp";

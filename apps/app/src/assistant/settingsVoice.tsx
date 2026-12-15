@@ -8,8 +8,8 @@ import assistant from "./index.tsx";
 
 const ways: Record<Way, string> = {
   OnPhone: "On this phone",
-  ViaCloud: "Recordings, replies → Alpha Cloud",
-  ViaOwnKey: "Recordings, replies → your own key",
+  ViaCloud: "Talk uses Alpha Cloud. Dictation stays on this phone.",
+  ViaOwnKey: "On this phone (direct speech unavailable)",
 };
 
 /** Privacy's Voice row: where the owner's speech goes, as the voice area holds its route. */

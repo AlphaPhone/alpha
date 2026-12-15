@@ -847,6 +847,16 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
 
   const clear = page.getByRole("button", { name: "Clear filter", exact: true });
   await expect.element(clear).toBeEnabled();
+  await options.click();
+  await rename.click();
+  await field.fill("Unsubmitted private rename");
+  await pick(firstFolder).click();
+  await expect.element(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect.element(field).toHaveAttribute("data-screen-value-withheld", "");
+  expect(JSON.stringify(read()) ?? "").not.toContain("Unsubmitted private rename");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await pick(otherFolder).click();
+  await expect.element(page.getByRole("status").filter({ hasText: otherFolder })).toBeVisible();
   const fromOtherFolder = clear.element();
   const initialClear = read()?.offer?.controls.find(({ label }) => label === "Clear filter");
   expect(initialClear).toMatchObject({ id: expect.any(String) as unknown, role: "button" });
@@ -1640,13 +1650,47 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   world.notes.notes.unshift(note("reviewed-checklist-source", sourceTitle, sourceBody, world.now));
   world.notes.notes.unshift(note("oversized-checklist-source", oversizedTitle, oversizedBody, world.now));
   const originalCount = world.notes.notes.length;
+  const stored = world.notes.notes;
+  world.notes.notes = [];
   const { alpha, close } = await openOver(fakeWorld(world), only("view:Notes", "notice"), { world, surface: { mode: "app", view: "Notes" } });
   const offered = (label: string) => read()?.offer?.controls.find((one) => one.label === label);
   const press = async (id: string, reviewed?: true) => {
     const outcome = host.alphaThinScreen?.perform(id, undefined, reviewed);
     await expect.poll(() => outcome === "pending" ? host.alphaThinScreen?.status(id) : outcome).toBe("applied");
   };
-  await expect.element(page.getByRole("button", { name: "New note", exact: true })).toBeVisible();
+  // spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+  const newNote = page.getByRole("button", { name: "New note", exact: true });
+  await expect.element(newNote).toBeEnabled();
+  const refreshedEmpty = async () => {
+    const id = offered("New note")?.id ?? "";
+    expect(id).not.toBe("");
+    const held = Promise.withResolvers<void>();
+    world.notes.stateGate = held.promise;
+    try {
+      await later(alpha, 31_000);
+      await expect.element(newNote).toBeDisabled();
+    } finally {
+      delete world.notes.stateGate;
+      held.resolve();
+    }
+    await expect.element(newNote).toBeEnabled();
+    return id;
+  };
+  world.notes.revision += 1;
+  expect(host.alphaThinScreen?.perform(await refreshedEmpty())).toBe("refused");
+  const mounted = newNote.element();
+  const unchanged = await refreshedEmpty();
+  expect(newNote.element()).toBe(mounted);
+  await press(unchanged);
+  await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("");
+  await press(offered("Back to notes")?.id ?? "", true);
+  await expect.element(newNote).toBeEnabled();
+  expect(world.notes.notes).toEqual([]);
+  world.notes.notes = stored;
+  world.notes.revision += 1;
+  await later(alpha, 31_000);
+  await expect.element(page.getByRole("button", { name: `Open ${sourceTitle}`, exact: true })).toBeVisible();
+  await expect.element(newNote).toBeVisible();
   const create = offered("New note");
   expect(create).toMatchObject({ role: "button", id: expect.any(String) as unknown });
   await press(create?.id ?? "");

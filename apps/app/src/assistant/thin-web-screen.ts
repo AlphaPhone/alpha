@@ -335,6 +335,17 @@ type Capture = {
   readonly retained?: { readonly handle: readonly [string, Target]; readonly unaffected: (record: MutationRecord) => boolean };
 };
 
+// spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+function emptyNotesRefresh({ displayed, handles }: Capture, records: readonly MutationRecord[]): boolean {
+  if (displayed.layer !== "notes-list") return false;
+  const button = Array.from(handles.values()).find(({ seen, action, ownerReview }) =>
+    !ownerReview && seen.control.label === "New note" && action.kind === "navigation" && action.layer === "notes-editor")?.seen.element;
+  const group = button?.parentElement;
+  return !!group?.hasAttribute("data-alpha-notes-empty-actions") && displayed.anchor.contains(group)
+    && records.every(({ type, target, attributeName }) => type === "attributes" && target instanceof HTMLButtonElement
+      && target.parentElement === group && (attributeName === "disabled" || (target === button && attributeName === controlMarker)));
+}
+
 function retainedNavigation({ anchor, layer }: Displayed, handles: ReadonlyMap<string, Target>): Capture["retained"] {
   if (layer !== "notes-list" && layer !== "slack-new-dm") return undefined;
   const notes = layer === "notes-list";
@@ -454,7 +465,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void)
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
   let settling: { readonly id: string; outcome: Outcome } | undefined;
   const retireChanged = (records: readonly MutationRecord[]) => {
-    if (offered === undefined || records.length === 0) return;
+    if (offered === undefined || records.length === 0 || emptyNotesRefresh(offered, records)) return;
     const { displayed, retained } = offered;
     offered = retained && displayed.anchor.isConnected && records.every(retained.unaffected)
       ? { ...offered, handles: new Map([retained.handle]), review: new Map() } : undefined;

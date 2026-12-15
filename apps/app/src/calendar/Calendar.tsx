@@ -1575,6 +1575,8 @@ function FormOptionsCard({
   fields, e, editor, reminder, canEdit, plain, choosesCalendar, choosesRepeat, choosesAlert, offeredRepeats, offeredAlerts,
   repeatDraft, phoneChoice, alertChoice, destinations, destination, change, withExtras, picked,
 }: FormOptionsProps) {
+  const reminderRepeat = fields.reminderRepeat ?? "none";
+  const reminderAlert = fields.reminderAlert === undefined ? 0 : fields.reminderAlert;
   return (
     <CalendarFormCard className="gap-1 py-2 pr-3 pl-4">
       {choosesCalendar ? (
@@ -1585,6 +1587,7 @@ function FormOptionsCard({
                 data-calendar-destination={value} data-alpha-thin-control={value === "Phone" && phoneChoice.ref ? newEventLayer : undefined}
                 ref={value === "Phone" ? phoneChoice.ref : undefined}
                 onClick={() => {
+                  if (reminder && value === "Reminders") return;
                   if (value === "Phone") return phoneChoice.select();
                   if (value !== "Agent") return withExtras({ ...fields, calendar: value });
                   const { alert: _alert, ...rest } = fields;
@@ -1601,8 +1604,8 @@ function FormOptionsCard({
         <CalendarFormRow icon={<Repeat />}>
           <div role="group" aria-label="Repeat" className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
             {reminder ? reminderRepeats.map(({ repeat, label }) => (
-              <CalendarChip key={repeat} label={label} chosen={(fields.reminderRepeat ?? "none") === repeat} disabled={!canEdit}
-                onClick={() => change({ ...fields, reminderRepeat: repeat }, plain)} />
+              <CalendarChip key={repeat} label={label} chosen={reminderRepeat === repeat} disabled={!canEdit}
+                onClick={reminderRepeat === repeat ? undefined : () => change({ ...fields, reminderRepeat: repeat }, plain)} />
             )) : offeredRepeats.map(({ repeat, label }) => {
               const repeating = repeat !== "NoRepeat";
               const chosen = (fields.repeat ?? "NoRepeat") === repeat;
@@ -1631,8 +1634,8 @@ function FormOptionsCard({
       {reminder ? <CalendarFormRow icon={<Bell />}>
         <div className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
           {reminderAlerts.map(({ minutes, label }) => <CalendarChip key={label} label={label} disabled={!canEdit}
-            chosen={(fields.reminderAlert === undefined ? 0 : fields.reminderAlert) === minutes}
-            onClick={() => change({ ...fields, reminderAlert: minutes }, plain)} />)}
+            chosen={reminderAlert === minutes}
+            onClick={reminderAlert === minutes ? undefined : () => change({ ...fields, reminderAlert: minutes }, plain)} />)}
         </div>
       </CalendarFormRow> : null}
     </CalendarFormCard>
@@ -1715,6 +1718,7 @@ function dayChips(startDay: number, move: ReturnType<typeof moveToDay>, today: n
 const toDay = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? civilDay(new Date(`${value}T12:00`).getTime()) : NaN);
 
 const newEventLayer = "calendar-new-event";
+const editEventLayer = "calendar-edit-event";
 const editorReady = (state: Editor.Editor) => JSON.stringify([state.owner, state.draftId, state.form, state.target, state.revision, state.draft.edits, state.draft.base]);
 
 type RepeatChoice = NonNullable<Fields["repeat"]>;
@@ -1766,6 +1770,7 @@ function drawnTiming(form: Element) {
 type CalendarTimingStep = { readonly press: () => void; readonly thin?: CalendarTimeRowProps["thinEarlier"] };
 type TimingEdit = Extract<Editor.Event, { type: "setTiming" }>;
 type TimingDraft = {
+  readonly layer: typeof newEventLayer | typeof editEventLayer;
   readonly runtime: CalendarProps["runtime"];
   readonly day: number;
   readonly ready: string;
@@ -1773,15 +1778,21 @@ type TimingDraft = {
   readonly targetDay?: number;
 };
 
-function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields, targetDay }: TimingDraft, edit: TimingEdit) {
+function editableEventTiming(e: Editor.Editor, fields: Fields, owner: Editor.Editor["owner"], locked: boolean) {
+  return fields.calendar !== "Reminders" && !fields.allDay && !locked && !e.extras && !e.unreadable
+    && e.owner === owner && e.banner === "NoBanner";
+}
+
+function bindTimingStep(button: HTMLButtonElement | null, { layer, runtime, day, ready, fields, targetDay }: TimingDraft, edit: TimingEdit) {
   if (!button) return undefined;
   const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
   return thinScreenDestination(button, () => {
-    const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
+    const form = button.closest(`[data-alpha-thin-layer='${layer}']`);
     const drawn = form && drawnTiming(form);
     const before = readEditor();
     if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
       || editorReady(before) !== ready || before.day !== day || before.allDay || before.extras || before.unreadable
+      || (layer === editEventLayer ? before.form !== "EditEvent" || before.repeats : before.form !== "NewEvent")
       || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
     if (targetDay !== undefined) {
       const moved = shiftDays(fields.begin, targetDay - civilDay(fields.begin));
@@ -1799,7 +1810,7 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
 
 function timingStep(edit: TimingEdit, press: () => void, draft?: TimingDraft): CalendarTimingStep {
   if (draft === undefined) return { press };
-  return { press, thin: { layer: newEventLayer, ref: (button) => bindTimingStep(button, draft, edit) } };
+  return { press, thin: { layer: draft.layer, ref: (button) => bindTimingStep(button, draft, edit) } };
 }
 
 function FormTimingCard({
@@ -1821,12 +1832,12 @@ function FormTimingCard({
     <CalendarFormCard className="py-1 pr-2 pl-4">
       {!showsTime ? null : (
         <>
-          <CalendarTimeRow caption={reminder ? "Time" : "Start"} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)} thinField={thin}
+          <CalendarTimeRow caption={reminder ? "Time" : "Start"} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)} disabled={!canEdit} thinField={thin}
             onChange={(value) => setWall(startDay, value, (begin) => retime(begin, begin + length))}
             earlierLabel="Start earlier" laterLabel="Start later" onEarlier={earlier?.press} onLater={later?.press}
             thinEarlier={earlier?.thin} thinLater={later?.thin} />
           {reminder ? null : (
-            <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)} thinField={thin}
+            <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)} disabled={!canEdit} thinField={thin}
               onChange={(value) => setWall(endDay, value, (end) => retime(fields.begin, end))}
               earlierLabel="End earlier" laterLabel="End later" onEarlier={endEarlier?.press} onLater={endLater?.press}
               thinEarlier={endEarlier?.thin} thinLater={endLater?.thin} />
@@ -2011,7 +2022,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const returnsToCalendar = view.state?.open === 0 && view.state.reminder === 0 && view.state.overlay === "NoOverlay";
   const thinEdit = (returnsToEvent || returnsToCalendar) && e.owner === viewOwner && currentRow?.revision === e.revision
     && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
-  const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? newEventLayer : undefined;
+  const editorLayer = thinEdit ? editEventLayer : thinNew ? newEventLayer : undefined;
   const peopleScope = editorLayer === undefined ? undefined : { layer: editorLayer, ready: editorReady(e) };
   const thinDraft = peopleScope !== undefined && picking === undefined;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
@@ -2022,8 +2033,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     const changedTime = fields.reminderDateOnly === true && timeValue(begin) !== timeValue(fields.begin);
     change({ ...fields, begin, end, ...(changedTime ? { reminderDateOnly: false } : {}) }, timing(begin, end));
   };
-  const timingDraft = thinNew && thinDraft && peopleScope !== undefined && !fields.allDay && !e.extras && !e.unreadable
-    && e.owner === viewOwner && e.banner === "NoBanner" ? { runtime, day: e.day, ready: peopleScope.ready, fields } : undefined;
+  const timingDraft: TimingDraft | undefined = thinDraft && editorLayer !== undefined && editableEventTiming(e, fields, viewOwner, locked)
+    ? { layer: editorLayer, runtime, day: e.day, ready: editorReady(e), fields } : undefined;
   const length = fields.end - fields.begin;
   const lengthMinutes = Math.max(1, Math.round(length / 60_000));
   const startDay = civilDay(fields.begin);
@@ -2064,8 +2075,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
   const chips = chipDays.map(({ nextBegin, nextEnd, valid, ...chip }) => {
     const edit = timing(nextBegin, nextEnd);
-    if (locked || !canEdit || !editor.can(edit)) return chip;
-    const draft = valid && !chip.chosen && timingDraft ? { ...timingDraft, targetDay: chip.key } : undefined;
+    if (chip.chosen || locked || !canEdit || !editor.can(edit)) return chip;
+    const draft = valid && timingDraft ? { ...timingDraft, targetDay: chip.key } : undefined;
     const { press, thin } = timingStep(edit, () => moveStartTo(chip.key), draft);
     return { ...chip, onPick: press, thin };
   });

@@ -1979,6 +1979,24 @@ public final class AlphaFloatingOverlayControllerTest {
         for (String label : List.of("Ask Alpha", "Share", "Clear completed", "Delete", "Back", "More options")) {
             assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", menu, "button", label)), 1));
         }
+        var recording = "notes-recording-active";
+        var review = "notes-recording-discard-review";
+        var pause = nativeAction("notes", recording, "button", "Pause");
+        var resume = nativeAction("notes", recording, "button", "Resume");
+        var keep = nativeAction("notes", review, "button", "Keep");
+        for (var change : List.of(pause, resume)) {
+            assertEquals("Voice recording", AlphaNativeScreen.Offer.parse(notes, List.of(change), 1).text());
+            assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(change), 1));
+        }
+        assertEquals("Discard this recording?", AlphaNativeScreen.Offer.parse(notes, List.of(keep), 1).text());
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(pause, resume), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(keep, pause), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", recording, "field", "Pause")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", review, "button", "Resume")), 1));
+        for (String denied : List.of("Discard", "Stop recording", "Record voice", "Private note title")) {
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", recording, "button", denied)), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", review, "button", denied)), 1));
+        }
         var analysis = "notes-editor-analysis";
         var dismiss = nativeAction("notes", analysis, "button", "Close note analysis");
         dismiss.getExtras().putString("text", "Private synthetic note analysis");

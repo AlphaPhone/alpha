@@ -23,6 +23,11 @@ public final class AlphaSuitePolicyTest {
         String request = "notes-c54c40df-7eb4-4cfe-ad11-6095294b63c2";
         int window = SavedNoteSpeech.MAX_WAV_BYTES;
         assertTrue(SavedNoteSpeech.admits("ai.alphacompute.notes", request, window));
+        assertTrue(SavedNoteSpeech.admits("ai.alphacompute.native.notes", request, window));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.native.notes.extra", request, window));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.native.notes", request, window + 2));
+        assertFalse(SavedNoteSpeech.admits("ai.alphacompute.native.notes", "dictation-" + request, window));
+        assertFalse(SavedNoteSpeech.admits(null, request, window));
         assertFalse(SavedNoteSpeech.admits("ai.alphacompute.alphaphone", request, window));
         assertFalse(SavedNoteSpeech.admits("ai.alphacompute.wallet", request, window));
         assertFalse(SavedNoteSpeech.admits("ai.alphacompute.notes", "dictation-c54c40df-7eb4-4cfe-ad11-6095294b63c2", window));
@@ -5274,7 +5279,7 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/interact"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/trash/erase"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/ask"));
-        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/notes/transcription?format=wav"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/notes/transcription?format=wav"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/delete"));
 
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.overlay", "/api/chat"));

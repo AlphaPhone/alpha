@@ -125,6 +125,12 @@ public final class AlphaControlPolicyTest {
             AlphaControlPolicy.ScreenProtection.ScreenClear, 2, 5, List.of(node));
         check(executor.postLeasedTree(null, other, access, () -> true) == 0, "changed app refused");
         check(executor.postLeasedTree(null, replaced, access, () -> true) == 0, "changed window refused");
+        for (String next : List.of("AnotherActivity", "")) {
+            var swapped = new AlphaAccessibilityService.CapturedObservation(10, screen.packageName, next, screen.webUri,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 2, screen.primaryWindowId, List.of(node));
+            check(executor.postLeasedTree(null, swapped, access, () -> true) == 0 && wire.size() == 1,
+                "a changed or missing activity cannot inherit a lease in the same window");
+        }
         check(executor.postLeasedTree(null, screen, access, () -> false) == 0 && wire.size() == 1,
             "no content sent after leaving the window");
         check(executor.postObservation(null, screen, null, full, null, () -> false, null) == 0 && wire.size() == 1,
@@ -159,12 +165,46 @@ public final class AlphaControlPolicyTest {
         check(!AlphaUiControlExecutor.matchesCaptureWindow(locked, "reader", 4), "locked before publish");
     }
 
+    @Test
+    public void filesWindowNeedsFreshActivityEvidenceAfterDriveOrAnUnknownState() {
+        String pkg = "ai.alphacompute.native.files";
+        String files = "ai.alphacompute.nativeapp.files.FilesActivity";
+        String drive = "ai.alphacompute.nativeapp.files.drive.DriveActivity";
+        int state = android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+        int windows = android.view.accessibility.AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+        check(!AlphaControlPolicy.isBlockedTarget(pkg, null), "package discovery stays available");
+        check(AlphaControlPolicy.isBlockedObservation(pkg, null), "a missing activity is not Files");
+        int bound = AlphaAccessibilityService.nextFilesWindow(-1, state, pkg, files, 42, 0);
+        check(bound == 42, "Files named the window");
+        check(AlphaAccessibilityService.nextFilesWindow(bound, windows, null, null, 55, 0) == bound, "overlay churn");
+        check(AlphaAccessibilityService.nextFilesWindow(bound, state, null, null, 42, 0) < 0, "owner disappeared");
+        check(files.equals(AlphaAccessibilityService.activityOnWindow(pkg, files, bound, 42)), "current Files");
+        check(AlphaAccessibilityService.activityOnWindow(pkg, files, bound, 43).isEmpty(), "different window");
+        check(AlphaAccessibilityService.nextFilesWindow(bound, windows, "", "", 42,
+            android.view.accessibility.AccessibilityEvent.WINDOWS_CHANGE_REMOVED) < 0, "removed window");
+        for (String next : List.of("", "android.view.View", drive, "other.Unknown")) {
+            int retired = AlphaAccessibilityService.nextFilesWindow(bound, state, pkg, next, 42, 0);
+            check(retired < 0, "same-window change revokes Files identity");
+            String cached = AlphaAccessibilityService.resolveNextActivity(pkg, pkg, files, next);
+            String actual = AlphaAccessibilityService.activityOnWindow(pkg, cached, retired, 42);
+            check(AlphaControlPolicy.isBlockedObservation(pkg, actual), "unconfirmed or secure Files activity");
+            check("BLOCKED_PACKAGE".equals(AlphaUiControlExecutor.checkLiveForegroundForOp(
+                "ui_read_tree", Display.DEFAULT_DISPLAY, pkg, pkg, actual, false)), "tree denied");
+            var sample = new AlphaAccessibilityService.CapturedObservation(1, pkg, actual, null,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 42, List.of());
+            check(!AlphaUiControlExecutor.matchesCaptureWindow(sample, pkg, 42), "unconfirmed screenshot refused");
+        }
+    }
+
     /** Verify blocked packages, Play Store billing activities, HTTPS URLs, screen protection, and keycode allowlists. */
     @Test
     public void testPolicyRules() {
         check(AlphaControlPolicy.isBlockedTarget("com.android.permissioncontroller", null), "permissioncontroller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.packageinstaller", null), "packageinstaller must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("com.android.settings", null), "settings must be blocked");
+        check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.drive.DriveActivity"), "Drive must be blocked before sign-in");
+        check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.native.files", ".drive.driveactivity"), "short Drive name");
+        check(!AlphaControlPolicy.isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.FilesActivity"), "Files has independent permission checks");
         for (String target : List.of("ai.alphacompute.native.assistant", "ai.alphacompute.native.calendar", "ai.alphacompute.os.overlay", "ai.alphacompute.os.settings")) {
             check(AlphaControlPolicy.isBlockedTarget(target, null), target + " must be blocked");
         }
