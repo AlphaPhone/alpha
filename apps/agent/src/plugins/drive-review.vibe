@@ -40,15 +40,29 @@ module node {
     readonly current: () => boolean
     readonly decide: (approved: boolean) => void
     shown: boolean
+    settled: boolean
   }
+
+  const maxReviewsPerTurn = 6
 
   class DriveReviews {
     pending?: Offer
     private ready = Promise.withResolvers<Offer>()
-    private lastTurn = ""
+    private activeTurn = ""
+    private activeCount = 0
+    private declinedTurn = ""
+    private executing?: { readonly turn: string; readonly action: string }
+
+    finishExecution(turn: string, action: string): void {
+      if (this.executing?.turn === turn && this.executing.action === action) {
+        this.executing = undefined
+      }
+    }
 
     async confirm(details: { turn: string; room: string; action: string; account: string; parameters: object }, active: () => boolean, outer?: AbortSignal): Promise<boolean> {
-      if (this.pending || this.lastTurn === details.turn || !active()) return false
+      if (this.pending || this.executing || !active() || this.declinedTurn === details.turn) return false
+      const count = this.activeTurn === details.turn ? this.activeCount : 0
+      if (count >= maxReviewsPerTurn) return false
       const { turn, room, action } = details
       const expiresAt = Date.now() + 60_000
       const card = JSON.stringify({ ...details, id: randomUUID(), expiresAt,
@@ -62,17 +76,35 @@ module node {
       if (!current()) return false
       const decision = Promise.withResolvers<boolean>()
       const expire = () => decision.resolve(false)
-      const offer = { turn, room, action, card, digest, current, decide: decision.resolve, shown: false }
-      this.lastTurn = turn
+      let approved = false
+      const decide = (choice: boolean) => {
+        if (choice && current()) {
+          approved = true
+          this.executing = { turn, action }
+        } else {
+          this.declinedTurn = turn
+        }
+        decision.resolve(choice)
+      }
+      const offer: Offer = { turn, room, action, card, digest, current, decide, shown: false, settled: false }
+      this.activeTurn = turn
+      this.activeCount = count + 1
       this.pending = offer
       signal.addEventListener("abort", expire, { once: true })
       this.ready.resolve(offer)
+      let ok = false
       try {
-        return await decision.promise && current()
+        ok = await decision.promise && current()
+        if (!ok) {
+          this.finishExecution(turn, action)
+          this.declinedTurn = turn
+        }
+        return ok
       } finally {
         signal.removeEventListener("abort", expire)
-        this.pending = undefined
+        if (this.pending === offer) this.pending = undefined
         this.ready = Promise.withResolvers<Offer>()
+        if (!ok && approved) this.finishExecution(turn, action)
       }
     }
 
@@ -88,19 +120,25 @@ module node {
           || typeof action !== "string" || !action.startsWith("DRIVE_") || Object.keys(request).length !== (prepare ? 4 : 6)
           || (!prepare && (phase !== "decide" || typeof approved !== "boolean" || typeof digest !== "string"))) return invalid
         if (signal.aborted) return stale
-        if (prepare && !this.pending && this.lastTurn === turn) return stale
+        if (prepare && !this.pending && (
+          this.declinedTurn === turn
+          || this.executing?.turn === turn
+          || (this.activeTurn === turn && this.activeCount >= maxReviewsPerTurn)
+        )) return stale
         if (prepare && !this.pending) {
           await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => this.ready.promise), 12_000), { signal })
         }
         const offer = this.pending
-        if (!offer || signal.aborted || !offer.current() || offer.action !== action || offer.room !== room || offer.turn !== turn) return stale
+        if (!offer || offer.settled || signal.aborted || !offer.current() || offer.action !== action || offer.room !== room || offer.turn !== turn) return stale
         if (prepare) {
           if (offer.shown) return stale
           offer.shown = true
           return { status: 200, body: { card: offer.card, digest: offer.digest } }
         }
         if (!offer.shown || offer.digest !== digest) return stale
+        offer.settled = true
         offer.shown = false
+        this.pending = undefined
         offer.decide(approved === true)
         return { status: 200, body: { settled: true } }
       },
@@ -113,6 +151,57 @@ module node {
     const host = new DriveReviews()
     hosts.set(runtime, host)
     return host.route
+  }
+
+  function readFailureRefusal(operation: string, result: ActionResult): ActionResult {
+    const data = asRecord(result.data)
+    const failure = readString(data, "failure")
+    const reason = readString(data, "reason")
+    const refusal = readString(data, "refusal")
+    if (refusal === "grant-revoked") return refused(withheld, "withdrawn")
+    if (refusal === "not-connected" || refusal === "account-not-found") {
+      return refused("Check the connected Drive account and its permissions.", refusal)
+    }
+    if (failure === "reauth-required") {
+      return refused("Google Drive access expired or was revoked. Reconnect Google Drive in Settings.", "reauth-required")
+    }
+    if (failure === "account-changed") return refused(withheld, "account-changed")
+    if (failure === "capability-missing") {
+      return refused("Google Drive does not have the required permission for this action.", "capability-missing")
+    }
+    if (failure === "offline") {
+      return refused("Google Drive could not be reached right now. Try again when online.", "offline")
+    }
+    if (failure === "rate-limited") {
+      return refused("Google Drive rate limit reached. Try again shortly.", "rate-limited")
+    }
+    if (failure === "export-too-large") {
+      return refused("This file exceeds Google's 10 MiB export limit. Open it directly in Drive.", "export-too-large")
+    }
+    if (failure === "content-too-large") {
+      return refused("This file is too large to read in chat. Try a smaller range or open it in Drive.", "content-too-large")
+    }
+    if (failure === "abuse-warning") {
+      return refused("Google flagged this file for abuse or malware. Open it directly in Drive if you trust it.", "abuse-warning")
+    }
+    if (failure === "service-unavailable") {
+      return refused("Google Drive could not complete this request right now. Try again later.", "service-unavailable")
+    }
+    if (reason === "not-found") {
+      return refused("Google Drive could not find that file or your connected account does not have access to it.", "not-found")
+    }
+    if (reason === "insufficient-file-permissions") {
+      if (operation === "LIST_ACCESS_PROPOSALS") {
+        return refused("Google Drive only lets file owners or approvers list pending access requests on a file.", "insufficient-file-permissions")
+      }
+      if (operation === "LIST_PERMISSIONS") {
+        return refused("Google Drive does not allow listing sharing permissions on this file for your connected account. Only file owners or editors with sharing permission can view the full permissions list.", "insufficient-file-permissions")
+      }
+    }
+    if (reason === "file-permission-denied") {
+      return refused("Google Drive denied reading or exporting this file. Check that your connected account has permission to view and copy or export it.", "file-permission-denied")
+    }
+    return refused("Drive could not read that item. Check the request in Drive.", "read-failed")
   }
 
   function boundedRead(result: ActionResult, operation: string, limit: number): ActionResult {
@@ -245,19 +334,26 @@ module node {
         if (Object.entries(input).some(([key, value]) => value != null && value !== "" && !(key === "tab" && value === "home"))) {
           return refused("Open Drive first, then choose a file, folder or tab.", "root-only")
         }
+        let approvedShow = false
         if (askBeforeActingOf(message)) {
           if (!host || typeof turn !== "string" || !uuid.test(turn) || !room) return refused(noReviewer, "phone-required")
-          if (!(await host.confirm(
+          approvedShow = await host.confirm(
             { turn, room, action: name, account: "", parameters: {} }, () => hosts.get(runtime) === host, signal,
-          )) || !(await owner())) return refused("Opening Drive was not approved. Nothing was opened.", "unconfirmed")
+          )
+          if (!approvedShow) return refused("Opening Drive was not approved. Nothing was opened.", "unconfirmed")
         }
-        const views = runtime.actions.find((candidate) => candidate.name === "VIEWS")
-        const navigation = { ...options, parameters: { view: "drive" } }
-        if (!views || !await views.validate(runtime, message, state, navigation)) return refused("Drive cannot be opened here.", "no-renderer")
-        const answer = await views.handler(runtime, message, state, navigation)
-        const handoff = findViewActionHandoff([{ actionName: "VIEWS", success: answer.success, values: answer.values }])
-        if (!handoff?.navigationPrepared || handoff.navigationBinding?.viewId !== "drive") return refused("Drive cannot be opened here.", "not-prepared")
-        return { ...answer, data: { values: handoff } }
+        try {
+          if (approvedShow && !(await owner())) return refused("Opening Drive was not approved. Nothing was opened.", "unconfirmed")
+          const views = runtime.actions.find((candidate) => candidate.name === "VIEWS")
+          const navigation = { ...options, parameters: { view: "drive" } }
+          if (!views || !await views.validate(runtime, message, state, navigation)) return refused("Drive cannot be opened here.", "no-renderer")
+          const answer = await views.handler(runtime, message, state, navigation)
+          const handoff = findViewActionHandoff([{ actionName: "VIEWS", success: answer.success, values: answer.values }])
+          if (!handoff?.navigationPrepared || handoff.navigationBinding?.viewId !== "drive") return refused("Drive cannot be opened here.", "not-prepared")
+          return { ...answer, data: { values: handoff } }
+        } finally {
+          if (approvedShow && host && typeof turn === "string") host.finishExecution(turn, name)
+        }
       }
 
       const client = agentDriveClient(runtime)
@@ -288,6 +384,7 @@ module node {
         return selected
       }
       let dispatched = false
+      let executing = false
       try {
         const account = await grant()
         if (!account) return refused("Check the connected Drive account and its permissions.", "not-connected")
@@ -318,11 +415,12 @@ module node {
         if (write && !(await same())) return refused(withheld, "withdrawn")
         const approved = await host.confirm({ turn, room, action: name, account: account.email || account.label || account.connectionId, parameters }, live, signal)
         if (!approved) return refused("The Drive request was not approved. Nothing was done.", "unconfirmed")
+        executing = true
         if (!(await same())) return refused(withheld, "withdrawn")
         if (!card) {
           const result = await action.handler(runtime, cleanMessage, cleanState, args)
           if (!(await same())) return refused(withheld, "withdrawn")
-          return result.success ? boundedRead(result, operation, limit) : refused("Drive could not read that item. Check the request in Drive.", "read-failed")
+          return result.success ? boundedRead(result, operation, limit) : readFailureRefusal(operation, result)
         }
         const receipt = await runApprovedDriveAction(card, cleanMessage, async (confirmed) => {
           dispatched = true
@@ -341,6 +439,8 @@ module node {
         return { success: true, text: wrapUntrustedDriveData(operation, receipt.text ?? "").text }
       } catch {
         return dispatched ? refused(uncertain, "in-doubt") : refused(withheld, "withdrawn")
+      } finally {
+        if (executing) host.finishExecution(turn, name)
       }
     }
     const wrapped = { ...action, handler: handle }

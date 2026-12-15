@@ -312,7 +312,7 @@
         "f6709ac9f1c5"
       ],
       "Story: Reach my account's services from the app / Each route of Alpha's cloud table is one of eliza's device routes by method and path, buffered, outside sign-in, and needs no fresh or stepped-up session": [
-        "c5e0ab1aee53",
+        "2ae1d4c25d5b",
         "69948944d733"
       ],
       "Story: Reach my account's services from the app / The table lists every route Alpha's screens and eliza's managed mail client send, each with the query keys they send": [
@@ -487,10 +487,14 @@
         "e4a6750bd224",
         "70d1e3eb2bb2"
       ],
+      "Story: Run Alpha's agent on the phone / Only the signed-in native launch can derive a workflow approval notice identity": [
+        "12e21be47dc6",
+        "a0f0c35eb1eb"
+      ],
       "Story: Run Alpha's agent on the phone / The native route inventory includes the phone's private Drive review": [
         "244e77bf4cf1",
-        "5c8688c5040f",
-        "fd65efbf9763"
+        "8ed8c6b37c0a",
+        "b11b3af64cb3"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "ded78383e1ab",
@@ -500,7 +504,7 @@
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "11a18d37efc4"
+        "8825dcfe3315"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "ed9f0e100a3b",
@@ -4472,8 +4476,8 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "7da7403f2115",
-        "66443768ff3e",
+        "c50b6e8ff0b7",
+        "042cb5a27bc3",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear": [
@@ -4483,7 +4487,7 @@
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": [
         "e4cc90718da8",
         "c64f79cef094",
-        "35d7aecb78f5"
+        "cf1f0c7f9ac2"
       ],
       "## Story: Keep reviewed email and voice-note context out of my request words": [
         "0e14bcc1cc84"
@@ -4796,7 +4800,7 @@
         "1eed94348bb2"
       ],
       "Story: Find a setting and come back / A row opens only an admitted page that hangs from the page showing, at its top": [
-        "c49b689679eb",
+        "42f7e753b563",
         "e070f5bab3fd",
         "1eed94348bb2"
       ],
@@ -4871,7 +4875,7 @@
         "8bb451be0333"
       ],
       "Story: Find a setting and come back / The carrier identifiers and Phone are sensitive screens, only on a phone": [
-        "2490952ad031",
+        "23fdc32116b6",
         "cdc761fa0108",
         "8bb451be0333"
       ],
@@ -6730,6 +6734,10 @@
         "fe51b213aced",
         "a467f1575f89"
       ],
+      "Story: Write an event / A private quick reminder is sent once, then checked by its own identity": [
+        "f3f5b2ee36ca",
+        "3df319930468"
+      ],
       "Story: Write an event / Moving a completed reminder keeps its edited draft on screen until the owner approves rescheduling": [
         "bdf0e183ebd8",
         "591a80e1f5a3",
@@ -7045,12 +7053,12 @@
       ],
       "Story: See my days / Only the newest answer for each source is shown, and only while it may still be read": [
         "1e428515a9f7",
-        "acb61f5b8eb6",
+        "627dae57a147",
         "37235a3b42f1"
       ],
       "Story: See my days / A read the phone cut short, or Google gave only in part, is shown as limited, never as complete": [
         "1a90b0f4e38f",
-        "f59ae0a4b55d",
+        "7acc47702243",
         "9c5184ace8da"
       ],
       "Story: See my days / Rows shown are for the day the calendar is anchored to, from a source it may read": [
@@ -7174,7 +7182,7 @@
       "Story: See my agent's Google Calendar / Connecting an account reads the day from Google; disconnecting takes its rows away at once": [
         "0ded8f09197d",
         "3f8217c9b99b",
-        "9ff655753b48"
+        "78542ee8cf42"
       ],
       "Story: See my agent's Google Calendar / Without an account the phone's calendar still shows": [
         "e3b0c44298fc",
@@ -7196,18 +7204,22 @@
       ],
       "Story: See reminders among my events / A day is empty only when every source it may read answered whole with nothing, no calendar is hidden, and there are no reminders": [
         "47d6c629a4e4",
-        "77f072d385cc",
+        "94b94d5ce7a4",
         "be8dffb4e787"
       ],
       "Story: See reminders among my events / A day can be empty, with Google alone too": [
         "e3b0c44298fc",
         "c81913d27542",
-        "88c49e984be0"
+        "b5949255ece4"
       ],
       "Story: See reminders among my events / Reminders can show among events": [
         "e3b0c44298fc",
         "da88e78604dc",
         "9c5184ace8da"
+      ],
+      "Story: See reminders among my events / Only the owner can complete or reschedule a selected reminder": [
+        "e78e5db81df7",
+        "d1505425f722"
       ],
       "Story: See reminders among my events / Opening a reminder shows that reminder by itself until I go back": [
         "721c7c079e93",
@@ -7223,19 +7235,19 @@
         "c52489901244"
       ],
       "Story: Look at an event / Schedule and Search open an event in the loaded window without changing the selected day": [
-        "b59186d63bae",
-        "f9d0d975aa51",
+        "3fa315637804",
+        "fa81b98528d9",
         "fc6a176fc3fc"
       ],
       "Story: Look at an event / Opening an invitation over the days keeps the selected day and leaves the answer to the owner": [
         "af47385be49c",
         "334d3a673780",
-        "a9071842d238"
+        "134d2defef31"
       ],
       "Story: Look at an event / An event in a loaded neighboring column opens without changing the selected day": [
         "04deeee2e0c8",
         "d0c6a6f94868",
-        "2e208a2b13e9"
+        "2b300d25572d"
       ],
       "Story: Look at an event / Each detail of the phone's shown is inspected by the phone, and only the newest inspection counts": [
         "60caf692a0d3",
@@ -8079,7 +8091,7 @@
         "558b19e55db2"
       ],
       "Story: Frame the shot / Focus is written to the lens one tap at a time, and only for the newest tap": [
-        "52b24bc6b7da",
+        "6080f014530a",
         "dbb075b66efd",
         "558b19e55db2"
       ],
@@ -9226,8 +9238,8 @@
         "c941dd16f1dd"
       ],
       "Story: Keep digests to their owner and through a restart / Android supplies one verified view of retained results and background checks": [
-        "173c2addc5a2",
-        "8c26452c2282",
+        "e072642416c9",
+        "015c0980104c",
         "3005f6e55bbf"
       ]
     },
@@ -14738,9 +14750,9 @@
         "c86139d3696b"
       ],
       "Story: Look at a place / The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app": [
-        "de6cf8338a84",
-        "87824c8043c2",
-        "d68667cf45c9"
+        "7a77b76d0462",
+        "8b88533097fe",
+        "cf1198472487"
       ],
       "Story: Look at a place / A copied number is told: \"Number copied\" or \"Couldn't copy\"": [
         "e3b0c44298fc",
@@ -14755,7 +14767,7 @@
       "Story: Look at a place / A place outside every region the provider covers keeps its coordinates and says so": [
         "55aef55c7d83",
         "0fffa25db324",
-        "feb5c266327f"
+        "7d781e7c2e8d"
       ],
       "Story: Look at a place / A saved place can be on the card": [
         "e3b0c44298fc",
@@ -14968,8 +14980,8 @@
         "99e275c74f0b"
       ],
       "Story: Use my location / \"Use my location\" locates once when allowed, asks when it may, and otherwise opens Settings": [
-        "45bd6362f876",
-        "702409bce0c9",
+        "9e7ca03f64a2",
+        "266a4313a27d",
         "6fb07b28bb62"
       ],
       "Story: Use my location / Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit": [
@@ -20446,8 +20458,8 @@
         "3d538253da83"
       ],
       "Story: Hear what my agent tells me on my phone / The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's": [
-        "d26e0dc0c732",
-        "18fa6bfb8819"
+        "47bb86057158",
+        "4948305d4249"
       ],
       "Story: Hear what my agent tells me on my phone / The phone shows only agent notices whose links the installed build can open": [
         "0b903de2bd8d",
@@ -21106,8 +21118,8 @@
         "8144e4ad7731"
       ],
       "Story: Read what my carrier needs to activate a SIM / Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused": [
-        "fd1116f7467d",
-        "f85cad502e9a",
+        "33fa4be93903",
+        "b04a4905e01b",
         "9b7167aa51e8"
       ],
       "Story: Read what my carrier needs to activate a SIM / The identifiers are read only when the owner taps Show identifiers, one read at a time, with ten seconds to answer, and a new read forgets the last": [
@@ -24026,7 +24038,7 @@
     },
     "spec/app/voice/dictation.md": {
       "@document": [
-        "18f063eb84d5"
+        "c74235f8b4b1"
       ],
       "## Story: Dictate instead of typing": [
         "8a2aeb056e9c"
@@ -24194,8 +24206,8 @@
         "c8a48e5b8c62"
       ],
       "Story: Hold a spoken conversation / On-device Talk audio stays in the current owner's native capture and resident recognizer": [
-        "a98470af7064",
-        "bfe5cc521209",
+        "c622e5738384",
+        "33fa78124380",
         "e18e91d946fa"
       ],
       "Story: Hold a spoken conversation / The floating pill respects the sheet's draft and the active reading": [
@@ -24203,7 +24215,7 @@
         "e50233edaf4d"
       ],
       "Story: Hold a spoken conversation / The speech pipeline warms on startup, foreground return and account readiness without opening the microphone": [
-        "a1a7cd92f3e3",
+        "ed6745f1126d",
         "d326ec7ff6f6",
         "b5d08ec64983"
       ],
@@ -24232,12 +24244,12 @@
         "eca9f7e098c6"
       ],
       "Story: Hold a spoken conversation / The microphone opens for the current session only, and a microphone that cannot open fails the conversation": [
-        "f2a4fdbfaf63",
+        "93ff26720e05",
         "d5bc71e902db",
         "eca9f7e098c6"
       ],
       "Story: Hold a spoken conversation / What the owner says is shown as it is heard": [
-        "7a93dd4e6ce1",
+        "50fae284b55b",
         "7d400a09161a",
         "b5d08ec64983"
       ],
@@ -24376,7 +24388,7 @@
       ],
       "Story: Keep talking when speech fails / A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice": [
         "dfa72abe0f0d",
-        "1b18a0e801ab",
+        "55a2228f54b3",
         "fa4c08e03f10"
       ],
       "Story: Keep talking when speech fails / A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes": [
@@ -24408,8 +24420,8 @@
         "b5d08ec64983"
       ],
       "Story: Go where the conversation takes me / Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for": [
-        "2ee71a559dc1",
-        "23df78840171",
+        "fe822c3de781",
+        "0d25f03bfd5d",
         "b5d08ec64983"
       ],
       "## Story: Choose where my speech goes": [
@@ -24421,13 +24433,13 @@
         "b89324f07649"
       ],
       "Story: Choose where my speech goes / Cloud's plan and rate limits are recorded on the route": [
-        "e3b0c44298fc",
-        "9382b8eeba04",
-        "c8a48e5b8c62"
+        "485fa21b7aca",
+        "09f5ed6aa812",
+        "b5d08ec64983"
       ],
       "Story: Choose where my speech goes / The owner can agree to network speech, or withdraw, in Settings while no conversation runs": [
-        "e3b0c44298fc",
-        "273e235a63cb",
+        "a5aba037573a",
+        "a20b16e69e17",
         "b5d08ec64983"
       ],
       "Story: Choose where my speech goes / Audio leaves the phone only on a route the owner agreed to": [
@@ -24436,8 +24448,8 @@
         "b5d08ec64983"
       ],
       "Story: Choose where my speech goes / A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk": [
-        "9aa940f624a6",
-        "6ce890e657d5"
+        "85d75dbc4490",
+        "a29df8d878a4"
       ],
       "Story: Choose where my speech goes / After a restart only the account and the owner's answer to the disclosure remain": [
         "8c151c197e5f",
@@ -24445,7 +24457,7 @@
         "4411c254624c"
       ],
       "## Story: Dictate into a field": [
-        "49145a3cae1d"
+        "7971207998ee"
       ],
       "Story: Dictate into a field / The recorder opens only while no conversation is running, and a conversation starts only while the recorder is closed": [
         "05d8b2524a97",
@@ -24473,8 +24485,8 @@
         "558a1e8968cd"
       ],
       "Story: Dictate into a field / Using the transcript fills the field dictation started in, and dictation never sends": [
-        "1d02f9b69304",
-        "1ca5af4b9020",
+        "d69d5e908454",
+        "9745ad31333f",
         "b5c5e1d26dd0"
       ],
       "Story: Dictate into a field / Closing the recorder abandons any recording or transcription it was waiting for": [
@@ -24985,8 +24997,8 @@
         "03aab39cf2a3"
       ],
       "Story: Open the run a notice names / A tap reads the approval it names again from the agent, whatever the phone believed": [
-        "1901fdb5293a",
-        "595ec3727781",
+        "4ff1deca1db0",
+        "bbe565f192bd",
         "51b208fc0cb2"
       ],
       "Story: Open the run a notice names / The approval opens only if it still waits, for this owner, under the number tapped, before its deadline; otherwise the owner is told it is gone, another agent's, past its deadline, or could not be checked": [
@@ -25018,8 +25030,8 @@
         "7a629af25ea1"
       ],
       "Story: Keep approvals to their owner and through a restart / When another owner signs in, the previous owner's approval and its notice are gone": [
-        "e3b0c44298fc",
-        "88c2cd31eb13",
+        "8f831ed6c18b",
+        "d665faa8eceb",
         "e9068b76c1af"
       ],
       "Story: Keep approvals to their owner and through a restart / A decision can be left unsettled by a restart": [
@@ -26472,7 +26484,7 @@
     },
     "spec/site/index.md": {
       "@document": [
-        "25f33e6ba8f6"
+        "398b13fa9d88"
       ],
       "## Story: Walk through what Alpha does": [
         "4faead849f39"

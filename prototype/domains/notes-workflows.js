@@ -2170,7 +2170,7 @@ P.registerDomain("notes-workflows", {
         ctx.openConfirm({
           id: "wf-sched-on-confirm",
           title: `Turn on "${item.name}"?`,
-          description: "Runs on schedule while device is on.",
+          description: "Keep this phone on. Android may delay scheduled runs.",
           confirmLabel: "Turn on",
           onConfirm: () => { item.enabled = true; item.status = "Active"; if (item.kind === "Workflow") item.version++; ctx.showToast(`Turned on ${item.name}`); },
         });
