@@ -705,12 +705,28 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun openDownloadsManager() {
-        runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+        val alphaFiles = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            setPackage(NATIVE_FILES_PACKAGE)
+        }
+        val openedAlpha = runCatching {
+            if (alphaFiles.resolveActivity(packageManager) != null) {
+                startActivity(alphaFiles)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!openedAlpha) {
+            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }.onFailure {
+                Toast.makeText(this, "No downloads app available.", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     companion object {
         const val ACTION_OS_SETTINGS_OPEN = "ai.alphacompute.os.settings.OPEN"
         const val OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings"
+        const val NATIVE_FILES_PACKAGE = "ai.alphacompute.native.files"
         const val EXTRA_SETTINGS_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val ROUTE_PASSWORDS = "passwords"
     }

@@ -51,6 +51,15 @@ public interface SignalAttachmentCdnClient {
     /** Downloads an encrypted attachment blob from Signal CDN, failing if it exceeds {@code maxBytes}. */
     byte[] download(int cdnNumber, String cdnKey, long cdnId, int maxBytes) throws IOException;
 
+    /**
+     * Downloads an encrypted Signal profile or group avatar from a strictly allowlisted Signal CDN URL
+     * ({@code https://cdn.signal.org/...}, {@code cdn2.signal.org}, or {@code cdn3.signal.org}), failing
+     * closed on SSRF attempts or responses exceeding {@code maxBytes}.
+     */
+    default byte[] downloadAvatar(String avatarUrl, int maxBytes) throws IOException {
+        throw new IOException("Signal avatar download is not supported by this CDN client");
+    }
+
     /** Parses a Signal {@code /v4/attachments/form/upload} or {@code /v3/attachments/form/upload} JSON payload. */
     static UploadForm parseUploadForm(int defaultCdnNumber, JSONObject json) throws IOException {
         if (json == null) {
@@ -162,7 +171,25 @@ public interface SignalAttachmentCdnClient {
                 throw new IOException("Invalid attachment download byte cap");
             }
             String urlString = buildDownloadUrl(cdnNumber, cdnKey, cdnId);
-            validateAllowedCdnUrl(urlString);
+            return downloadFromAllowedCdnUrl(urlString, maxBytes, false);
+        }
+
+        @Override
+        public byte[] downloadAvatar(String avatarUrl, int maxBytes) throws IOException {
+            if (maxBytes <= 0 || maxBytes > SignalAttachmentCrypto.MAX_PROFILE_AVATAR_CIPHERTEXT_BYTES) {
+                throw new IOException("Invalid avatar download byte cap");
+            }
+            String normalized = normalizeAndValidateAvatarUrl(avatarUrl);
+            return downloadFromAllowedCdnUrl(normalized, maxBytes, true);
+        }
+
+        private byte[] downloadFromAllowedCdnUrl(String initialUrl, int maxBytes, boolean strictAvatarPath) throws IOException {
+            String urlString = initialUrl;
+            if (strictAvatarPath) {
+                urlString = normalizeAndValidateAvatarUrl(urlString);
+            } else {
+                validateAllowedCdnUrl(urlString);
+            }
 
             for (int hop = 0; hop <= MAX_ALLOWLISTED_REDIRECTS; hop++) {
                 HttpURLConnection conn = openConnection(urlString, "GET");
@@ -181,7 +208,11 @@ public interface SignalAttachmentCdnClient {
                         } catch (IllegalArgumentException invalid) {
                             throw new IOException("Malformed Signal CDN redirect Location", invalid);
                         }
-                        validateAllowedCdnUrl(urlString);
+                        if (strictAvatarPath) {
+                            urlString = normalizeAndValidateAvatarUrl(urlString);
+                        } else {
+                            validateAllowedCdnUrl(urlString);
+                        }
                         continue;
                     }
                     if (status < 200 || status >= 300) {
@@ -199,6 +230,66 @@ public interface SignalAttachmentCdnClient {
                 }
             }
             throw new IOException("Signal CDN download failed");
+        }
+
+        /**
+         * Normalizes and strictly validates a Signal profile/group avatar URL against Signal's official CDN
+         * host allowlist ({@code cdn.signal.org}, {@code cdn2.signal.org}, {@code cdn3.signal.org}), rejecting
+         * non-HTTPS schemes, non-default ports, credentials, query/fragment parameters, and traversal paths.
+         */
+        static String normalizeAndValidateAvatarUrl(String rawUrl) throws IOException {
+            if (rawUrl == null) {
+                throw new InvalidPointer("Avatar URL is missing");
+            }
+            String trimmed = rawUrl.trim();
+            if (trimmed.isEmpty() || trimmed.length() > 1024 || hasControlChars(trimmed)
+                || trimmed.contains("\\") || trimmed.contains("..") || containsWhitespace(trimmed)) {
+                throw new InvalidPointer("Malformed Signal avatar URL");
+            }
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            if (lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c")) {
+                throw new InvalidPointer("Encoded path traversal is not permitted in Signal avatar URL");
+            }
+            String candidate = trimmed;
+            if (!trimmed.contains("://")) {
+                if (trimmed.startsWith("/") || !(trimmed.startsWith("profiles/") || trimmed.startsWith("groups/") || trimmed.startsWith("avatars/"))) {
+                    throw new InvalidPointer("Relative avatar path must start with profiles/, groups/, or avatars/");
+                }
+                candidate = "https://cdn.signal.org/" + trimmed;
+            }
+            URI uri;
+            try {
+                uri = URI.create(candidate);
+            } catch (IllegalArgumentException invalid) {
+                throw new InvalidPointer("Malformed Signal avatar URL");
+            }
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            if (!"https".equals(scheme) || !ALLOWED_CDN_HOSTS.contains(host)) {
+                throw new InvalidPointer("Signal avatar URL host is not allowlisted");
+            }
+            if (uri.getUserInfo() != null) {
+                throw new InvalidPointer("Signal avatar URL must not contain user info");
+            }
+            int port = uri.getPort();
+            if (port != -1 && port != 443) {
+                throw new InvalidPointer("Signal avatar URL must use default HTTPS port");
+            }
+            if (uri.getRawQuery() != null || uri.getRawFragment() != null) {
+                throw new InvalidPointer("Signal avatar URL must not contain query or fragment");
+            }
+            String path = uri.getRawPath();
+            if (path == null || path.length() <= 1 || !path.startsWith("/") || path.contains("//") || path.contains("..")) {
+                throw new InvalidPointer("Invalid Signal avatar URL path");
+            }
+            return candidate;
+        }
+
+        private static boolean containsWhitespace(String value) {
+            for (int i = 0; i < value.length(); i++) {
+                if (Character.isWhitespace(value.charAt(i))) return true;
+            }
+            return false;
         }
 
         static String buildDownloadUrl(int cdnNumber, String cdnKey, long cdnId) throws IOException {

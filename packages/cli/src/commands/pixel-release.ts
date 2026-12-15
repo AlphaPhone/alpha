@@ -541,15 +541,16 @@ export async function verifyPixelInputPackages(archive: string, out: string) {
   if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) {
     throw new Error("The Pixel target files select a competing first-boot keyboard");
   }
-  const keyboard = entries.filter(name => /^(?:SYSTEM|SYSTEM_EXT|PRODUCT)\/app\/LatinIME\/LatinIME\.apk$/.test(name));
-  if (keyboard.length !== 1) throw new Error("The Pixel target files require one packaged LatinIME");
+  const apps = { LatinIME: "app/LatinIME/LatinIME.apk", SystemUI: "priv-app/SystemUI/SystemUI.apk" };
   const partitions = ["SYSTEM", "SYSTEM_EXT", "PRODUCT", "VENDOR", "ODM", "OEM"];
   const installed = new Map<string, string>();
   for (const partition of partitions) {
     const root = path.join(out, partition.toLowerCase());
     const overlays = path.join(root, "overlay");
-    const ime = path.join(root, "app/LatinIME/LatinIME.apk");
-    if (existsSync(ime)) installed.set(`${partition}/app/LatinIME/LatinIME.apk`, ime);
+    for (const relative of Object.values(apps)) {
+      const apk = path.join(root, relative);
+      if (existsSync(apk)) installed.set(`${partition}/${relative}`, apk);
+    }
     if (existsSync(overlays)) {
       for (const name of await readdir(overlays, { recursive: true })) {
         if (/\.(apk|xml)$/.test(name)) installed.set(`${partition}/overlay/${name}`, path.join(overlays, name));
@@ -559,7 +560,16 @@ export async function verifyPixelInputPackages(archive: string, out: string) {
   const prop = existsSync(path.join(out, "product/etc/build.prop")) ? "etc/build.prop" : "build.prop";
   installed.set(`PRODUCT/${prop}`, path.join(out, "product", prop));
   const inputs = entries.filter(name => name === "PRODUCT/etc/build.prop" || name === "PRODUCT/build.prop" ||
-    (partitions.includes(name.split("/", 1)[0] ?? "") && /^[A-Z_]+\/(overlay\/.*\.(apk|xml)|app\/LatinIME\/LatinIME\.apk)$/.test(name)));
+    (partitions.includes(name.split("/", 1)[0] ?? "") && /^[A-Z_]+\/overlay\/.*\.(apk|xml)$/.test(name)));
+  for (const [name, relative] of Object.entries(apps)) {
+    const paths = partitions.map(partition => `${partition}/${relative}`);
+    const members = entries.filter(entry => paths.includes(entry));
+    const [member] = members;
+    if (members.length !== 1 || !member || !/^(?:SYSTEM|SYSTEM_EXT|PRODUCT)\//.test(member)) {
+      throw new Error(`The Pixel target files require one packaged ${name}`);
+    }
+    inputs.push(member);
+  }
   const gesture = "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk";
   if (!inputs.includes(gesture)) throw new Error(`Missing compiled input default ${gesture}`);
   for (const member of inputs) {

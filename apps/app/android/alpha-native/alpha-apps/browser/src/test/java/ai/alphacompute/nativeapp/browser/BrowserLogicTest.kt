@@ -385,6 +385,99 @@ class BrowserLogicTest {
     }
 
     @Test
+    fun canonicalWwwRedirectCompletesSiteSearchWithoutExtraReviewWhileRealRedirectsStillPrompt() {
+        val owner = session()
+        val store = createStore(sessions = MutableStateFlow(owner))
+        store.setSearchEngine(BrowserSearchEngine.DUCKDUCKGO)
+
+        // Apex -> www. on the same domain (e.g., https://wikipedia.org/ -> https://www.wikipedia.org/)
+        // auto-submits the site's own search form without a redundant second confirmation dialog.
+        assertTrue(store.searchFromAgent("felines", "https://wikipedia.org/", owner))
+        val wikiTab = requireNotNull(store.uiState.value.activeTab)
+        val wikiSeq = requireNotNull(wikiTab.lastCommand).seq
+        val wikiPage = "https://www.wikipedia.org/"
+        val wikiLoad = requireNotNull(store.onWebPageStarted(wikiTab.id, wikiPage, wikiSeq))
+        assertTrue(store.onWebPageFinished(wikiLoad, wikiPage, "Wikipedia", false, false, true))
+        store.completeSiteSearch(
+            wikiTab.id,
+            wikiSeq,
+            "https://www.wikipedia.org/search-redirect.php",
+            "search",
+        ) { from, to, _, _ -> error("Unexpected redirect review from $from to $to") }
+        assertEquals(
+            "https://www.wikipedia.org/search-redirect.php?search=felines",
+            store.uiState.value.activeTab?.url,
+        )
+
+        // Reverse www. -> apex on the same domain also auto-submits cleanly.
+        assertTrue(store.searchFromAgent("felines", "https://www.example.test/", owner))
+        val apexTab = requireNotNull(store.uiState.value.activeTab)
+        val apexSeq = requireNotNull(apexTab.lastCommand).seq
+        val apexPage = "https://example.test/"
+        val apexLoad = requireNotNull(store.onWebPageStarted(apexTab.id, apexPage, apexSeq))
+        assertTrue(store.onWebPageFinished(apexLoad, apexPage, "Example", false, false, true))
+        store.completeSiteSearch(apexTab.id, apexSeq, "https://example.test/find", "q") { from, to, _, _ ->
+            error("Unexpected redirect review from $from to $to")
+        }
+        assertEquals("https://example.test/find?q=felines", store.uiState.value.activeTab?.url)
+
+        // Missing search form after apex -> www. redirect still reaches the search-engine fallback review.
+        assertTrue(store.searchFromAgent("felines", "https://example.test/", owner))
+        val fallbackTab = requireNotNull(store.uiState.value.activeTab)
+        val fallbackSeq = requireNotNull(fallbackTab.lastCommand).seq
+        val fallbackPage = "https://www.example.test/"
+        val fallbackLoad = requireNotNull(store.onWebPageStarted(fallbackTab.id, fallbackPage, fallbackSeq))
+        assertTrue(store.onWebPageFinished(fallbackLoad, fallbackPage, "Example", false, false, true))
+        var fallbackApprove: (() -> Unit)? = null
+        store.completeSiteSearch(fallbackTab.id, fallbackSeq, null, null) { from, to, words, proceed ->
+            assertEquals("example.test", from)
+            assertEquals("duckduckgo.com", to)
+            assertEquals("felines example.test", words)
+            fallbackApprove = proceed
+        }
+        requireNotNull(fallbackApprove).invoke()
+        assertEquals(
+            BrowserSearchEngine.DUCKDUCKGO.buildSearchUrl("felines example.test"),
+            store.uiState.value.activeTab?.url,
+        )
+
+        // Cross-TLD, arbitrary subdomain, non-default port, and double-www redirects MUST still require review.
+        for ((requestedSite, redirectedPage, expectedFrom, expectedTo) in listOf(
+            listOf("https://wikipedia.com/", "https://www.wikipedia.org/", "wikipedia.com", "www.wikipedia.org"),
+            listOf("https://wikipedia.org/", "https://evil.wikipedia.org/", "wikipedia.org", "evil.wikipedia.org"),
+            listOf("https://wikipedia.org/", "https://www.wikipedia.org:8443/", "wikipedia.org", "www.wikipedia.org:8443"),
+            listOf("https://www.wikipedia.org/", "https://www.www.wikipedia.org/", "www.wikipedia.org", "www.www.wikipedia.org"),
+        )) {
+            assertTrue(store.searchFromAgent("felines", requestedSite, owner))
+            val tab = requireNotNull(store.uiState.value.activeTab)
+            val seq = requireNotNull(tab.lastCommand).seq
+            val load = requireNotNull(store.onWebPageStarted(tab.id, redirectedPage, seq))
+            assertTrue(store.onWebPageFinished(load, redirectedPage, "Site", false, false, true))
+            var prompted = false
+            store.completeSiteSearch(tab.id, seq, redirectedPage + "search", "q") { from, to, words, _ ->
+                assertEquals(expectedFrom, from)
+                assertEquals(expectedTo, to)
+                assertEquals("felines", words)
+                prompted = true
+            }
+            assertTrue("Expected redirect review for $requestedSite -> $redirectedPage", prompted)
+            assertEquals(redirectedPage, store.uiState.value.activeTab?.url)
+        }
+
+        // Form action pointing at a different origin than the shown page (even apex vs www.) is still refused.
+        assertTrue(store.searchFromAgent("felines", "https://wikipedia.org/", owner))
+        val formTab = requireNotNull(store.uiState.value.activeTab)
+        val formSeq = requireNotNull(formTab.lastCommand).seq
+        val formLoad = requireNotNull(store.onWebPageStarted(formTab.id, "https://www.wikipedia.org/", formSeq))
+        assertTrue(store.onWebPageFinished(formLoad, "https://www.wikipedia.org/", "Wikipedia", false, false, true))
+        store.completeSiteSearch(formTab.id, formSeq, "https://wikipedia.org/search", "search") { _, _, _, _ ->
+            error("Mismatched form origin should refuse rather than prompt")
+        }
+        assertEquals("https://www.wikipedia.org/", store.uiState.value.activeTab?.url)
+        assertEquals("Check the site and use its search field to continue.", store.uiState.value.statusBanner)
+    }
+
+    @Test
     fun missingSiteSearchUsesTheSameNormalTab() {
         val sessions = MutableStateFlow<ResidentSession?>(session())
         val store = createStore(sessions = sessions)

@@ -43,11 +43,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1342,12 +1344,13 @@ private fun SignalChatsListScreen(
             }
         },
     ) { innerPadding ->
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = navBottom + 112.dp),
         ) {
             if (uiState.filter !in railFilters) {
                 item(key = "sig-off-rail-hdr") {
@@ -1867,7 +1870,11 @@ private fun SignalConversationScreen(
                         onClear = onCancelEdit,
                     )
                 } ?: uiState.replyingToMessage?.let { replying ->
-                    val replySender = if (replying.isOutbound) "You" else signalPersonLabel(replying.senderName, if (chat.isGroup) "Signal contact" else displayTitle)
+                    val replySender = when {
+                        replying.isOutbound -> "You"
+                        chat.isGroup -> uiState.groupSenderLabel(replying)
+                        else -> signalPersonLabel(replying.senderName, displayTitle)
+                    }
                     SignalComposerContextBanner(
                         title = "Replying to $replySender",
                         detail = replying.previewLabel,
@@ -2102,7 +2109,11 @@ private fun SignalConversationScreen(
                         uiState.messages.firstOrNull { it.id == refId }?.let { ref ->
                             SignalQuote(
                                 id = ref.id,
-                                author = if (ref.isOutbound) "You" else signalPersonLabel(ref.senderName, if (chat.isGroup) "Signal contact" else displayTitle),
+                                author = when {
+                                    ref.isOutbound -> "You"
+                                    chat.isGroup -> uiState.groupSenderLabel(ref)
+                                    else -> signalPersonLabel(ref.senderName, displayTitle)
+                                },
                                 text = ref.previewLabel,
                             )
                         }
