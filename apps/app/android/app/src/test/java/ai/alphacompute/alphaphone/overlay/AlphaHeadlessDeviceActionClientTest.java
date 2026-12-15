@@ -4748,6 +4748,117 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(1, normalCollapse.get());
     }
 
+    @Test
+    public void cameraCapturePhotoForcesHalfSheetCollapseAndCarriesExactLensAndReceipt() throws Exception {
+        var policy = ai.alphacompute.ipc.AlphaSuitePolicy.defaults();
+        var normalCollapse = new java.util.concurrent.atomic.AtomicInteger(0);
+        var forcedCollapse = new java.util.concurrent.atomic.AtomicInteger(0);
+        var launchedPkg = new java.util.concurrent.atomic.AtomicReference<String>();
+        var launchedUri = new java.util.concurrent.atomic.AtomicReference<String>();
+        var launchedPayload = new java.util.concurrent.atomic.AtomicReference<String>();
+        var ownerAlive = new AtomicBoolean(true);
+        var retireMidFlight = new AtomicBoolean(false);
+        String receiptJson = new JSONObject()
+            .put("view", "camera")
+            .put("action", "capture")
+            .put("mediaId", "42")
+            .put("width", 1920)
+            .put("height", 1080)
+            .put("mime", "image/jpeg")
+            .toString();
+
+        ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
+            new ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.LaunchExecutor() {
+            @Override public boolean isSignedAlphaInstalled(String packageName) {
+                return "ai.alphacompute.native.camera".equals(packageName);
+            }
+            @Override public boolean launchSettingsRoute(String packageName, String route) { return false; }
+            @Override public boolean launchAgentOpen(
+                String packageName,
+                String rawUri,
+                String claimId,
+                String payloadJson,
+                java.util.function.Consumer<Boolean> onResult
+            ) {
+                return false;
+            }
+            @Override public boolean launchAgentOpenWithReceipt(
+                String packageName,
+                String deepUri,
+                String nonce,
+                String payloadJson,
+                java.util.function.Consumer<ActionOpenReceipt> callback
+            ) {
+                launchedPkg.set(packageName);
+                launchedUri.set(deepUri);
+                launchedPayload.set(payloadJson);
+                if (retireMidFlight.get()) ownerAlive.set(false);
+                callback.accept(new ActionOpenReceipt(true, receiptJson, null));
+                return true;
+            }
+            @Override public boolean launchPackage(String packageName) { return false; }
+            @Override public boolean launchHome() { return false; }
+            @Override public void collapseOverlay() { normalCollapse.incrementAndGet(); }
+            @Override public void collapseOverlayForBrowserPage() { forcedCollapse.incrementAndGet(); }
+        };
+
+        var backReceipt = AlphaHeadlessDeviceActionClient.launchCameraCapturePhoto(
+            policy,
+            null,
+            ownerAlive::get,
+            launcher
+        );
+        assertNotNull(backReceipt);
+        assertTrue(backReceipt.switched());
+        assertEquals(receiptJson, backReceipt.resultJson());
+        assertEquals("ai.alphacompute.native.camera", launchedPkg.get());
+        assertEquals("alpha://camera/capture", launchedUri.get());
+        JSONObject backPayload = new JSONObject(launchedPayload.get());
+        assertEquals("Camera", backPayload.getString("view"));
+        assertEquals("capture", backPayload.getString("action"));
+        assertFalse(backPayload.has("lens"));
+        assertEquals("Camera capture must force-collapse half-sheet so CameraActivity gains window focus", 1, forcedCollapse.get());
+        assertEquals("Camera capture must not use soft full-only collapse", 0, normalCollapse.get());
+
+        var frontReceipt = AlphaHeadlessDeviceActionClient.launchCameraCapturePhoto(
+            policy,
+            "front",
+            ownerAlive::get,
+            launcher
+        );
+        assertNotNull(frontReceipt);
+        assertTrue(frontReceipt.switched());
+        assertEquals("alpha://camera/capture?lens=front", launchedUri.get());
+        JSONObject frontPayload = new JSONObject(launchedPayload.get());
+        assertEquals("front", frontPayload.getString("lens"));
+        assertEquals(2, forcedCollapse.get());
+        assertEquals(0, normalCollapse.get());
+
+        // Mid-flight owner retirement returns Stale rather than confirming capture.
+        retireMidFlight.set(true);
+        var stale = AlphaHeadlessDeviceActionClient.launchCameraCapturePhoto(
+            policy,
+            "back",
+            ownerAlive::get,
+            launcher
+        );
+        assertNotNull(stale);
+        assertFalse(stale.switched());
+        assertEquals("Stale", stale.errorCode());
+        assertEquals(3, forcedCollapse.get());
+
+        // Already-retired owner refuses before launching or collapsing.
+        retireMidFlight.set(false);
+        assertNull(AlphaHeadlessDeviceActionClient.launchCameraCapturePhoto(
+            policy,
+            null,
+            ownerAlive::get,
+            launcher
+        ));
+        assertEquals(3, forcedCollapse.get());
+        assertEquals(0, normalCollapse.get());
+    }
+
     private static CompletableFuture<AgentChannel.Response> okJson(JSONObject obj) {
         return statusJson(200, obj);
     }

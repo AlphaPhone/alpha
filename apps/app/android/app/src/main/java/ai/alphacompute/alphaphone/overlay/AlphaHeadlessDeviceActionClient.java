@@ -5463,15 +5463,12 @@ public final class AlphaHeadlessDeviceActionClient {
                 if (owner == null || owner.epoch() != servingEpoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) {
                     return null;
                 }
-                String uri = buildCameraCaptureUri(lens);
-                String payload = "";
-                try {
-                    JSONObject obj = new JSONObject().put("view", "Camera").put("action", "capture");
-                    if (lens != null && !lens.isBlank()) obj.put("lens", lens);
-                    payload = obj.toString();
-                } catch (JSONException ignored) {
-                }
-                return launchSignedAlphaUriWithReceipt(appContext, "camera", uri, payload, CAMERA_CAPTURE_TIMEOUT_MS, owner);
+                return launchCameraCapturePhoto(
+                    AlphaSuitePolicyLoader.load(appContext),
+                    lens,
+                    () -> owner.equals(AlphaAgentService.servingSession(appContext)),
+                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext)
+                );
             }
 
             @Override public FilesAction prepareFiles(DeviceOperation op, long epoch, boolean reviewed) {
@@ -5660,6 +5657,32 @@ public final class AlphaHeadlessDeviceActionClient {
 
     private static String encodeUriComponent(String raw) {
         return URLEncoder.encode(raw == null ? "" : raw, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchCameraCapturePhoto(
+        AlphaSuitePolicy policy,
+        String lens,
+        BooleanSupplier ownerCurrent,
+        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher
+    ) {
+        String uri = buildCameraCaptureUri(lens);
+        String payload = "";
+        try {
+            JSONObject obj = new JSONObject().put("view", "Camera").put("action", "capture");
+            if (lens != null && !lens.isBlank()) obj.put("lens", lens);
+            payload = obj.toString();
+        } catch (JSONException ignored) {
+        }
+        return launchSignedAlphaUriWithReceipt(
+            policy,
+            "camera",
+            uri,
+            payload,
+            CAMERA_CAPTURE_TIMEOUT_MS,
+            ownerCurrent,
+            true,
+            launcher
+        );
     }
 
     static boolean shouldForceCollapseAfterCalendarEdit(AlphaHeadlessViewOpenHandler.ActionOpenReceipt reply) {
