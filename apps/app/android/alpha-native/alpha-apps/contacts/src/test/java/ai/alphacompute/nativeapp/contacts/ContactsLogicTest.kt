@@ -404,6 +404,57 @@ class ContactsLogicTest {
         assertEquals("Nadia", insert.prefillName)
         assertEquals("4155550177", insert.prefillPhone)
         assertEquals("nadia@alpha.example", insert.prefillEmail)
+
+        val lookupView = requireNotNull(
+            ContactsIntentParser.parse(
+                ContactsIntentParser.ACTION_VIEW,
+                "content://com.android.contacts/contacts/lookup/0r42-abc/42",
+            ),
+        )
+        assertEquals(ParsedContactsIntent.Mode.VIEW_CONTACT, lookupView.mode)
+        assertEquals("sys-42", lookupView.contactId)
+
+        val showOrCreate = requireNotNull(
+            ContactsIntentParser.parse(
+                action = ContactsIntentParser.ACTION_SHOW_OR_CREATE,
+                dataUri = "tel:%2B14155550142",
+            ),
+        )
+        assertEquals(ParsedContactsIntent.Mode.SHOW_OR_CREATE_CONTACT, showOrCreate.mode)
+        assertEquals("+14155550142", showOrCreate.prefillPhone)
+
+        val showOrCreateFallback = requireNotNull(
+            ContactsIntentParser.parse(
+                action = ContactsIntentParser.ACTION_SHOW_OR_CREATE,
+                dataUri = null,
+                phoneExtra = "(415) 555-0188",
+            ),
+        )
+        assertEquals(ParsedContactsIntent.Mode.SHOW_OR_CREATE_CONTACT, showOrCreateFallback.mode)
+        assertEquals("(415) 555-0188", showOrCreateFallback.prefillPhone)
+        assertNull(ContactsIntentParser.parse(ContactsIntentParser.ACTION_SHOW_OR_CREATE, "tel:   "))
+
+        val provider = FakeContactsProvider(
+            records = mutableListOf(
+                ContactRecord(
+                    id = "sys-10",
+                    displayName = "Maya Lin",
+                    phones = listOf(ContactPhone("+1 (415) 555-0142")),
+                ),
+                ContactRecord(
+                    id = "sys-11",
+                    displayName = "London Office",
+                    phones = listOf(ContactPhone("+44 20 5555 0142")),
+                ),
+            ),
+        )
+        val store = ContactsStore(provider)
+        store.refreshFromSystemProvider()
+        assertEquals("sys-10", store.findContactIdByPhone("4155550142"))
+        assertEquals("sys-10", store.findContactIdByPhone("+14155550142"))
+        assertEquals("sys-11", store.findContactIdByPhone("+442055550142"))
+        assertNull(store.findContactIdByPhone("+1 205 555 0142"))
+        assertNull(store.findContactIdByPhone("Unknown"))
     }
 
     @Test
