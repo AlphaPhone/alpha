@@ -2670,6 +2670,128 @@ public final class AlphaHeadlessDeviceActionClientTest {
         }
     }
 
+    // spec/app/browser/index.md, "Story: Let the agent open a page"
+    @Test public void browserTabProposalLifecycleIncludesBrowserTabsCapabilityOnlyForBoundTurns() throws Exception {
+        for (String scenario : List.of("switch-direct", "close-approve", "close-reject", "unbound-turn", "wrong-epoch")) {
+            var exec = new FakeDeviceActionExecutor();
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> false);
+            boolean switching = scenario.equals("switch-direct");
+            String id = "tab-cap-" + scenario;
+            var op = switching
+                ? new JSONObject().put("type", "browser_tab_switch").put("target", "wikipedia")
+                : new JSONObject().put("type", "browser_tab_close");
+            var row = proposalJson(id, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", op);
+            var payload = row.getJSONObject("payload");
+            if (switching) payload.put("requestMessageId", "message");
+
+            var trace = new ArrayList<RecordedRpc>();
+            var base = approveRpcWithCaps(trace, row, new String[] {
+                "browser.tabs.v1", "browser.open-direct.v1", "browser.search.v1"
+            });
+            // Mirror Eliza proposal-review.vibe: GET /proposals filters out and POST /decision|/claim|/receipt
+            // rejects (409 proposal_scope_refused) browser_tab_* when x-eliza-device-capabilities lacks browser.tabs.v1.
+            AlphaHeadlessDeviceActionClient.Rpc gatedRpc = (method, path, body, headers) -> {
+                Object rawCaps = headers == null ? null : headers.get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES);
+                boolean hasBrowserTabs = rawCaps instanceof String caps
+                    && java.util.Arrays.asList(caps.split(",")).contains(AlphaHeadlessDeviceActionClient.CAP_BROWSER_TABS_V1);
+                if (AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path) && !hasBrowserTabs) {
+                    trace.add(new RecordedRpc(method, path, body == null ? "" : new String(body, StandardCharsets.UTF_8),
+                        new LinkedHashMap<>(headers)));
+                    try {
+                        return okJson(new JSONObject().put("proposals", new JSONArray()));
+                    } catch (Exception failed) {
+                        throw new RuntimeException(failed);
+                    }
+                }
+                if ((path.endsWith("/decision") || path.endsWith("/claim") || path.endsWith("/receipt")) && !hasBrowserTabs) {
+                    trace.add(new RecordedRpc(method, path, body == null ? "" : new String(body, StandardCharsets.UTF_8),
+                        new LinkedHashMap<>(headers)));
+                    try {
+                        return statusJson(409, new JSONObject().put("error", "proposal_scope_refused"));
+                    } catch (Exception failed) {
+                        throw new RuntimeException(failed);
+                    }
+                }
+                return base.request(method, path, body, headers);
+            };
+
+            var actions = new LinkedHashMap<String, AlphaFilesReply.Authority>();
+            actions.put(id, switching ? AlphaFilesReply.Authority.DIRECT : AlphaFilesReply.Authority.REVIEW);
+            var reply = new AlphaFilesReply("message", actions);
+            String words = switching ? "Can you switch back to the wikipedia tab" : "Close the current browser tab";
+            var boundTurn = new AlphaHeadlessDeviceActionClient.BrowserTurn(
+                scenario.equals("wrong-epoch") ? 2L : 1L,
+                AlphaFilesReply.Mode.TYPED,
+                words,
+                operation -> new AlphaHeadlessDeviceActionClient.BoundAction() {
+                    public boolean current() { return true; }
+                    public AlphaHeadlessDeviceActionClient.ExecutionOutcome execute() {
+                        exec.events.add(operation.type() + (operation.target() == null ? "" : ":" + operation.target()));
+                        return AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED;
+                    }
+                }
+            );
+            var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(
+                reply, AlphaFilesReply.Mode.NONE, () -> true, () -> false, null, ignored -> {},
+                false, null, null, null, scenario.equals("unbound-turn") ? null : boundTurn
+            );
+
+            var enrollment = client.ensureEnrolled(gatedRpc, 1L);
+            assertNotNull(enrollment);
+            String ordinaryCaps = String.valueOf(enrollment.headers().get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES));
+            assertFalse("Enrollment headers must never leak browser.tabs.v1",
+                java.util.Arrays.asList(ordinaryCaps.split(",")).contains(AlphaHeadlessDeviceActionClient.CAP_BROWSER_TABS_V1));
+
+            var reviewTitle = new AtomicReference<String>();
+            var reviewDetail = new AtomicReference<String>();
+            var results = client.pollAndReviewPendingProposals(gatedRpc, 1L,
+                (review, kind, title, detail, yes, no, choose) -> {
+                    reviewTitle.set(title);
+                    reviewDetail.set(detail);
+                    choose.accept(!scenario.equals("close-reject"));
+                }, turn);
+
+            if (scenario.equals("unbound-turn") || scenario.equals("wrong-epoch")) {
+                assertTrue(scenario, results.isEmpty());
+                assertNull(scenario, reviewTitle.get());
+                RecordedRpc poll = trace.stream()
+                    .filter(c -> AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(c.path()))
+                    .findFirst().orElseThrow();
+                String pollCaps = String.valueOf(poll.headers().get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES));
+                assertFalse(scenario + " poll must not send browser.tabs.v1",
+                    java.util.Arrays.asList(pollCaps.split(",")).contains(AlphaHeadlessDeviceActionClient.CAP_BROWSER_TABS_V1));
+                continue;
+            }
+
+            assertEquals(scenario, 1, results.size());
+            var outcome = results.get(0).get(5, TimeUnit.SECONDS);
+            if (switching) {
+                assertNull(reviewTitle.get());
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcome);
+                assertEquals(List.of("browser_tab_switch:wikipedia"), exec.events);
+            } else if (scenario.equals("close-approve")) {
+                assertEquals("Close tab?", reviewTitle.get());
+                assertEquals("Current tab in Browser", reviewDetail.get());
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcome);
+                assertEquals(List.of("browser_tab_close"), exec.events);
+            } else {
+                assertEquals("Close tab?", reviewTitle.get());
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER, outcome);
+                assertTrue(exec.events.isEmpty());
+            }
+            for (RecordedRpc call : trace) {
+                if (AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(call.path())
+                    || call.path().endsWith("/decision")
+                    || call.path().endsWith("/claim")
+                    || call.path().endsWith("/receipt")) {
+                    String sentCaps = String.valueOf(call.headers().get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES));
+                    assertTrue(scenario + " " + call.path() + " must send browser.tabs.v1",
+                        java.util.Arrays.asList(sentCaps.split(",")).contains(AlphaHeadlessDeviceActionClient.CAP_BROWSER_TABS_V1));
+                }
+            }
+        }
+    }
+
     @Test public void browserDirectAuthorityRequiresAnExactDeviceEnvelopeAndOperation() throws Exception {
         for (String scenario : List.of("search", "navigate", "action", "missing", "version", "workflow", "id", "enrollment",
             "extra", "extra-nav", "normalized")) {

@@ -50,6 +50,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -2073,7 +2074,11 @@ public final class AlphaHeadlessDeviceActionClient {
         if (state == null) {
             return List.of();
         }
-        List<PendingDeviceProposal> proposals = orderProposalsOldestFirst(fetchPendingProposals(rpc, state));
+        boolean includeBrowserTabs = turn != null && turn.tabs() != null
+            && turn.tabs().epoch() == state.servingEpoch()
+            && state.capabilities().contains(CAP_BROWSER_TABS_V1);
+        List<PendingDeviceProposal> proposals = orderProposalsOldestFirst(
+            fetchPendingProposals(rpc, state, headersForBrowserTabs(state, includeBrowserTabs)));
         if (proposals.isEmpty()) {
             return List.of();
         }
@@ -2231,18 +2236,30 @@ public final class AlphaHeadlessDeviceActionClient {
 
     /** Fetches all pending supported client-device proposals matching the active enrollment. */
     public List<PendingDeviceProposal> fetchPendingProposals(Rpc rpc, EnrollmentState state) {
-        JSONArray rows = fetchProposals(rpc, state);
+        return fetchPendingProposals(rpc, state, state == null ? Map.of() : state.headers());
+    }
+
+    private List<PendingDeviceProposal> fetchPendingProposals(
+        Rpc rpc,
+        EnrollmentState state,
+        Map<String, Object> headers
+    ) {
+        JSONArray rows = fetchProposals(rpc, state, headers);
         if (rows == null) return List.of();
         Instant now = actionExecutor == null ? Instant.now() : actionExecutor.now();
         return parsePendingProposals(rows, state.enrollmentId(), now);
     }
 
     private JSONArray fetchProposals(Rpc rpc, EnrollmentState state) {
+        return fetchProposals(rpc, state, state == null ? Map.of() : state.headers());
+    }
+
+    private JSONArray fetchProposals(Rpc rpc, EnrollmentState state, Map<String, Object> headers) {
         if (rpc == null || state == null) {
             return null;
         }
         try {
-            AgentChannel.Response resp = rpc.request("GET", ROUTE_PROPOSALS, null, state.headers())
+            AgentChannel.Response resp = rpc.request("GET", ROUTE_PROPOSALS, null, headers)
                 .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             if (resp == null) {
                 return null;
@@ -3579,13 +3596,15 @@ public final class AlphaHeadlessDeviceActionClient {
                 handledProposalIds.remove(proposal.id());
                 return ExecutionOutcome.UNREVIEWED;
             }
+            Map<String, Object> proposalHeaders = headersForBrowserTabs(
+                state, proposal.operation() instanceof BrowserTabOperation);
             if (!approved) {
-                postDecision(rpc, state, proposal.id(), proposal.digest(), "reject");
+                postDecision(rpc, proposalHeaders, proposal.id(), proposal.digest(), "reject");
                 return ExecutionOutcome.REJECTED_BY_OWNER;
             }
             ReadTurn guard = needsResidentReadGuard(proposal, originatingTurn) ? originatingTurn.readTurn() : read;
             Rpc admission = guard == null ? rpc : guard.admission(rpc, proposal);
-            if (!postDecision(admission, state, proposal.id(), proposal.digest(), "approve")) {
+            if (!postDecision(admission, proposalHeaders, proposal.id(), proposal.digest(), "approve")) {
                 return ExecutionOutcome.ABORTED;
             }
             boolean calendarRead = calendarReadCapability(proposal.operation()) != null;
@@ -3593,21 +3612,21 @@ public final class AlphaHeadlessDeviceActionClient {
                 : proposal.calendarOrigin() != null && !currentCalendarRead(proposal, state, originatingTurn)) {
                 return ExecutionOutcome.UNAVAILABLE;
             }
-            String attemptId = postClaim(admission, state, proposal);
+            String attemptId = postClaim(admission, state, proposalHeaders, proposal);
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
             if ((current != null && !current.getAsBoolean())
                 || !currentProposalTurn(rpc, proposal, state, originatingTurn)) {
-                postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
+                postNotDispatchedReceipt(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
             }
             if (bound != null) {
                 ExecutionOutcome outcome = bound.current() ? bound.execute() : ExecutionOutcome.UNAVAILABLE;
                 switch (outcome) {
-                    case APPLIED -> postNoResultAppliedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
-                    case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
-                    default -> postReceiptBody(rpc, state, proposal.id(), proposal.digest(), attemptId,
+                    case APPLIED -> postNoResultAppliedReceipt(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId);
+                    case UNAVAILABLE -> postNotDispatchedReceipt(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId);
+                    default -> postReceiptBody(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId,
                         new JSONObject().put("outcome", "unknown").put("operationId", proposal.id()));
                 }
                 return outcome;
@@ -4595,9 +4614,25 @@ public final class AlphaHeadlessDeviceActionClient {
         return Character.toUpperCase(view.charAt(0)) + view.substring(1);
     }
 
+    private static Map<String, Object> headersForBrowserTabs(EnrollmentState state, boolean includeBrowserTabs) {
+        if (state == null || !includeBrowserTabs || !state.capabilities().contains(CAP_BROWSER_TABS_V1)) {
+            return state == null ? Map.of() : state.headers();
+        }
+        Map<String, Object> base = state.headers();
+        if (!(base.get(HEADER_DEVICE_CAPABILITIES) instanceof String offered)) {
+            return base;
+        }
+        if (!offered.isBlank() && Arrays.asList(offered.split(",")).contains(CAP_BROWSER_TABS_V1)) {
+            return base;
+        }
+        var updated = new LinkedHashMap<>(base);
+        updated.put(HEADER_DEVICE_CAPABILITIES, offered.isBlank() ? CAP_BROWSER_TABS_V1 : offered + "," + CAP_BROWSER_TABS_V1);
+        return Collections.unmodifiableMap(updated);
+    }
+
     private static boolean postDecision(
         Rpc rpc,
-        EnrollmentState state,
+        Map<String, Object> headers,
         String proposalId,
         String digest,
         String decision
@@ -4609,19 +4644,24 @@ public final class AlphaHeadlessDeviceActionClient {
             "POST",
             ROUTE_PROPOSALS + "/" + proposalId + "/decision",
             body.toString().getBytes(StandardCharsets.UTF_8),
-            state.headers()
+            headers
         ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         return resp != null && resp.status() == 200;
     }
 
-    private static String postClaim(Rpc rpc, EnrollmentState state, PendingDeviceProposal expected) throws Exception {
+    private static String postClaim(
+        Rpc rpc,
+        EnrollmentState state,
+        Map<String, Object> headers,
+        PendingDeviceProposal expected
+    ) throws Exception {
         String proposalId = expected.id();
         JSONObject body = new JSONObject().put("digest", expected.digest());
         AgentChannel.Response resp = rpc.request(
             "POST",
             ROUTE_PROPOSALS + "/" + proposalId + "/claim",
             body.toString().getBytes(StandardCharsets.UTF_8),
-            state.headers()
+            headers
         ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         if (resp == null || resp.status() != 200 || resp.body() == null) {
             return null;
@@ -4704,10 +4744,20 @@ public final class AlphaHeadlessDeviceActionClient {
         String digest,
         String attemptId
     ) throws Exception {
+        postNoResultAppliedReceipt(rpc, state.headers(), proposalId, digest, attemptId);
+    }
+
+    private static void postNoResultAppliedReceipt(
+        Rpc rpc,
+        Map<String, Object> headers,
+        String proposalId,
+        String digest,
+        String attemptId
+    ) throws Exception {
         JSONObject receipt = new JSONObject()
             .put("outcome", "applied")
             .put("operationId", proposalId);
-        postReceiptBody(rpc, state, proposalId, digest, attemptId, receipt);
+        postReceiptBody(rpc, headers, proposalId, digest, attemptId, receipt);
     }
 
     private static void postNotDispatchedReceipt(
@@ -4717,15 +4767,36 @@ public final class AlphaHeadlessDeviceActionClient {
         String digest,
         String attemptId
     ) throws Exception {
+        postNotDispatchedReceipt(rpc, state.headers(), proposalId, digest, attemptId);
+    }
+
+    private static void postNotDispatchedReceipt(
+        Rpc rpc,
+        Map<String, Object> headers,
+        String proposalId,
+        String digest,
+        String attemptId
+    ) throws Exception {
         JSONObject receipt = new JSONObject()
             .put("outcome", "failed")
             .put("code", NOT_DISPATCHED_CODE);
-        postReceiptBody(rpc, state, proposalId, digest, attemptId, receipt);
+        postReceiptBody(rpc, headers, proposalId, digest, attemptId, receipt);
     }
 
     private static AgentChannel.Response postReceiptBody(
         Rpc rpc,
         EnrollmentState state,
+        String proposalId,
+        String digest,
+        String attemptId,
+        JSONObject receipt
+    ) throws Exception {
+        return postReceiptBody(rpc, state.headers(), proposalId, digest, attemptId, receipt);
+    }
+
+    private static AgentChannel.Response postReceiptBody(
+        Rpc rpc,
+        Map<String, Object> headers,
         String proposalId,
         String digest,
         String attemptId,
@@ -4739,7 +4810,7 @@ public final class AlphaHeadlessDeviceActionClient {
             "POST",
             ROUTE_PROPOSALS + "/" + proposalId + "/receipt",
             body.toString().getBytes(StandardCharsets.UTF_8),
-            state.headers()
+            headers
         ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
     }
 
