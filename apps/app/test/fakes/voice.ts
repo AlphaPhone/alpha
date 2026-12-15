@@ -508,20 +508,26 @@ export function elizaCloudSpeech(voice: VoiceScene): Faked {
 }
 
 /** `ElizaSignInPlugin.java`'s `status`, the registered cloud's readiness and the account its key belongs to, and its `signInSettled` receipt, as the wire carries it. */
-export function elizaSignIn(voice: VoiceScene, signedIn: () => boolean, lease: MailLeaseScene): Faked {
-  return plugin<Pick<ElizaSignInPlugin, "status" | "upgradeMailLease" | Overridable>, { signInSettled: unknown }>((emit) => {
+export function elizaSignIn(voice: VoiceScene, account: { signedIn: boolean }, lease: MailLeaseScene): Faked {
+  return plugin<Pick<ElizaSignInPlugin, "status" | "signOut" | "upgradeMailLease" | Overridable>, { signInSettled: unknown }>((emit) => {
     voice.signedInHere = () => emit("signInSettled", { request: 1, attempt: 1, verdict: "signed-in-as", credentialId: voice.credentialId, google: "not-requested" });
     return {
       upgradeMailLease() {
-        if (!signedIn() || lease.held) return Promise.reject(rejection("rejected"));
+        if (!account.signedIn || lease.held) return Promise.reject(rejection("rejected"));
         lease.asked += 1;
         if (lease.answer === "Cancels") return Promise.resolve({ request: lease.asked, attempt: lease.asked, verdict: "ended", problem: "cancelled" });
         lease.held = true;
         return Promise.resolve({ request: lease.asked, attempt: lease.asked, verdict: "signed-in-as", credentialId: voice.credentialId, google: "not-requested" });
       },
+      signOut(options) {
+        if (!account.signedIn || !("expectedCredentialId" in options) || options.expectedCredentialId !== voice.credentialId) return Promise.reject(rejection("wrong-account"));
+        account.signedIn = false;
+        lease.held = false;
+        return Promise.resolve({ account: { signedIn: false } });
+      },
       status: ({ environment }) => Promise.resolve({
         environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
-        account: signedIn()
+        account: account.signedIn
           ? { signedIn: true, userId: voice.userId, organizationId: voice.organizationId, credentialId: voice.credentialId, keyExpiresAt: 4_102_444_800_000 }
           : { signedIn: false },
       }),
