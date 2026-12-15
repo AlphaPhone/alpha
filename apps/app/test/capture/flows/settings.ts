@@ -338,9 +338,11 @@ export const settings: AreaFlows = {
         const { page, shot, press } = capture;
         await openSettings(capture);
         await tapRow(page, "Account");
-        await page.getByRole("dialog").waitFor();
+        const account = page.getByRole("dialog", { name: "Account", exact: true });
+        await account.getByRole("tab", { name: "Overview", selected: true }).waitFor();
         await shot("Account opens over Settings");
-        await page.getByRole("button", { name: "Close Account" }).click();
+        await account.getByRole("button", { name: "Back to Settings", exact: true }).click();
+        await account.waitFor({ state: "hidden" });
         await tapRow(page, "Privacy");
         await tapRow(page, "Inbox");
         await tapRow(page, "Google & email");

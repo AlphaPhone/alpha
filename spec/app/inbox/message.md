@@ -109,6 +109,19 @@ pure def reading(position: int, remote: bool, place: ReadPlace, s: MessageView):
 
 ### Opening a row reads the exact message chosen while its account may be read
 
+In standalone Inbox, **Open email in position N** opens one fully visible
+message in a loaded folder or its search results. Count from the first
+row, including rows scrolled out of sight. The owner reviews this press
+because Gmail may mark the message read and their image preference still
+applies. Alpha shares only the position. The request belongs to the same
+account, grant, folder, list read, search draft, message and row position.
+A change to any of them retires it. A saved list, a selection, a draft
+folder or an open reader offers no row press. A receipt waits for the
+requested body to load and its reader to appear. On a wide screen
+the list can stay beside that reader. Only the reader offers controls
+while it is open. **Back to the list**
+returns to that same folder or search, retaining any unsubmitted query.
+
 The message body can be shown before the shell finds its place among the
 other messages. The answer that finds its place keeps the same message
 and cannot change another read or a review.
@@ -639,6 +652,14 @@ sends the revalidated email in
 structured turn context (`metadata.reviewedEmail`) rather than concatenating
 it into the owner's typed request text, and refuses one too long to send in
 full or one that changed since.
+
+Classic reviews the message in the local composer. Native Android Mail
+reviews it in Mail and sends a structured turn through the system overlay.
+The standalone web Inbox has only the system chat opener. It explains
+that it cannot attach this email and offers to open chat without it.
+Cancel opens nothing. Only the owner can confirm. The request contains
+no initial query, email fields or identifiers and starts no voice input.
+If the service cannot open, the owner can retry or cancel.
 
 ```quint
 pure def canAskAlpha(s: MessageView): bool = s.body.status == R::Loaded and s.message != 0

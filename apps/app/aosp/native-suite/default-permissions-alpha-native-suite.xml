@@ -30,6 +30,7 @@
         <permission name="android.permission.SEND_SMS" fixed="false" />
     </exception>
     <exception package="ai.alphacompute.native.notes">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
         <permission name="android.permission.RECORD_AUDIO" fixed="false" />
     </exception>
     <exception package="ai.alphacompute.native.contacts">

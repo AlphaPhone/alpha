@@ -61,7 +61,7 @@ internal object RemindersJsonParser {
                 if (pos >= s.length || s[pos] != ':') return null
                 pos += 1
                 val value = readValue() ?: return null
-                map[key] = value
+                if (map.put(key, value) != null) return null
                 skipWs()
                 if (pos >= s.length) return null
                 when (s[pos]) {
@@ -207,22 +207,51 @@ object RemindersJsonCodec {
     }
 
     // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
-    private fun RJsonValue.Obj.activeReminder(): Boolean {
+    private fun RJsonValue.Obj.calendarRow(done: Boolean): Boolean {
         fun integer(key: String) = (entries[key] as? RJsonValue.Num)?.raw?.toIntOrNull()
-        return integer("revision")?.let { it > 0 } == true && bool("completed") == false &&
-            entries["completedAtMs"] === RJsonValue.Null && str("dueDate") != null &&
+        val stamp = entries["completedAtMs"]
+        val validCompletion = if (done) (stamp as? RJsonValue.Num)?.raw?.toLongOrNull()?.let { it >= 0L } == true
+            else stamp === RJsonValue.Null
+        return integer("revision")?.let { it > 0 } == true && bool("completed") == done &&
+            validCompletion && str("dueDate") != null &&
             (entries["dueMinute"] === RJsonValue.Null || integer("dueMinute") != null) &&
             (entries["alertMinutes"] === RJsonValue.Null || integer("alertMinutes") != null) &&
             (entries["notifiedAtMs"] === RJsonValue.Null || (entries["notifiedAtMs"] as? RJsonValue.Num)?.raw?.toLongOrNull() != null)
     }
 
-    fun parseSnapshot(json: String?, calendarId: String? = null): RemindersSnapshot? {
+    // The general importer tolerates legacy defaults. Calendar requires the actual saved fields.
+    private fun RJsonValue.Obj.confirmedRow(done: Boolean): Boolean {
+        val checks = entries["subtasks"] as? RJsonValue.Arr ?: return false
+        return calendarRow(done) && str("notes") != null && !str("listId").isNullOrBlank() &&
+            bool("flagged") != null && ReminderPriority.entries.any { it.wire == str("priority") } &&
+            ReminderRecurrence.entries.any { it.wire == str("recurrence") } &&
+            (entries["agentTaskId"] === RJsonValue.Null || !str("agentTaskId").isNullOrBlank()) &&
+            listOf("createdAtMs", "updatedAtMs").all { (entries[it] as? RJsonValue.Num)?.raw?.toLongOrNull() != null } &&
+            checks.items.all { it is RJsonValue.Obj && !it.str("id").isNullOrBlank() &&
+                it.str("title") != null && it.bool("done") != null }
+    }
+
+    internal fun calendarReceipt(root: RJsonValue.Obj): Boolean {
+        val row = root.obj("item") ?: return false
+        val done = row.bool("completed") ?: return false
+        if ("error" in root.entries || !row.confirmedRow(done)) return false
+        val snapshot = root.obj("snapshot") ?: return false
+        if ("error" in snapshot.entries) return false
+        val task = row.str("agentTaskId")
+        if (task != null && RJsonValue.Str(task) in snapshot.arr("deletedAgentTaskIds")) return false
+        return snapshot.arr("items").singleOrNull { it is RJsonValue.Obj && it.str("id") == row.str("id") } == row
+    }
+
+    fun parseSnapshot(json: String?, calendarId: String? = null, completed: Boolean = false): RemindersSnapshot? {
         val root = RemindersJsonParser.parse(json) as? RJsonValue.Obj ?: return null
         val target = root.obj("snapshot") ?: root
-        if (calendarId != null && target.arr("items").none {
-                it is RJsonValue.Obj && it.str("id") == calendarId && it.activeReminder()
-            }
-        ) return null
+        if (calendarId != null) {
+            if ("error" in root.entries || "error" in target.entries ||
+                "snapshot" in root.entries && root.obj("snapshot") == null) return null
+            val row = target.arr("items").singleOrNull { it is RJsonValue.Obj && it.str("id") == calendarId }
+            if (row !is RJsonValue.Obj || !row.confirmedRow(completed) ||
+                "item" in root.entries && root.entries["item"] != row) return null
+        }
         return parseSnapshotObject(target)
     }
 
@@ -246,8 +275,8 @@ object RemindersJsonCodec {
         val root = RemindersJsonParser.parse(json) as? RJsonValue.Obj ?: return null to null
         val row = root.obj("item")
         val snapshot = root.obj("snapshot")
-        if (snooze && (row == null || !row.activeReminder() || row.entries["notifiedAtMs"] !== RJsonValue.Null ||
-                snapshot == null || row !in snapshot.arr("items"))
+        if (snooze && (row == null || row.bool("completed") != false ||
+                row.entries["notifiedAtMs"] !== RJsonValue.Null || !calendarReceipt(root))
         ) return null to null
         return parseItem(row) to snapshot?.let(::parseSnapshotObject)
     }

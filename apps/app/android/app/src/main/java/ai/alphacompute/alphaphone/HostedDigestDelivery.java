@@ -1,7 +1,8 @@
 // spec/app/digests/index.md
 package ai.alphacompute.alphaphone;
 
-import ai.eliza.plugins.signin.CredentialPolicy.Account;
+import ai.eliza.os.agent.AgentService;
+import ai.eliza.plugins.signin.DeviceCredentialStore;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
 import android.content.Context;
@@ -24,22 +25,22 @@ import org.json.JSONObject;
 final class HostedDigestDelivery {
  private static final String TAG = "AlphaHostedDigests";
  private static volatile HostedDigestDelivery process;
+ private static final CopyOnWriteArrayList<Runnable> changed = new CopyOnWriteArrayList<>();
 
  static HostedDigestDelivery start(Context context, CredentialReader credentials) {
   if (process != null) return process;
   HostedDigestDelivery delivery = new HostedDigestDelivery(context, credentials);
+  delivery.refresh(false);
   process = delivery;
-  AlphaAgentService.onReady(delivery::onReady);
+  delivery.execute(delivery::publishChange);
+  delivery.readiness = AlphaAgentService.onReady(delivery::onReady);
   return delivery;
  }
 
  static HostedDigestDelivery running() { return process; }
 
- static HostedDigestDelivery get() {
-  return Objects.requireNonNull(process, "Digest delivery is unavailable in this process");
- }
-
  private final Context context;
+ private AutoCloseable readiness;
  private final AtomicInteger pendingChanges = new AtomicInteger();
  private final AtomicLong ownerGeneration = new AtomicLong();
  private final ResidentDigestChannel channel;
@@ -48,56 +49,117 @@ final class HostedDigestDelivery {
  private final HostedInbox inbox;
  private final ExecutorService io = Executors.newSingleThreadExecutor();
  private final ExecutorService reads = Executors.newSingleThreadExecutor();
- private final CopyOnWriteArrayList<Runnable> changed = new CopyOnWriteArrayList<>();
  private record View(ResidentDigestChannel.Session session, String lease) {}
 
  private View verified;
- private Account observedAccount;
+ private final CredentialReader credentials;
+ private final AlphaAgentNoticesPlugin.Retry retries = new AlphaAgentNoticesPlugin.Retry();
+ private volatile String observedVisit;
+ private volatile boolean custodySettled;
+ private boolean inspected;
  private volatile boolean retirementPending;
  private boolean readyAfterChange;
 
  private HostedDigestDelivery(Context context, CredentialReader credentials) {
   this.context = context.getApplicationContext();
+  this.credentials = credentials;
   channel = new ResidentDigestChannel(credentials, ownerGeneration::get);
   store = HostedDigestStore.of(this.context);
   notices = new HostedDigestNotices(this.context, store);
   inbox = new HostedInbox(store, notices::publish);
  }
 
- AutoCloseable subscribe(Runnable observer) {
+ // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+ final class Visit implements HostedInbox.Fence {
+  private final long generation = ownerGeneration.get();
+  private final long epoch = AgentService.channel().policy().servingEpoch();
+  private final boolean admitted = current();
+
+  private boolean current() {
+   return pendingChanges.get() == 0 && custodySettled && !retirementPending && generation == ownerGeneration.get()
+     && epoch == AgentService.channel().policy().servingEpoch() && AlphaAssistActivity.unlocked(context);
+  }
+
+  @Override public void check() {
+   if (!admitted || !current()) throw new SecurityException("Digest visit changed");
+  }
+ }
+
+ Visit visit() { return new Visit(); }
+
+ static AutoCloseable subscribe(Runnable observer) {
   changed.add(observer);
   return () -> changed.remove(observer);
  }
 
  private void publishChange() {
   for (Runnable observer : changed) {
+   if (running() != this) return;
    try { observer.run(); }
    catch (RuntimeException unavailable) { Log.w(TAG, "A digest observer is unavailable"); }
   }
  }
 
- /** Called under credential custody callbacks. Retire admissions before enqueuing I/O. */
+ // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
  void custodyChanged(Notice notice) {
-  if (!(notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice)) return;
-  Account next = notice instanceof Notice.Announce announcement ? announcement.account() : null;
+  if (notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice) {
+   refresh(true);
+  }
+ }
+
+ private void refresh(boolean notify) {
   pendingChanges.incrementAndGet();
   ownerGeneration.incrementAndGet();
-  reads.execute(this::publishChange);
+  if (notify) reads.execute(this::publishChange);
   io.execute(() -> {
    try {
-    if (retirementPending || next == null || observedAccount != null && !observedAccount.equals(next)) retire();
-    observedAccount = next;
+    reconcile();
    } finally {
-    if (pendingChanges.decrementAndGet() == 0) {
+    if (pendingChanges.decrementAndGet() == 0 && custodySettled) {
      boolean resume = readyAfterChange;
      readyAfterChange = false;
-     if (next != null) {
+     if (observedVisit != null) {
       if (resume) onReady();
-      else reads.execute(this::publishChange);
+      else if (notify) reads.execute(this::publishChange);
      }
     }
    }
   });
+ }
+
+ private String currentVisit() throws IOException {
+  if (!(credentials instanceof DeviceCredentialStore device)) throw new SecurityException("Digest owner unavailable");
+  try { return AlphaAgentNoticesPlugin.presentation(device); }
+  catch (IllegalStateException unavailable) { throw new IOException("Digest owner unavailable", unavailable); }
+ }
+
+ private void reconcile() {
+  custodySettled = false;
+  try {
+   var expiry = AlphaAgentNoticesPlugin.PendingExpiry.DIGEST;
+   String expiring = expiry.stored(context);
+   String current = currentVisit();
+   String saved = store.presentation();
+   boolean changed = saved != null && !saved.equals(current);
+   boolean expired = expiring != null && (current == null || expiring.equals(current));
+   boolean orphaned = !inspected && current == null && saved == null &&
+     (store.activation() != null || store.readNotice("hosted-notices:v1") != null);
+   if (retirementPending || changed || expired || orphaned) {
+    ownerGeneration.incrementAndGet();
+    retire();
+    if (retirementPending) throw new IOException("Digest retirement incomplete");
+   }
+   if (!Objects.equals(current, saved)) store.setPresentation(current);
+   if (expiring != null) expiry.withdrawn(context, expiring);
+   if (expiry.stored(context) != null) throw new IOException("Digest expiry changed");
+   observedVisit = current;
+   inspected = true;
+   custodySettled = true;
+   retries.recovered();
+  } catch (Exception unavailable) {
+   Log.w(TAG, "Digest owner reconciliation will retry");
+   retries.schedule(() -> refresh(true));
+  }
  }
 
  private void retire() {
@@ -114,18 +176,21 @@ final class HostedDigestDelivery {
  }
 
  private void onReady() {
+  if (running() != this) return;
   io.execute(() -> {
    try {
-    if (retirementPending) retire();
+    if (pendingChanges.get() == 0) reconcile();
+    if (!custodySettled || pendingChanges.get() != 0) {
+     readyAfterChange = true;
+     return;
+    }
     var session = view().session();
-    observedAccount = session.account();
     notices.authorise(session.scope());
     activate(session, store.enabled(session.scope()));
    } catch (Exception unavailable) {
     if (pendingChanges.get() != 0) readyAfterChange = true;
     else Log.w(TAG, "Digest delivery is waiting for a verified resident");
-   }
-   publishChange();
+   } finally { publishChange(); }
   });
  }
 
@@ -135,11 +200,15 @@ final class HostedDigestDelivery {
 
  void executeRead(Runnable task) { reads.execute(task); }
 
- void refreshNotices() { reads.execute(this::publishChange); }
+ static void refreshNotices() {
+  var delivery = running();
+  if (delivery != null) delivery.reads.execute(delivery::publishChange);
+ }
 
  private synchronized View view() throws Exception {
   long generation = ownerGeneration.get();
-  if (pendingChanges.get() != 0 || retirementPending) throw new IOException("Digest owner changing");
+  if (pendingChanges.get() != 0 || !custodySettled || retirementPending || !Objects.equals(observedVisit, currentVisit()))
+   throw new IOException("Digest owner changing");
   if (verified != null) {
    try {
     verified.session().check();
@@ -174,17 +243,19 @@ final class HostedDigestDelivery {
   return current.session();
  }
 
- void syncManual(String expectedView) throws Exception {
+ void syncManual(String expectedView, Visit visit) throws Exception {
   var session = admitted(expectedView);
   session.check();
+  visit.check();
   notices.authorise(session.scope());
-  try { inbox.sync(session, session::check); }
+  try { inbox.sync(session, visit); }
   finally { publishChange(); }
  }
 
- void setBackground(boolean enabled, String expectedView) throws Exception {
+ void setBackground(boolean enabled, String expectedView, Visit visit) throws Exception {
   var session = admitted(expectedView);
   session.check();
+  visit.check();
   store.setEnabled(session.scope(), enabled);
   try { activate(session, enabled); }
   finally { publishChange(); }
@@ -218,12 +289,13 @@ final class HostedDigestDelivery {
   finally { publishChange(); }
  }
 
- void capture(Intent intent) {
-  if (!HostedDigestNotices.accepts(intent)) return;
-  Intent exact = new Intent(intent);
-  execute(() -> {
+ static void capture(Intent intent) {
+  var delivery = running();
+  if (delivery == null || !HostedDigestNotices.accepts(intent)) return;
+  Intent exact = intent.cloneFilter();
+  delivery.execute(() -> {
    try {
-    if (notices.capture(exact)) publishChange();
+    if (delivery.notices.capture(exact)) delivery.publishChange();
    } catch (Exception unavailable) {
     Log.w(TAG, "Digest notice tap could not be retained");
    }
@@ -254,10 +326,21 @@ final class HostedDigestDelivery {
   return notice;
  }
 
- void settleNotice(String token, String questionLease) throws Exception {
-  var session = questionLease == null ? view().session() : admitted(questionLease);
-  session.check();
-  if (!notices.consume(session.scope(), token, questionLease != null, inbox, session::check)) {
+ // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+ record Settlement(String token, String lease, boolean ask) {
+  static Settlement parse(JSONObject input) {
+   boolean ask = input.has("questionLease");
+   if (ask == input.has("lease") || !(input.opt("token") instanceof String token)
+     || !(input.opt(ask ? "questionLease" : "lease") instanceof String lease)
+     || !token.matches("[a-f0-9-]{36}") || !lease.matches("[a-f0-9-]{36}")) return null;
+   return new Settlement(token, lease, ask);
+  }
+ }
+
+ void settleNotice(Settlement receipt, Visit visit) throws Exception {
+  var session = admitted(receipt.lease());
+  HostedInbox.Fence current = () -> { session.check(); visit.check(); };
+  if (!notices.consume(session.scope(), receipt.token(), receipt.ask(), inbox, current)) {
    throw new SecurityException("Digest notice changed");
   }
   publishChange();

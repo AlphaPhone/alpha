@@ -13,7 +13,7 @@ import android.view.animation.LinearInterpolator;
 import android.widget.TextView;
 
 /**
- * Text label supporting OG Alpha animate-sweep shimmer (1000ms horizontal highlight band) and
+ * Text label supporting OG Alpha animate-sweep shimmer (1800ms horizontal highlight band) and
  * 3-dot animate-blink indicator (1200ms staggered 0/200/400ms) for Thinking and Processing states.
  * Respects ANIMATOR_DURATION_SCALE reduced motion cleanly.
  */
@@ -25,6 +25,7 @@ final class AlphaShimmerLabelView extends TextView {
     private boolean shimmerActive;
     private boolean showBlinkDots;
     private float shimmerProgress;
+    private float shimmerTextWidth;
     private int baseColor = 0xFF8F8F8F;
     private int highlightColor = 0xFFFFFFFF;
     private int dotColor = 0xFF9A9A9A;
@@ -79,19 +80,53 @@ final class AlphaShimmerLabelView extends TextView {
         return 0.2f + 0.8f * pulse;
     }
 
+    /** Softens the resting shimmer veil (~46% blend toward baseColor, matching OG popover/46 over foreground). */
+    static int blendShimmerBaseColor(int base, int highlight) {
+        float t = 0.46f;
+        int a = Math.round(((highlight >>> 24) & 0xFF) * (1f - t) + ((base >>> 24) & 0xFF) * t);
+        int r = Math.round(((highlight >>> 16) & 0xFF) * (1f - t) + ((base >>> 16) & 0xFF) * t);
+        int g = Math.round(((highlight >>> 8) & 0xFF) * (1f - t) + ((base >>> 8) & 0xFF) * t);
+        int b = Math.round((highlight & 0xFF) * (1f - t) + (base & 0xFF) * t);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    /** OG 4x-width sweep period with calm dimmed rest between passes. */
+    static float computeShimmerTranslateX(float measuredWidthPx, float progress) {
+        float width = Math.max(measuredWidthPx, 120f);
+        float bandHalf = width * 0.30f;
+        return -bandHalf - width * 0.8f + width * 4.0f * progress;
+    }
+
+    private float resolvedTextWidth(int fallbackWidth) {
+        Layout layout = getLayout();
+        if (layout != null && layout.getLineCount() > 0) {
+            float lineWidth = layout.getLineWidth(0);
+            if (lineWidth > 0f) return lineWidth;
+        }
+        CharSequence currentText = getText();
+        if (currentText != null && currentText.length() > 0) {
+            float measured = getPaint().measureText(currentText.toString());
+            if (measured > 0f) return measured;
+        }
+        return fallbackWidth;
+    }
+
     private void rebuildShader(int width) {
         if (!shimmerActive || width <= 0 || AlphaOverlayMotion.isReducedMotion(getContext())) {
             shimmerShader = null;
             getPaint().setShader(null);
             return;
         }
-        float band = Math.max(width * 0.45f, 48f);
+        float effectiveWidth = Math.max(resolvedTextWidth(width), 120f);
+        shimmerTextWidth = effectiveWidth;
+        float bandHalf = effectiveWidth * 0.30f;
+        int dimmedBase = blendShimmerBaseColor(baseColor, highlightColor);
         shimmerShader = new LinearGradient(
-            -band,
+            -bandHalf,
             0f,
-            band,
+            bandHalf,
             0f,
-            new int[] { baseColor, highlightColor, baseColor },
+            new int[] { dimmedBase, highlightColor, dimmedBase },
             new float[] { 0f, 0.5f, 1f },
             Shader.TileMode.CLAMP
         );
@@ -135,6 +170,13 @@ final class AlphaShimmerLabelView extends TextView {
         rebuildShader(w);
     }
 
+    @Override protected void onTextChanged(CharSequence text, int start, int lengthBefore, int lengthAfter) {
+        super.onTextChanged(text, start, lengthBefore, lengthAfter);
+        if (shimmerActive && getWidth() > 0) {
+            rebuildShader(getWidth());
+        }
+    }
+
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         rebuildShader(getWidth());
@@ -157,8 +199,8 @@ final class AlphaShimmerLabelView extends TextView {
     @Override protected void onDraw(Canvas canvas) {
         boolean reduced = AlphaOverlayMotion.isReducedMotion(getContext());
         if (shimmerActive && shimmerShader != null && !reduced) {
-            float span = getWidth() * 1.8f;
-            float tx = -getWidth() * 0.4f + span * shimmerProgress;
+            float effectiveWidth = shimmerTextWidth > 0f ? shimmerTextWidth : Math.max(resolvedTextWidth(getWidth()), 120f);
+            float tx = getPaddingLeft() + computeShimmerTranslateX(effectiveWidth, shimmerProgress);
             shaderMatrix.setTranslate(tx, 0f);
             shimmerShader.setLocalMatrix(shaderMatrix);
             getPaint().setShader(shimmerShader);

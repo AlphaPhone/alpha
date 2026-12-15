@@ -15,6 +15,14 @@
 </head>
 <body>
   <div id="app">
+    <button type="button" data-proto-id="gen-carrier-row"
+      data-story='spec/app/settings/index.md, "Story: Find a setting and come back"' data-quint="open"></button>
+    <button type="button" data-act="sys-carrier-read"
+      data-story='spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"' data-quint="showIdentifiers"></button>
+    <button type="button" data-act="sys-carrier-eid"
+      data-story='spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"' data-quint="askEid"></button>
+    <button type="button" data-act="sys-carrier-copy"
+      data-story='spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"' data-quint="copyValue"></button>
     <button type="button" data-proto-id="home-card-agenda"
       data-story='spec/app/home/cards.md, "Story: Open my day from a card"' data-quint="openCard"></button>
     <button type="button" data-proto-id="wf-stop-run-btn"
@@ -45,6 +53,8 @@
       data-story='spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"' data-quint="roleAsked"></button>
     <button type="button" data-proto-id="asst-cal-decline"
       data-story='spec/app/calendar/agent.md, "Story: Approve what the agent changes"' data-quint="decline"></button>
+    <button type="button" data-act="cal-open-invitation"
+      data-story='spec/app/calendar/index.md, "Story: Look at an event"' data-quint="openInvitation"></button>
     <button type="button" data-proto-id="asst-cal-approve"
       data-story='spec/app/calendar/agent.md, "Story: Approve what the agent changes"' data-quint="approve"></button>
     <button type="button" data-proto-id="ph-perm-allow-btn"

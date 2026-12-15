@@ -110,10 +110,34 @@ export effect function takeSavedReminderDraft(): boolean!!(Editor.Machine | KeyV
 }
 
 // spec/app/reminders/editor.md, "Editing any field marks the draft edited and keeps the time and repeat dependent on a date"
-/** Apply field edits to the active draft: shown at once, then the verified Editor machine advanced and the draft persisted. A time set with no date dates it today. */
-export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf | RemindersNowShelf) {
-  const draftShelf = (try EditorDraftShelf).shelf
+/** Return to the form only after the chosen list belongs to this same draft and picker. */
+export effect function selectReminderDraftList(id: string, current?: () => boolean): (Editor.Editor | undefined)!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
+  const editor = try Editor.Machine
   const store = (try RemindersShelf).store
+  const lists = store.snapshot()
+  const listId = lists.listSpecIds.get(id)
+  const drafts = (try EditorDraftShelf).shelf
+  const fields = drafts.snapshot()
+  const before = try editor.get()
+  if (before.page !== "ListPage" || listId === undefined || !lists.snapshot.lists.some((list) => list.id === id)) return undefined
+  const present = () => store.snapshot() === lists && drafts.snapshot() === fields && current?.() !== false
+  let chosen = before
+  let next = fields
+  if (id !== fields.listId) {
+    const changed = editor.send({ type: "setList", listId }, (live) => live === before && present()) catch () => undefined
+    if (changed === undefined || drafts.snapshot() !== fields) return changed
+    chosen = changed
+    next = { ...fields, listId: id }
+    try persistEditorDraft(next)
+  } else if (!present()) return undefined
+  const closed = editor.send({ type: "closePage" }, (live) => live === chosen && live.listId === listId
+    && store.snapshot() === lists && drafts.snapshot() === next) catch () => undefined
+  return closed ?? (chosen === before ? undefined : chosen)
+}
+
+/** Apply field edits to the active draft: shown at once, then the verified Editor machine advanced and the draft persisted. A time set with no date dates it today. */
+export effect function updateEditorDraft(patch: Partial<Omit<ReminderEditorFields, "listId">>): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersNowShelf) {
+  const draftShelf = (try EditorDraftShelf).shelf
   const today = formatCivilDate(civilDateAt((try RemindersNowShelf).shelf.snapshot()))
   const prev = draftShelf.snapshot()
   const merged: ReminderEditorFields = { ...prev, ...patch }
@@ -128,11 +152,6 @@ export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): 
   if (patch.notes !== undefined && patch.notes !== prev.notes) {
     const state = try editor.get()
     if (Editor.canEditNotes(state)) try contained(editor.send({ type: "editNotes", ok: true }), "editing reminder notes")
-  }
-  if (patch.listId !== undefined && patch.listId !== prev.listId) {
-    const listId = Math.max(1, store.specIdForList(patch.listId))
-    const state = try editor.get()
-    if (Editor.canSetList(state, listId)) try contained(editor.send({ type: "setList", listId }), "changing reminder list")
   }
   if (patch.dueDate !== undefined && patch.dueDate !== prev.dueDate) {
     const on = patch.dueDate !== null

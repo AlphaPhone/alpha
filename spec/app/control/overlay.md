@@ -153,11 +153,13 @@ pure def approve(o: Overlay, app: str, askedAt: int): Moved =
 The phone's native prompt and its accessibility label tell the owner the
 same limits. The request carries those limits for the app and request
 time the owner reviewed. Core confirms the returned lease only for that
-app on the foreground display, with no steps spent, the approved step
+app on the foreground display, with a positive lease number, no steps spent, the approved step
 count and a positive remaining lifetime of at most one minute. A wider,
 expired or otherwise mismatched receipt leaves approval unconfirmed.
 
 ```quint
+import control as C from "./index"
+
 pure val nativeApprovedOps = 6
 pure val nativeApprovedMs = 60000
 
@@ -166,7 +168,34 @@ pure def nativeLimitsMatch(ops: int, remainingMs: int): bool =
 
 pure def lawNativeApprovalCannotUseTheLongerWebLease(ops: int, remainingMs: int): bool =
   nativeLimitsMatch(ops, remainingMs) implies
-    ops == 6 and remainingMs <= 60000 and ops < approvedOps and remainingMs < approvedMs
+    ops == 6 and remainingMs > 0 and remainingMs <= 60000 and ops < approvedOps and remainingMs < approvedMs
+
+pure val nativeExample: C::ControlLease = {
+  leaseId: 1, appId: 1, status: C::LeaseActive, mode: C::ModeForeground, displayId: 0,
+  usedOps: 0, maxOps: 6, expiresAt: 60000,
+}
+
+pure val lValues = Set(
+  nativeExample, { ...nativeExample, leaseId: 0 }, { ...nativeExample, appId: 2 },
+  { ...nativeExample, status: C::LeaseRevoked }, { ...nativeExample, usedOps: 1 },
+  { ...nativeExample, expiresAt: 0 }, { ...nativeExample, expiresAt: 60001 },
+  { ...nativeExample, maxOps: 40 }, { ...nativeExample, displayId: 1 },
+  { ...nativeExample, mode: C::ModeVirtualDisplay, displayId: 1 }
+)
+pure val appIdValues = Set(0, 1, 2)
+
+pure def nativeLeaseMatches(l: C::ControlLease, appId: int, now: int): bool =
+  appId > 0 and l.leaseId > 0 and l.usedOps == 0 and l.mode == C::ModeForeground
+    and C::leaseUsable(l, C::TierAccessibility, appId, now)
+    and nativeLimitsMatch(l.maxOps, l.expiresAt - now)
+
+pure def lawNativeApprovalConfirmsOnlyTheReviewedApp(l: C::ControlLease, appId: int, now: int): bool =
+  nativeLeaseMatches(l, appId, now) implies
+    (l.appId == appId and l.status == C::LeaseActive and l.leaseId > 0 and l.mode == C::ModeForeground
+      and l.displayId == 0 and l.usedOps == 0 and l.maxOps == 6 and now < l.expiresAt and l.expiresAt <= now + 60000)
+
+pure def lawFreshNativeLeaseMatches(now: int): bool =
+  nativeLeaseMatches({ ...nativeExample, expiresAt: now + nativeApprovedMs }, 1, now)
 ```
 
 ### The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once

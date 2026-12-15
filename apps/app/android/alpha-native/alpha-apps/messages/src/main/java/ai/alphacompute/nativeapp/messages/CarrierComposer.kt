@@ -13,19 +13,25 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.SimCard
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -97,6 +104,7 @@ internal class CarrierComposer(val draft: MessageDraftEditor) {
     val editable get() = draft.ready && draft.conflict == null && !busy && pending == null
     var pictures by mutableStateOf<List<MmsPicture>>(emptyList())
     var lines by mutableStateOf(SmsLines(emptyList(), null, false))
+    var linesLoaded by mutableStateOf(false)
     var selectedId by mutableStateOf<Int?>(null)
     var error by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
@@ -244,6 +252,7 @@ internal fun rememberCarrierComposer(
     fun refreshLines(choose: Boolean) {
         scope.launch {
             editor.lines = withContext(Dispatchers.IO) { SmsSubscriptions.read(context) }
+            editor.linesLoaded = true
             editor.chooseLine = choose
         }
     }
@@ -423,20 +432,84 @@ internal suspend fun checkCarrierReceipt(
     }
 }
 
+// spec/app/messages/composer.md, "The phone says how many SIMs it has, and with more than one the owner picks one, which needs SIM access"
+internal fun shouldShowInlineSimSelector(
+    lines: SmsLines,
+    selectedId: Int?,
+    linesLoaded: Boolean = true,
+): Boolean = linesLoaded && (lines.active.size > 1 || lines.selected(selectedId) == null)
+
+internal fun shouldShowAttachmentSimOption(
+    lines: SmsLines,
+    selectedId: Int?,
+    linesLoaded: Boolean = true,
+): Boolean = linesLoaded && (!lines.hasAccess || lines.active.size > 1 || lines.selected(selectedId) == null)
+
 @Composable
 internal fun CarrierSummary(editor: CarrierComposer) {
     val draft = editor.draft
     draft.failure?.let {
-        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = draft::retry) { Text("Retry") }
-    }
-    if (editor.pending != null) TextButton(onClick = editor.checkStatus) { Text("Check status") }
-    editor.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
-        TextButton(onClick = editor.showLines, enabled = !editor.busy) {
-            Text(editor.lines.selected(editor.selectedId)?.label ?: "Choose SIM")
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = draft::retry) { Text("Retry") }
         }
-        if (editor.canDiscard && !editor.busy && draft.ready) {
+    }
+    if (editor.pending != null) {
+        TextButton(
+            onClick = editor.checkStatus,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) { Text("Check status") }
+    }
+    editor.error?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        )
+    }
+    val showSimControl = shouldShowInlineSimSelector(editor.lines, editor.selectedId, editor.linesLoaded)
+    val showDiscard = editor.canDiscard && !editor.busy && draft.ready
+    if (!showSimControl && !showDiscard && editor.pictures.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (showSimControl) {
+            val simLabel = editor.lines.selected(editor.selectedId)?.label ?: "Choose SIM"
+            Surface(
+                onClick = editor.showLines,
+                enabled = !editor.busy,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SimCard,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = simLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (showDiscard) {
             TextButton(onClick = { editor.discard = true }) { Text("Discard draft") }
         }
         editor.pictures.forEachIndexed { index, picture ->
@@ -466,4 +539,16 @@ internal fun CarrierAttachmentOptions(editor: CarrierComposer, dismiss: () -> Un
     ListItem(headlineContent = {
         TextButton(onClick = { dismiss(); editor.capture() }, enabled = enabled) { Text("Take a photo") }
     })
+    if (shouldShowAttachmentSimOption(editor.lines, editor.selectedId, editor.linesLoaded)) {
+        val currentLabel = editor.lines.selected(editor.selectedId)?.label
+        ListItem(
+            leadingContent = { Icon(Icons.Outlined.SimCard, contentDescription = null) },
+            headlineContent = { Text(if (currentLabel != null) "Switch SIM" else "Choose SIM") },
+            supportingContent = currentLabel?.let { { Text(it) } },
+            modifier = Modifier.clickable(enabled = !editor.busy) {
+                dismiss()
+                editor.showLines()
+            },
+        )
+    }
 }

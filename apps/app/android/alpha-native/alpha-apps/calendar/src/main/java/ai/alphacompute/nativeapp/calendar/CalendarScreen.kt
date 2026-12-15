@@ -1,5 +1,8 @@
 package ai.alphacompute.nativeapp.calendar
 
+import ai.alphacompute.nativeapp.common.ipc.CalendarCreateRequest
+import ai.alphacompute.nativeapp.common.ipc.CalendarCreation
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.screen.screenPlacement
 import ai.alphacompute.nativeapp.common.screen.showsGroup
@@ -86,6 +89,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,6 +127,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 internal val CALENDAR_ASK_ALPHA_DOCK_CLEARANCE: Dp = 112.dp
@@ -258,11 +263,17 @@ fun CalendarScreen(
     onOpenReminder: (CalendarReminder) -> Unit,
     onCloseReminder: () -> Unit,
     onSnooze: (() -> Unit)?,
+    onStartChange: (() -> Unit)?,
+    onReviewTime: (Long?) -> Unit,
+    onCancelChange: () -> Unit,
+    onSubmitChange: () -> Unit,
     onStartReopen: (() -> Unit)?,
     onCancelReopen: () -> Unit,
     onConfirmReopen: () -> Unit,
     onCloseEventDetail: () -> Unit,
     onNewEvent: () -> Unit,
+    creationLabel: String?,
+    onStartCreation: () -> Unit,
     onNewEventAtHour: (LocalDate, Int) -> Unit,
     onEditEvent: (String) -> Unit,
     onDraftFieldChange: (Long, CalendarDraftField, String) -> Unit,
@@ -290,6 +301,14 @@ fun CalendarScreen(
     val draft = uiState.draft
     val selectedEvent = uiState.selectedEvent
     val pendingDelete = uiState.pendingDeletion?.takeIf { it.event == selectedEvent }
+
+    uiState.changing?.let { review ->
+        SideEffect { onScreenRendered(false) }
+        if (onStartChange != null && review.item === uiState.selectedReminder) {
+            ReminderChangePage(palette, review, onReviewTime, onCancelChange, onSubmitChange)
+        }
+        return
+    }
 
     uiState.reopening?.let { review ->
         SideEffect { onScreenRendered(false) }
@@ -370,7 +389,7 @@ fun CalendarScreen(
     uiState.selectedReminder?.let { reminder ->
         CalendarReminderPage(
             palette, reminder, zone, today, nowMinutes,
-            uiState.statusBanner, onDismissStatusBanner, onStartReopen,
+            uiState.statusBanner, onDismissStatusBanner, onStartReopen, onStartChange,
             uiState.snoozeLabel, uiState.snoozing != null, onSnooze, navigation, onCloseReminder,
         )
         SideEffect { onScreenRendered(true) }
@@ -433,6 +452,11 @@ fun CalendarScreen(
                 onNewEvent = onNewEvent,
             )
 
+            if (creationLabel != null && uiState.panel == CalendarPanel.Closed) {
+                TextButton(onClick = onStartCreation, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(creationLabel, color = palette.alphaBlue)
+                }
+            }
             AnimatedVisibility(
                 visibleState = searchVisibility,
                 enter = expandVertically() + fadeIn(),
@@ -1729,6 +1753,7 @@ private fun CalendarReminderPage(
     statusBanner: String?,
     onDismissStatus: () -> Unit,
     onStartReopen: (() -> Unit)?,
+    onStartChange: (() -> Unit)?,
     snoozeLabel: String?,
     snoozing: Boolean,
     onSnooze: (() -> Unit)?,
@@ -1791,6 +1816,16 @@ private fun CalendarReminderPage(
                     ) { Text(snoozeLabel) }
                 }
             }
+            if (reminder.offersChange && onStartChange != null) {
+                item {
+                    Button(
+                        onClick = onStartChange,
+                        enabled = !snoozing,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+                    ) { Text(if (reminder.completedAtMs == null) "Complete reminder" else "Reschedule reminder") }
+                }
+            }
             if (reminder.canReopen && onStartReopen != null) {
                 item {
                     Button(
@@ -1815,6 +1850,232 @@ private fun CalendarReminderPage(
 }
 
 // spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"
+// spec/app/calendar/editor.md, "A private quick reminder is sent once, then checked by its own identity"
+@Composable
+internal fun CreationUnavailable(unreadable: Boolean, back: () -> Unit) {
+    val palette = rememberOgCalendarPalette()
+    BackHandler(onBack = back)
+    Column(Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().padding(20.dp)) {
+        Text(if (unreadable) "This draft couldn’t be read. Nothing was replaced." else "Opening reminder…",
+            color = palette.foreground)
+        TextButton(onClick = back) { Text("Back to calendar", color = palette.alphaBlue) }
+    }
+}
+
+// spec/app/calendar/editor.md, "A private quick reminder is sent once, then checked by its own identity"
+@Composable
+internal fun QuickReminderPage(
+    editor: ReminderComposer, current: () -> Boolean, send: suspend (CalendarCreateRequest) -> String?,
+    finish: (Boolean) -> Unit,
+) {
+    val palette = rememberOgCalendarPalette()
+    val scope = rememberCoroutineScope()
+    val draft = editor.draft
+    val form = draft.form
+    var review by remember(editor) { mutableStateOf<KeptCreation?>(null) }
+    var discard by remember(editor) { mutableStateOf<KeptCreation?>(null) }
+    var issue by remember(editor) { mutableStateOf<String?>(null) }
+    val waiting = editor.busy || editor.writing
+    val title = when {
+        discard != null -> "Discard reminder draft?"
+        draft.pending -> "Check pending reminder"
+        review != null -> "Review reminder"
+        else -> "New reminder"
+    }
+    fun back() {
+        if (!current() || waiting) return
+        when {
+            discard != null -> discard = null
+            review != null -> review = null
+            editor.failed && !editor.kept -> discard = draft
+            else -> finish(false)
+        }
+    }
+    fun edit(next: CalendarCreation) {
+        if (!current() || review != null || discard != null) return
+        issue = null
+        editor.edit(scope, next)
+    }
+    BackHandler { back() }
+    Column(
+        Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().navigationBarsPadding()
+            .windowInsetsPadding(rememberOwnerIme(form.key)).semantics { paneTitle = title }
+            .verticalScroll(rememberScrollState()).padding(20.dp, 16.dp, 20.dp, CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(title, Modifier.semantics { heading() }, color = palette.foreground, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        val repeat = if (form.repeat == "none") "Once" else form.repeat.replaceFirstChar { it.uppercaseChar() }
+        val lead = if (form.lead == 0) "At due time" else "${form.lead} minutes before"
+        val confirmedDiscard = discard
+        if (confirmedDiscard != null) {
+            Text(if (draft.pending) "The reminder may already be saved. Discard removes only this phone draft."
+                else "This removes the draft kept on this phone.", color = palette.foreground)
+            Button(onClick = {
+                scope.launch {
+                    if (editor.discard(confirmedDiscard, current)) finish(false)
+                    else issue = "Couldn’t remove this copy. Close and check the draft again."
+                }
+            }, enabled = !waiting) { Text("Discard draft") }
+        } else {
+            Text("Default Reminders list · ${editor.zone.id}", color = palette.secondary)
+            if (draft.pending || review != null) {
+                Text(form.title, color = palette.foreground)
+                Text("${form.day} · ${form.time} · $repeat", color = palette.foreground)
+                Text("Alert · $lead", color = palette.foreground)
+                if (draft.pending) Text("Check looks for this reminder without sending again.", color = palette.secondary)
+            } else {
+                @Composable fun field(label: String, value: String, update: (String) -> Unit) {
+                    Text(label, color = palette.secondary)
+                    BasicTextField(
+                        value = value, onValueChange = update, singleLine = true,
+                        modifier = Modifier.fillMaxWidth().background(palette.surface).ownerTextField(label).padding(14.dp),
+                        cursorBrush = SolidColor(palette.alphaBlue), textStyle = TextStyle(color = palette.foreground, fontSize = 18.sp),
+                    )
+                }
+                field("Title (up to 240 characters)", form.title) { edit(form.copy(title = it)) }
+                field("Date (YYYY-MM-DD)", form.day) { edit(form.copy(day = it)) }
+                field("Time (HH:mm, 24-hour)", form.time) { edit(form.copy(time = it)) }
+                TextButton(onClick = {
+                    val choices = CalendarCreation.repeats
+                    edit(form.copy(repeat = choices[(choices.indexOf(form.repeat) + 1) % choices.size]))
+                }) { Text("Repeat · $repeat", color = palette.alphaBlue) }
+                TextButton(onClick = {
+                    val choices = CalendarCreation.leads
+                    edit(form.copy(lead = choices[(choices.indexOf(form.lead) + 1) % choices.size]))
+                }) { Text("Alert · $lead", color = palette.alphaBlue) }
+                Text("Add notes later in Reminders.", color = palette.secondary)
+            }
+            if (editor.failed && !editor.kept) {
+                Text("Couldn’t keep these edits. Another copy may have changed.", color = palette.danger)
+                TextButton(onClick = { edit(form) }) { Text("Retry keeping draft", color = palette.alphaBlue) }
+            }
+            Button(
+                enabled = !waiting && editor.kept,
+                onClick = {
+                    if (current() && draft === editor.draft) {
+                        val now = System.currentTimeMillis()
+                        val checked = review
+                        when {
+                            editor.zone != ZoneId.systemDefault() || !form.valid(editor.zone, now, draft.pending) ->
+                                issue = "Check the title, date, phone time zone and future alert."
+                            !draft.pending && checked == null -> {
+                                issue = null
+                                review = draft
+                            }
+                            else -> scope.launch {
+                                val saved = editor.submit(checked ?: draft, now, android.os.SystemClock.elapsedRealtime(), current, send)
+                                if (saved) finish(true)
+                                else {
+                                    review = null
+                                    issue = if (editor.draft.pending) "Couldn’t verify this reminder. Check again or open Reminders."
+                                        else "Couldn’t keep this attempt. Nothing was sent."
+                                }
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+            ) {
+                Text(when {
+                    editor.busy -> "Saving…"
+                    editor.writing -> "Keeping draft…"
+                    draft.pending -> "Check in Reminders"
+                    review != null -> "Create reminder"
+                    else -> "Review reminder"
+                })
+            }
+            if (editor.edited && review == null) {
+                TextButton(onClick = { if (current()) discard = draft }, enabled = !waiting) {
+                    Text("Discard draft", color = palette.danger)
+                }
+            }
+        }
+        issue?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = palette.danger) }
+        TextButton(onClick = ::back, enabled = !waiting) {
+            Text(if (discard != null || review != null) "Cancel" else "Back to calendar", color = palette.foreground)
+        }
+    }
+}
+
+// spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
+@Composable
+private fun ReminderChangePage(
+    palette: OgCalendarPalette,
+    review: ReminderChange,
+    choose: (Long?) -> Unit,
+    cancel: () -> Unit,
+    submit: () -> Unit,
+) {
+    val item = review.item
+    var date by remember(item) { mutableStateOf(item.dueDate.toString()) }
+    var time by remember(item) { mutableStateOf("%02d:%02d".format(Locale.ROOT, item.minute / 60, item.minute % 60)) }
+    val editing = item.completedAtMs != null && review.target == null
+    val title = when {
+        review.undo != null -> "Reminder completed"
+        item.completedAtMs == null -> "Complete this reminder?"
+        editing -> "Choose a new time"
+        else -> "Reschedule and reopen?"
+    }
+    val stamp = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(review.zone)
+    Column(
+        modifier = Modifier.fillMaxSize().background(palette.canvas).statusBarsPadding().navigationBarsPadding()
+            .windowInsetsPadding(rememberOwnerIme(item.revision))
+            .semantics { paneTitle = title }.verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(title, modifier = Modifier.semantics { heading() }, color = palette.foreground,
+            fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Text(item.title, color = palette.foreground)
+        Text("Original due time · ${stamp.format(Instant.ofEpochMilli(item.dueAt(review.zone)))}", color = palette.secondary)
+        Text("Phone time · ${review.zone.id}", color = palette.secondary)
+        if (item.completedAtMs != null) {
+            Text(when (val lead = item.alertMinutes) {
+                null -> "No alert"
+                0 -> "Alert at due time"
+                else -> "Alert $lead minutes before"
+            }, color = palette.foreground)
+        } else if (item.recurrence != "none") {
+            Text("Only this occurrence is completed. The next reminder stays active.", color = palette.secondary)
+        }
+        if (editing) {
+            @Composable fun field(label: String, value: String, update: (String) -> Unit) {
+                Text(label, color = palette.secondary)
+                BasicTextField(
+                    value = value, onValueChange = update, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().background(palette.surface).semantics { contentDescription = label }.padding(14.dp),
+                    cursorBrush = SolidColor(palette.alphaBlue),
+                    textStyle = TextStyle(color = palette.foreground, fontSize = 18.sp),
+                )
+            }
+            field("Date (YYYY-MM-DD)", date) { if (it.length <= 10) date = it }
+            field("Time (HH:mm, 24-hour)", time) { if (it.length <= 5) time = it }
+            review.error?.let { Text(it, color = palette.danger) }
+        }
+        review.target?.let { Text("New due time · ${stamp.format(Instant.ofEpochMilli(it))}", color = palette.foreground) }
+        if (review.sending) {
+            Text("Saving…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = palette.foreground)
+        } else {
+            Button(
+                onClick = { if (editing) choose(review.chosen(date, time)) else submit() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.pillActiveBg, contentColor = palette.pillActiveFg),
+            ) {
+                Text(when {
+                    editing -> "Review new time"
+                    review.undo != null -> "Undo completion"
+                    review.target != null -> "Reschedule reminder"
+                    else -> "Mark complete"
+                })
+            }
+            TextButton(onClick = cancel, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(if (review.undo != null) "Done" else "Cancel", color = palette.foreground)
+            }
+        }
+    }
+}
+
 @Composable
 private fun CalendarReopenPage(
     palette: OgCalendarPalette,
@@ -2112,11 +2373,11 @@ private fun CalendarFormPage(
     onViewportPlaced: (LayoutCoordinates) -> Unit,
 ) {
     val destination = draft.destination(writableCalendars)
-    val canSave = draft.canSave && destination != null
-    val quickDates = remember(today, draft.startDate) { draft.quickDates(today) }
+    val range = CalendarDateMath.computeDraftEpochRange(draft, zone)
+    val canSave = draft.canSave && destination != null && range != null
+    val quickDates = remember(today, draft.startDate, draft.timingLocked) { draft.quickDates(today) }
     val dates = rememberLazyListState()
-    val (startMs, endMs) = CalendarDateMath.computeDraftEpochRange(draft, zone)
-    val durationLabel = CalendarDateMath.durationLabel(startMs, endMs)
+    val durationLabel = range?.let { CalendarDateMath.durationLabel(it.first, it.second) }
 
     Scaffold(
         containerColor = palette.canvas,
@@ -2316,6 +2577,11 @@ private fun CalendarFormPage(
                 }
 
                 if (!draft.isAllDay) {
+                    if (range == null) {
+                        Text("Choose times that occur once and end after the start.", color = palette.danger)
+                    } else if (draft.timingLocked) {
+                        Text("The clock times overlap. Calendar keeps the original start and end.", color = palette.secondary)
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2343,7 +2609,7 @@ private fun CalendarFormPage(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = CalendarDateMath.formatTime(startMs, zone),
+                                    text = CalendarDateMath.formatWallTime(draft.startHour, draft.startMinute),
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -2376,13 +2642,13 @@ private fun CalendarFormPage(
                             Spacer(Modifier.width(34.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "End - $durationLabel",
+                                    text = if (durationLabel == null) "End" else "End - $durationLabel",
                                     fontSize = 13.sp,
                                     color = palette.muted,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = CalendarDateMath.formatTime(endMs, zone),
+                                    text = CalendarDateMath.formatWallTime(draft.endHour, draft.endMinute),
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -2426,7 +2692,7 @@ private fun CalendarFormPage(
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                             ) {
                                 Text(
-                                    text = CalendarDateMath.numericDate(Instant.ofEpochMilli(endMs).atZone(zone).toLocalDate()),
+                                    text = CalendarDateMath.numericDate(draft.endDate),
                                     fontSize = 15.sp,
                                     color = palette.foreground,
                                 )
@@ -2468,6 +2734,7 @@ private fun CalendarFormPage(
                     )
                     Switch(
                         checked = draft.isAllDay,
+                        enabled = !draft.timingLocked,
                         onCheckedChange = onAllDayChange,
                         modifier = Modifier.draftControl(CalendarDraftControl.AllDay, onControlPlaced),
                         colors = SwitchDefaults.colors(

@@ -130,6 +130,7 @@ export interface PendingSignIn {
 
 /** Display record for one connected Google account. */
 export interface ConnectedGoogleAccount {
+  readonly mailCapabilities?: ReadonlyArray<string>
   readonly id: number
   readonly grantId: string
   readonly email: string
@@ -168,6 +169,8 @@ export interface AccountDetailsSnapshot {
   readonly hasTextKey: boolean
   readonly hasVoiceKey: boolean
   readonly providerRevision: number
+  readonly otherTextKey?: boolean
+  readonly otherVoiceKey?: boolean
 }
 
 /** Initial display metadata snapshot used before AccountShelf hydrates. */
@@ -223,11 +226,50 @@ export interface StoredProvider {
   readonly revision: number
 }
 
+interface AccountPreferences {
+  readonly llmMode: AiMode | undefined
+  readonly legacyMode: AiMode | undefined
+  readonly voiceMode: VoiceMode | undefined
+  readonly localModel: string | undefined
+}
+
+function openingAccount(initialPrefs: AccountPreferences): AccountDetailsSnapshot {
+  const initialMode = initialPrefs.llmMode ?? initialPrefs.legacyMode ?? "cloud"
+  const initialVoiceMode: VoiceMode = initialPrefs.voiceMode ?? (initialPrefs.legacyMode === "local" ? "local" : "cloud")
+  const initialModel = initialPrefs.localModel ?? DEFAULT_LOCAL_MODEL_ID
+  return { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
+}
+
+interface RecordsReview {
+  readonly check: number
+  readonly owner: string
+  readonly epoch: number
+  readonly count: number
+  readonly token: string
+}
+
+interface ProviderReading {
+  readonly meta: StoredProvider
+  readonly preferences: {
+    readonly aiMode?: AiMode
+    readonly voiceMode?: VoiceMode
+    readonly localModel?: string
+  }
+}
+
 const providerStorageKey = "alpha/account/provider-meta@1"
+
+// spec/app/voice/index.md, "The owner can agree to network speech, or withdraw, in Settings while no conversation runs"
+export interface VoiceChoice {
+  busy(): boolean
+  signIn(): number
+  answer(agree: boolean, signIn: number): void!!
+}
 
 /** Shared custody and display metadata shelf for all account machines and React screens. */
 export service AccountShelf {
   readonly replying: Shelf<() => boolean>
+  readonly voiceChoice: Shelf<VoiceChoice | undefined>
   snapshot(): AccountDetailsSnapshot
   subscribe(listener: () => void): () => void
   update(fn: (current: AccountDetailsSnapshot) => AccountDetailsSnapshot): void!!
@@ -242,12 +284,12 @@ export service AccountShelf {
   invoiceUrl(): (string | undefined)!!
   setInvoiceUrl(url: string | undefined): void!!
   nextQuoteNumber(): number!!
-  recordsToken(): (string | undefined)!!
-  setRecordsToken(token: string | undefined): void!!
-  readProviderMeta(): StoredProvider!!
+  setRecordsReview(review: RecordsReview): void!!
+  takeRecordsReview(check: number): (RecordsReview | undefined)!!
+  readProviderMeta(): ProviderReading!!
   writeProviderMeta(meta: StoredProvider, select: boolean): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
-  setVoiceMode(mode: VoiceMode): boolean!!
+  setVoiceMode(mode: VoiceMode, fromSettings?: boolean): boolean!!
   followAccount(open: boolean): void!!
   signInEvent(): Stream.Stream<SignInReceipt>
   emitSignInSettled(receipt: SignInReceipt): void!!
@@ -278,37 +320,64 @@ function placeOf(mode: AiMode | undefined): SessionGen.AiPlace {
   return mode === "own-key" ? "WithKey" : "InCloud"
 }
 
+// spec/app/account/billing.md, "Story: Keep billing to its sign-in"
+function withoutPreviousAccount(next: AccountDetailsSnapshot): AccountDetailsSnapshot {
+  return {
+    ...next,
+    snapshot: undefined,
+    subscription: undefined,
+    offers: [],
+    invoices: [],
+    quote: undefined,
+    lastExternalUrl: undefined,
+    referral: undefined,
+    verifyOwnerRequested: false,
+    googleAccounts: [],
+    pausedSyncAccounts: [],
+    forgottenMailAccounts: [],
+  }
+}
+
+effect function readAiPreferences(store: KeyValueStore.KeyValueStore): AccountPreferences!! {
+  const [rawLlmValue, rawLegacyValue, rawVoiceValue, rawModel] = try Effect.all([
+    Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
+    Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
+    Effect.orElseSucceed(store.get(VOICE_MODE_KEY), () => undefined),
+    Effect.orElseSucceed(store.get(LOCAL_MODEL_KEY), () => undefined),
+  ], { concurrency: "unbounded" })
+  return {
+    llmMode: parseAiMode(rawLlmValue),
+    legacyMode: parseAiMode(rawLegacyValue),
+    voiceMode: parseVoiceMode(rawVoiceValue),
+    localModel: rawModel !== undefined && rawModel.trim() !== "" ? rawModel.trim() : undefined,
+  }
+}
+
+effect function readProviderMeta(store: KeyValueStore.KeyValueStore): ProviderReading!! {
+  const [prefs, raw] = try Effect.all([
+    readAiPreferences(store),
+    Effect.orElseSucceed(store.get(providerStorageKey), () => undefined),
+  ], { concurrency: "unbounded" })
+  const storedMode = prefs.llmMode ?? prefs.legacyMode
+  const storedVoice = prefs.voiceMode ?? (prefs.legacyMode === "local" ? "local" : undefined)
+  return {
+    meta: providerFrom(raw) ?? defaultProviderMeta,
+    preferences: {
+      ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
+      ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
+      ...(prefs.localModel !== undefined ? { localModel: prefs.localModel } : {}),
+    },
+  }
+}
+
 /** Live layer for AccountShelf backed by in-memory custody and KeyValueStore for non-secret metadata. */
 export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
   const wifi = try WiFi
   const agent = try Agent
   const replying = createShelf<() => boolean>(() => false)
-  effect function readAiPreferences(): {
-    readonly llmMode: AiMode | undefined
-    readonly legacyMode: AiMode | undefined
-    readonly voiceMode: VoiceMode | undefined
-    readonly localModel: string | undefined
-  }!! {
-    const [rawLlmValue, rawLegacyValue, rawVoiceValue, rawModel] = try Effect.all([
-      Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
-      Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
-      Effect.orElseSucceed(store.get(VOICE_MODE_KEY), () => undefined),
-      Effect.orElseSucceed(store.get(LOCAL_MODEL_KEY), () => undefined),
-    ], { concurrency: "unbounded" })
-    return {
-      llmMode: parseAiMode(rawLlmValue),
-      legacyMode: parseAiMode(rawLegacyValue),
-      voiceMode: parseVoiceMode(rawVoiceValue),
-      localModel: rawModel !== undefined && rawModel.trim() !== "" ? rawModel.trim() : undefined,
-    }
-  }
-
-  const initialPrefs = try readAiPreferences()
-  const initialMode = initialPrefs.llmMode ?? initialPrefs.legacyMode ?? "cloud"
-  const initialVoiceMode: VoiceMode = initialPrefs.voiceMode ?? (initialPrefs.legacyMode === "local" ? "local" : "cloud")
-  const initialModel = initialPrefs.localModel ?? DEFAULT_LOCAL_MODEL_ID
-  let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
+  const voiceChoice = createShelf<VoiceChoice | undefined>(undefined)
+  let current = openingAccount(try readAiPreferences(store))
   activeCrossAreaShelf = current
   const listeners = new Set<() => void>()
   let pending: PendingSignIn | undefined
@@ -316,7 +385,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   let latestAttempt: SignInAttempt | undefined
   let paymentUrl: string | undefined
   let quoteCounter = 0
-  let recoveryToken: string | undefined
+  let recordsReview: RecordsReview | undefined
   let onlineOverride: boolean | undefined
   const receiptListeners = new Set<(receipt: SignInReceipt) => void>()
 
@@ -333,12 +402,11 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       ? before !== next.identity
       : authorityOf(before) !== authorityOf(next.identity)
     // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
-    if (changed) paymentUrl = undefined
-    current = changed ? {
-      ...next, snapshot: undefined, subscription: undefined, offers: [], invoices: [], quote: undefined,
-      lastExternalUrl: undefined, referral: undefined, verifyOwnerRequested: false,
-      googleAccounts: [], pausedSyncAccounts: [], forgottenMailAccounts: [],
-    } : next
+    if (changed) {
+      paymentUrl = undefined
+      recordsReview = undefined
+    }
+    current = changed ? withoutPreviousAccount(next) : next
     notify()
   }
 
@@ -357,26 +425,9 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   try addFinalizer(() => sync(() => {
     stopSharedPrefs()
     replying.reset()
+    voiceChoice.reset()
     activeCrossAreaShelf = emptySnapshot
   }))
-
-  effect function readProviderMeta(): StoredProvider!! {
-    const [prefs, raw] = try Effect.all([
-      readAiPreferences(),
-      Effect.orElseSucceed(store.get(providerStorageKey), () => undefined),
-    ], { concurrency: "unbounded" })
-    const storedMode = prefs.llmMode ?? prefs.legacyMode
-    const storedVoice = prefs.voiceMode ?? (prefs.legacyMode === "local" ? "local" : undefined)
-    if (storedMode !== undefined || storedVoice !== undefined || prefs.localModel !== undefined) {
-      mutate((now) => ({
-        ...now,
-        ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
-        ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
-        ...(prefs.localModel !== undefined ? { localModel: prefs.localModel } : {}),
-      }))
-    }
-    return providerFrom(raw) ?? defaultProviderMeta
-  }
 
   /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */
   effect function keepEarlierChoice(chosenKey: string, modeKey: string): void!! {
@@ -415,14 +466,31 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     }
   }
 
-  effect function setVoicePreference(mode: VoiceMode): boolean!! {
+  let savingVoice = false
+  effect function setVoicePreference(mode: VoiceMode, fromSettings?: boolean): boolean!! {
+    if (savingVoice) return false
+    const choice = voiceChoice.get()
+    const signIn = choice?.signIn() ?? 0
+    const owner = current.identity
+    const ready = () => !fromSettings || (choice === voiceChoice.get() && !choice?.busy()
+      && current.identity === owner && (choice?.signIn() ?? 0) === signIn)
+    if (!ready()) return false
+    savingVoice = true
     provide KeyValueStore.KeyValueStore = store {
-      if (!(try writeModeChosen(VOICE_MODE_CHOSEN_KEY, true))) return false
-      const ok = try setVoiceMode(mode)
-      if (ok) {
-        mutate((now) => ({ ...now, voiceMode: mode }))
+      effect function save(): boolean!!KeyValueStore.KeyValueStore {
+        return effect {
+          const previous = try store.get(VOICE_MODE_CHOSEN_KEY)
+          if (!ready() || !(try writeModeChosen(VOICE_MODE_CHOSEN_KEY, true))) return false
+          if (!ready() || !(try setVoiceMode(mode))) {
+            try restoreSetting(VOICE_MODE_CHOSEN_KEY, "true", previous)
+            return false
+          }
+          mutate((now) => ({ ...now, voiceMode: mode }))
+          if (fromSettings && choice !== undefined && ready()) try choice.answer(mode === "cloud", signIn)
+          return true
+        } catch () => false
       }
-      return ok
+      return try Effect.ensuring(save(), sync(() => { savingVoice = false }))
     }
   }
 
@@ -494,6 +562,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
 
   return {
     replying,
+    voiceChoice,
     snapshot: () => current,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
@@ -505,7 +574,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       attempts.clear()
       latestAttempt = undefined
       paymentUrl = undefined
-      recoveryToken = undefined
+      recordsReview = undefined
       mutate(() => emptySnapshot)
     }),
     pendingSignIn: () => sync(() => pending),
@@ -521,9 +590,14 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     invoiceUrl: () => sync(() => paymentUrl),
     setInvoiceUrl: (url: string | undefined) => sync(() => { paymentUrl = url }),
     nextQuoteNumber: () => sync(() => { quoteCounter += 1; return quoteCounter }),
-    recordsToken: () => sync(() => recoveryToken),
-    setRecordsToken: (token: string | undefined) => sync(() => { recoveryToken = token }),
-    readProviderMeta,
+    setRecordsReview: (review: RecordsReview) => sync(() => { recordsReview = review }),
+    takeRecordsReview: (check: number) => sync(() => {
+      if (recordsReview?.check !== check) return undefined
+      const review = recordsReview
+      recordsReview = undefined
+      return review
+    }),
+    readProviderMeta: () => readProviderMeta(store),
     writeProviderMeta,
     setAiMode,
     setVoiceMode: setVoicePreference,

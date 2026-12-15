@@ -33,6 +33,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -75,6 +76,19 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final String PLACE_NEAR = "place-near";
     private static final String VIEW_FEED_OWNER = "alpha-headless-view-feed";
     private static final String CAPABILITY_BROWSER_COMMAND = "browser-command";
+    static final String NOTES_FOLDERS_AUTHORITY = "ai.alphacompute.native.notes.folders";
+    static final String NOTES_FOLDERS_METHOD = "list_folders";
+    static final String NOTES_FOLDERS_KEY = "folders";
+    private static final String NATIVE_NOTES_PACKAGE = "ai.alphacompute.native.notes";
+    private static final int MAX_NOTES_FOLDERS = 100;
+    private static final int MAX_NOTES_FOLDER_NAME_LENGTH = 40;
+    private static final Pattern NOTES_FOLDER_ID_PATTERN =
+        Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
+    private static final Pattern NOTES_FOLDER_UTTERANCE = Pattern.compile(
+        "\\b(?:notes?|folders?|notebooks?|save|write\\s+(?:that|this|it)\\s+down)\\b",
+        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern WHITESPACE_RUN = Pattern.compile("\\s+");
     public static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     public static final String OS_SETTINGS_OPEN_ACTION = "ai.alphacompute.os.settings.OPEN";
     public static final String OS_SETTINGS_EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE";
@@ -208,8 +222,24 @@ public final class AlphaHeadlessViewOpenHandler {
         Double longitude,
         String travelMode,
         boolean nearPhone,
-        String requestKey
+        String requestKey,
+        String provider
     ) {
+        public PreparedMapsHandoff(
+            String action,
+            boolean startNavigation,
+            String name,
+            String address,
+            String providerPlaceId,
+            Double latitude,
+            Double longitude,
+            String travelMode,
+            boolean nearPhone,
+            String requestKey
+        ) {
+            this(action, startNavigation, name, address, providerPlaceId, latitude, longitude, travelMode, nearPhone, requestKey, null);
+        }
+
         public String buildAlphaUri() {
             boolean isSearch = "MAPS_PLACE".equals(action);
             String segment = startNavigation ? "navigate" : (isSearch ? "search" : "place");
@@ -229,6 +259,9 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
                 if (providerPlaceId != null && !providerPlaceId.isBlank()) {
                     params.add("providerPlaceId=" + encodeQueryValue(providerPlaceId));
+                    if (provider != null && !provider.isBlank()) {
+                        params.add("provider=" + encodeQueryValue(provider.trim()));
+                    }
                 }
             } else {
                 String query = name != null && !name.isBlank()
@@ -258,8 +291,11 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (isSearch && nearPhone) obj.put("intent", PLACE_NEAR);
                 if (name != null && !name.isBlank()) obj.put("name", name.trim());
                 if (address != null && !address.isBlank()) obj.put("address", address.trim());
-                if (providerPlaceId != null && !providerPlaceId.isBlank()) {
+                if (!isSearch && providerPlaceId != null && !providerPlaceId.isBlank()) {
                     obj.put("providerPlaceId", providerPlaceId.trim());
+                    if (provider != null && !provider.isBlank()) {
+                        obj.put("provider", provider.trim());
+                    }
                 }
                 if (latitude != null && longitude != null) {
                     obj.put("lat", latitude);
@@ -283,7 +319,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (nearPhone) obj.put("intent", PLACE_NEAR);
                 if (name != null && !name.isBlank()) obj.put("name", name);
                 if (address != null && !address.isBlank()) obj.put("address", address);
-                if (providerPlaceId != null && !providerPlaceId.isBlank()) obj.put("providerPlaceId", providerPlaceId);
+                if (providerPlaceId != null && !providerPlaceId.isBlank()) {
+                    obj.put("providerPlaceId", providerPlaceId);
+                    if (provider != null && !provider.isBlank()) obj.put("provider", provider.trim());
+                }
                 if (latitude != null && longitude != null) {
                     obj.put("latitude", latitude);
                     obj.put("longitude", longitude);
@@ -304,6 +343,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 String name = blankToNull(obj.optString("name", ""));
                 String address = blankToNull(obj.optString("address", ""));
                 String providerPlaceId = blankToNull(obj.optString("providerPlaceId", ""));
+                String provider = blankToNull(obj.optString("provider", obj.optString("providerId", "")));
                 Double lat = obj.has("latitude") ? obj.optDouble("latitude", Double.NaN) : null;
                 Double lng = obj.has("longitude") ? obj.optDouble("longitude", Double.NaN) : null;
                 if (lat != null && !Double.isFinite(lat)) lat = null;
@@ -323,7 +363,8 @@ public final class AlphaHeadlessViewOpenHandler {
                     lng,
                     travelMode,
                     nearPhone,
-                    requestKey
+                    requestKey,
+                    providerPlaceId != null ? provider : null
                 );
                 return parsed.buildAlphaUri().isEmpty() ? null : parsed;
             } catch (JSONException invalid) {
@@ -572,7 +613,7 @@ public final class AlphaHeadlessViewOpenHandler {
         new AppFamily("phone", List.of("phone")),
         new AppFamily("messages", List.of("messages")),
         new AppFamily("inbox", List.of("inbox")),
-        new AppFamily("telegram", List.of("telegram")),
+        new AppFamily("telegram", List.of("telegram", "telegram-saved-messages")),
         new AppFamily("slack", List.of("slack")),
         new AppFamily("signal", List.of("signal")),
         new AppFamily("calendar", List.of("calendar")),
@@ -645,6 +686,8 @@ public final class AlphaHeadlessViewOpenHandler {
         register(map, new ViewTarget("contacts", "contacts", "/", null, false), "people");
         register(map, new ViewTarget("inbox", "inbox", "/", null, false), "mail", "email", "gmail");
         register(map, new ViewTarget("telegram", "telegram", "/", null, false));
+        register(map, new ViewTarget("telegram-saved-messages", "telegram", "/saved", null, false),
+            "saved messages", "saved-messages", "telegram saved messages", "saved messages chat");
         register(map, new ViewTarget("slack", "slack", "/", null, false));
         register(map, new ViewTarget("signal", "signal", "/", null, false));
         register(map, new ViewTarget("calendar", "calendar", "/", null, false), "schedule");
@@ -709,7 +752,7 @@ public final class AlphaHeadlessViewOpenHandler {
         register(map, new ViewTarget("battery", "settings", "/", "hub", false,
             Intent.ACTION_POWER_USAGE_SUMMARY, Settings.ACTION_BATTERY_SAVER_SETTINGS),
             "battery settings", "battery saver");
-        register(map, new ViewTarget("chats", "assistant", "/", null, false),
+        register(map, new ViewTarget("chats", "assistant", "/chats", null, false),
             "ask alpha chats", "previous chats", "chat history", "past chats");
         return Collections.unmodifiableMap(map);
     }
@@ -848,6 +891,12 @@ public final class AlphaHeadlessViewOpenHandler {
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
+        String turnText = payload.opt("text") instanceof String t ? t : null;
+        JSONArray notesFolders = !sensitive
+            && (existingMetadata == null || !existingMetadata.has("notesFolders"))
+            && wantsNotesFolders(foregroundView, turnText)
+            ? readNotesFoldersJson(appContext)
+            : null;
         boolean enriched = enrichTurnPayload(
             payload,
             clientId,
@@ -858,7 +907,8 @@ public final class AlphaHeadlessViewOpenHandler {
             sensitive,
             foregroundView,
             askBeforeActing,
-            phoneStatus
+            phoneStatus,
+            notesFolders
         );
         if (clientId != null && CLIENT_ID_PATTERN.matcher(clientId).matches()) {
             bumpTurnEpoch(clientId);
@@ -940,6 +990,35 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean askBeforeActing,
         JSONObject phoneStatus
     ) {
+        return enrichTurnPayload(
+            payload,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            askBeforeActing,
+            phoneStatus,
+            null
+        );
+    }
+
+    /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, location, foreground view, askFirst, phoneStatus, and notesFolders. */
+    public static boolean enrichTurnPayload(
+        JSONObject payload,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing,
+        JSONObject phoneStatus,
+        JSONArray notesFolders
+    ) {
         if (payload == null) return false;
         boolean changed = false;
         try {
@@ -982,12 +1061,90 @@ public final class AlphaHeadlessViewOpenHandler {
             if (attachPhoneStatusMetadata(metadata, phoneStatus, sensitive)) {
                 changed = true;
             }
+            if (attachNotesFoldersMetadata(metadata, notesFolders, sensitive)) {
+                changed = true;
+            }
             if (askBeforeActing && !Boolean.TRUE.equals(metadata.opt("askBeforeActing"))) {
                 metadata.put("askBeforeActing", true);
                 changed = true;
             }
             return changed;
         } catch (JSONException invalid) {
+            return false;
+        }
+    }
+
+    /** Whether this turn should include the owner's device-created note folders in {@code metadata.notesFolders}. */
+    static boolean wantsNotesFolders(String foregroundView, String turnText) {
+        return "notes".equals(normalizeObservationView(foregroundView))
+            || turnText == null
+            || NOTES_FOLDER_UTTERANCE.matcher(turnText).find();
+    }
+
+    /** Validates and deduplicates raw note folders against the agent schema ({@code [{id, name}]}). */
+    static JSONArray sanitizeNotesFolders(JSONArray raw) {
+        if (raw == null) return null;
+        JSONArray out = new JSONArray();
+        LinkedHashSet<String> seenIds = new LinkedHashSet<>();
+        LinkedHashSet<String> seenNames = new LinkedHashSet<>();
+        for (int i = 0; i < raw.length() && out.length() < MAX_NOTES_FOLDERS; i++) {
+            JSONObject item = raw.optJSONObject(i);
+            if (item == null) continue;
+            Object rawId = item.opt("id");
+            Object rawName = item.opt("name");
+            if (!(rawId instanceof String idStr) || !(rawName instanceof String nameStr)) continue;
+            String id = idStr.trim();
+            if (!NOTES_FOLDER_ID_PATTERN.matcher(id).matches()) continue;
+            String name = WHITESPACE_RUN.matcher(nameStr).replaceAll(" ").trim();
+            if (name.isEmpty() || name.length() > MAX_NOTES_FOLDER_NAME_LENGTH) continue;
+            boolean hasControl = name.codePoints().anyMatch(cp -> Character.isISOControl(cp) || cp == 0);
+            if (hasControl) continue;
+            String nameKey = Normalizer.normalize(name, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+            if (!seenIds.add(id) || !seenNames.add(nameKey)) continue;
+            try {
+                out.put(new JSONObject().put("id", id).put("name", name));
+            } catch (JSONException ignored) {
+            }
+        }
+        return out;
+    }
+
+    /** Reads the signed-in owner's note folder list from native Notes via signature-protected IPC. */
+    static JSONArray readNotesFoldersJson(Context appContext) {
+        if (appContext == null || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
+        AlphaAgentService.Session owner = AlphaAgentService.servingSession(appContext);
+        if (owner == null || owner.ownerScope() == null || owner.ownerScope().isBlank()) return null;
+        try {
+            PackageManager pm = appContext.getPackageManager();
+            if (pm == null) return null;
+            var provider = pm.resolveContentProvider(NOTES_FOLDERS_AUTHORITY, 0);
+            if (provider == null || !NATIVE_NOTES_PACKAGE.equals(provider.packageName)
+                || !AlphaIpcContract.hasCoreSignature(appContext, NATIVE_NOTES_PACKAGE)) {
+                return null;
+            }
+            Uri uri = new Uri.Builder().scheme("content").authority(NOTES_FOLDERS_AUTHORITY).build();
+            Bundle reply = appContext.getContentResolver().call(uri, NOTES_FOLDERS_METHOD, owner.ownerScope(), null);
+            if (reply == null) return null;
+            String rawJson = reply.getString(NOTES_FOLDERS_KEY);
+            if (rawJson == null) return null;
+            return sanitizeNotesFolders(new JSONArray(rawJson));
+        } catch (JSONException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** Attaches {@code metadata.notesFolders} only when non-sensitive and not already supplied by caller. */
+    public static boolean attachNotesFoldersMetadata(JSONObject metadata, JSONArray notesFolders, boolean sensitive) {
+        if (metadata == null || notesFolders == null) return false;
+        JSONObject existingObs = metadata.optJSONObject("observation");
+        boolean effectiveSensitive = sensitive || (existingObs != null && existingObs.optBoolean("sensitive", false));
+        if (effectiveSensitive || metadata.has("notesFolders")) return false;
+        JSONArray clean = sanitizeNotesFolders(notesFolders);
+        if (clean == null) return false;
+        try {
+            metadata.put("notesFolders", clean);
+            return true;
+        } catch (JSONException ignored) {
             return false;
         }
     }
@@ -1103,6 +1260,12 @@ public final class AlphaHeadlessViewOpenHandler {
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
+        String turnText = extractTurnText(body);
+        JSONArray notesFolders = !sensitive
+            && (existingMetadata == null || !existingMetadata.has("notesFolders"))
+            && wantsNotesFolders(foregroundView, turnText)
+            ? readNotesFoldersJson(appContext)
+            : null;
         EnrichedTurnBody enriched = enrichTurnBodyBytes(
             method,
             path,
@@ -1115,7 +1278,8 @@ public final class AlphaHeadlessViewOpenHandler {
             sensitive,
             foregroundView,
             askBeforeActing,
-            phoneStatus
+            phoneStatus,
+            notesFolders
         );
         String boundClientId = enriched.clientId();
         if (boundClientId != null && CLIENT_ID_PATTERN.matcher(boundClientId).matches()) {
@@ -1216,6 +1380,39 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean askBeforeActing,
         JSONObject phoneStatus
     ) {
+        return enrichTurnBodyBytes(
+            method,
+            path,
+            body,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            askBeforeActing,
+            phoneStatus,
+            null
+        );
+    }
+
+    /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, location, foreground view, askFirst, phoneStatus, and notesFolders. */
+    public static EnrichedTurnBody enrichTurnBodyBytes(
+        String method,
+        String path,
+        byte[] body,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing,
+        JSONObject phoneStatus,
+        JSONArray notesFolders
+    ) {
         if (body == null || body.length == 0 || !isConversationTurnRequest(method, path)) {
             return new EnrichedTurnBody(body, null);
         }
@@ -1223,7 +1420,7 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject beforeMeta = payload.optJSONObject("metadata");
             boolean hadViewDelivery = beforeMeta != null && (beforeMeta.has("viewDelivery") || beforeMeta.has("voiceUi"));
-            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView, askBeforeActing, phoneStatus)) {
+            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView, askBeforeActing, phoneStatus, notesFolders)) {
                 return new EnrichedTurnBody(body, null);
             }
             JSONObject afterMeta = payload.optJSONObject("metadata");
@@ -1240,6 +1437,16 @@ public final class AlphaHeadlessViewOpenHandler {
         try {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             return payload.optJSONObject("metadata");
+        } catch (JSONException notJson) {
+            return null;
+        }
+    }
+
+    private static String extractTurnText(byte[] body) {
+        if (body == null || body.length == 0) return null;
+        try {
+            JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            return payload.opt("text") instanceof String text ? text : null;
         } catch (JSONException notJson) {
             return null;
         }
@@ -1662,6 +1869,10 @@ public final class AlphaHeadlessViewOpenHandler {
             String name = blankToNull(placeObj.optString("name", ""));
             String address = blankToNull(placeObj.optString("formattedAddress", placeObj.optString("address", "")));
             String providerPlaceId = blankToNull(placeObj.optString("providerPlaceId", placeObj.optString("placeId", "")));
+            String provider = providerPlaceId == null ? null : blankToNull(placeObj.optString(
+                "providerId",
+                placeObj.optString("provider", scope.optString("providerId", scope.optString("provider", "")))
+            ));
             Double lat = extractCoordinate(placeObj, true);
             Double lng = extractCoordinate(placeObj, false);
             if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
@@ -1682,7 +1893,8 @@ public final class AlphaHeadlessViewOpenHandler {
                 lng,
                 travelMode,
                 false,
-                ""
+                "",
+                provider
             );
             String deepUri = provisional.buildAlphaUri();
             if (deepUri.isEmpty()) continue;
@@ -1701,7 +1913,8 @@ public final class AlphaHeadlessViewOpenHandler {
                 lng,
                 travelMode,
                 false,
-                requestKey
+                requestKey,
+                provider
             );
         }
         return matched;
@@ -2037,13 +2250,14 @@ public final class AlphaHeadlessViewOpenHandler {
                     }
                 }
             }
-            if ("telegram".equals(matched.viewId())
-                && (matched.subview() == null || matched.subview().isEmpty())
-                && isTelegramSavedMessagesOpenPrompt(turnPrompt)) {
+            if ("telegram-saved-messages".equals(matched.viewId())
+                || ("telegram".equals(matched.viewId())
+                    && (matched.subview() == null || matched.subview().isEmpty())
+                    && isTelegramSavedMessagesOpenPrompt(turnPrompt))) {
                 return new PreparedView(
                     matched.requestId(),
                     matched.clientId(),
-                    matched.viewId(),
+                    "telegram",
                     matched.viewType(),
                     matched.installationId(),
                     TELEGRAM_SAVED_SUBVIEW
@@ -2261,6 +2475,7 @@ public final class AlphaHeadlessViewOpenHandler {
         String name = blankToNull(placeObj.optString("name", ""));
         String address = blankToNull(placeObj.optString("formattedAddress", placeObj.optString("address", "")));
         String providerPlaceId = blankToNull(placeObj.optString("providerPlaceId", placeObj.optString("placeId", "")));
+        String provider = providerPlaceId == null ? null : blankToNull(placeObj.optString("providerId", placeObj.optString("provider", "")));
         Double lat = extractCoordinate(placeObj, true);
         Double lng = extractCoordinate(placeObj, false);
         if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
@@ -2278,7 +2493,8 @@ public final class AlphaHeadlessViewOpenHandler {
             lng,
             travelMode,
             false,
-            ""
+            "",
+            provider
         );
         return handoff.buildAlphaUri().isEmpty() ? null : handoff;
     }
@@ -3276,6 +3492,8 @@ public final class AlphaHeadlessViewOpenHandler {
                 case "all-files" -> obj.put("filesPlace", "All");
                 case "documents" -> obj.put("filesPlace", "Documents");
                 case "files-trash" -> obj.put("filesPlace", "Trash");
+                case "chats" -> obj.put("chats", true);
+                case "telegram-saved-messages" -> obj.put("target", "saved-messages");
                 default -> { }
             }
             if (savedNote && savedTarget != null) {

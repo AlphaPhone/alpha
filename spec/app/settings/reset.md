@@ -10,8 +10,12 @@ or `ShellUnavailable`). The row sits at the foot of General, on the phone
 only ([Settings](./index.md)). The phone's erase removes every
 file Alpha keeps, the earlier agent's store moved aside to
 `files/agent-legacy` among them ([adoption](../platform/adoption.md)).
-Settings offers no backup, import or export of the owner's data: erasing is
-the one thing it does with all of it.
+Settings offers no backup, import or export of the owner's data. A complete erase
+includes provider keys stored by the separate Alpha Settings app. Until
+that app can confirm their removal, the native review says that its copies
+remain and explains how to remove those keys before resetting this app.
+A reset already approved for this app never grants permission to clear a
+second app.
 
 ## Story: Erase all data
 

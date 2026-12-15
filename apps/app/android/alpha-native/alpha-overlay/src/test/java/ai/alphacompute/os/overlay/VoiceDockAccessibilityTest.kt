@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay
 
+import ai.alphacompute.os.overlay.model.AssistSheetReducer
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
@@ -7,6 +8,8 @@ import ai.alphacompute.os.overlay.ui.assist.AssistSheetInlineSearchBar
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.assist.AttachMediaOverlaySheet
 import ai.alphacompute.os.overlay.ui.assist.OgVoiceDockRow
+import ai.alphacompute.os.overlay.ui.components.AlphaWaveformGeometry
+import ai.alphacompute.os.overlay.ui.components.rememberReducedMotion
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
@@ -15,6 +18,7 @@ import android.content.Intent
 import android.content.pm.ResolveInfo
 import android.content.pm.ServiceInfo
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionService
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -24,6 +28,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
@@ -62,6 +67,109 @@ import org.robolectric.annotation.GraphicsMode
 class VoiceDockAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.ContentDescription)?.singleOrNull()
+
+    // spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"
+    @Test
+    fun liveVoiceLevelsRespectMotionChangesWhileVisibleAndAfterReturningFromSettings() {
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val resolver = controller.get().contentResolver
+            val key = Settings.Global.ANIMATOR_DURATION_SCALE
+            val original = Settings.Global.getString(resolver, key)
+            val frames = BroadcastFrameClock()
+            val context = Dispatchers.Main.immediate + frames
+            val recomposer = Recomposer(context)
+            val screen = ComposeView(controller.get())
+            screen.setParentCompositionContext(recomposer)
+            controller.get().setContentView(screen)
+            val main = shadowOf(Looper.getMainLooper())
+            var frame = 0L
+            var moves: Boolean? = null
+            fun changeScale(scale: Float) {
+                Settings.Global.putFloat(resolver, key, scale)
+                assertEquals(scale, Settings.Global.getFloat(resolver, key, -1f), 0f)
+                resolver.notifyChange(Settings.Global.getUriFor(key), null)
+            }
+            fun checkBars(phase: String, expected: Boolean) {
+                main.idle()
+                repeat(2) {
+                    Snapshot.sendApplyNotifications()
+                    main.idle()
+                    frames.sendFrame(++frame * 16_666_667L)
+                    main.idle()
+                }
+                assertEquals(phase, expected, moves)
+            }
+            val runner = CoroutineScope(context).launch { recomposer.runRecomposeAndApplyChanges() }
+            try {
+                changeScale(1f)
+                screen.setContent {
+                    val reduced = rememberReducedMotion()
+                    SideEffect {
+                        fun bar(level: Float) = AlphaWaveformGeometry.computeBarScale(
+                            OverlayVoiceUiPhase.LISTENING, 0, 0f, level, reduced,
+                        )
+                        moves = bar(0f) != bar(1f)
+                    }
+                }
+                checkBars("Motion enabled", true)
+                changeScale(0f)
+                checkBars("Remove animations while visible", false)
+                controller.pause().stop()
+                changeScale(1f)
+                checkBars("Stopped view no longer observes changes", false)
+                controller.restart().start().resume().postResume()
+                checkBars("Read current scale after restart", true)
+                changeScale(0f)
+                checkBars("Observer reattached after restart", false)
+            } finally {
+                screen.disposeComposition()
+                recomposer.cancel()
+                runner.cancel()
+                Settings.Global.putString(resolver, key, original)
+            }
+        }
+    }
+
+    // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"
+    @Test
+    fun messageActionsStayOpenToStopReadingThatReplyWithoutOpeningTheMicrophone() {
+        val turn = AssistTurn(7, "Ask", emptyList(), "Answer")
+        val opened = AssistSheetReducer.toggleMessageActions(
+            AssistSheetState(turns = listOf(turn), brokerConnected = true), "a:7",
+        )
+        val reading = AssistSheetReducer.setReadingAloudTurn(opened, turn.id)
+        assertEquals(opened.selectedActionMessageKey, reading.selectedActionMessageKey)
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+            val screen = ComposeView(controller.get())
+            controller.get().setContentView(screen)
+            val stops = mutableListOf<Int>()
+            screen.setContent {
+                AssistSheetScreen(
+                    state = reading,
+                    onComposerChanged = {},
+                    onSubmitPrompt = { error("Sent a prompt") },
+                    onToggleVoice = { error("Started the microphone") },
+                    onDismiss = { error("Closed chat") },
+                    onReadAloudTurn = { stops.add(it) },
+                )
+            }
+            screen.measure(
+                View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(880, View.MeasureSpec.EXACTLY),
+            )
+            screen.layout(0, 0, 320, 880)
+            val root = screen.getChildAt(0) as ViewRootForTest
+            val stop = root.semanticsOwner.rootSemanticsNode.walk().single { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Stop reading" }
+            }
+            assertEquals(Role.Button, stop.config[SemanticsProperties.Role])
+            assertTrue(stop.boundsInRoot.height >= 48f)
+            assertTrue(stops.isEmpty())
+            assertTrue(stop.config[SemanticsActions.OnClick].action!!.invoke())
+            assertEquals(listOf(turn.id), stops)
+            assertEquals(opened, AssistSheetReducer.setReadingAloudTurn(reading, null))
+        }
+    }
 
     // spec/app/voice/index.md, "Story: Go where the conversation takes me"
     // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"

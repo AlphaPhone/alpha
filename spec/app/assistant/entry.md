@@ -27,6 +27,18 @@ Assistant and overlay activities cannot grant voice or send authority
 from intent extras. The signed entry admits a fresh, unlocked request
 once. Recreating the activity does not repeat it.
 
+When a signed Alpha app asks Core to send a prompt or start voice, waiting
+for Android to show the assistant or attach the sheet does not renew the
+five seconds. If an agent was serving at admission, the same account and
+agent session must still be serving when the sheet acts. A queued prompt
+cannot be handed to a replacement agent.
+
+When Accessibility is off and the owner allows Alpha to draw over apps,
+the resting bar waits for setup to finish. If Alpha finishes first, the
+bar checks again when Android finishes setup. The owner need not restart
+the phone or ask twice to see the bar. A request dismissed during setup
+does not open a sheet or start listening afterward.
+
 If Android changes the window hosting an open sheet, the owner can resume
 plain unsent text and its selection for up to five seconds. The same
 account, agent session and conversation must still be active. Locking the

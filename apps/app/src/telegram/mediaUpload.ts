@@ -179,12 +179,14 @@ export async function prepareTelegramMediaFile(
 }
 
 export interface ActiveVoiceRecorder {
+  readonly signal: AbortSignal;
   stop(): Promise<MediaPrepResult<PreparedMediaUpload>>;
-  cancel(): void;
 }
 
-/** Starts browser microphone voice recording when supported; returns an honest error otherwise. */
-export async function startVoiceNoteRecorder(): Promise<MediaPrepResult<ActiveVoiceRecorder>> {
+/** Only the open picker can start a recording or keep its microphone. */
+export async function startVoiceNoteRecorder(signal: AbortSignal, onInterrupted: (error: string) => void): Promise<MediaPrepResult<ActiveVoiceRecorder>> {
+  const cancelled = { ok: false, error: "Voice recording cancelled." } as const;
+  if (signal.aborted) return cancelled;
   if (typeof navigator === "undefined" || typeof navigator.mediaDevices?.getUserMedia !== "function" || typeof MediaRecorder === "undefined") {
     return { ok: false, error: "Microphone recording isn't available here. Choose an audio file instead." };
   }
@@ -198,40 +200,70 @@ export async function startVoiceNoteRecorder(): Promise<MediaPrepResult<ActiveVo
   } catch {
     return { ok: false, error: "Microphone access was denied. Allow microphone access or choose an audio file." };
   }
-  const chunks: Blob[] = [];
-  const recorder = new MediaRecorder(stream, { mimeType: chosen.recorder });
-  const startedAt = performance.now();
-  recorder.addEventListener("dataavailable", (event) => {
-    if (event.data.size > 0) chunks.push(event.data);
-  });
+  const tracks = stream.getTracks();
   const release = () => {
-    for (const track of stream.getTracks()) track.stop();
+    for (const track of tracks.splice(0)) track.stop();
   };
-  recorder.start();
-  return {
-    ok: true,
-    value: {
-      cancel() {
+  if (signal.aborted) {
+    release();
+    return cancelled;
+  }
+  try {
+    const recorder = new MediaRecorder(stream, { mimeType: chosen.recorder });
+    const startedAt = performance.now();
+    const chunks: Blob[] = [];
+    const result = Promise.withResolvers<MediaPrepResult<PreparedMediaUpload>>();
+    let stopping = false;
+    let size = 0;
+    const halt = () => {
+      try {
         if (recorder.state !== "inactive") recorder.stop();
+      } catch {
+        result.resolve({ ok: false, error: "Couldn't stop voice recording." });
+      } finally {
         release();
-      },
-      stop() {
-        return new Promise((resolve) => {
-          const finish = () => {
-            release();
-            const seconds = Math.max(1, Math.round((performance.now() - startedAt) / 1000));
-            const blob = new Blob(chunks, { type: chosen.wire });
-            const file = new File([blob], `voice-note.${chosen.ext}`, { type: chosen.wire });
-            void prepareTelegramMediaFile(file, "voice", seconds).then(resolve);
-          };
-          if (recorder.state === "inactive") {
-            finish();
-            return;
+      }
+    };
+    const interrupt = (error: string) => {
+      release();
+      result.resolve({ ok: false, error });
+      if (!stopping && !signal.aborted) onInterrupted(error);
+    };
+    recorder.addEventListener("error", () => interrupt("Voice recording was interrupted."), { once: true });
+    recorder.addEventListener("dataavailable", ({ data }) => {
+      if (signal.aborted || !data.size) return;
+      size += data.size;
+      if (size > telegramMediaMaxBytes) return interrupt("Attachments must be 4 MB or smaller.");
+      chunks.push(data);
+    });
+    recorder.addEventListener("stop", () => {
+      if (signal.aborted) return;
+      if (!stopping) return interrupt("Voice recording was interrupted.");
+      const seconds = Math.max(1, Math.round((performance.now() - startedAt) / 1000));
+      const file = new File(chunks, `voice-note.${chosen.ext}`, { type: chosen.wire });
+      void prepareTelegramMediaFile(file, "voice", seconds).then(result.resolve, () => interrupt("Couldn't read voice recording."));
+    }, { once: true });
+    recorder.start(250);
+    signal.addEventListener("abort", () => {
+      chunks.length = 0;
+      result.resolve(cancelled);
+      if (!stopping) halt();
+    }, { once: true });
+    return {
+      ok: true,
+      value: {
+        signal,
+        stop() {
+          if (!stopping && !signal.aborted) {
+            stopping = true;
+            halt();
           }
-          recorder.addEventListener("stop", finish, { once: true });
-          recorder.stop();
-        });
+          return result.promise;
+        },
       },
-    },
-  };
+    };
+  } catch {
+    release();
+    return { ok: false, error: "Couldn't start voice recording." };
+  }
 }

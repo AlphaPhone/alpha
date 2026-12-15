@@ -232,7 +232,8 @@ function validAlarmSnapshot(snapshot: ClockSnapshotSchema): boolean {
   return true
 }
 
-function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, kept: Alarm | undefined): Alarm {
+// spec/app/clock/alarms.md, "Reopening after a restart clears pending Undo and settles timed-out rings and missed alarms without double-firing"
+function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, kept: Alarm | undefined): Alarm | undefined {
   const { hour, minute, daysMask, snoozeMinutes, enabled, revision } = record
   const phase: Alarm["phase"] = record.phase === "ringing" ? "Ringing" : record.phase === "snoozed" ? "Snoozed" : "Idle"
   const rawFireAt = record.fireAtMs ?? 0
@@ -245,7 +246,7 @@ function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, 
     else if (rawFireAt > now) fireAt = nextAlarmFireAt(hour, minute, daysMask, now)
   }
   const snoozeUntil = phase === "Snoozed" ? record.snoozeUntilMs ?? 0 : 0
-  return {
+  const alarm: Alarm = {
     id: localId,
     hour,
     minute,
@@ -259,6 +260,8 @@ function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, 
     missed: record.missed,
     revision,
   }
+  if (!Alarms.timedOutAt(alarm, now)) return alarm
+  return Alarms.reopen({ ...Alarms.initial, issued: localId, items: [alarm] }, now).items[0]
 }
 
 function fromWireTimer(record: TimerRecordSchema, localId: number, now: number): Timer | undefined {
@@ -392,7 +395,9 @@ function mergeAlarms(
 
     const echoedDefaults = localMeta?.incomplete === true && localItem?.revision === record.revision
       && localMeta.updatedAtMs === record.updatedAtMs && localMeta.label === record.label && localMeta.sound === record.sound
-    nextAlarms.push(fromWireAlarm(record, localId, now, localItem))
+    const alarm = fromWireAlarm(record, localId, now, localItem)
+    if (alarm === undefined) return undefined
+    nextAlarms.push(alarm)
     nextAlarmMeta.set(localId, {
       label: record.label,
       sound: normalizeSound(record.sound),

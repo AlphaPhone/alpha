@@ -4,6 +4,7 @@ import { note, notesScene, prepared } from "../../fakes/notes.ts";
 import { textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import { awayAndBack, standalone } from "../steps.ts";
 
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).filter({ visible: true }).last();
 const tap = (page: Page, name: string | RegExp) => button(page, name).click();
@@ -19,6 +20,15 @@ async function choose(page: Page, trigger: string, item: string | RegExp) {
 async function notesList(capture: Capture, first = "Open Enclave launch") {
   await capture.open("Notes");
   await button(capture.page, first).waitFor({ timeout: 60_000 });
+}
+
+/** Both reopening Notes from Home and foregrounding the standalone task refresh the list. */
+async function refreshList(capture: Capture) {
+  if (standalone(capture.page, "Notes")) await awayAndBack(capture.page, 500);
+  else {
+    await capture.press("home");
+    await capture.open("Notes");
+  }
 }
 
 /** The note `title` opened from the list. */
@@ -126,7 +136,7 @@ async function organise(capture: Capture) {
   await shot("naming a new folder");
   await tap(page, "Save");
   const folders = page.getByRole("navigation", { name: "Note folders" });
-  await folders.or(page.getByText(/couldn.t be changed/)).first().waitFor();
+  await folders.or(page.getByText(/Couldn't update/)).first().waitFor();
   await shot("after saving the folder");
   if (await folders.isVisible()) await filed(capture);
   else {
@@ -137,13 +147,13 @@ async function organise(capture: Capture) {
   await openNote(page, "Groceries");
   await choose(page, "More", "Pin");
   await tap(page, "Done");
-  await text(page, /couldn.t be changed|couldn.t confirm/);
+  await text(page, /Couldn't update|Change unconfirmed/);
   await shot("a pin over a revision the store moved past");
   world.notes.refusing = true;
   await openNote(page, "Radiator");
   await choose(page, "More", "Pin");
   await tap(page, "Done");
-  await text(page, /couldn.t be changed|couldn.t confirm/);
+  await text(page, /Couldn't update|Change unconfirmed/);
   await shot("a pin whose answer never came: unconfirmed");
 }
 
@@ -259,7 +269,7 @@ async function unsavedDraft({ page, world }: Capture) {
   await tap(page, "New note");
   await page.getByLabel("Title").fill("Porch light");
   await page.getByLabel("Note", { exact: true }).fill("Check the bulb, then the switch");
-  await text(page, "Couldn't save the note");
+  await text(page, "Couldn't save");
   await tap(page, "Back to notes");
   await text(page, "Unsaved Porch light");
 }
@@ -342,7 +352,7 @@ async function unreadableDraft(capture: Capture) {
   await unsavedDraft(capture);
   await garbleDraft(capture);
   await restart(capture, "Open Enclave launch");
-  await text(capture.page, "The unsaved draft could not be read back");
+  await text(capture.page, "Draft unreadable");
 }
 
 async function refusedNewNote(capture: Capture, title: string, body?: string) {
@@ -352,7 +362,7 @@ async function refusedNewNote(capture: Capture, title: string, body?: string) {
   await tap(page, "New note");
   await page.getByLabel("Title").fill(title);
   if (body !== undefined) await page.getByLabel("Note", { exact: true }).fill(body);
-  await text(page, "Couldn't save the note");
+  await text(page, "Couldn't save");
 }
 
 async function refusedUnsavedDraft(capture: Capture, title: string) {
@@ -427,8 +437,7 @@ export const notes: AreaFlows = {
         await page.waitForTimeout(800);
         await shot("the bottom of the list");
         world.notes.failing = true;
-        await capture.press("home");
-        await capture.open("Notes");
+        await refreshList(capture);
         await text(page, "Notes unavailable");
         await shot("notes unavailable, Reconnect offered");
         world.notes.failing = false;
@@ -437,8 +446,8 @@ export const notes: AreaFlows = {
         await shot("reconnected");
         world.notes.notes.unshift(note("laptop", "Added on the laptop", "Written in the agent's web view", Date.now()));
         world.notes.revision += 1;
-        await capture.press("home");
-        await notesList(capture, "Open Added on the laptop");
+        await refreshList(capture);
+        await button(page, "Open Added on the laptop").waitFor();
         await shot("Notes opened again: a note made elsewhere, read again");
       },
     },
@@ -456,8 +465,7 @@ export const notes: AreaFlows = {
         await shot("no notes");
         world.notes.notes.push(note("long", "A very long title for a note that keeps going well past the width of the phone screen", "First line of a long body that also runs past the edge of the screen to show how a preview is cut", Date.now()));
         world.notes.revision += 1;
-        await capture.press("home");
-        await capture.open("Notes");
+        await refreshList(capture);
         await button(page, /^Open A very long title/).waitFor();
         await shot("one note with a long title and preview");
       },
@@ -489,7 +497,7 @@ export const notes: AreaFlows = {
         await openNote(page, "The case for on-device agents");
         await shot("a link note with its passages");
         await choose(page, "More", "Remove source");
-        await text(page, "Remove the web source from this note?");
+        await text(page, "Remove web source?");
         await shot("one question over the link note");
         await capture.press("back");
         await shot("Back closed the question, the link note stays");
@@ -598,7 +606,7 @@ export const notes: AreaFlows = {
         await page.keyboard.press("Escape");
         world.notes.refusing = true;
         release();
-        await text(page, "Couldn't save the note");
+        await text(page, "Couldn't save");
         await page.waitForTimeout(1500);
         await shot("the save failed: only its own failure told");
         await tap(page, "More");
@@ -617,7 +625,7 @@ export const notes: AreaFlows = {
         world.notes.notes = world.notes.notes.map((one) => one.id === "enclave" ? { ...one, body: "\nMoved to Thursday", updatedAt: new Date().toISOString() } : one);
         world.notes.revision += 1;
         await page.getByLabel("Note", { exact: true }).fill("Dry run Monday");
-        await text(page, "This note changed while you were writing.");
+        await text(page, "Note changed");
         await tap(page, "More");
         await page.waitForTimeout(500);
         await shot("More over a note that changed elsewhere: what is off");
@@ -629,7 +637,7 @@ export const notes: AreaFlows = {
         world.notes.notes = world.notes.notes.filter((one) => one.id !== "gifts");
         world.notes.revision += 1;
         await page.getByLabel("Note", { exact: true }).fill("Film camera, a print");
-        await text(page, "This note was deleted while you were writing.");
+        await text(page, "Note deleted");
         await tap(page, "More");
         await page.waitForTimeout(500);
         await shot("More over a note found deleted: what is off");
@@ -691,7 +699,7 @@ export const notes: AreaFlows = {
           if (world.notes.documents) world.notes.documents.wrote = "unverified";
         });
         await tap(page, "Save out draft");
-        await text(page, "Alpha couldn't confirm the file. Check it before trying again.");
+        await text(page, "Save unconfirmed");
         await page.waitForTimeout(800);
         await shot("the write unknown: check the file, the draft still held");
         await tap(page, "Discard draft");
@@ -709,25 +717,37 @@ export const notes: AreaFlows = {
         await openNote(page, "Enclave launch");
         world.notes.refusing = true;
         await page.getByLabel("Title").fill("Enclave launch plan");
-        await text(page, "Couldn't save the note");
+        await text(page, "Couldn't save");
         await shot("the save failed, Try again offered");
         world.notes.refusing = false;
-        await tap(page, "Try again");
-        await text(page, /^$|Enclave launch plan/);
+        const save = (operation: "update-note" | "create-note" = "update-note") =>
+          page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/api/notes/interact")
+            && response.request().method() === "POST" && response.request().postData()?.includes(operation) === true
+            && response.ok());
+        await Promise.all([save(), tap(page, "Try again")]);
+        await button(page, "Try again").waitFor({ state: "hidden" });
+        if (!world.notes.notes.some((item) => item.id === "enclave" && item.title === "Enclave launch plan")) {
+          throw new Error("Try again did not save the edited title");
+        }
         await shot("the save went through on Try again");
         world.notes.revision += 1;
         await page.getByLabel("Note", { exact: true }).fill("Confirm attestation flow\nDry run Monday");
-        await text(page, "This note changed while you were writing.");
+        await text(page, "Note changed");
         await shot("the note changed elsewhere: Keep mine or Use saved note");
-        await tap(page, "Keep mine");
+        await Promise.all([save(), tap(page, "Keep mine")]);
+        await button(page, "Keep mine").waitFor({ state: "hidden" });
+        if (!world.notes.notes.some((item) => item.id === "enclave" && item.body === "\nConfirm attestation flow\nDry run Monday")) {
+          throw new Error("Keep mine did not save the edited body");
+        }
         await shot("kept mine");
         world.notes.notes = world.notes.notes.map((one) => one.id === "enclave" ? { ...one, body: "\nMoved to Thursday by the agent", updatedAt: new Date().toISOString() } : one);
         world.notes.revision += 1;
         await page.getByLabel("Note", { exact: true }).fill("Confirm attestation flow\nDry run Tuesday");
-        await text(page, "This note changed while you were writing.");
+        await text(page, "Note changed");
         await shot("changed elsewhere again, my last words on screen");
         await tap(page, "Use saved note");
-        await page.waitForTimeout(1500);
+        await button(page, "Use saved note").waitFor({ state: "hidden" });
+        await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')?.value === "Moved to Thursday by the agent");
         await shot("used the saved note: my last words dropped");
         await tap(page, "Done");
         await openNote(page, "Groceries");
@@ -739,9 +759,14 @@ export const notes: AreaFlows = {
         await openNote(page, "Gift ideas · Priya");
         world.notes.notes = world.notes.notes.filter((one) => one.id !== "gifts");
         await page.getByLabel("Note", { exact: true }).fill("Film camera, ceramics class, a print");
-        await text(page, "This note was deleted while you were writing.");
+        await text(page, "Note deleted");
         await shot("the note was deleted meanwhile: Keep as a new note");
-        await tap(page, "Keep as a new note");
+        await Promise.all([save("create-note"), tap(page, "Keep as a new note")]);
+        await button(page, "Keep as a new note").waitFor({ state: "hidden" });
+        const kept = world.notes.notes.filter((item) => item.title === "Gift ideas · Priya");
+        if (kept.length !== 1 || kept[0]?.id === "gifts" || kept[0]?.body !== "\nFilm camera, ceramics class, a print") {
+          throw new Error("Notes did not preserve the unsaved draft as a new note");
+        }
         await shot("kept as a new note");
       },
     },
@@ -816,14 +841,14 @@ export const notes: AreaFlows = {
         await openNote(page, "Gift ideas · Priya");
         await deletions(page, "abort");
         await choose(page, "More", "Delete");
-        await text(page, "Alpha couldn't confirm the deletion");
+        await text(page, "Delete unconfirmed");
         await shot("the deletion's answer never came: unconfirmed");
         await page.unroute("**/api/notes/interact");
         world.notes.refusing = true;
         await tap(page, "Back to notes");
         await openNote(page, "Groceries");
         await choose(page, "More", "Delete");
-        await text(page, /Couldn't delete the note|Alpha couldn't confirm the deletion/);
+        await text(page, /Couldn't delete|Delete unconfirmed/);
         await shot("the store could not take the deletion");
         world.notes.refusing = false;
         await page.waitForTimeout(6000);
@@ -847,7 +872,7 @@ export const notes: AreaFlows = {
         await page.keyboard.press("Escape");
         await deletions(page, "conflict");
         await choose(page, "More", "Delete");
-        await text(page, "Couldn't delete the note");
+        await text(page, "Couldn't delete");
         await shot("the deletion was refused, the note stays open");
         await page.unroute("**/api/notes/interact");
         await choose(page, "More", "Delete");
@@ -916,6 +941,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "empty-trash",
+      requiresLauncher: "Returns to Home to check that leaving Notes closed Recently deleted.",
       title: "Empty Recently deleted, and when it cannot be read",
       stories: [
         'spec/app/notes/trash.md, "Story: Erase for good"',
@@ -933,7 +959,7 @@ export const notes: AreaFlows = {
         await shot("Recently deleted emptied");
         world.notes.failing = true;
         await recentlyDeleted(page);
-        await text(page, "Recently deleted is unavailable");
+        await text(page, "Trash unavailable");
         await shot("Recently deleted unavailable");
         world.notes.failing = false;
         await capture.press("home");
@@ -956,7 +982,7 @@ export const notes: AreaFlows = {
         });
         await tap(page, "Radiator");
         await tap(page, "Recover");
-        await text(page, "Alpha couldn't confirm the last change");
+        await text(page, "Change unconfirmed");
         await shot("the recovery's answer never came: unconfirmed, nothing offered until the list is read");
         await unanswered(page);
         release();
@@ -968,7 +994,7 @@ export const notes: AreaFlows = {
         await answering(page, "restore-note", "conflict");
         await tap(page, "Radiator");
         await tap(page, "Recover");
-        await text(page, "Couldn't change Recently deleted");
+        await text(page, "Update failed");
         await shot("the recovery refused");
         await unanswered(page);
         await capture.press("back");
@@ -1095,7 +1121,7 @@ export const notes: AreaFlows = {
         await tap(page, "Select Design sync");
         await tap(page, "Delete selected notes");
         await page.getByRole("alertdialog").or(page.getByRole("dialog")).getByRole("button", { name: "Delete", exact: true }).click();
-        await text(page, /couldn’t be moved/);
+        await text(page, /Some notes not deleted/);
         await shot("one moved, the rest refused and still selected");
       },
     },
@@ -1114,6 +1140,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "share",
+      requiresLauncher: "Shares into other apps and checks Home closes the open menu.",
       title: "Share a note anywhere, and the menu closes on Back, Home and a restart",
       stories: [
         'spec/app/notes/actions.md, "Story: Share a note"',
@@ -1136,7 +1163,7 @@ export const notes: AreaFlows = {
         await choose(page, "More", "Share");
         world.notes.revision += 1;
         await tap(page, "Copy text");
-        await text(page, "Sharing is unavailable.");
+        await text(page, "Sharing unavailable");
         await shot("the note changed under the share: nothing handed over");
         const shareVia = async (target: string) => {
           await capture.press("home");
@@ -1196,6 +1223,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "voice",
+      requiresLauncher: "Sends the transcript to Inbox and the launcher conversation.",
       title: "Listen to a voice note and use its transcript",
       stories: [
         'spec/app/notes/voice.md, "Story: Listen to a voice note"',
@@ -1265,7 +1293,7 @@ export const notes: AreaFlows = {
         await openNote(page, "Field recording");
         await shot("a recording with no transcript yet");
         await tap(page, "Generate transcript");
-        await text(page, "This recording couldn't be transcribed");
+        await text(page, "Transcription failed");
         await shot("the recording could not be transcribed, Try again offered");
         await capture.onPhone((world) => {
           world.voice.noteTranscription = () => new Promise<string>(() => {});
@@ -1289,7 +1317,7 @@ export const notes: AreaFlows = {
         await tap(page, "Review transcript");
         world.notes.refusing = true;
         await tap(page, "Add to note");
-        await text(page, /transcript couldn’t be added|couldn’t confirm the transcript/);
+        await text(page, /Couldn't add transcript|Transcript unconfirmed/);
         await shot("the store did not answer the transcript: unconfirmed");
         world.notes.refusing = false;
         await tap(page, "Back to notes");
@@ -1309,6 +1337,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "summarised",
+      requiresLauncher: "Reviews and saves the recording summary in the launcher conversation.",
       title: "A summary of the transcript I added, asked for through Ask Alpha and written to the note",
       world: fieldRecording,
       phone: fieldAudioPhone,
@@ -1337,7 +1366,7 @@ export const notes: AreaFlows = {
         await page.waitForTimeout(1000);
         await shot("the summary reviewed before it joins the note");
         await tap(page, "Save recording summary");
-        await text(page, "Recording summary saved.");
+        await text(page, "Saved to Notes");
         await shot("the summary saved, and said so");
         await tap(page, "Minimize chat");
         await page.waitForTimeout(1500);
@@ -1358,12 +1387,13 @@ export const notes: AreaFlows = {
         await notesList(capture, "Open Field recording");
         await openNote(page, "Field recording");
         await tap(page, "Play recording");
-        await text(page, "This recording couldn't be played");
+        await text(page, "Playback failed");
         await shot("the recording could not be played");
       },
     },
     {
       id: "link",
+      requiresLauncher: "Opens a browser tab and leaves Notes for Home while reviewing removal.",
       title: "A link note: visit its page, remove its source, and what can go wrong",
       stories: [
         'spec/app/notes/linkNote.md, "Story: Open a link note"',
@@ -1393,20 +1423,20 @@ export const notes: AreaFlows = {
         await removeWebSource(page);
         await shot("Remove closed the link note at once");
         await openNote(page, "The case for on-device agents");
-        await text(page, /Couldn’t remove the web source|couldn’t confirm removing/);
+        await text(page, /Couldn't remove source|Removal unconfirmed/);
         await shot("opened again: the removal refused");
         await page.unroute("**/api/notes/interact");
         await page.route("**/api/notes/interact", (route) => route.abort("connectionreset"));
         await removeWebSource(page);
         await openNote(page, "The case for on-device agents");
-        await text(page, /couldn’t confirm removing the web source/);
+        await text(page, /Removal unconfirmed/);
         await shot("opened again: the removal's answer never came, unconfirmed");
         await page.unroute("**/api/notes/interact");
         await tap(page, "Back to notes");
         await openNote(page, "The case for on-device agents");
         world.notes.notes = world.notes.notes.map((one) => one.id === "agents" ? { ...one, title: "On-device agents, revised", updatedAt: new Date().toISOString() } : one);
         await choose(page, "More", "Pin");
-        await text(page, "This note changed. Reopen it to continue.");
+        await text(page, "Note changed");
         await shot("the note changed while open: reopen it to continue");
         await tap(page, "Back to notes");
         await openNote(page, "On-device agents, revised");
@@ -1605,6 +1635,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "agent-proposes",
+      requiresLauncher: "Reviews the proposed note changes in the launcher conversation.",
       title: "I ask the agent to change my notes: words alone, nothing to approve",
       world: deletedTwo,
       stories: [
@@ -1641,6 +1672,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "agent-proposes-folder",
+      requiresLauncher: "Reviews a proposed folder in the launcher conversation.",
       title: "The agent proposes a new folder for my review: no card is drawn to review",
       stories: [
         'spec/app/notes/index.md, "Story: Let the agent suggest changes to my notes"',
@@ -1668,6 +1700,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "previous",
+      requiresLauncher: "Leaves an old note open when returning to Home to test its dismissal.",
       title: "The notes from before: read once it fails, opened, closed one layer at a time",
       phone: (world) => {
         world.notes.previous = {
@@ -1692,7 +1725,7 @@ export const notes: AreaFlows = {
         await tap(page, "Notes options");
         await shot("Previous notes among the Notes options");
         await page.getByRole("menuitem", { name: "Previous notes" }).click();
-        await text(page, "The notes from this phone couldn't be read.");
+        await text(page, "Couldn't load previous notes");
         await shot("the notes from before could not be read, Try again offered");
         await capture.onPhone((world) => {
           if (world.notes.previous) world.notes.previous.failing = false;
@@ -1727,6 +1760,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "android-asks",
+      requiresLauncher: "Returns to Home with the microphone permission prompt open.",
       title: "Leave Notes while Android asks for the microphone",
       phone: promptMicrophone,
       stories: [
@@ -1791,6 +1825,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "picker-away",
+      requiresLauncher: "Leaves Notes for Home before the Android picker answers.",
       title: "Import a text file on the phone, and leave Notes while the picker is open",
       phone: (world) => {
         world.notes.documents = { held: false, next: { status: "picked", text: "Packing list\nPassport\nCharger\nRain jacket" }, picks: [], written: [] };
@@ -1802,32 +1837,32 @@ export const notes: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await notesList(capture);
-        await shot("Import offered under the list");
-        await tap(page, "Import text note");
+        await shot("the Notes list before importing");
+        await choose(page, "Notes options", "Import text note");
         await button(page, "Open Packing list").waitFor();
         await shot("the picked file imported as a note");
         await capture.onPhone((world) => {
           if (world.notes.documents) world.notes.documents.next = { status: "unreadable" };
         });
-        await tap(page, "Import text note");
-        await text(page, "This file must contain readable text.");
+        await choose(page, "Notes options", "Import text note");
+        await text(page, "Unreadable text");
         await shot("a file that is not readable text");
         await capture.onPhone((world) => {
           if (world.notes.documents) world.notes.documents.next = { status: "cancelled" };
         });
-        await tap(page, "Import text note");
+        await choose(page, "Notes options", "Import text note");
         await page.waitForTimeout(1500);
         await shot("the picker cancelled: nothing imported");
         await capture.onPhone((world) => {
           if (world.notes.documents) world.notes.documents.next = { status: "denied" } as unknown as NonNullable<typeof world.notes.documents>["next"];
         });
-        await tap(page, "Import text note");
-        await text(page, "The selected file couldn't be accessed.");
+        await choose(page, "Notes options", "Import text note");
+        await text(page, "File inaccessible");
         await shot("the picked file refused: it couldn't be accessed");
         await capture.onPhone((world) => {
           if (world.notes.documents) world.notes.documents.held = true;
         });
-        await tap(page, "Import text note");
+        await choose(page, "Notes options", "Import text note");
         await opened(page, "documents");
         await shot("Android's picker open");
         await capture.press("home");
@@ -1844,7 +1879,7 @@ export const notes: AreaFlows = {
         await button(page, "Close share").waitFor();
         await shot("Save file among the phone's destinations");
         await tap(page, "Save file");
-        await text(page, "Saved.");
+        await text(page, /^Saved(?:Dismiss)?$/);
         await shot("the note saved to the picked file");
         await capture.onPhone((world) => {
           if (world.notes.documents) world.notes.documents.wrote = "failed";
@@ -1852,7 +1887,7 @@ export const notes: AreaFlows = {
         await page.keyboard.press("Escape");
         await choose(page, "More", "Share");
         await tap(page, "Save file");
-        await text(page, "The file couldn't be saved.");
+        await text(page, "Couldn't save");
         await shot("the write to the file not done");
         await capture.onPhone((world) => {
           if (world.notes.documents) world.notes.documents.wrote = "unverified";
@@ -1860,12 +1895,13 @@ export const notes: AreaFlows = {
         await page.keyboard.press("Escape");
         await choose(page, "More", "Share");
         await tap(page, "Save file");
-        await text(page, "Alpha couldn't confirm the file. Check it before trying again.");
+        await text(page, "Save unconfirmed");
         await shot("the write to the file unconfirmed: check it first");
       },
     },
     {
       id: "agent-opens",
+      requiresLauncher: "Opens a note from a reply in the launcher conversation.",
       title: "Ask Alpha opens the note I named, and nothing over my unsaved words",
       world(world) {
         world.notes.target = "landlord";
@@ -1889,7 +1925,7 @@ export const notes: AreaFlows = {
         world.notes.refusing = true;
         await tap(page, "New note");
         await page.getByLabel("Title").fill("Half a thought");
-        await text(page, "Couldn't save the note");
+        await text(page, "Couldn't save");
         await tap(page, "Back to notes");
         await text(page, "Unsaved Half a thought");
         await converse(page);
@@ -1927,7 +1963,7 @@ export const notes: AreaFlows = {
         await tap(page, "More");
         await shot("its menu: Save as text, no Share");
         await page.getByRole("menuitem", { name: "Save as text" }).click();
-        await text(page, /Saved\.|couldn't be saved|couldn't confirm the file/);
+        await text(page, /^(?:Saved|Couldn't save|Save unconfirmed)(?:Dismiss)?$/);
         await shot("Save as text: what the phone answered");
         await tap(page, "Back to notes");
         await openNote(page, "Grandma's recipes");
@@ -1967,8 +2003,8 @@ export const notes: AreaFlows = {
         await page.waitForTimeout(2000);
         await shot("after a restart: the pin cut off, not sent again");
         release();
-        await capture.press("home");
-        await notesList(capture);
+        await refreshList(capture);
+        await button(page, "Open Enclave launch").waitFor();
         await shot("its late answer refused: the list shows what the store holds");
         release = holdWrites(world);
         await recentlyDeleted(page);
@@ -2057,13 +2093,13 @@ export const notes: AreaFlows = {
           if (world.notes.documents) world.notes.documents.wrote = "failed";
         });
         await tap(page, "Save out draft");
-        await text(page, "The file couldn't be saved.");
+        await text(page, "Couldn't save");
         await shot("the file was not written: the draft still held");
         await capture.onPhone((world) => {
           if (world.notes.documents) delete world.notes.documents.wrote;
         });
         await tap(page, "Save out draft");
-        await text(page, "Saved.");
+        await text(page, /^Saved(?:Dismiss)?$/);
         await shot("the draft saved out as a file: it can go without asking");
         await tap(page, "Discard permanently");
         await page.waitForTimeout(1500);
@@ -2090,7 +2126,7 @@ export const notes: AreaFlows = {
         await shot("reopened: every word I typed");
         capture.world.notes.refusing = true;
         await page.getByLabel("Note", { exact: true }).fill("Check the bulb, then the switch, then the fuse");
-        await text(page, "Couldn't save the note");
+        await text(page, "Couldn't save");
         await tap(page, "Back to notes");
         await handedOver(capture, theirs, "Open Their shopping");
         await shot("handed over with Notes in front: nothing of my draft");
@@ -2105,6 +2141,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "sweep",
+      requiresLauncher: "Leaves a deletion question for Home while another device recovers the note.",
       title: "Recently deleted: a question to erase a note that is recovered elsewhere meanwhile",
       world: deletedTwo,
       stories: ['spec/app/notes/trash.md, "Story: Erase for good"'],
@@ -2209,6 +2246,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "record-phone",
+      requiresLauncher: "Checks the ongoing phone recording from Home.",
       title: "Recording on the phone: from Home, and a microphone that fails",
       phone: grantedMicrophone,
       stories: [
@@ -2288,6 +2326,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "record-notification",
+      requiresLauncher: "Controls the recording from Home through the notification.",
       title: "Pause, go on and stop a recording from its notification",
       phone: durable,
       stories: [
@@ -2427,11 +2466,15 @@ export const notes: AreaFlows = {
         await shot("stopped while the agent is starting: Saving");
         await page.getByText("Recording stopped. The saved audio is still here.").waitFor({ timeout: 70_000 });
         await page.waitForTimeout(800);
+        await button(page, "Save recording").waitFor();
+        if (capture.world.notes.notes.some((item) => item.title === "Voice note")) throw new Error("The recording was saved before owner confirmation");
         await shot("keeping refused: the recording still held, Save recording or Discard");
         await page.unroute(owner);
         await tap(page, "Save recording");
         await page.locator("[data-alpha-subview=notes-list]").waitFor();
         await page.waitForTimeout(1000);
+        await button(page, "Open Voice note").waitFor();
+        if (capture.world.notes.notes.filter((item) => item.title === "Voice note").length !== 1) throw new Error("The recording was not saved exactly once");
         await shot("saved once the agent answered: the voice note listed");
       },
     },
@@ -2608,24 +2651,21 @@ export const notes: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await notesList(capture);
-        await capture.press("home");
         const release = holdReads(world);
-        await capture.open("Notes");
+        await refreshList(capture);
         await page.waitForTimeout(1500);
         await shot("read again: the last good reading stays while it is read");
         release();
         await page.waitForTimeout(1000);
         world.notes.failing = true;
-        await capture.press("home");
-        await capture.open("Notes");
+        await refreshList(capture);
         await text(page, "Notes unavailable");
         await tap(page, "Notes options");
         await shot("unavailable: no New note, no Record, no New folder offered");
         await page.keyboard.press("Escape");
         world.notes.failing = false;
         await page.route("**/api/auth/me", (route) => route.fulfill({ status: 401, json: { error: "Not connected" } }));
-        await capture.press("home");
-        await capture.open("Notes");
+        await refreshList(capture);
         await page.waitForTimeout(2500);
         await shot("the agent not connected: what Notes offers");
         await tap(page, "Notes options").catch(() => undefined);
@@ -2687,6 +2727,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "select-back",
+      requiresLauncher: "Checks that leaving for Home ends selection.",
       title: "Back through a selection, and leaving Notes while selecting",
       stories: ['spec/app/notes/index.md, "Story: Select and delete notes"', 'spec/app/notes/index.md, "Story: Leave Notes and come back"'],
       async run(capture) {
@@ -2766,7 +2807,7 @@ export const notes: AreaFlows = {
         world.notes.refusing = true;
         await body.fill("Call the landlord Friday, at nine.");
         await choose(page, "More", "Share");
-        await text(page, "Couldn't save the note");
+        await text(page, "Couldn't save");
         await shot("Share asked, the save failed: nothing shared");
         world.notes.refusing = false;
         await tap(page, "Try again");
@@ -2822,7 +2863,7 @@ export const notes: AreaFlows = {
         await button(page, "Close share").waitFor();
         await capture.onPhone((world) => { world.settings.refusesCopy = true; });
         await tap(page, "Copy text");
-        await text(page, "Sharing is unavailable.");
+        await text(page, "Sharing unavailable");
         await shot("the phone could not copy: Sharing is unavailable");
         await page.waitForTimeout(1000);
         if (!(await button(page, "Close share").isVisible())) await page.getByRole("menuitem", { name: "Share" }).last().click();
@@ -2879,6 +2920,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "transfer-trouble",
+      requiresLauncher: "Leaves Notes for Home while an import is being written and checks the late receipt.",
       title: "Imports the store refuses or never confirms, receipts waiting, dismissed and dropped",
       phone: (world) => {
         world.notes.documents = { held: false, next: { status: "picked", text: "Packing list\nPassport\nCharger" }, picks: [], written: [] };
@@ -2888,28 +2930,28 @@ export const notes: AreaFlows = {
         const { page, shot, world } = capture;
         await notesList(capture);
         await answering(page, "create-note", "conflict");
-        await tap(page, "Import text note");
-        await text(page, "The file couldn't be saved.");
+        await choose(page, "Notes options", "Import text note");
+        await text(page, "Couldn't save");
         await shot("an import the store refused");
         await tap(page, "Dismiss");
         await page.waitForTimeout(500);
         await shot("the receipt dismissed");
         await unanswered(page);
         await answering(page, "create-note", "cut");
-        await tap(page, "Import text note");
-        await text(page, "Alpha couldn't confirm the file. Check it before trying again.");
+        await choose(page, "Notes options", "Import text note");
+        await text(page, "Save unconfirmed");
         await shot("an import whose answer never came: unsure");
         await unanswered(page);
         await capture.onPhone((phone) => {
           if (phone.notes.documents) phone.notes.documents.next = { status: "broken" } as unknown as NonNullable<typeof phone.notes.documents>["next"];
         });
-        await tap(page, "Import text note");
-        await text(page, "The selected file couldn't be accessed.");
+        await choose(page, "Notes options", "Import text note");
+        await text(page, "File inaccessible");
         await shot("the picker failed: told as a file that couldn't be accessed");
         await capture.onPhone((phone) => {
           if (phone.notes.documents) phone.notes.documents.held = true;
         });
-        await tap(page, "Import text note");
+        await choose(page, "Notes options", "Import text note");
         await opened(page, "documents");
         await behind(page, true);
         await shot("the picker over Notes, the operation running: Import not offered again");
@@ -2917,13 +2959,13 @@ export const notes: AreaFlows = {
         await page.waitForTimeout(1500);
         await shot("answered while the picker covers Notes");
         await behind(page, false);
-        await text(page, "This file must contain readable text.");
+        await text(page, "Unreadable text");
         await shot("Notes in front again: the receipt shown");
         await capture.onPhone((phone) => {
           if (phone.notes.documents) Object.assign(phone.notes.documents, { held: false, next: { status: "picked", text: "Too long ago\nPicked before I left" } });
         });
         const release = holdWrites(world);
-        await tap(page, "Import text note");
+        await choose(page, "Notes options", "Import text note");
         await page.waitForTimeout(1000);
         await shot("an import on its way: Import not offered");
         await capture.press("home");
@@ -2937,7 +2979,7 @@ export const notes: AreaFlows = {
         await choose(page, "More", "Share");
         await button(page, "Close share").waitFor();
         await tap(page, "Save file");
-        await text(page, "Saved.");
+        await text(page, /^Saved(?:Dismiss)?$/);
         await page.keyboard.press("Escape");
         await page.waitForTimeout(800);
         await shot("saved to a file, its receipt in full");
@@ -2948,7 +2990,7 @@ export const notes: AreaFlows = {
           await choose(page, "More", "Share");
           await button(page, "Close share").waitFor();
           await tap(page, "Save file");
-          await text(page, wrote === "failed" ? "The file couldn't be saved." : "Alpha couldn't confirm the file. Check it before trying again.");
+          await text(page, wrote === "failed" ? "Couldn't save" : "Save unconfirmed");
           await page.keyboard.press("Escape");
           await page.waitForTimeout(800);
           await shot(label);
@@ -2961,7 +3003,7 @@ export const notes: AreaFlows = {
           if (phone.notes.documents) Object.assign(phone.notes.documents, { next: { status: "picked", text: "Cut off\nAs the phone went down" } });
         });
         await answering(page, "create-note", "never");
-        await tap(page, "Import text note");
+        await choose(page, "Notes options", "Import text note");
         await page.waitForTimeout(1500);
         await reopened(capture);
         await shot("after a restart: what is told of the import it cut off");
@@ -2997,7 +3039,7 @@ export const notes: AreaFlows = {
         await review();
         await answering(page, "update-note", "conflict");
         await tap(page, "Add to note");
-        await text(page, /transcript couldn’t be added/);
+        await text(page, /Couldn't add transcript/);
         await shot("the transcript refused as overtaken");
         await unanswered(page);
         await tap(page, "Back to notes");
@@ -3029,14 +3071,14 @@ export const notes: AreaFlows = {
         await shot("opened again: what became of the transcript made behind");
         await answering(page, "update-note", "conflict");
         await choose(page, "More", "Pin");
-        await text(page, "The pin couldn’t be changed.");
+        await text(page, "Couldn't update pin");
         await shot("the pin refused");
         await unanswered(page);
         await answering(page, "update-note", "cut");
         await tap(page, "Back to notes");
         await openNote(page, "Field recording");
         await choose(page, "More", "Pin");
-        await text(page, "Alpha couldn’t confirm the pin change. Reopen the note to check.");
+        await text(page, "Pin unconfirmed");
         await shot("the pin unknown");
         await unanswered(page);
         await tap(page, "Back to notes");
@@ -3054,6 +3096,7 @@ export const notes: AreaFlows = {
     },
     {
       id: "recording-kept",
+      requiresLauncher: "Reopens Notes from Home to settle a pending recording deletion.",
       title: "A recording left for review: kept, erased, or finished by the phone itself",
       world(world) {
         world.notes.notes = world.notes.notes.filter((one) => one.id !== "sync");

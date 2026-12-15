@@ -14,15 +14,21 @@ import static org.robolectric.util.ReflectionHelpers.callConstructor;
 import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
 import static org.robolectric.util.ReflectionHelpers.callStaticMethod;
 import static org.robolectric.util.ReflectionHelpers.getField;
+import static org.robolectric.util.ReflectionHelpers.getStaticField;
 import static org.robolectric.util.ReflectionHelpers.setField;
+import static org.robolectric.util.ReflectionHelpers.setStaticField;
 
 import android.app.Activity;
 import android.app.Application;
 import android.app.DirectAction;
+import android.app.assist.AssistContent;
+import android.app.assist.AssistStructure;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.ClipData;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.CancellationSignal;
 import android.os.SystemClock;
@@ -295,7 +301,6 @@ public final class AlphaFloatingOverlayControllerTest {
 
     // spec/app/shell/index.md, "Story: Move between Home and the apps"
     @Test public void fallbackRechecksDeviceStateWhenTheOwnerUnlocksDuringServiceStartup() {
-        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
         var app = org.robolectric.RuntimeEnvironment.getApplication();
@@ -323,7 +328,7 @@ public final class AlphaFloatingOverlayControllerTest {
             users.setUserUnlocked(true);
             assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
             handler.idleFor(java.time.Duration.ofMillis(1040));
-            assertNotNull(getField(overlay, "rootView"));
+            assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, getField(overlay, "rootView") != null);
             assertFalse(overlay.isSheetExpanded());
             overlay.detachFallbackService(app);
             handler.idleFor(java.time.Duration.ofMillis(32));
@@ -331,7 +336,7 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(overlay, "keyguardHidden", true);
             overlay.attachFallbackService(app);
             handler.idleFor(java.time.Duration.ofMillis(32));
-            assertNotNull(getField(overlay, "rootView"));
+            assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, getField(overlay, "rootView") != null);
             assertFalse(overlay.isSheetExpanded());
         } finally {
             users.setUserUnlocked(true);
@@ -837,7 +842,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
             setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry(
                 "claim", AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.TYPE,
-                SystemClock.uptimeMillis() + 5_000, null, null));
+                SystemClock.uptimeMillis() + 5_000, null, null, null));
             assertTrue(overlay.hasPendingAssistEntry());
             display.setIsInteractive(false);
             assertFalse(AlphaIpcContract.isInteractiveAndUnlocked(app));
@@ -910,6 +915,26 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(selected.signedAndCurrent(host, pkg, "OtherActivity"));
             assertFalse(selected.signedAndCurrent(host, "other.app", ""));
             assertTrue(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(host, pkg, "CalendarActivity"));
+
+            // Home launcher also qualifies for resident availability checks (including when the IME holds activePackage).
+            String homePkg = "com.android.launcher3";
+            String homeAct = "com.android.launcher3.uioverrides.QuickstepLauncher";
+            var homeIntent = new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME);
+            var resolved = new android.content.pm.ResolveInfo();
+            resolved.isDefault = true;
+            resolved.activityInfo = new android.content.pm.ActivityInfo();
+            resolved.activityInfo.packageName = homePkg;
+            resolved.activityInfo.name = homeAct;
+            shadowOf(host.getPackageManager()).setResolveInfosForIntent(homeIntent, java.util.List.of(resolved));
+            var homeSurface = AlphaFloatingOverlayController.residentAvailabilitySurface(host, homePkg, homeAct);
+            assertNotNull(homeSurface);
+            assertTrue(homeSurface.signedAndCurrent(host, homePkg, homeAct));
+            assertFalse(homeSurface.signedAndCurrent(host, homePkg, "com.android.launcher3.QuickstepWidgetPickerActivity"));
+            assertFalse(homeSurface.signedAndCurrent(host, "other.launcher", homeAct));
+            assertNull(AlphaFloatingOverlayController.residentAvailabilitySurface(host, homePkg, ""));
+            assertNull(AlphaFloatingOverlayController.residentAvailabilitySurface(host, homePkg, "com.android.launcher3.RecentsActivity"));
+            assertNull(AlphaFloatingOverlayController.residentAvailabilitySurface(host, "com.android.inputmethod.latin", "SoftInputWindow"));
         }
     }
 
@@ -1458,6 +1483,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true handoffConfirmed=false"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("voiceGeneration="));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("handoffPending=false turnGeneration="));
+            assertEquals(BuildConfig.DEBUG && BuildConfig.ALPHA_CORE_HEADLESS, output.toString().contains("dockStopPending="));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);
@@ -1492,7 +1518,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
             var request = new AlphaFloatingOverlayController.AssistEntry("once",
                 AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.TALK,
-                SystemClock.uptimeMillis() + 1000L, null, null);
+                SystemClock.uptimeMillis() + 1000L, null, null, null);
             setField(overlay, "assistEntry", request);
             assertNull(overlay.takeAssistEntry("other"));
             assertEquals(AlphaFloatingOverlayController.PillAction.TALK, AlphaVoiceInteractionSession.activation(overlay.takeAssistEntry("once")));
@@ -1502,7 +1528,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertNull(overlay.takeAssistEntry("once"));
             setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry("old",
                 AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.SEND,
-                SystemClock.uptimeMillis(), null, "stale"));
+                SystemClock.uptimeMillis(), null, "stale", null));
             assertNull(overlay.takeAssistEntry("old"));
         } finally {
             host.pause().stop().destroy();
@@ -1513,7 +1539,6 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test
     @Config(shadows = AlphaOverlayChatClientVoiceTest.FrameworkResultReceiver.class)
     public void protectedForegroundDiscardsQueuedAndIncomingWordsWhileOrdinaryRefusalReturnsTheDraft() {
-        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         var host = Robolectric.buildActivity(Activity.class).setup();
         var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
         var handler = shadowOf(Looper.getMainLooper());
@@ -1532,8 +1557,15 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.continueVoiceFromHandoff("alpha-overlay", "", "partial", false, queued.transport(), true,
                 () -> true, () -> true);
             handler.idle();
-            assertNotNull(getField(overlay, "pendingVoiceHandoff"));
-            assertEquals(0, releases.get());
+            if (BuildConfig.ALPHA_CORE_HEADLESS) {
+                assertNotNull(getField(overlay, "pendingVoiceHandoff"));
+                assertEquals(0, releases.get());
+            } else {
+                assertNull(getField(overlay, "pendingVoiceHandoff"));
+                assertEquals(1, releases.get());
+                assertEquals(java.util.Collections.singletonList(null), restored);
+                restored.clear();
+            }
             overlay.onForegroundWindowChanged("private.app", "Login", true, false);
             handler.idle();
             assertNull(getField(overlay, "pendingVoiceHandoff"));
@@ -1571,6 +1603,7 @@ public final class AlphaFloatingOverlayControllerTest {
         AlphaOverlayChatClient client = getField(overlay, "chatClient");
         var calls = new ArrayList<String>();
         client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             if ("cancelRecording".equals(method)) resolve.accept(new JSONObject());
             return true;
@@ -1677,6 +1710,64 @@ public final class AlphaFloatingOverlayControllerTest {
         source.setClipData(null);
         assertNull(AlphaOverlayIntakeActivity.draftIntent(source));
         assertNull(AlphaOverlayIntakeActivity.draftIntent(source.setData(Uri.parse("file:///secret"))));
+    }
+
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test public void signedAppAskKeepsItsOriginalDeadlineAndSessionUntilTheSheetOpens() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var handler = shadowOf(Looper.getMainLooper());
+        var owner = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "owner");
+        var next = new ai.alphacompute.alphaphone.AlphaAgentService.Session(9L, "owner");
+        var current = new AtomicReference<>(owner);
+        var overlay = new AlphaFloatingOverlayController(app, current::get);
+        try {
+            overlay.chatClientForTest().configureAgentForTest(() -> null, () -> {}, ready -> () -> {}, 15_000L, 200L);
+            handler.idleFor(java.time.Duration.ofSeconds(5));
+            var almostExpired = new AlphaFloatingOverlayService.AppAsk(SystemClock.elapsedRealtime() - 4_900L, owner);
+            setField(overlay, "assistEntry", new AlphaFloatingOverlayController.AssistEntry("request",
+                AlphaFloatingOverlayController.AssistSource.TRUSTED, AlphaFloatingOverlayController.PillAction.SEND,
+                SystemClock.uptimeMillis() + 1_500L, null, "stale", almostExpired));
+            assertTrue(overlay.hasAssistEntry("request"));
+            handler.idleFor(java.time.Duration.ofMillis(101));
+            assertNull(overlay.takeAssistEntry("request"));
+            overlay.cancelAssistEntry();
+
+            var fresh = new AlphaFloatingOverlayService.AppAsk(SystemClock.elapsedRealtime(), owner);
+            overlay.askFromApp("queued", false, fresh);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.hasPendingExpand());
+            current.set(next);
+            overlay.attachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertFalse(overlay.hasPendingExpand());
+            assertFalse(overlay.isSheetExpanded());
+            assertFalse(overlay.isTurnInFlight());
+
+            current.set(owner);
+            overlay.askFromApp("old account", false, fresh);
+            current.set(new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "other"));
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertFalse(overlay.isSheetExpanded());
+            assertFalse(overlay.isTurnInFlight());
+            current.set(owner);
+            overlay.askFromApp(null, false, fresh);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            assertTrue(overlay.isSheetExpanded());
+            EditText editor = getField(overlay, "inputField");
+            assertEquals("", editor.getText().toString());
+        } finally {
+            overlay.collapseToPill();
+            overlay.detachFallbackService(app);
+            handler.idleFor(java.time.Duration.ofMillis(32));
+            overlay.chatClientForTest().close();
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
     }
 
     @Test public void inboxPromptsCannotFollowAnAccountChangeOrAnAgentRestart() {
@@ -1920,6 +2011,24 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("notes", menu, "field", "Close note options")), 1));
         for (String label : List.of("Ask Alpha", "Share", "Clear completed", "Delete", "Back", "More options")) {
             assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", menu, "button", label)), 1));
+        }
+        var recording = "notes-recording-active";
+        var review = "notes-recording-discard-review";
+        var pause = nativeAction("notes", recording, "button", "Pause");
+        var resume = nativeAction("notes", recording, "button", "Resume");
+        var keep = nativeAction("notes", review, "button", "Keep");
+        for (var change : List.of(pause, resume)) {
+            assertEquals("Voice recording", AlphaNativeScreen.Offer.parse(notes, List.of(change), 1).text());
+            assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(change), 1));
+        }
+        assertEquals("Discard this recording?", AlphaNativeScreen.Offer.parse(notes, List.of(keep), 1).text());
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(pause, resume), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(keep, pause), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", recording, "field", "Pause")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", review, "button", "Resume")), 1));
+        for (String denied : List.of("Discard", "Stop recording", "Record voice", "Private note title")) {
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", recording, "button", denied)), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", review, "button", denied)), 1));
         }
         var analysis = "notes-editor-analysis";
         var dismiss = nativeAction("notes", analysis, "button", "Close note analysis");
@@ -2765,6 +2874,27 @@ public final class AlphaFloatingOverlayControllerTest {
         var pickerControls = pickerContext.getJSONObject("screen").getJSONArray("controls");
         assertFalse(pickerControls.getJSONObject(0).has("consequence"));
         assertEquals("destructive", pickerControls.getJSONObject(1).getString("consequence"));
+        var standalone = new ComponentName("ai.alphacompute.reminders", AlphaSuitePolicy.THIN_ACTIVITY);
+        var pickerExtras = new Bundle();
+        pickerExtras.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-task-list","revision":7,"controls":[
+              {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+              {"role":"button","label":"Select list in position 2","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """);
+        var pickerAction = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(pickerExtras).build();
+        var standaloneChoice = AlphaNativeScreen.Offer.parse(standalone, List.of(pickerAction), 4);
+        assertNotNull(standaloneChoice);
+        var listScreen = AlphaNativeScreen.metadata(standaloneChoice, null, null, 0L).getJSONObject("screen");
+        assertEquals("List", listScreen.getString("text"));
+        var secondList = listScreen.getJSONArray("controls").getJSONObject(1);
+        assertEquals("destructive", secondList.getString("consequence"));
+        assertFalse(secondList.has("value"));
+        assertFalse(secondList.has("id"));
+        var selectList = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "button").put("label", "Select list in position 2"));
+        assertNotNull(standaloneChoice.measured(selectList));
+        assertEquals("Reminders\n\nSelect list in position 2 for this draft. The reminder stays unsaved.",
+            selectList.draftReviewDetail(standaloneChoice.view(), standaloneChoice.layer()));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(listChoice), 4));
         for (String invalid : List.of("Private list", "Select list in position 01", "Select list in position 0", "Select list in position 1234567890", "Save")) {
             assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(pickerBack, nativeAction("reminders", picker, "button", invalid)), 4));
@@ -2875,15 +3005,18 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void keepsNativePreviewCommandsBoundToTheirModeAndOwnerReview() throws Exception {
         var camera = new ComponentName("ai.alphacompute.native.camera", "ai.alphacompute.nativeapp.camera.CameraActivity");
         var light = nativeAction("camera", "camera-video", "button", "Light on");
+        var lightOff = nativeAction("camera", "camera-video", "selected", "Light off");
         var zoom = nativeAction("camera", "camera-video", "button", "2x");
-        var live = AlphaNativeScreen.Offer.parse(camera, List.of(light, zoom), 1);
+        var live = AlphaNativeScreen.Offer.parse(camera, List.of(light, lightOff, zoom), 1);
         assertNotNull(live);
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, live));
         var controls = metadata.getJSONObject("screen").getJSONArray("controls");
         assertEquals("outward", controls.getJSONObject(0).getString("consequence"));
-        assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertEquals("selected", controls.getJSONObject(1).getString("value"));
+        assertFalse(controls.getJSONObject(2).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(light, zoom), 1));
         assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(nativeAction("camera", "camera-photo", "button", "Light on")), 2));
-        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(light, nativeAction("camera", "camera-video", "button", "Start recording")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(light, lightOff, nativeAction("camera", "camera-video", "button", "Start recording")), 3));
         for (String layer : List.of("camera-photo", "camera-video")) {
             for (String state : List.of("Off", "3s", "10s")) {
                 var timer = nativeAction("camera", layer, "button", "Timer: " + state);
@@ -2906,7 +3039,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var storage = nativeAction("files", layer, "button", "Internal storage");
             var crumb = nativeAction("files", layer, "button", "Open breadcrumb in position 2");
             assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb), 8));
-            for (String type : List.of("PDF", "image")) {
+            for (String type : List.of("PDF", "image", "text")) {
                 String prefix = "Open " + type + " in position ";
                 var file = nativeAction("files", layer, "button", prefix + "2");
                 var listing = AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb, file), 8);
@@ -2920,7 +3053,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 file.getExtras().putString("name", "private");
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(file), 8));
             }
-            for (String invalid : List.of("Open text in position 1", "Open PDF in position 0", "Open image in position 02",
+            for (String invalid : List.of("Open text in position 01", "Open text in position 1 private", "Open PDF in position 0", "Open image in position 02",
                 "Open PDF in position 1000000000", "Open image in position 2 private")) {
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", layer, "button", invalid)), 8));
             }
@@ -3080,6 +3213,38 @@ public final class AlphaFloatingOverlayControllerTest {
 
     @Test public void distinguishesMailboxNavigationFromChangesToAnOpenEmail() throws Exception {
         var inbox = new ComponentName("ai.alphacompute.native.inbox", "ai.alphacompute.nativeapp.inbox.InboxActivity");
+        var standalone = new ComponentName("ai.alphacompute.inbox", AlphaSuitePolicy.THIN_ACTIVITY);
+        String emailLabel = "Open email in position 2";
+        var press = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "button").put("label", emailLabel));
+        var extras = new Bundle();
+        extras.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-list","revision":7,"controls":[
+              {"role":"button","label":"Open email in position 2","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """);
+        var host = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var list = AlphaNativeScreen.Offer.parse(standalone, List.of(host), 1);
+        assertNotNull(list);
+        assertNotNull(list.measured(press));
+        var row = AlphaNativeScreen.metadata(list, null, null, 0L).getJSONObject("screen").getJSONArray("controls").getJSONObject(0);
+        assertEquals("destructive", row.getString("consequence"));
+        assertEquals(emailLabel, row.getString("label"));
+        assertFalse(row.has("id"));
+        assertFalse(row.has("value"));
+        String warning = press.draftReviewDetail(list.view(), list.layer());
+        assertTrue(warning.contains("on this phone"));
+        assertTrue(warning.contains("Gmail may mark it as read"));
+        assertTrue(warning.contains("Remote images may load if you allow them"));
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", emailLabel)), 1));
+        var opened = new Bundle();
+        opened.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message","revision":8,"controls":[
+              {"role":"button","label":"Back to the list","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """);
+        var message = AlphaNativeScreen.Offer.parse(standalone,
+            List.of(new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(opened).build()), 2);
+        assertNotNull(message);
+        assertNull(message.measured(press));
         assertNotNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", "Archive")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Archive")), 2));
         for (String layer : List.of("inbox-list", "inbox-search")) {
@@ -4108,6 +4273,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var voiceCalls = new ArrayList<String>();
             var permissionDenied = new AtomicBoolean();
             try (var speech = new AlphaOverlayChatClient(host, overlay, (plugin, method, id, options, resolve, reject) -> {
+                if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
                 voiceCalls.add(method);
                 switch (method) {
                     case "startRecording" -> {
@@ -4402,5 +4568,178 @@ public final class AlphaFloatingOverlayControllerTest {
             }
         }
         return "";
+    }
+
+    private static VoiceInteractionSession.AssistState fakeAssistState(
+        VoiceInteractionSession.ActivityId activityId,
+        ComponentName component,
+        long startMs,
+        long endMs,
+        int count,
+        boolean assistBlocked
+    ) {
+        AssistStructure.ViewNode root = callConstructor(AssistStructure.ViewNode.class);
+        if (assistBlocked) {
+            int blockedFlag = getStaticField(AssistStructure.ViewNode.class, "FLAGS_ASSIST_BLOCKED");
+            setField(root, "mFlags", blockedFlag);
+        }
+        AssistStructure.WindowNode window = callConstructor(AssistStructure.WindowNode.class);
+        setField(window, "mRoot", root);
+        AssistStructure structure = new AssistStructure();
+        setField(structure, "mActivityComponent", component);
+        setField(structure, "mAcquisitionStartTime", startMs);
+        setField(structure, "mAcquisitionEndTime", endMs);
+        List<AssistStructure.WindowNode> windows = getField(structure, "mWindowNodes");
+        windows.add(window);
+        return callConstructor(
+            VoiceInteractionSession.AssistState.class,
+            from(VoiceInteractionSession.ActivityId.class, activityId),
+            from(Bundle.class, new Bundle()),
+            from(AssistStructure.class, structure),
+            from(AssistContent.class, null),
+            from(int.class, 0),
+            from(int.class, count)
+        );
+    }
+
+    @Test public void assistScreenshotCapturesWithoutAccessibilityAndFailsClosedOnProtectedOrBlockedTargets() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var host = Robolectric.buildActivity(Activity.class).setup().get();
+        shadowOf(host.getApplication().getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        shadowOf(host.getApplication().getSystemService(android.os.UserManager.class)).setUserUnlocked(true);
+        shadowOf(host.getApplication().getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(host.getApplication().getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+        Settings.Secure.putInt(host.getContentResolver(), "assist_structure_enabled", 1);
+        Settings.Secure.putInt(host.getContentResolver(), "assist_screenshot_enabled", 1);
+
+        AlphaFloatingOverlayController previousShared = getStaticField(AlphaFloatingOverlayController.class, "instance");
+        var overlay = new AlphaFloatingOverlayController(host, () -> null);
+        setStaticField(AlphaFloatingOverlayController.class, "instance", overlay);
+        var session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
+        var visit = session.new CoreAssistVisit();
+        setField(session, "coreAssistVisit", visit);
+        setField(overlay, "coreAssistVisit", visit);
+        setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+        setField(overlay, "sheetPresentation", new Object());
+        setField(overlay, "rootView", new View(host));
+        overlay.setSeeScreenEnabledForTest(true);
+        var notesComponent = new ComponentName("ai.alphacompute.native.notes", "ai.alphacompute.native.notes.NotesActivity");
+        var initialId = activityId();
+        try {
+            assertNull(AlphaAccessibilityService.live());
+            assertTrue(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+
+            // Setting either assist_screenshot_enabled=0 or assist_structure_enabled=0 disables the Assist screenshot path.
+            Settings.Secure.putInt(host.getContentResolver(), "assist_screenshot_enabled", 0);
+            assertFalse(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+            Settings.Secure.putInt(host.getContentResolver(), "assist_screenshot_enabled", 1);
+            Settings.Secure.putInt(host.getContentResolver(), "assist_structure_enabled", 0);
+            assertFalse(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+            Settings.Secure.putInt(host.getContentResolver(), "assist_structure_enabled", 1);
+            assertTrue(Boolean.TRUE.equals(callInstanceMethod(overlay, "canCaptureAssistScreenshotNow")));
+
+            // Unrequested onHandleScreenshot outside explicit tap is ignored cleanly.
+            Bitmap stray = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+            session.onHandleScreenshot(stray);
+            stray.recycle();
+
+            // Happy path: explicit capture -> SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT -> verified assist + bitmap -> JPEG attachment.
+            List<Integer> showFlagsSeen = new ArrayList<>();
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                showFlagsSeen.add(flags);
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888);
+                sample.eraseColor(Color.BLUE);
+                // Deliver screenshot before assist to verify arrival-order independence.
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 1, false));
+            };
+            AtomicReference<Bitmap> captured = new AtomicReference<>();
+            visit.captureAssistScreenshot(() -> true, captured::set);
+            assertEquals(1, showFlagsSeen.size());
+            int expectedFlags = VoiceInteractionSession.SHOW_WITH_ASSIST | VoiceInteractionSession.SHOW_WITH_SCREENSHOT;
+            assertEquals(expectedFlags, showFlagsSeen.get(0).intValue());
+            Bitmap delivered = captured.get();
+            assertNotNull(delivered);
+            assertFalse(delivered.isRecycled());
+
+            AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
+            var encodedLatch = new java.util.concurrent.CountDownLatch(1);
+            AtomicReference<AlphaOverlayAttachments.AttachmentItem> encodedItem = new AtomicReference<>();
+            chatClient.encodeScreenshotBitmapAttachment(delivered, () -> true, item -> {
+                encodedItem.set(item);
+                encodedLatch.countDown();
+            });
+            assertTrue(encodedLatch.await(5, TimeUnit.SECONDS));
+            assertNotNull(encodedItem.get());
+            assertEquals("screenshot.jpg", encodedItem.get().name());
+            assertEquals("image/jpeg", encodedItem.get().mimeType());
+            assertTrue(encodedItem.get().isImage());
+            assertTrue(delivered.isRecycled());
+
+            // Fail-closed: FLAG_SECURE (null bitmap from Android) returns null.
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 1, false));
+                session.onHandleScreenshot(null);
+            };
+            AtomicReference<Bitmap> secureResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, secureResult::set);
+            assertNull(secureResult.get());
+
+            // Fail-closed: assist-blocked view hierarchy rejects even when bitmap arrived first.
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 1, true));
+            };
+            AtomicReference<Bitmap> blockedHierarchyResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, blockedHierarchyResult::set);
+            assertNull(blockedHierarchyResult.get());
+
+            // Fail-closed: blocked target (Wallet) rejects screenshot.
+            var walletComponent = new ComponentName("ai.alphacompute.native.wallet", "ai.alphacompute.native.wallet.WalletActivity");
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, walletComponent, now, now, 1, false));
+            };
+            AtomicReference<Bitmap> walletResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, walletResult::set);
+            assertNull(walletResult.get());
+
+            // Fail-closed: multi-window (count == 2) rejects screenshot.
+            session.screenshotShowDispatchForTest = (args, flags) -> {
+                session.onPrepareShow(args, flags);
+                session.onShow(args, flags);
+                long now = SystemClock.uptimeMillis();
+                Bitmap sample = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                session.onHandleScreenshot(sample);
+                sample.recycle();
+                session.onHandleAssist(fakeAssistState(initialId, notesComponent, now, now, 2, false));
+            };
+            AtomicReference<Bitmap> multiWindowResult = new AtomicReference<>(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888));
+            visit.captureAssistScreenshot(() -> true, multiWindowResult::set);
+            assertNull(multiWindowResult.get());
+        } finally {
+            setStaticField(AlphaFloatingOverlayController.class, "instance", previousShared);
+            AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
+            if (chatClient != null) chatClient.close();
+        }
     }
 }

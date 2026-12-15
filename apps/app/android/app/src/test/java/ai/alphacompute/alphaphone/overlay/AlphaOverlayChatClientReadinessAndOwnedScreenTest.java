@@ -320,9 +320,47 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertTrue(stopped.await(5, TimeUnit.SECONDS));
             assertEquals(1, requests.size());
             assertTrue(listener.errors.isEmpty());
+
+            // When signed BrowserPage context is live on a non-sheet page, null DirectActions
+            // (shown == null) still permits page Q&A, while an explicit non-page layer still refuses.
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", active);
+            var nullOfferLatch = new CountDownLatch(1);
+            listener.nextSettled.set(nullOfferLatch);
+            AlphaOverlayChatClient.NotesReader missingOffer = (current, reply) -> reply.accept(null);
+            client.sendPrompt("Summarize this page", shared, true, false, missingOffer, access, () -> true, null);
+            assertTrue(nullOfferLatch.await(5, TimeUnit.SECONDS));
+            assertEquals(2, requests.size());
+            assertEquals("Fresh article body", requests.get(1).getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
+
+            var menuOfferLatch = new CountDownLatch(1);
+            listener.nextSettled.set(menuOfferLatch);
+            var menuMeta = new JSONObject().put("screen", new JSONObject().put("view", "browser")
+                .put("layer", "browser-menu").put("controls", new JSONArray()));
+            AlphaOverlayChatClient.NotesReader menuOffer = (current, reply) -> reply.accept(
+                new AlphaNativeScreen.Description(menuMeta, "Browser menu", current));
+            client.sendPrompt("Summarize this page", shared, true, false, menuOffer, access, () -> true, null);
+            assertTrue(menuOfferLatch.await(5, TimeUnit.SECONDS));
+            assertEquals(2, requests.size());
         } finally {
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
         }
+    }
+
+    @Test
+    public void contextDiagnosticsDistinguishOtherOwnersWithoutPrintingTheirContents() {
+        String pkg = "ai.alphacompute.native.files";
+        String raw = "{\"packageName\":\"" + pkg + "\",\"snapshot\":{\"sensitive\":true,\"text\":\"hidden\"}}";
+        var flags = AlphaOverlayChatClient.contextFlags(raw, "other.app");
+        assertTrue(flags.present());
+        assertTrue(flags.sensitive());
+        assertFalse(flags.matched());
+        assertFalse(flags.toString().contains(pkg));
+        assertFalse(flags.toString().contains("hidden"));
+        assertTrue(AlphaOverlayChatClient.contextFlags(raw, pkg).matched());
+        assertFalse(AlphaOverlayChatClient.contextFlags(null, pkg).present());
+        assertFalse(AlphaOverlayChatClient.contextFlags("{", pkg).matched());
+        assertFalse(AlphaOverlayChatClient.contextFlags("{}", "").matched());
+        assertTrue(AlphaOverlayChatClient.contextFlags("{\"route\":\"/browser/private\"}", pkg).sensitive());
     }
 
     @Test
@@ -357,6 +395,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             "ai.alphacompute.native.wallet",
             "ai.alphacompute.os.overlay",
             "com.android.packageinstaller",
+            "ai.alphacompute.native.files",
+            "com.android.vending",
+            "com.google.android.gms",
             "com.onepassword.android"
         )) {
             AlphaOverlayChatClient.ScreenSnapshot blocked = AlphaOverlayChatClient.snapshotFromObservation(
@@ -390,6 +431,41 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(notesClear, "ai.alphacompute.os.settings"));
         assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(notesClear, "ai.alphacompute.native.assistant"));
         assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(notesClear, "com.example.bank"));
+    }
+
+    // spec/app/control/index.md, "No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app"
+    @Test
+    public void driveBlocksScreenReadsBeforeSignInAndRetiresFilesCaptureInTheSameWindow() throws Exception {
+        String pkg = "ai.alphacompute.native.files";
+        var files = new AlphaAccessibilityService.CapturedObservation(1, pkg, "ai.alphacompute.nativeapp.files.FilesActivity",
+            null, AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, Collections.emptyList());
+        var drive = new AlphaAccessibilityService.CapturedObservation(2, pkg, "ai.alphacompute.nativeapp.files.drive.DriveActivity",
+            null, AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, Collections.emptyList());
+        var source = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(files, "Files", true, "");
+        var blocked = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(drive, "Drive", true, "");
+        assertTrue(source.canShare());
+        assertTrue(blocked.blockedTarget);
+        assertFalse(blocked.canShare());
+        assertTrue(blocked.primaryWindowId < 0);
+
+        var unknown = new AlphaAccessibilityService.CapturedObservation(3, pkg, "", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, Collections.emptyList());
+        assertFalse(AlphaOverlayChatClient.snapshotFromUnpreparedObservation(unknown, "Files", true, "").canShare());
+        var visible = new AtomicReference<>(drive);
+        var captures = new AtomicInteger();
+        try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), null, visible::get, (owner, window) -> {
+            captures.incrementAndGet();
+            visible.set(drive);
+            return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
+        })) {
+            assertNull(chooseScreen(client, source));
+            visible.set(unknown);
+            assertNull(chooseScreen(client, source));
+            assertEquals(0, captures.get());
+            visible.set(files);
+            assertNull(chooseScreen(client, source));
+            assertEquals(1, captures.get());
+        }
     }
 
     @Test
@@ -472,6 +548,33 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 afterRead.set(unavailable);
                 assertNull(chooseScreen(client, notesClear));
                 assertEquals(before + 1, captureCalls.get());
+            }
+        }
+    }
+
+    // spec/app/assistant/context.md, "The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear"
+    @Test
+    public void sameWindowKeepsTheActivitySeenWhenThePictureWasChosen() throws Exception {
+        String pkg = "ai.alphacompute.native.notes";
+        var clear = AlphaControlPolicy.ScreenProtection.ScreenClear;
+        var notes = new AlphaAccessibilityService.CapturedObservation(1, pkg, "NotesActivity", null,
+            clear, 1, 11, Collections.emptyList());
+        var source = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(notes, "Notes", true, "");
+        for (String activity : List.of("EditorActivity", "")) {
+            var other = new AlphaAccessibilityService.CapturedObservation(2, pkg, activity, null,
+                clear, 1, 11, Collections.emptyList());
+            var visible = new AtomicReference<>(other);
+            var calls = new AtomicInteger();
+            try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), null, visible::get, (owner, window) -> {
+                calls.incrementAndGet();
+                visible.set(other);
+                return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
+            })) {
+                assertNull(chooseScreen(client, source));
+                assertEquals(0, calls.get());
+                visible.set(notes);
+                assertNull(chooseScreen(client, source));
+                assertEquals(1, calls.get());
             }
         }
     }
@@ -584,7 +687,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
-    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+    // spec/app/account/provider.md, "Only removing the text key in use clears the provider choice in Account"
     @Test
     public void timingOutAnOverlayProbeReleasesOnlyItsOwnAdmission() throws Exception {
         var policy = new ChannelPolicy();
@@ -833,23 +936,35 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertTrue(channel.open(1, "owned-lost", Path.of("/tmp/owned-lost.sock")));
         try (var client = new AlphaOverlayChatClient(app, listener)) {
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
-            for (String lost : List.of("deadline", "unavailable", "exception")) {
+            for (String lost : List.of("deadline", "unavailable", "exception", "press", "noPreview", "applied", "refused")) {
                 var settled = new CountDownLatch(1);
                 listener.nextSettled.set(settled);
                 var preview = new JSONObject().put("kind", "preview").put("text", "Settled.");
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
-                    turn.reply(preview);
+                    if (!lost.equals("noPreview")) turn.reply(preview);
                     switch (lost) {
                         case "deadline" -> org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(turn.remainingMillis() + 1));
                         case "unavailable" -> turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+                        case "press", "noPreview", "applied", "refused" -> {
+                            assertTrue(turn.beginAction());
+                            assertFalse(turn.beginAction());
+                            if (lost.equals("applied") || lost.equals("refused")) turn.settleAction(lost.equals("applied"));
+                            if (lost.equals("noPreview")) turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+                            else org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(turn.remainingMillis() + 1));
+                        }
                         default -> throw new IllegalStateException("lost bridge");
                     }
                 }, () -> null);
                 client.sendPrompt("Check my note", null, true, false, offer, access);
                 assertTrue(settled.await(5, TimeUnit.SECONDS));
-                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(
-                    "Settled.\n\nAlpha couldn’t confirm the result. Check the conversation before sending again.",
-                    false, AlphaOverlayChatClient.ErrorAction.NONE)), listener.failures);
+                String expected = switch (lost) {
+                    case "press" -> "Settled.\n\nI couldn’t confirm that action. Check the app before trying again.";
+                    case "noPreview" -> "I couldn’t confirm that action. Check the app before trying again.";
+                    case "applied" -> "Settled.\n\nDone · reply cut off";
+                    case "refused" -> "Alpha couldn’t start that action.";
+                    default -> "Settled.\n\nAlpha couldn’t confirm the result. Check the conversation before sending again.";
+                };
+                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(expected, false, AlphaOverlayChatClient.ErrorAction.NONE)), listener.failures);
                 listener.failures.clear();
                 assertTrue(listener.replies.isEmpty());
                 assertTrue(requests.isEmpty());
@@ -903,6 +1018,24 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertEquals(2L, channel.policy().servingEpoch());
             assertEquals(List.of("Fresh answer"), listener.replies);
             assertEquals(1, listener.errors.size());
+            assertEquals(1, requests.size());
+
+            var afterPress = new CountDownLatch(1);
+            listener.nextSettled.set(afterPress);
+            var preview = new JSONObject().put("kind", "preview").put("text", "Previous account");
+            var dispatched = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                turn.reply(preview);
+                assertTrue(turn.beginAction());
+                channel.retire(2);
+                channel.open(3, "third", Path.of("/tmp/third.sock"));
+                turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+            }, () -> null);
+            client.sendPrompt("Press Edit", null, true, false, offer, dispatched);
+            assertTrue(afterPress.await(5, TimeUnit.SECONDS));
+            assertEquals(3L, channel.policy().servingEpoch());
+            assertEquals(List.of("Fresh answer"), listener.replies);
+            assertEquals(2, listener.errors.size());
+            assertEquals("I couldn’t confirm that action. Check the app before trying again.", listener.errors.get(1));
             assertEquals(1, requests.size());
         } finally {
             channel.retire(channel.policy().servingEpoch());

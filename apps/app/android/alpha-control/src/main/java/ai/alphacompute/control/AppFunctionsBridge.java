@@ -207,7 +207,11 @@ public final class AppFunctionsBridge {
 
     /** Whether Android 16+/17 AppFunctionManager is live on this runtime. */
     public boolean isAvailable() {
-        return backend != null && backend.apiLevel() >= MIN_APP_FUNCTIONS_API && backend.isAvailable();
+        try {
+            return backend != null && backend.apiLevel() >= MIN_APP_FUNCTIONS_API && backend.isAvailable();
+        } catch (LinkageError missingPlatformApi) {
+            return false;
+        }
     }
 
     /** Discover enabled, compact AppFunction schemas for a single non-blocked package. */
@@ -260,7 +264,7 @@ public final class AppFunctionsBridge {
             return DiscoveryOutcome.refused("APP_FUNCTIONS_FAILED", api, pkg);
         } catch (SecurityException denied) {
             return DiscoveryOutcome.refused("APP_FUNCTIONS_DENIED", api, pkg);
-        } catch (Exception failed) {
+        } catch (Exception | LinkageError failed) {
             return DiscoveryOutcome.refused("APP_FUNCTIONS_FAILED", api, pkg);
         }
     }
@@ -303,7 +307,7 @@ public final class AppFunctionsBridge {
             return ExecutionOutcome.refused("APP_FUNCTIONS_FAILED");
         } catch (SecurityException denied) {
             return ExecutionOutcome.refused("APP_FUNCTION_DENIED");
-        } catch (RuntimeException failed) {
+        } catch (RuntimeException | LinkageError failed) {
             return ExecutionOutcome.refused("APP_FUNCTION_EXECUTION_FAILED");
         }
     }
@@ -577,7 +581,11 @@ public final class AppFunctionsBridge {
         if (context == null || Build.VERSION.SDK_INT < MIN_APP_FUNCTIONS_API) {
             return new UnavailableBackend(Build.VERSION.SDK_INT);
         }
-        return new Api36Backend(context.getApplicationContext());
+        try {
+            return new Api36Backend(context.getApplicationContext());
+        } catch (LinkageError missingPlatformApi) {
+            return new UnavailableBackend(Build.VERSION.SDK_INT);
+        }
     }
 
     private static final class UnavailableBackend implements Backend {

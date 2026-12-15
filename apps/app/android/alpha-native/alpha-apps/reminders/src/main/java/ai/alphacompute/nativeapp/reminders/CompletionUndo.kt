@@ -52,18 +52,26 @@ class CompletionUndo private constructor(
         )
 
         internal fun decode(raw: String): CompletionUndo? = runCatching {
-            val row = JSONObject(raw)
-            val local = row.getBoolean("local")
-            require(!local || (!row.has("key") && !row.has("epoch")))
-            val key = if (local) null else row.getString("key").also { require(UUID.fromString(it).toString() == it) }
-            val epoch = if (local) null else row.getLong("epoch")
+            val row = (RemindersJsonParser.parse(raw) as RJsonValue.Obj).entries
+            fun text(field: String) = (row[field] as RJsonValue.Str).value
+            fun number(field: String): Long {
+                val rawNumber = (row[field] as RJsonValue.Num).raw
+                return rawNumber.toLong().also { require(it.toString() == rawNumber) }
+            }
+            val local = (row["local"] as RJsonValue.Bool).value
+            require(!local || ("key" !in row && "epoch" !in row))
+            val key = if (local) null else text("key").also { require(UUID.fromString(it).toString() == it) }
+            val epoch = if (local) null else number("epoch").also { require(it > 0) }
+            val owner = if ("owner" in row) text("owner") else null
+            require(local || !owner.isNullOrBlank())
             CompletionUndo(
-                CompletionOffer(row.getString("visit"), row.getLong("start"), row.getLong("elapsed")),
-                row.getString("item"), row.getString("hash"), row.opt("owner") as? String, epoch, key,
-                row.opt("due") as? String, if (row.has("snooze")) row.getLong("snooze") else null,
-                if (row.has("notified")) row.getLong("notified") else null,
-                row.getString("checks").also { require(it.all { c -> c == '1' || c == '0' }) },
-                requireNotNull(RemindersJsonCodec.decodeHistory(row.getString("history"))),
+                CompletionOffer(text("visit"), number("start"), number("elapsed")),
+                text("item"), text("hash"), owner, epoch, key,
+                if ("due" in row) text("due") else null,
+                if ("snooze" in row) number("snooze") else null,
+                if ("notified" in row) number("notified") else null,
+                text("checks").also { require(it.all { c -> c == '1' || c == '0' }) },
+                requireNotNull(RemindersJsonCodec.decodeHistory(text("history"))),
             )
         }.getOrNull()
     }

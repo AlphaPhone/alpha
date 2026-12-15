@@ -151,9 +151,15 @@ pure def openExisting(
 
 In standalone Reminders, Ask Alpha can press New reminder, fill its labeled
 fields, choose the fixed Repeat, Alert and Priority options, and go Back.
-The selected option is confirmed by the form when it returns. The List page
-offers Back and keeps the owner's list names private. The owner uses Save
-directly in the standalone editor.
+The selected option is confirmed by the form when it returns. In the
+launcher and standalone List picker, Ask Alpha offers **Back** and
+**Select list in position N** for fully visible choices among the first
+32 rows, counting from the start of the picker. The owner reviews a
+selection. The picker keeps names, identifiers and the current selection
+private. Changing the owner, lists, draft or visit retires that offer.
+Selecting the current list also returns to the form. Ask Alpha confirms
+only when the same draft shows the chosen list. The owner uses Save
+directly in the editor.
 
 In the signed native app the same choices are available on fully visible
 rows in a new or edited reminder. Choosing even the current option returns

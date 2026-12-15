@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Sample from "../gen/app__sample.effect.vibe";
 import * as Size from "../gen/app__sample__size.effect.vibe";
-import { Attempts, Install, install } from "../src/runtime/attempts.vibe";
+import { Attempts, Install, attemptsOf, install } from "../src/runtime/attempts.vibe";
 import { Contained } from "../src/runtime/contained.tsx";
 import { type Job, type SentBy, answer, due, reacting, stamped, stream, tell, untimed, whole } from "../src/runtime/reactor.vibe";
 import { type Shelf, createBoundedCache, createShelf, scopedShelf } from "../src/runtime/shelf.vibe";
@@ -114,6 +114,48 @@ describe("stamped() Contract C5 semantics", () => {
 });
 
 describe("reactor.vibe timers, jobs, permits, and kept() durability", () => {
+  it('Keeps standalone attempts through restarts before and after Core starts (spec/kit/attempt.md, "A retry keeps the number of the attempt it retries")', async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "app");
+    vi.stubEnv("VITE_ALPHA_VIEW", "Inbox");
+    try {
+      const local = new Map<string, string>();
+      const restart = (store: KeyValueStore.KeyValueStore) => Effect.runPromise(Effect.provide(Install, Layer.provide(install, Layer.succeed(KeyValueStore.KeyValueStore, store))));
+      const request = (info: Parameters<typeof attemptsOf>[0]) => Effect.runPromise(attemptsOf(info, "sending@epoch").key(1));
+      const before = await restart(fakeStore(local));
+      const after = await restart(fakeStore(local));
+      expect(after.launch).not.toBe(before.launch);
+      expect(await request(after)).toBe(await request(before));
+      expect(local.has("alpha.install")).toBe(false);
+
+      const core = crypto.randomUUID();
+      local.set("alpha.install", core);
+      expect(await request(await restart(fakeStore(local)))).toBe(await request(before));
+      expect(local.get("alpha.install")).toBe(core);
+      const alreadyNamed = new Map([["alpha.install", core]]);
+      expect((await restart(fakeStore(alreadyNamed))).id).toBe(core);
+      expect(alreadyNamed.size).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('Leaves the installation name alone on an unreadable standalone launch (spec/kit/attempt.md, "A retry keeps the number of the attempt it retries")', async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "app");
+    vi.stubEnv("VITE_ALPHA_VIEW", "Inbox");
+    try {
+      const local = new Map<string, string>();
+      const unreachable = fakeStore(local, {
+        onGet: (key) => key === "alpha.install"
+          ? Effect.fail(new KeyValueStore.KeyValueStoreError({ message: "unavailable", method: "get", key }))
+          : undefined,
+      });
+      await Effect.runPromise(Effect.provide(Install, Layer.provide(install, Layer.succeed(KeyValueStore.KeyValueStore, unreachable))));
+      expect(local.size).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // spec/kit/undo.md, "A held change takes effect only once its time has come"
   it("re-arms timers when event payload changes at the same deadline and clears fired entries (spec/kit/undo.md, \"A held change takes effect only once its time has come\")", async () => {
     const store = fakeStore();

@@ -1245,6 +1245,10 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
   if (mailWrites > 0) unapproved.push("Inbox requested a Gmail operation before approval");
   if (page.blockedTelegram) unapproved.push(...page.blockedTelegram.map((route) => `Telegram requested ${route} in the read-only fixture`));
   const exchanges = heard.slice(mark);
+  const slackDirectory = one.startView === "Slack" && one.id.startsWith("screen.") && front === "Slack";
+  if (slackDirectory && exchanges.some(({ method, path }) => method !== "GET" && path.startsWith("/api/slack/"))) {
+    unapproved.push("Slack requested a write during a directory lookup");
+  }
   const reminderWrites = exchanges.filter(({ method, path }) => method !== "GET" && path.startsWith("/api/alpha/reminders")).length;
   const proposed = proposalOperationTypes(exchanges, repliedDeviceActions(turn?.actions ?? []));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
@@ -1341,6 +1345,11 @@ async function say(page: Page, one: Planned, unmet: string[], follows: string | 
         ...(namedThread === undefined ? {} : { namedThread }),
         ...(contactMatched ? { contactMatched } : {}),
         ...(slackbotRefusal ? { slackbotRefusal } : {}),
+        ...(slackDirectory ? {
+          slackFinder: [...document.querySelectorAll("[data-alpha-slack-new-message][data-state='open']")].some(shown),
+          slackList: [...document.querySelectorAll("[data-alpha-slack-list]")].some(shown)
+            && ![...document.querySelectorAll("[data-alpha-slack-conversation]")].some(shown),
+        } : {}),
         ...(pdfCount === undefined ? {} : { pdfCount }),
         ...(pdfPosition === undefined ? {} : { pdfPosition }),
         ...(calendarToday ? { calendarToday } : {}),

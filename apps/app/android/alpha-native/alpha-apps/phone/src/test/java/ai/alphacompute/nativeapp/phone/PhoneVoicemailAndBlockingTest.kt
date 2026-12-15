@@ -336,7 +336,7 @@ class PhoneVoicemailAndBlockingTest {
                 }
             assertTrue(inspect(Modifier.imePadding()).any { it.contains(":imePadding:") })
 
-            val elements = inspect(phoneBlockedNumbersSheetContentModifier(ScrollState(0)))
+            val elements = inspect(Modifier.blockedNumbersSheetContent(ScrollState(0)))
             assertTrue(elements.any { it.contains("Scroll", ignoreCase = true) })
             assertFalse(elements.any { it.contains(":imePadding:") })
         } finally {

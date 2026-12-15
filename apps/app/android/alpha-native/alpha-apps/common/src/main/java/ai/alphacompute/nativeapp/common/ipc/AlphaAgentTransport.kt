@@ -19,6 +19,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -77,7 +78,7 @@ object AlphaBinderContract {
     const val MAX_PFD_BODY_BYTES = AlphaIpcContract.MAX_PFD_BODY_BYTES
     const val MAX_METADATA_BYTES = 64 * 1024
     const val DEFAULT_REQUEST_TIMEOUT_MS = 6_000L
-    const val CHAT_REQUEST_TIMEOUT_MS = 30_000L
+    const val CHAT_REQUEST_TIMEOUT_MS = 90_000L
 }
 
 enum class TransportMode {
@@ -91,7 +92,12 @@ data class AgentConnectionState(
     val detail: String = "On-device local runtime",
     val controlBridgeStatus: String = "Standby",
     val notificationsStatus: String = "Local privacy filter ready",
-)
+    internal val controlOwner: ResidentSession? = null,
+) {
+    fun forResident(current: ResidentSession?): AgentConnectionState =
+        if (controlOwner === current || controlOwner == null) this
+        else copy(controlBridgeStatus = AgentConnectionState().controlBridgeStatus, controlOwner = null)
+}
 
 enum class ToolReceiptCategory {
     CALENDAR,
@@ -267,6 +273,9 @@ data class BrokerResponseFrame(
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val bodyBytes: ByteArray? = null,
+    val retryAfter: String? = null,
+    val contentType: String? = null,
+    val cacheControl: String? = null,
 ) {
     internal var reviewedRead: CompletableDeferred<String?>? = null
 
@@ -815,6 +824,7 @@ class ResilientAlphaAgentTransport(
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
     @Volatile
     private var cachedConversation: Pair<ResidentSession?, String>? = null
+    private val controlRead = AtomicLong()
     private val chatTurns = ChatTurnTickets(probe::retireChatTurn)
     override fun retireChatTurn() = chatTurns.leave()
 
@@ -830,13 +840,15 @@ class ResilientAlphaAgentTransport(
                 onConnected = { statusJson ->
                     val parsedModel = parseModelFromStatusJson(statusJson)
                         ?: AlphaBinderContract.DEFAULT_LOCAL_MODEL
-                    _connectionState.value = _connectionState.value.copy(
+                    controlRead.incrementAndGet()
+                    _connectionState.value = AgentConnectionState(
                         mode = TransportMode.BINDER_LIVE,
                         modelLabel = parsedModel,
                         detail = "Binder IPC · ${AlphaBinderContract.CORE_PACKAGE}",
                     )
                 },
                 onDisconnected = {
+                    controlRead.incrementAndGet()
                     cachedConversation = null
                     _connectionState.value = AgentConnectionState(
                         mode = TransportMode.LOCAL_FALLBACK,
@@ -857,6 +869,7 @@ class ResilientAlphaAgentTransport(
     }
 
     override fun disconnect() {
+        controlRead.incrementAndGet()
         retireChatTurn()
         cachedConversation = null
         runCatching { probe.unbind() }
@@ -867,27 +880,29 @@ class ResilientAlphaAgentTransport(
         )
     }
 
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
     override suspend fun refreshRuntimeStatus() {
-        if (_connectionState.value.mode != TransportMode.BINDER_LIVE) return
-
-        val controlResp = probe.request(
-            BrokerRequestFrame(
-                callId = nextCallId("ctrl"),
-                method = "GET",
-                path = AlphaBinderContract.PATH_CONTROL_STATE,
-            ),
-        )
-
-        val controlSummary = if (controlResp?.isSuccess == true) {
-            BinderJsonCodec.extractStringField(controlResp.bodyJson, "mode", "state", "status")
-                ?: "Connected"
-        } else {
-            _connectionState.value.controlBridgeStatus
+        val previous = _connectionState.value
+        if (previous.mode != TransportMode.BINDER_LIVE) return
+        val read = controlRead.incrementAndGet()
+        val sessions = ownerSession
+        val current = sessions.value
+        val displayed = previous.forResident(current)
+        if (!_connectionState.compareAndSet(previous, displayed)) return
+        val sender = when {
+            current != null -> probe.forSession(current)
+            sessions === ResidentSession.unavailable -> probe
+            else -> return
         }
-
-        _connectionState.value = _connectionState.value.copy(
-            controlBridgeStatus = controlSummary,
+        val frame = BrokerRequestFrame(
+            callId = nextCallId("ctrl"),
+            method = "GET",
+            path = AlphaBinderContract.PATH_CONTROL_STATE,
         )
+        val reply = sender.request(frame)
+        if (controlRead.get() != read || sessions.value !== current || reply?.isSuccess != true || reply.callId != frame.callId) return
+        val summary = BinderJsonCodec.extractStringField(reply.bodyJson, "mode", "state", "status") ?: "Connected"
+        _connectionState.compareAndSet(displayed, displayed.copy(controlBridgeStatus = summary, controlOwner = current))
     }
 
     override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {

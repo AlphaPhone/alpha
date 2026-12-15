@@ -2801,7 +2801,9 @@ class BrowserLogicTest {
         assertNull(shown?.browserPage)
         sharing.pause()
 
+        val savedByFirst = db.loadTabs()
         for (offline in listOf(false, true)) {
+            db.replaceTabs(savedByFirst)
             val next = createStore(db, sessions = sessions)
             next.enter(true, first.forRecreation()) { error("Replayed the launch") }
             val restored = share(next)
@@ -3162,7 +3164,8 @@ class BrowserLogicTest {
 
     @Test
     fun agentOpenBackForwardAndReloadDispatchCommandsAndRefusePrivateOrBlankTabs() {
-        val store = createStore()
+        val owner = session(1L, "a")
+        val store = createStore(sessions = MutableStateFlow(owner))
         var blankErr: String? = null
         val blankReload = VerifiedAgentOpen(
             uri = "alpha://browser/reload",
@@ -3172,7 +3175,7 @@ class BrowserLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, _, err -> blankErr = err },
         )
-        assertFalse(BrowserAgentOpenHandler.apply(store, blankReload))
+        assertFalse(BrowserAgentOpenHandler.apply(store, blankReload, owner, ownerMatches = { it == owner }))
         assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, blankErr)
 
         assertTrue(store.navigateActiveTab("https://example.org/docs"))
@@ -3189,10 +3192,10 @@ class BrowserLogicTest {
         )
         val before = store.uiState.value.activeTab?.lastCommand
         val unavailableBack = VerifiedAgentOpen("alpha://browser/back", "id", 2, "nonce", null)
-        assertFalse(BrowserAgentOpenHandler.apply(store, unavailableBack))
+        assertFalse(BrowserAgentOpenHandler.apply(store, unavailableBack, owner, ownerMatches = { it == owner }))
         assertEquals(before, store.uiState.value.activeTab?.lastCommand)
         store.onWebPageFinished(store.uiState.value.activeTabId, "https://example.org/docs", "Docs", true, true)
-        assertTrue(BrowserAgentOpenHandler.apply(store, backOpen))
+        assertTrue(BrowserAgentOpenHandler.apply(store, backOpen, owner, ownerMatches = { it == owner }))
         assertEquals(BrowserNavAction.GoBack, store.uiState.value.activeTab?.lastCommand?.action)
         assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
         assertTrue(backReply.orEmpty().contains(""""action":"back""""))
@@ -3204,7 +3207,7 @@ class BrowserLogicTest {
             nonce = "n-fwd",
             payload = null,
         )
-        assertTrue(BrowserAgentOpenHandler.apply(store, forwardOpen))
+        assertTrue(BrowserAgentOpenHandler.apply(store, forwardOpen, owner, ownerMatches = { it == owner }))
         assertEquals(BrowserNavAction.GoForward, store.uiState.value.activeTab?.lastCommand?.action)
 
         val reloadOpen = VerifiedAgentOpen(
@@ -3214,7 +3217,7 @@ class BrowserLogicTest {
             nonce = "n-reload",
             payload = null,
         )
-        assertTrue(BrowserAgentOpenHandler.apply(store, reloadOpen))
+        assertTrue(BrowserAgentOpenHandler.apply(store, reloadOpen, owner, ownerMatches = { it == owner }))
         assertEquals(BrowserNavAction.Reload, store.uiState.value.activeTab?.lastCommand?.action)
 
         val refreshOpen = VerifiedAgentOpen(
@@ -3224,7 +3227,7 @@ class BrowserLogicTest {
             nonce = "n-refresh",
             payload = null,
         )
-        assertTrue(BrowserAgentOpenHandler.apply(store, refreshOpen))
+        assertTrue(BrowserAgentOpenHandler.apply(store, refreshOpen, owner, ownerMatches = { it == owner }))
         assertEquals(BrowserNavAction.Reload, store.uiState.value.activeTab?.lastCommand?.action)
 
         store.openNewTab(isPrivate = true)
@@ -3239,7 +3242,7 @@ class BrowserLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, _, err -> refusedErr = err },
         )
-        assertFalse(BrowserAgentOpenHandler.apply(store, privateBack))
+        assertFalse(BrowserAgentOpenHandler.apply(store, privateBack, owner, ownerMatches = { it == owner }))
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
         assertEquals(commandBeforeRefusal, store.uiState.value.activeTab?.lastCommand)
     }
@@ -3398,6 +3401,300 @@ class BrowserLogicTest {
             View.IMPORTANT_FOR_AUTOFILL_AUTO,
             BrowserAutofillPolicy.importantForAutofill(isPrivate = false),
         )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun sameOwnerRestoredTabRemainsShareableWhileNewOwnerAndLegacyTabsStayWithheld() = runTest {
+        val db = InMemoryBrowserPersistence()
+        val sessions = MutableStateFlow<ResidentSession?>(session(1L, "a"))
+        var shown: ForegroundContextSnapshot? = null
+        fun share(store: BrowserStore) = BrowserPageSharing(
+            backgroundScope, sessions, store.uiState, { true }, { shown = it }, { shown = null },
+        ).also { it.resume() }
+
+        val first = createStore(db, sessions = sessions)
+        val firstShare = share(first)
+        val tabId = first.uiState.value.activeTabId
+        val url = "https://en.wikipedia.org/wiki/Main_Page"
+        assertTrue(first.navigateActiveTab(url))
+        first.onWebPageFinished(tabId, url, "Wikipedia", false, false)
+        first.onWebPageTextExtracted(tabId, url, "Welcome to Wikipedia")
+        runCurrent()
+        assertEquals(tabId, shown?.browserPage?.tabId)
+        assertEquals("a".repeat(64), db.loadTabs().single().ownerScope)
+        firstShare.pause()
+
+        // Same owner restarts Browser: restored tab becomes shareable & screen-controllable once loaded.
+        val sameOwnerRestart = createStore(db, sessions = sessions)
+        val sameShare = share(sameOwnerRestart)
+        val sameLoad = requireNotNull(sameOwnerRestart.onWebPageStarted(tabId, url))
+        assertTrue(sameOwnerRestart.onWebPageFinished(sameLoad, url, "Wikipedia", false, false, true))
+        sameOwnerRestart.onWebPageTextExtracted(tabId, url, "Welcome back")
+        runCurrent()
+        val sameActive = requireNotNull(sameOwnerRestart.uiState.value.activeTab)
+        assertTrue(sameShare.permits(sameActive))
+        assertTrue(sameShare.permitsScreen(sameActive))
+        assertEquals(tabId, shown?.browserPage?.tabId)
+
+        // Evicted background tab (>8 tabs) owned by the same owner stays selectable via permitsTabTarget.
+        val secondId = requireNotNull(sameOwnerRestart.openUrlInNewTab("https://example.org/other"))
+        sameOwnerRestart.onWebPageFinished(secondId, "https://example.org/other", "Other", false, false)
+        sameOwnerRestart.onWebPageTextExtracted(secondId, "https://example.org/other", "Other text")
+        val released = requireNotNull(sameOwnerRestart.releaseBackgroundPage(tabId))
+        assertFalse(released.canAskAlpha)
+        assertTrue(sameShare.permitsTabTarget(released))
+        sameShare.pause()
+
+        // Legacy row with null ownerScope stays fail-closed until navigated under the current owner.
+        db.replaceTabs(listOf(db.loadTabs().first().copy(ownerScope = null)))
+        val legacyRestart = createStore(db, sessions = sessions)
+        val legacyShare = share(legacyRestart)
+        val legacyLoad = requireNotNull(legacyRestart.onWebPageStarted(tabId, url))
+        assertTrue(legacyRestart.onWebPageFinished(legacyLoad, url, "Wikipedia", false, false, true))
+        legacyRestart.onWebPageTextExtracted(tabId, url, "Legacy text")
+        runCurrent()
+        val legacyActive = requireNotNull(legacyRestart.uiState.value.activeTab)
+        assertFalse(legacyShare.permits(legacyActive))
+        assertFalse(legacyShare.permitsScreen(legacyActive))
+        assertNull(shown?.browserPage)
+        legacyShare.pause()
+    }
+
+    @Test
+    fun agentOpenStopAndFindDispatchCommandsAndRefuseInvalidOrPrivateState() {
+        val owner = session(1L, "a")
+        val store = createStore(sessions = MutableStateFlow(owner))
+        val url = "https://en.wikipedia.org/wiki/Brian_Eaton"
+        fun open(
+            uri: String,
+            caller: ResidentSession? = owner,
+            matches: (ResidentSession) -> Boolean = { it == owner },
+        ): Triple<Boolean, String?, String?> {
+            var result = Triple(false, null as String?, null as String?)
+            val verified = VerifiedAgentOpen(
+                uri = uri,
+                claimId = "req-${uri.hashCode()}",
+                ticket = 1,
+                nonce = "nonce",
+                payload = null,
+                replySink = AgentOpenReplySink { _, ok, json, err -> result = Triple(ok, json, err) },
+            )
+            BrowserAgentOpenHandler.apply(store, verified, searchOwner = caller, ownerMatches = matches)
+            return result
+        }
+
+        // Blank tab refuses stop and find.
+        assertFalse(open("alpha://browser/stop").first)
+        assertFalse(open("alpha://browser/find?q=Eaton").first)
+
+        // Loading tab accepts stop, refuses find until committed.
+        assertTrue(store.navigateActiveTab(url))
+        assertFalse(open("alpha://browser/find?q=Eaton").first)
+        val stopOk = open("alpha://browser/stop")
+        assertTrue(stopOk.first)
+        assertTrue(stopOk.second.orEmpty().contains(""""action":"stop""""))
+        assertEquals(BrowserNavAction.Stop, store.uiState.value.activeTab?.lastCommand?.action)
+        // Already stopped tab refuses second stop.
+        assertFalse(open("alpha://browser/stop").first)
+
+        // Committed non-private tab accepts find and rejects blank/oversized/secret queries.
+        assertTrue(store.navigateActiveTab(url))
+        val tabId = store.uiState.value.activeTabId
+        store.onWebPageFinished(tabId, url, "Brian Eaton", true, false)
+        store.onWebPageTextExtracted(tabId, url, "Air Vice-Marshal Brian Alexander Eaton")
+        val findOk = open("alpha://browser/find?q=Eaton")
+        assertTrue(findOk.first)
+        assertTrue(findOk.second.orEmpty().contains(""""action":"find""""))
+        assertTrue(findOk.second.orEmpty().contains(""""text":"Eaton""""))
+        assertTrue(store.uiState.value.findState.active)
+        assertEquals("Eaton", store.uiState.value.findState.query)
+        assertEquals(BrowserNavAction.FindInPage, store.uiState.value.activeTab?.lastCommand?.action)
+
+        assertFalse(open("alpha://browser/find?q=").first)
+        assertFalse(open("alpha://browser/find?q=${"a".repeat(257)}").first)
+        assertFalse(open("alpha://browser/find?q=123456").first)
+
+        // Default verified.matchesSession fails closed when VerifiedAgentOpen has no admission.
+        var unverifiedErr: String? = null
+        val unverifiedFind = VerifiedAgentOpen(
+            uri = "alpha://browser/find?q=Eaton",
+            claimId = "req-unverified",
+            ticket = 2,
+            nonce = "nonce",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> unverifiedErr = err },
+        )
+        assertFalse(BrowserAgentOpenHandler.apply(store, unverifiedFind, searchOwner = owner))
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, unverifiedErr)
+
+        // Private tab always refuses stop and find.
+        val privateId = requireNotNull(store.openUrlInNewTab(url, isPrivate = true))
+        assertFalse(open("alpha://browser/stop").first)
+        store.onWebPageFinished(privateId, url, "Brian Eaton", false, false)
+        assertFalse(open("alpha://browser/find?q=Eaton").first)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun agentOpenHistoryAndFindRefusePriorOwnerLegacyNullOwnerMismatchedSessionAndSensitiveUrls() = runTest {
+        val db = InMemoryBrowserPersistence()
+        val ownerA = session(1L, "a")
+        val ownerB = session(2L, "b")
+        val sessions = MutableStateFlow<ResidentSession?>(ownerA)
+        val store = createStore(db, sessions = sessions)
+        val url = "https://en.wikipedia.org/wiki/Brian_Eaton"
+        val tabId = store.uiState.value.activeTabId
+        assertTrue(store.navigateActiveTab(url))
+        store.onWebPageFinished(tabId, url, "Brian Eaton", true, true)
+        store.onWebPageTextExtracted(tabId, url, "Public text")
+
+        // Switch to a new owner B; owner A's tab must never be laundered via reload/back/forward/stop/find.
+        sessions.value = ownerB
+        store.ownerChanged()
+        val sharing = BrowserPageSharing(backgroundScope, sessions, store.uiState, { true }, {}, {}).also { it.resume() }
+        runCurrent()
+        val beforeCmd = store.uiState.value.activeTab?.lastCommand
+        fun runAs(
+            uri: String,
+            caller: ResidentSession? = ownerB,
+            matches: (ResidentSession) -> Boolean = { it == ownerB },
+        ): Pair<Boolean, String?> {
+            var err: String? = null
+            val verified = VerifiedAgentOpen(
+                uri = uri, claimId = "sec-${uri.hashCode()}", ticket = 1, nonce = "nonce", payload = null,
+                replySink = AgentOpenReplySink { _, _, _, e -> err = e },
+            )
+            return BrowserAgentOpenHandler.apply(store, verified, searchOwner = caller, ownerMatches = matches) to err
+        }
+        for (uri in listOf("alpha://browser/reload", "alpha://browser/back", "alpha://browser/forward", "alpha://browser/stop", "alpha://browser/find?q=Eaton")) {
+            val (ok, err) = runAs(uri)
+            assertFalse(uri, ok)
+            assertEquals(uri, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, err)
+        }
+        val stillOwnerA = requireNotNull(store.uiState.value.activeTab)
+        assertEquals(ownerA.ownerScope, stillOwnerA.ownerScope)
+        assertEquals(beforeCmd, stillOwnerA.lastCommand)
+        assertFalse(sharing.permits(stillOwnerA))
+        sharing.pause()
+
+        // Legacy restored tab with null ownerScope also refuses reload/back/forward/stop/find without laundering.
+        db.replaceTabs(listOf(db.loadTabs().first().copy(ownerScope = null)))
+        val legacyStore = createStore(db, sessions = sessions)
+        val legacyLoad = requireNotNull(legacyStore.onWebPageStarted(tabId, url))
+        assertTrue(legacyStore.onWebPageFinished(legacyLoad, url, "Brian Eaton", true, true, true))
+        legacyStore.onWebPageTextExtracted(tabId, url, "Legacy text")
+        for (uri in listOf("alpha://browser/reload", "alpha://browser/back", "alpha://browser/forward", "alpha://browser/find?q=Eaton")) {
+            var err: String? = null
+            val verified = VerifiedAgentOpen(
+                uri = uri, claimId = "legacy-${uri.hashCode()}", ticket = 2, nonce = "nonce", payload = null,
+                replySink = AgentOpenReplySink { _, _, _, e -> err = e },
+            )
+            assertFalse(uri, BrowserAgentOpenHandler.apply(legacyStore, verified, searchOwner = ownerB, ownerMatches = { it == ownerB }))
+            assertEquals(uri, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, err)
+        }
+        assertNull(legacyStore.uiState.value.activeTab?.ownerScope)
+
+        // Mismatched session or null owner fails closed even on a tab owned by ownerB.
+        assertTrue(store.navigateActiveTab(url))
+        store.onWebPageFinished(tabId, url, "Brian Eaton", true, true)
+        store.onWebPageTextExtracted(tabId, url, "Owner B text")
+        assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, runAs("alpha://browser/reload", caller = null))
+        assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, runAs("alpha://browser/reload", caller = ownerA, matches = { true }))
+        assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, runAs("alpha://browser/find?q=Eaton", caller = ownerB, matches = { false }))
+
+        // Sensitive URL refuses history ops while loading (pageTextSensitive == false) and find/history after commit.
+        val signinUrl = "https://accounts.google.com/signin"
+        assertTrue(BrowserUrlEngine.isSensitivePageUrl(signinUrl))
+        assertTrue(store.navigateActiveTab(signinUrl))
+        assertFalse(requireNotNull(store.uiState.value.activeTab).pageTextSensitive)
+        assertEquals(false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, runAs("alpha://browser/stop"))
+        store.onWebPageFinished(tabId, signinUrl, "Sign in", true, true)
+        for (uri in listOf("alpha://browser/find?q=Sign", "alpha://browser/reload", "alpha://browser/back", "alpha://browser/forward")) {
+            assertEquals(uri, false to AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, runAs(uri))
+        }
+
+        // Non-HTTPS URL refuses find with FAIL_NOT_READY.
+        val insecureUrl = "http://example.org/article"
+        assertTrue(store.navigateActiveTab(insecureUrl))
+        store.onWebPageFinished(tabId, insecureUrl, "Article", false, false)
+        assertEquals(false to AlphaAgentOpenContract.FAIL_NOT_READY, runAs("alpha://browser/find?q=Article"))
+    }
+
+    @Test
+    fun evictedAndBlankTabSwitchConfirmationFallsBackToDisplayedStateWhileRetainedTabRequiresSelectionDraw() = runTest {
+        val owner = session(1L, "a")
+        val store = createStore(sessions = MutableStateFlow(owner))
+        val firstId = store.uiState.value.activeTabId
+        val secondId = requireNotNull(store.openUrlInNewTab("https://example.org/second"))
+        store.onWebPageFinished(secondId, "https://example.org/second", "Second", false, false)
+        val stateWithSecond = store.uiState.value
+
+        // Retained tab uses awaitSelection and does NOT fall back to awaitDisplayed when selection draw fails.
+        var displayedCalls = 0
+        var selectionCalls = 0
+        val retained = RetainedPage(Any(), requireNotNull(stateWithSecond.activeTab).navigationGeneration)
+        assertTrue(
+            awaitTabChangeConfirmation(
+                result = "browser_tab_switch",
+                beforeActiveTabId = firstId,
+                expected = stateWithSecond,
+                retainedPage = { retained },
+                awaitSelection = { _, _, _ -> selectionCalls++; true },
+                awaitDisplayed = { displayedCalls++; true },
+            ),
+        )
+        assertEquals(1, selectionCalls)
+        assertEquals(0, displayedCalls)
+
+        assertFalse(
+            awaitTabChangeConfirmation(
+                result = "browser_tab_switch",
+                beforeActiveTabId = firstId,
+                expected = stateWithSecond,
+                retainedPage = { retained },
+                awaitSelection = { _, _, _ -> selectionCalls++; false },
+                awaitDisplayed = { displayedCalls++; true },
+            ),
+        )
+        assertEquals(2, selectionCalls)
+        assertEquals(0, displayedCalls)
+
+        // Evicted (>8) or blank tab with null retainedPage falls back to awaitDisplayed.
+        assertTrue(
+            awaitTabChangeConfirmation(
+                result = "browser_tab_switch",
+                beforeActiveTabId = firstId,
+                expected = stateWithSecond,
+                retainedPage = { null },
+                awaitSelection = { _, _, _ -> error("should not awaitSelection when unretained") },
+                awaitDisplayed = { displayedCalls++; it === stateWithSecond },
+            ),
+        )
+        assertEquals(1, displayedCalls)
+
+        assertFalse(
+            awaitTabChangeConfirmation(
+                result = "browser_tab_switch",
+                beforeActiveTabId = firstId,
+                expected = stateWithSecond,
+                retainedPage = { null },
+                awaitSelection = { _, _, _ -> error("should not awaitSelection when unretained") },
+                awaitDisplayed = { displayedCalls++; false },
+            ),
+        )
+        assertEquals(2, displayedCalls)
+    }
+
+    @Test
+    fun searchFormScriptAcceptsCollapsedMobileSearchAndReturnsMissingFallback() {
+        val script = BrowserPageExtractionCodec.SEARCH_FORM_SCRIPT
+        assertTrue(script.contains("document.hidden"))
+        assertTrue(script.contains("input[type=password]"))
+        assertTrue(script.contains("let collapsed = null;"))
+        assertTrue(script.contains("if (shown(field)) return candidate;"))
+        assertTrue(script.contains("field.closest('form[role=search]')"))
+        assertTrue(script.contains("return collapsed || {missing:true};"))
     }
 
     private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()

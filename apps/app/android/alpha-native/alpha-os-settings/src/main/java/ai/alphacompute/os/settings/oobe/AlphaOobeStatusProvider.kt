@@ -30,7 +30,7 @@ class AlphaOobeStatusProvider : ContentProvider() {
         val prefs = AndroidOobePreferences(ctx)
         val oobeCompleted = prefs.isOobeCompleted()
         val configured = AlphaOobeContract.COLUMN_CONFIGURED in columns &&
-            (oobeCompleted || prefs.isDeviceConfiguredFlag() || AlphaByokKeyStore.hasConfiguredKeysFile(ctx))
+            (oobeCompleted || AlphaByokKeyStore.forAndroid(ctx).cachedSetup(prefs.isDeviceConfiguredFlag()))
         return buildStatusCursor(columns = columns, oobeCompleted = oobeCompleted, configured = configured)
     }
 

@@ -130,6 +130,7 @@ data class AssistantUiState(
     internal val unclaimedVoiceDraft: Boolean = false,
     internal val confirmedRequest: String? = null,
     internal val composerVisit: Any? = null,
+    val openThreadsRequestNonce: Long = 0L,
 ) {
     internal fun directInput(visit: Any?, explicit: String?, voice: Boolean): Boolean {
         if (visit == null || replyingToTurn != null || editingTurn != null || recalledTurnId != null ||
@@ -1166,6 +1167,24 @@ class AssistantStore(
         _uiState.update { it.copy(isRuntimeSheetOpen = open, selectedTurnId = null) }
     }
 
+    fun requestOpenThreads() {
+        _uiState.update {
+            it.copy(
+                isAttachSheetOpen = false,
+                isRuntimeSheetOpen = false,
+                selectedTurnId = null,
+                openThreadsRequestNonce = it.openThreadsRequestNonce + 1L,
+            )
+        }
+    }
+
+    fun consumeOpenThreadsRequest(nonce: Long) {
+        if (nonce <= 0L) return
+        _uiState.update {
+            if (it.openThreadsRequestNonce == nonce) it.copy(openThreadsRequestNonce = 0L) else it
+        }
+    }
+
     private fun AssistantUiState.stopSending() = copy(
         isSending = false,
         voiceInput = voiceInput?.copy(mode = VoiceCaptureMode.STOPPED),
@@ -1993,18 +2012,21 @@ object AssistantAgentOpenHandler {
             return false
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        val wantsChats = first == "chats" || first == "history" ||
+            target.queryOrPayload("chats")?.equals("true", ignoreCase = true) == true
         val explicitThreadId = when {
             first == "thread" -> target.secondSegment()
             else -> target.queryOrPayload("threadId", "id")
         }
         val prompt = target.queryOrPayload("prompt", "draft", "text")
-        if ((first == "new" || !explicitThreadId.isNullOrBlank() || !prompt.isNullOrBlank()) &&
+        if ((wantsChats || first == "new" || !explicitThreadId.isNullOrBlank() || !prompt.isNullOrBlank()) &&
             !store.uiState.value.canChangeThread
         ) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return false
         }
         when {
+            wantsChats -> store.requestOpenThreads()
             first == "new" -> store.startNewThread()
             !explicitThreadId.isNullOrBlank() -> {
                 val thread = store.uiState.value.threads.singleOrNull {
@@ -2020,7 +2042,8 @@ object AssistantAgentOpenHandler {
         if (!prompt.isNullOrBlank()) {
             store.applySharedDraft(prompt)
         }
-        verified.reply(true, """{"view":"assistant"}""", null)
+        val receipt = if (wantsChats) """{"view":"assistant","chats":true}""" else """{"view":"assistant"}"""
+        verified.reply(true, receipt, null)
         return true
     }
 }

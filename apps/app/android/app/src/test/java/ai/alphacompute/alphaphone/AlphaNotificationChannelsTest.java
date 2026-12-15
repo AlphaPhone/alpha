@@ -217,6 +217,36 @@ public class AlphaNotificationChannelsTest {
   return NativeNotificationProjector.post(context, Activity.class, "a".repeat(64), notice);
  }
 
+ @Test public void shadeHidesBothPartsOfSensitiveUpdatesWithoutChangingTheirTapOrSource() throws Exception {
+  Context context = RuntimeEnvironment.getApplication();
+  Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
+  NotificationManager manager = context.getSystemService(NotificationManager.class);
+  AlphaNotificationChannels.describe(context);
+  assertTrue(AlphaNotificationChannels.prepareProjection(context, "normal"));
+  for (String[] pair : new String[][] {{"Verification code", "A1B2C3"}, {"Login code", "123 456"},
+                                     {"Account", "sgnl://linkdevice?uuid=test"}, {"Low balance", "Balance is $14.20"},
+                                     {"Project", "Meeting moved to Friday"}}) {
+   JSONObject notice = new JSONObject().put("id", UUID.randomUUID().toString()).put("nativeEpoch", UUID.randomUUID().toString())
+    .put("nativeSequence", 1).put("category", "reminder").put("priority", "normal").put("createdAt", 1_800_000_000_000L)
+    .put("title", pair[0]).put("body", pair[1]).put("data", new JSONObject().put("ownerType", "occurrence")).put("deepLink", "/chat");
+   String original = notice.toString();
+   JSONObject shown = AlphaAgentNoticesPlugin.shadeContent(notice);
+   assertEquals(original, notice.toString());
+   assertEquals(notice.getString("id"), shown.getString("id"));
+   assertEquals("/chat", shown.getString("deepLink"));
+   assertTrue(NativeNotificationProjector.post(context, Activity.class, "a".repeat(64), shown));
+   assertEquals(1, manager.getActiveNotifications().length);
+   Notification row = manager.getActiveNotifications()[0].getNotification();
+   boolean ordinary = "Project".equals(pair[0]);
+   assertEquals(ordinary ? pair[0] : "Alpha", row.extras.getCharSequence(Notification.EXTRA_TITLE));
+   String body = ordinary ? pair[1] : "Open Alpha to view this update.";
+   assertEquals(body, row.extras.getCharSequence(Notification.EXTRA_TEXT));
+   assertEquals(body, row.extras.getCharSequence(Notification.EXTRA_BIG_TEXT));
+   assertNotNull(row.contentIntent);
+   manager.cancelAll();
+  }
+ }
+
  @Test public void projectorUsesGroupedChannelsWithoutCreatingUpdatesForOtherPriorities() throws Exception {
   Context context = RuntimeEnvironment.getApplication();
   Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);

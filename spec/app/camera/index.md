@@ -621,15 +621,19 @@ newest tap is written. A write still on its way when the preview restarts or
 is retired is let go and its answer refused. The focus confirmed is the
 newest tap's.
 
-On an idle native preview in standalone Camera, Ask Alpha can press
-**Focus at center**. It uses the viewfinder's keyboard action, which
+In the signed standalone Camera WebView, an idle native preview offers
+**Focus at center** to Ask Alpha. It uses the keyboard action, which
 focuses at the center of the visible frame. No image or coordinates
 leave Camera. The control waits for access, any preview start, focus
 write or touch gesture, and stays unavailable during capture, recording
 and review. A covered center or a changed preview retires the press.
 Only the phone's confirmation of this exact tap on the same visit, lens,
 mode and zoom counts. A later tap supersedes it. Closing the preview
-doesn't wait for a pending focus answer.
+doesn't wait for a pending focus answer. A camera message must be
+dismissed before **Focus at center** becomes available again.
+
+In the native Camera app the owner taps the viewfinder to focus.
+Ask Alpha can change the visible preview settings but cannot set focus.
 
 ```quint
 pure def canTapFocus(s: Camera, by: Actor): bool = by == Owner and ready(s)

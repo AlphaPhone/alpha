@@ -741,6 +741,76 @@ class WorkflowsLogicTest {
         assertFalse(requireNotNull(client.cancelExecution(row) { true }).stopConfirmed)
     }
 
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    @Test
+    fun aNoticeReadsTheExactApprovalAgainWithoutAnsweringOrOverwritingAnotherReview() = runTest {
+        val definition = """{"id":"monthly-statement","name":"Statement","active":true,"versionId":"monthly-statement-v3"}"""
+        var detail = definition
+        var execution = runDetails
+        var answer = executionApprovals()
+        var approvalReads = 0
+        val probe = FakeWorkflowsProbe { frame ->
+            assertEquals("GET", frame.method)
+            when (frame.path) {
+                WorkflowsApiRoutes.WORKFLOWS -> BrokerResponseFrame(frame.callId, 200,
+                    """{"workflows":[$definition]}""")
+                WorkflowsApiRoutes.workflowDetail("monthly-statement") -> BrokerResponseFrame(frame.callId, 200, detail)
+                WorkflowsApiRoutes.workflowExecutions("monthly-statement") -> BrokerResponseFrame(frame.callId, 200,
+                    """{"executions":[${runDetails.substringAfter(":").dropLast(1)}]}""")
+                WorkflowsApiRoutes.executionDetail("run-1") -> BrokerResponseFrame(frame.callId, 200, execution)
+                WorkflowsApiRoutes.executionApprovals("run-1") -> {
+                    approvalReads++
+                    BrokerResponseFrame(frame.callId, 200, answer)
+                }
+                else -> null
+            }
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
+        assertTrue(store.refreshAll())
+        val first = store.uiState.value.approvals.single()
+        val tap = ApprovalTap("opaque", "run-1", "monthly-statement", "monthly-statement-v3")
+        assertTrue(store.openReview(first))
+        val previous = store.uiState.value.review
+        assertEquals(TapOpening.DEFERRED, store.openApprovalNotice(tap, { true }) { true })
+        assertTrue(previous === store.uiState.value.review)
+        assertEquals(1, approvalReads)
+        store.dismissReview()
+        detail = definition.replace("true", """false,"removed":true,"triggerCleanup":"complete" """)
+        assertFalse(store.canOfferApproval(first) { true })
+        assertEquals(TapOpening.GONE, store.openApprovalNotice(tap, { true }) { error("Removed") })
+        detail = definition.replace("true", """false,"removed":"unknown" """)
+        assertEquals(TapOpening.DEFERRED, store.openApprovalNotice(tap, { true }) { error("Malformed") })
+        detail = definition.replace("statement-v3", "statement-v4")
+        assertFalse(store.canOfferApproval(first) { true })
+        detail = definition
+        execution = stopPending
+        assertEquals(TapOpening.GONE, store.openApprovalNotice(tap, { true }) { error("Cancelling") })
+        execution = runDetails.replace("run-1", "run-2")
+        assertEquals(TapOpening.DEFERRED, store.openApprovalNotice(tap, { true }) { error("Replaced") })
+        execution = runDetails
+        assertEquals(TapOpening.DEFERRED, store.openApprovalNotice(tap.copy(versionId = "changed"), { true }) { true })
+        assertEquals(1, approvalReads)
+        assertTrue(store.canOfferApproval(first) { true })
+        answer = executionApprovals().replace("4070908800000", "null")
+        assertEquals(TapOpening.DEFERRED, store.openApprovalNotice(tap, { true }) { error("No expiry") })
+        answer = executionApprovals()
+        assertEquals(TapOpening.GONE, store.openApprovalNotice(tap, { true }) { false })
+        answer = executionApprovals(digest = "b".repeat(64))
+        assertEquals(TapOpening.DEFERRED, store.openApprovalNotice(tap, { true }) { true })
+        answer = executionApprovals("approved")
+        assertEquals(TapOpening.GONE, store.openApprovalNotice(tap, { true }) { true })
+        answer = executionApprovals()
+        var active = true
+        assertEquals(TapOpening.DEFERRED, store.openApprovalNotice(tap, { active }) { active = false; true })
+        assertNull(store.uiState.value.review)
+        assertEquals(TapOpening.OPENED, store.openApprovalNotice(tap, { true }) { it.nodeId == "preview" && it.iteration == 0 })
+        assertEquals(8, approvalReads)
+        val review = requireNotNull(store.uiState.value.review)
+        assertTrue(review.item === first)
+        assertEquals("opaque", review.noticeToken)
+        assertEquals(WorkflowsTab.APPROVALS, store.uiState.value.activeTab)
+    }
+
     // spec/app/workflows/runs.md, "Story: Stop a run"
     @Test
     fun changingTheVisitDuringStopPreflightBlocksTheWriteAndARefusalAllowsRetry() = runTest {

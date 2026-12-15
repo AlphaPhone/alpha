@@ -95,6 +95,8 @@ final class AlphaNativeScreen {
     private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
+    private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
+    private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
     private static final int SAVED_ROWS_CONTROL_LIMIT = 60;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
@@ -210,18 +212,29 @@ final class AlphaNativeScreen {
     private static final String MAPS_RESULTS = "maps-results";
     private static final String MAPS_PLACE_NAME = "maps-place-name";
     private static final Set<Control> MAPS_NAME_DRAFT = Set.of(new Control("field", "Place name"), new Control("button", "Cancel"));
-    private static final Set<Control> MAPS_SEARCH = Set.of(new Control("field", "Search"), CLEAR_SEARCH);
+    private static final Control MAPS_FIELD = new Control("field", "Search");
+    private static final Set<Control> MAPS_SEARCH = Set.of(MAPS_FIELD, CLEAR_SEARCH);
+    private static final String MAPS_PANE = "maps-search";
+    private static final String MAPS_CREDITS = "maps-credits";
+    private static final Control MAPS_OPEN = new Control("button", "Search Maps");
+    private static final Control MAPS_INFO = new Control("button", "Map credits");
+    private static final Control MAPS_RECENTER = new Control("button", "Recenter");
+    private static final Control MAPS_HALF = new Control("button", "Show half the search");
+    private static final Set<Control> MAPS_RESIZE = withButtons(Set.of(MAPS_HALF), "Raise the search", "Lower the search");
+    private static final Set<Control> MAPS_CATEGORIES = withButtons(Set.of(), "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym");
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
         "ai.alphacompute.nativeapp.camera.CameraActivity");
-    private static final Set<Control> CAMERA_PREVIEW = withButtons(Set.of(), "Switch camera", "0.5x", "1x", "2x",
-        "Timer: Off", "Timer: 3s", "Timer: 10s");
+    private static final Set<String> CAMERA_PHOTO_FLASH = Set.of("Flash off", "Flash auto", "Flash on");
+    private static final Set<String> CAMERA_VIDEO_LIGHTS = Set.of("Light off", "Light on");
+    private static final Set<Control> CAMERA_PREVIEW = withButtons(Set.of(), "Switch to front camera",
+        "Switch to back camera", "0.5x", "1x", "2x", "Timer: Off", "Timer: 3s", "Timer: 10s");
     private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
         "ai.alphacompute.nativeapp.files.FilesActivity");
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh", "Internal storage");
-    private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image) in position (" + ROW_ORDINAL + ")");
+    private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image|text) in position (" + ROW_ORDINAL + ")");
     private static final Pattern FILES_BREADCRUMB_POSITION = Pattern.compile("Open breadcrumb in position (?!1$)" + ROW_ORDINAL);
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
@@ -442,22 +455,24 @@ final class AlphaNativeScreen {
             HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
             HUD_DIGEST, Set.of(new Control("button", "Phone Use"), HUD_COLLAPSE))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
-            "Notes", Map.of(
-                "notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
-                    "New note", "Search notes", "Close search", "Notes options", "Clear folder filter", "Show all notes"),
-                NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted"),
-                NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done")),
-                NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted")),
-                NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder")),
-                NATIVE_NOTES_FOLDER, FOLDER_DRAFT,
-                NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER),
-                NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
-                "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
+            "Notes", Map.ofEntries(
+                Map.entry("notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
+                    "New note", "Search notes", "Close search", "Notes options", "Clear folder filter", "Show all notes")),
+                Map.entry(NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted")),
+                Map.entry(NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done"))),
+                Map.entry(NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted"))),
+                Map.entry(NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder"))),
+                Map.entry(NATIVE_NOTES_FOLDER, FOLDER_DRAFT),
+                Map.entry(NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER)),
+                Map.entry(NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis"))),
+                Map.entry(NATIVE_NOTE_RECORDING, withButtons(Set.of(), "Pause", "Resume")),
+                Map.entry(NATIVE_NOTE_KEEP, Set.of(new Control("button", "Keep"))),
+                Map.entry("notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
                     new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
                     new Control("button", "Pin note"), new Control("button", "Unpin note"),
                     new Control("button", "Add checklist"), new Control("button", "List item"),
                     new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
-                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
+                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint"))))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
                 NATIVE_PHONE_RECENTS, withButtons(PHONE_LIST, "Contact", "Save"),
@@ -540,7 +555,9 @@ final class AlphaNativeScreen {
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
                 new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
-            "maps-main", withButtons(MAPS_SEARCH, "Zoom in", "Zoom out", "Light map", "Dark map"),
+            "maps-main", Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO, MAPS_RECENTER),
+            MAPS_PANE, mapsSearchControls(),
+            MAPS_CREDITS, Set.of(MAPS_INFO),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
             "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail", "Rename"),
             MAPS_PLACE_NAME, MAPS_NAME_DRAFT,
@@ -548,8 +565,8 @@ final class AlphaNativeScreen {
             "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
         new App(NATIVE_CAMERA, "Camera", Map.of(
             "camera-permission", Set.of(new Control("heading", "Allow camera access")),
-            "camera-photo", withButtons(CAMERA_PREVIEW, "Video", "Flash: Auto", "Flash: On", "Flash: Off"),
-            "camera-video", withButtons(CAMERA_PREVIEW, "Photo", "Light on", "Light off"))),
+            "camera-photo", withButtons(CAMERA_PREVIEW, "Video"),
+            "camera-video", withButtons(CAMERA_PREVIEW, "Photo"))),
         new App(NATIVE_FILES, "Files", Map.of(
             "files-home", withButtons(FILES_CATEGORIES, "Search files"),
             "files-library", FILES_LIBRARY,
@@ -656,6 +673,15 @@ final class AlphaNativeScreen {
         return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events", "Refresh");
     }
 
+    private static Set<Control> mapsSearchControls() {
+        var controls = new HashSet<>(MAPS_SEARCH);
+        controls.add(MAPS_INFO);
+        controls.add(MAPS_RECENTER);
+        controls.addAll(MAPS_RESIZE);
+        controls.addAll(MAPS_CATEGORIES);
+        return Set.copyOf(controls);
+    }
+
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
         var extended = new HashSet<>(controls);
         for (String label : labels) extended.add(new Control("button", label));
@@ -739,10 +765,11 @@ final class AlphaNativeScreen {
 
     private static boolean requiresNativeReview(App app, String layer, Control control) {
         if (NATIVE_NOTES.equals(app.activity().getPackageName())) return NATIVE_NOTES_FOLDER.equals(layer);
-        if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer);
+        if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer) || MAPS_RECENTER.equals(control);
         if (NATIVE_CAMERA.equals(app.activity())) {
             return ("camera-photo".equals(layer) && "Video".equals(control.label()))
-                || ("camera-video".equals(layer) && Set.of("Light on", "Switch camera").contains(control.label()));
+                || ("camera-video".equals(layer)
+                    && Set.of("Light on", "Switch to front camera", "Switch to back camera").contains(control.label()));
         }
         if (NATIVE_FILES.equals(app.activity())) {
             return FILES_NAME_DRAFTS.contains(layer) || Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
@@ -934,6 +961,10 @@ final class AlphaNativeScreen {
                 } else if (NATIVE_PHONE.equals(activity.getPackageName()) && NATIVE_PHONE_RECENTS.equals(place)
                         && PHONE_FILTERS.contains(label)) {
                     group = PHONE_FILTERS;
+                } else if (NATIVE_CAMERA.equals(activity) && "camera-photo".equals(place) && CAMERA_PHOTO_FLASH.contains(label)) {
+                    group = CAMERA_PHOTO_FLASH;
+                } else if (NATIVE_CAMERA.equals(activity) && "camera-video".equals(place) && CAMERA_VIDEO_LIGHTS.contains(label)) {
+                    group = CAMERA_VIDEO_LIGHTS;
                 }
                 boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
@@ -1027,6 +1058,16 @@ final class AlphaNativeScreen {
                 boolean missed = byControl.containsKey(new Control("option", "Missed"));
                 if (all != missed || all != selectedGroups.contains(PHONE_FILTERS)) return null;
             }
+            if (NATIVE_CAMERA.equals(activity)) {
+                if (byControl.containsKey(new Control("button", "Switch to front camera"))
+                    && byControl.containsKey(new Control("button", "Switch to back camera"))) return null;
+                Set<String> flashGroup = "camera-photo".equals(layer) ? CAMERA_PHOTO_FLASH
+                    : "camera-video".equals(layer) ? CAMERA_VIDEO_LIGHTS : null;
+                if (flashGroup != null) {
+                    long flashCount = flashGroup.stream().filter(label -> byControl.containsKey(new Control("option", label))).count();
+                    if (flashCount > 0 && (flashCount != flashGroup.size() || !selectedGroups.contains(flashGroup))) return null;
+                }
+            }
             if (NATIVE_CLOCK.equals(activity)) {
                 if (!clockAlarmDraft(layer) && actions.size() > 16) return null;
                 if (byControl.containsKey(new Control("button", "AM")) && byControl.containsKey(new Control("button", "PM"))) return null;
@@ -1037,6 +1078,19 @@ final class AlphaNativeScreen {
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (MAPS_PLACE_NAME.equals(layer) && !byControl.keySet().equals(MAPS_NAME_DRAFT)) return null;
+            if (NATIVE_MAPS.equals(activity)) {
+                if ((MAPS_PANE.equals(layer) || byControl.containsKey(MAPS_OPEN)
+                    || ("maps-main".equals(layer) && byControl.containsKey(MAPS_INFO))) && !byControl.containsKey(MAPS_FIELD)) return null;
+                if (byControl.containsKey(MAPS_OPEN) && byControl.containsKey(CLEAR_SEARCH)) return null;
+                if (byControl.containsKey(MAPS_RECENTER) && (!byControl.containsKey(MAPS_INFO)
+                    || !byControl.containsKey(MAPS_PANE.equals(layer) ? MAPS_HALF : MAPS_OPEN)
+                    || byControl.containsKey(CLEAR_SEARCH))) return null;
+                if (MAPS_PANE.equals(layer)) {
+                    long resize = MAPS_RESIZE.stream().filter(byControl::containsKey).count();
+                    if (resize > 1 || (MAPS_CATEGORIES.stream().anyMatch(byControl::containsKey)
+                        && (resize != 1 || byControl.containsKey(CLEAR_SEARCH) || byControl.containsKey(MAPS_HALF)))) return null;
+                }
+            }
             if (ASSISTANT_SEARCH.equals(layer)
                 && (byControl.containsKey(AssistantNavigation.PREVIOUS_MATCH.control()) || byControl.containsKey(AssistantNavigation.NEXT_MATCH.control()))
                 && !byControl.keySet().equals(app.layers().get(layer))) return null;
@@ -1044,6 +1098,7 @@ final class AlphaNativeScreen {
             if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
+            if ((NATIVE_NOTE_RECORDING.equals(layer) || NATIVE_NOTE_KEEP.equals(layer)) && byControl.size() != 1) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
                 && !byControl.containsKey(TELEGRAM_CONVERSATION.equals(layer) ? TELEGRAM_CHAT_SEARCH : TELEGRAM_SEARCH)) return null;
@@ -1097,6 +1152,8 @@ final class AlphaNativeScreen {
                 case FILES_RENAME_DRAFT -> "Rename";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
+                case NATIVE_NOTE_RECORDING -> "Voice recording";
+                case NATIVE_NOTE_KEEP -> "Discard this recording?";
                 case NATIVE_MESSAGES_LIST -> "Messages";
                 case NATIVE_MESSAGES_THREAD -> "Conversation";
                 case "messages-attachments" -> "Attachments";
@@ -1137,6 +1194,8 @@ final class AlphaNativeScreen {
                 case "browser-history" -> "History";
                 case BROWSER_FIND -> "Find in page";
                 case "maps-main" -> "Maps";
+                case MAPS_PANE -> "Search Maps";
+                case MAPS_CREDITS -> "Map credits";
                 case MAPS_RESULTS -> "Map search results";
                 case "maps-place-detail" -> "Place details";
                 case MAPS_PLACE_NAME -> "Rename place";
@@ -1249,6 +1308,7 @@ final class AlphaNativeScreen {
             String owner = app.activity().getPackageName();
             if (requiresNativeReview(app, layer, control)) {
                 return NATIVE_CAMERA.equals(app.activity()) || NATIVE_PHOTOS.equals(app.activity())
+                    || (NATIVE_MAPS.equals(app.activity()) && MAPS_RECENTER.equals(control))
                     || (NATIVE_INBOX.equals(app.activity()) && !INBOX_COMPOSE.equals(layer))
                     || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
                     ? "outward" : "destructive";
@@ -1442,6 +1502,9 @@ final class AlphaNativeScreen {
                 return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
+                if ("maps".equals(app) && MAPS_RECENTER.equals(control)) {
+                    return "Maps\n\nCenter the map on the next location from Android. Map providers may receive requests for this area. Ask Alpha receives no coordinates.";
+                }
                 if ("maps".equals(app) && MAPS_PLACE_NAME.equals(layer)) {
                     return "Maps\n\nCancel closes Rename place and discards the unsaved name.";
                 }
@@ -1456,6 +1519,9 @@ final class AlphaNativeScreen {
                 }
                 if ("photos".equals(app) && layer.startsWith("photos-")) {
                     return "Photos\n\nThis can play the selected video with sound.";
+                }
+                if ("inbox".equals(app) && ThinNotesObservation.isInboxEmailPosition(layer, control.role(), control.label())) {
+                    return "Inbox\n\nThis opens the email shown in that position on this phone. Gmail may mark it as read. Remote images may load if you allow them.";
                 }
                 if ("inbox".equals(app) && "Restore to Inbox".equals(control.label())) {
                     return "Inbox\n\nThis moves the open email back to the inbox in this account.";
@@ -1493,7 +1559,8 @@ final class AlphaNativeScreen {
                     return "Reminders\n\nChanging “" + control.label()
                         + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
                 }
-                if (REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches()) {
+                if ((REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches())
+                    || ThinNotesObservation.selectsReminderList(layer, control.role(), control.label())) {
                     return "Reminders\n\n" + control.label() + " for this draft. The reminder stays unsaved.";
                 }
                 if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
@@ -1720,10 +1787,19 @@ final class AlphaNativeScreen {
         }
     }
 
-    ControlInstance controlInstance(ComponentName component, BooleanSupplier permitted) {
+    private Target controlTarget(ComponentName component) {
         Target target = foreground;
-        if (!requiresAppControls(component) || target == null || target.roots() != Roots.SINGLE
-            || !target.app().activity().equals(component) || !current(target)) return null;
+        return requiresAppControls(component) && target != null && target.roots() == Roots.SINGLE
+            && target.app().activity().equals(component) && current(target) ? target : null;
+    }
+
+    boolean hasControlTarget(ComponentName component) {
+        return controlTarget(component) != null;
+    }
+
+    ControlInstance controlInstance(ComponentName component, BooleanSupplier permitted) {
+        Target target = controlTarget(component);
+        if (target == null) return null;
         long epoch = visibilityEpoch;
         return new ControlInstance(component, target.activity(), () -> permitted.getAsBoolean()
             && visibilityEpoch == epoch && visibleActivities.size() == 1 && visibleActivities.contains(target.activity())
@@ -1996,7 +2072,7 @@ final class AlphaNativeScreen {
         });
     }
 
-    void commit(String leaseId, String nonce, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+    void commit(String leaseId, String nonce, AlphaCoreScreenTurn turn, Consumer<Boolean> reply, Runnable unconfirmed) {
         Prepared pending = prepared;
         if (pending == null || !pending.nonce().equals(nonce) || pending.lease() != lease
             || !hasLease(leaseId) || cancelAction != null) {
@@ -2004,16 +2080,24 @@ final class AlphaNativeScreen {
             return;
         }
         clearLease();
-        Runnable restoreFocus = yieldFocus.get();
+        Runnable restoreFocus = turn.yieldFocus();
         if (restoreFocus == null) {
             reply.accept(false);
             return;
         }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.COMMIT, nonce);
+        if (!turn.beginAction()) {
+            restoreFocus.run();
+            reply.accept(false);
+            return;
+        }
         dispatch(pending.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
-            completeAction(result, reply, unconfirmed);
+            completeAction(result, applied -> {
+                turn.settleAction(applied);
+                reply.accept(applied);
+            }, unconfirmed);
         }, () -> {
             restoreFocus.run();
             unconfirmed.run();
@@ -2040,7 +2124,7 @@ final class AlphaNativeScreen {
             ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
     }
 
-    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview, BooleanSupplier cameraTurnCurrent,
+    void perform(JSONObject input, AlphaCoreScreenTurn turn, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview, BooleanSupplier cameraTurnCurrent,
         Consumer<Boolean> reply, Runnable unconfirmed) {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
@@ -2067,25 +2151,36 @@ final class AlphaNativeScreen {
         }
         String captureKind = AlphaCameraCaptureHandoff.kindFor(profile, offered.offer().layer(), control.role(), control.label());
         boolean cameraReturn = ThinNotesObservation.returnsToCamera(profile, offered.offer().layer(), control.role(), control.label());
-        boolean needsFocus = captureKind != null || cameraReturn || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
+        boolean needsFocus = captureKind != null || cameraReturn
+            || (NATIVE_MAPS.equals(offered.target().app().activity()) && MAPS_RECENTER.equals(control))
+            || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
         Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
         if (restoreFocus == null) {
             reply.accept(false);
             return;
         }
+        if (turn != null && !turn.beginAction()) {
+            restoreFocus.run();
+            reply.accept(false);
+            return;
+        }
+        Consumer<Boolean> outcome = applied -> {
+            if (turn != null) turn.settleAction(applied);
+            reply.accept(applied);
+        };
         if (captureKind != null) {
-            prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, outcome, unconfirmed);
             return;
         }
         if (cameraReturn) {
-            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, outcome, unconfirmed);
             return;
         }
         long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
             ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
         dispatch(action.action(), action.arguments(operation.value(), thinReview), timeout, result -> {
             restoreFocus.run();
-            completeAction(result, reply, unconfirmed);
+            completeAction(result, outcome, unconfirmed);
         }, () -> {
             restoreFocus.run();
             unconfirmed.run();
