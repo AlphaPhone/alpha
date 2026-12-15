@@ -48,6 +48,8 @@ public final class ReversibleProfileControllerTest {
         check(!receipt.restored && receipt.entries.size() == 4, "apply emits receipt with 4 attributed entries");
         check("alarms_only".equals(store.read(ReversibleProfileController.SettingKey.DO_NOT_DISTURB)), "DND updated");
         check("600".equals(store.read(ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS)), "timeout updated");
+        ReversibleProfileController.ProfileReceipt unchanged = controller.apply(recording, startMs, ttlMs);
+        check(unchanged.receiptId.isEmpty() && unchanged.entries.isEmpty() && !unchanged.writeDenied(), "unchanged settings earn no receipt");
         check("recording_pack".equals(store.read(ReversibleProfileController.SettingKey.HOME_SHORTCUTS)), "shortcuts updated");
 
         // Owner manually changes screen timeout to 120s mid-profile!
@@ -202,6 +204,8 @@ public final class ReversibleProfileControllerTest {
         check("60".equals(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(60_000)), "60000ms -> 60s");
         check("600".equals(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(600_000)), "600000ms -> 600s");
         check(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(0) == null, "0ms -> null");
+        check(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(60_001) == null, "baseline must round-trip exactly");
+        check(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(Integer.MAX_VALUE) == null, "never replace a timeout that cannot be restored");
         check(ReversibleProfileController.AndroidSettingStore.secondsWireToTimeoutMs("600") == 600_000, "600s -> 600000ms");
         check(ReversibleProfileController.AndroidSettingStore.secondsWireToTimeoutMs("14") == -1, "below-min timeout fails closed");
         check(ReversibleProfileController.AndroidSettingStore.secondsWireToTimeoutMs("9999") == -1, "above-max timeout fails closed");

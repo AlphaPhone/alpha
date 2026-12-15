@@ -5,7 +5,9 @@ import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
+import ai.alphacompute.alphaphone.AlphaHeadlessPhoneStatus;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.AlphaWorkflowNotices;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.InboxNoticeDelivery;
@@ -18,10 +20,12 @@ import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaBrowserDraftSource;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
+import ai.alphacompute.ipc.IAlphaCarrierVisit;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
 import ai.alphacompute.ipc.IAlphaSavedNoteVisit;
+import ai.alphacompute.ipc.IAlphaWorkflowNoticeVisit;
 import ai.alphacompute.ipc.PfdStreams;
 import ai.alphacompute.ipc.SavedNoteSpeech;
 import ai.eliza.os.agent.AgentConfig;
@@ -221,6 +225,54 @@ public final class AlphaPlatformBrokerService extends Service {
         @Override public String diagnosticsFactsJson() {
             requireAuthorizedPackage();
             return buildDiagnosticsFactsJson();
+        }
+
+        // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+        @Override public String workflowNoticeCall(String method, String argsJson, long expectedEpoch, IAlphaWorkflowNoticeVisit visit) {
+            String caller = requireAuthorizedPackage();
+            int uid = Binder.getCallingUid();
+            if (destroyed || !BuildConfig.ALPHA_CORE_HEADLESS || !AlphaWorkflowNotices.caller(caller)
+                || !android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))
+                || !AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaPlatformBrokerService.this, uid, caller)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "Workflow notices require Workflows");
+            }
+            long identity = Binder.clearCallingIdentity();
+            try {
+                var result = AlphaWorkflowNotices.call(AlphaPlatformBrokerService.this, caller, method,
+                    new JSONObject(argsJson), expectedEpoch, visit);
+                return new JSONObject().put("ok", true).put("result", result).toString();
+            } catch (Exception unavailable) {
+                return pluginErrorEnvelope("UNAVAILABLE", "Workflow notices require the current unlocked visit");
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+
+        // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+        @Override public String readCarrierSetup(boolean eidOnly, IAlphaCarrierVisit visit) {
+            String caller = requireAuthorizedPackage();
+            int uid = Binder.getCallingUid();
+            var context = AlphaPlatformBrokerService.this;
+            if (visit == null || destroyed
+                || !android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(uid))
+                || !AlphaCameraCaptureHandoff.signedOnlyPackage(context, uid, caller)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "Carrier identifiers require Settings");
+            }
+            long identity = Binder.clearCallingIdentity();
+            try {
+                var result = AlphaCorePluginDispatch.readCarrierSetup(context, caller, eidOnly, () -> {
+                    try {
+                        return !destroyed && AlphaIpcContract.isInteractiveAndUnlocked(context) && visit.current();
+                    } catch (RemoteException unavailable) {
+                        return false;
+                    }
+                });
+                return new JSONObject().put("ok", true).put("result", result).toString();
+            } catch (JSONException | RuntimeException unavailable) {
+                return pluginErrorEnvelope("UNAVAILABLE", "Carrier identifiers require the current unlocked visit");
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
         }
 
         @Override public String corePluginCall(String pluginName, String method, String argsJson) {
@@ -507,6 +559,22 @@ public final class AlphaPlatformBrokerService extends Service {
             }
         }
 
+        // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+        CloudBinding requestBinding(String caller, String method, String target, CloudRequestPolicy.Auth auth) {
+            if (DriveCloudRequest.CALLER.equals(caller)) return DriveCloudRequest.binding(method, auth, expectedCredential);
+            if (AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(caller) && "GET".equals(method)) {
+                int query = target.indexOf('?');
+                String path = query < 0 ? target : target.substring(0, query);
+                if ("/api/v1/eliza/google/accounts".equals(path) || "/api/v1/eliza/google/status".equals(path)) {
+                    if (auth != CloudRequestPolicy.Auth.MAIL || expectedCredential == null || billingSession) {
+                        throw new SecurityException("Google account read requires the reviewed sign-in and mail lease");
+                    }
+                    return new CloudBinding(null, false);
+                }
+            }
+            return binding(auth);
+        }
+
         CloudBinding binding(CloudRequestPolicy.Auth auth) {
             if (expectedCredential != null) return new CloudBinding(expectedCredential, billingSession);
             if (auth == CloudRequestPolicy.Auth.PUBLIC) return new CloudBinding(null, false);
@@ -537,8 +605,7 @@ public final class AlphaPlatformBrokerService extends Service {
             new CloudRequestPolicy.Holding(0, false, false, false, false), CloudRequestPolicy.originOf(origin),
             method, target, headers, body
         ).route().auth();
-        CloudBinding binding = DriveCloudRequest.CALLER.equals(caller)
-            ? DriveCloudRequest.binding(method, auth, scope.expectedCredential) : scope.binding(auth);
+        CloudBinding binding = scope.requestBinding(caller, method, target, auth);
         String name = caller + ":" + callId;
         String token = java.util.UUID.randomUUID().toString();
         if (activeCloudCalls.putIfAbsent(name, token) != null) return new CloudRequests.Failed(CloudRequests.Failure.NAME_IN_USE);
@@ -629,6 +696,18 @@ public final class AlphaPlatformBrokerService extends Service {
         if (!scope.current()) {
             rejectStaleCloud(cb, callId);
             return;
+        }
+        if ("GET".equalsIgnoreCase(method)
+            && AlphaHeadlessPhoneStatus.isUserProfileTarget(target)
+            && answered.status() == 200
+            && scope.owner instanceof CredentialPolicy.Custody.Active active) {
+            AlphaHeadlessPhoneStatus.recordAccountContactFromUserReply(
+                this,
+                active.account().userId(),
+                active.account().organizationId(),
+                active.credentialId(),
+                replyBytes
+            );
         }
         if (isGoogleDisconnect(method, target) && answered.status() >= 200 && answered.status() < 300) {
             try {
@@ -999,12 +1078,13 @@ public final class AlphaPlatformBrokerService extends Service {
         return map;
     }
 
-    private static String encodeCloudHeaders(CloudRequests.Answered answered) {
+    static String encodeCloudHeaders(CloudRequests.Answered answered) {
         JSONObject headers = new JSONObject();
         try {
             if (answered.etag() != null) headers.put("etag", answered.etag());
             if (answered.contentType() != null) headers.put("contentType", answered.contentType());
             if (answered.retryAfter() != null) headers.put("retryAfter", answered.retryAfter());
+            if (answered.cacheControl() != null) headers.put("cacheControl", answered.cacheControl());
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }

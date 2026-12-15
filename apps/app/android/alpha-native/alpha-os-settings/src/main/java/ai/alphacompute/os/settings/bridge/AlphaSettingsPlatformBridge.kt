@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings.bridge
 
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaAgentBroker
+import ai.alphacompute.ipc.IAlphaCarrierVisit
 import ai.alphacompute.ipc.IAlphaCloudCallback
 import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaPlatformBroker
@@ -27,7 +28,6 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -110,7 +110,7 @@ interface SettingsPlatformBridge {
 
     suspend fun reconcileMail(owner: String, readable: Set<String>, current: suspend () -> Boolean) {}
     suspend fun calendarPause(owner: String): String? = null
-    suspend fun keepCalendarPause(owner: String, receipt: String?) {}
+    suspend fun keepCalendarPause(owner: String, receipt: String?): Boolean = false
 
     suspend fun diagnosticsFactsJson(): String?
 
@@ -474,6 +474,20 @@ class AndroidSettingsPlatformBridge(
         runCatching { broker.signInCall(method, argsJson) }.getOrNull()
     }
 
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    internal suspend fun carrierSetup(eidOnly: Boolean, visitCurrent: () -> Boolean): SettingsJsonValue.Obj? =
+        withContext(Dispatchers.IO) {
+            val visit = object : IAlphaCarrierVisit.Stub() {
+                override fun current(): Boolean =
+                    !closed && visitCurrent() && AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+            }
+            val broker = platform.await(2_000L) ?: return@withContext null
+            if (!visit.current()) return@withContext null
+            val raw = runCatching { broker.readCarrierSetup(eidOnly, visit) }.getOrNull()
+            if (!visit.current()) return@withContext null
+            parseCorePluginEnvelope(raw).takeIf { it.ok }?.result
+        }
+
     override suspend fun corePluginCall(
         pluginName: String,
         method: String,
@@ -555,10 +569,9 @@ class AndroidSettingsPlatformBridge(
         runCatching { calendarPauses.getString(owner, null) }.getOrNull()
     }
 
-    override suspend fun keepCalendarPause(owner: String, receipt: String?) {
-        withContext(Dispatchers.IO + NonCancellable) {
-            runCatching { calendarPauses.edit().putString(owner, receipt).commit() }
-        }
+    override suspend fun keepCalendarPause(owner: String, receipt: String?): Boolean = withContext(Dispatchers.IO) {
+        calendarPauses.edit().putString(owner, receipt)
+            .putString("receipt_checkpoint", UUID.randomUUID().toString()).commit()
     }
 
     override suspend fun diagnosticsFactsJson(): String? = withContext(Dispatchers.IO) {

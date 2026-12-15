@@ -24,10 +24,12 @@ import java.time.format.DateTimeParseException
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +47,11 @@ object MapsCloudContract {
     const val PATH_PLACES_SEARCH = "/api/v1/maps/places/search"
     const val PATH_PLACES_DETAILS = "/api/v1/maps/places/details"
     const val PATH_ROUTES = "/api/v1/maps/routes"
+    const val PATH_TILES_PREFIX = "/api/v1/maps/tiles/"
+    const val PATH_TILES_VIEWPORT = "/api/v1/maps/tiles/viewport"
+    const val TILE_URL_TEMPLATE = "/api/v1/maps/tiles/{z}/{x}/{y}"
+    const val TILE_KEEP_LIMIT_SECONDS = 86_400
+    const val TILE_RETRY_LIMIT_MS = 3_000L
     const val CONNECT_AWAIT_TIMEOUT_MS = 1_500L
     const val DEFAULT_TIMEOUT_MS = 8_000L
 }
@@ -57,6 +64,7 @@ data class CloudProxyRequest(
     val headersJson: String = """{"content-type":"application/json"}""",
     val bodyJson: String? = null,
     val resident: ResidentSession? = null,
+    val expectsBinary: Boolean = false,
 )
 
 data class CloudProxyResponse(
@@ -66,10 +74,38 @@ data class CloudProxyResponse(
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val retryAfter: String? = null,
+    val bodyBytes: ByteArray? = null,
+    val contentType: String? = null,
+    val cacheControl: String? = null,
 ) {
     val isSuccess: Boolean
         get() = errorCode == null && status in 200..299
 }
+
+data class CloudTileConfig(
+    val tileSize: Int = 256,
+    val minZoom: Int = 0,
+    val maxZoom: Int = 22,
+    val attribution: String = "",
+)
+
+data class MapsCloudSurface(
+    val providerId: String,
+    val google: Boolean,
+    val attribution: String,
+    val tiles: CloudTileConfig?,
+    val modes: Set<TravelMode> = emptySet(),
+    val disclosureLines: List<String> = emptyList(),
+) {
+    val drawsCloudMap: Boolean get() = tiles != null
+    val drawsGoogleMap: Boolean get() = google && tiles != null
+}
+
+data class CloudTileAnswer(
+    val bytes: ByteArray,
+    val maxAgeSeconds: Int,
+    val contentType: String? = null,
+)
 
 interface MapsCloudBrokerProbe {
     val isConnected: Boolean
@@ -183,14 +219,28 @@ class AndroidMapsPlatformBrokerProbe(
             attached.value === token && connection === binding && binding.binder === binder && binder.isBinderAlive && isCurrent()
         }
 
-        val frame = BrokerRequestFrame(request.callId, request.method, request.path, request.bodyJson, request.headersJson)
+        val frame = BrokerRequestFrame(
+            request.callId,
+            request.method,
+            request.path,
+            request.bodyJson,
+            request.headersJson,
+            expectsBinary = request.expectsBinary,
+        )
         val response = frame.requestPlatformCloud(
             binder, request.queryJson, timeoutMs, MapsCloudContract.MAX_BYTES, request.resident, ::current,
         )
             ?: return null
         return CloudProxyResponse(
-            response.callId, if (response.errorCode == null) response.status else 502,
-            response.bodyJson, response.errorCode, response.errorMessage, response.retryAfter,
+            callId = response.callId,
+            status = if (response.errorCode == null) response.status else 502,
+            bodyText = response.bodyJson,
+            errorCode = response.errorCode,
+            errorMessage = response.errorMessage,
+            retryAfter = response.retryAfter,
+            bodyBytes = response.bodyBytes,
+            contentType = response.contentType,
+            cacheControl = response.cacheControl,
         )
     }
 }
@@ -243,6 +293,8 @@ data class RoutePlan(
     val attribution: String,
     val source: MapsDataSource,
     val google: Boolean = attribution.contains("Google Maps", ignoreCase = true),
+    val providerId: String = "",
+    val mixedProvider: Boolean = false,
 ) {
     internal val validPreview = distanceMeters.isFinite() && distanceMeters >= 0 &&
         durationSeconds.isFinite() && durationSeconds >= 0 && geometry.size >= 2 && geometry.all { it.valid() } &&
@@ -252,6 +304,15 @@ data class RoutePlan(
     val supportsGuidance = validPreview && !google && source != MapsDataSource.DIRECT_GEODESIC &&
         (source != MapsDataSource.OPENSTREETMAP || mode != TravelMode.TRANSIT) &&
         distanceMeters > 0 && durationSeconds > 0 && steps.isNotEmpty() && geometry.any { it != geometry.first() }
+
+    internal fun supportsGuidanceOn(activeGoogleProvider: String?): Boolean =
+        if (!google) supportsGuidance
+        else validPreview && !mixedProvider && activeGoogleProvider != null &&
+            activeGoogleProvider.isGoogleProvider() &&
+            providerId == activeGoogleProvider &&
+            source == MapsDataSource.ALPHA_CLOUD &&
+            distanceMeters > 0 && durationSeconds > 0 && steps.isNotEmpty() &&
+            geometry.any { it != geometry.first() }
 }
 
 data class MapsSearchOutcome(
@@ -340,6 +401,7 @@ interface MapsRemoteService {
     fun disconnect()
     suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome
     suspend fun readPlace(id: String): MapPlace? = null
+    suspend fun readPlace(id: String, activeGoogleProvider: String?): MapPlace? = readPlace(id)
 
     /** A supplied search area is a constraint. The map or phone position alone is only a hint. */
     suspend fun searchAround(area: MapsSearchArea): MapsSearchOutcome =
@@ -445,18 +507,29 @@ class HybridMapsRemoteService(
     }
 
     private suspend fun requestCloud(
-        started: Any, prefix: String, path: String, body: String?, resident: ResidentSession? = null,
+        started: Any,
+        prefix: String,
+        path: String,
+        body: String?,
+        resident: ResidentSession? = null,
+        bypassWait: Boolean = false,
+        idempotent: Boolean = true,
     ): String? {
         requireCurrent(started)
-        requireAvailable()
+        if (!bypassWait) requireAvailable()
         val response = try {
             if (cloudProbe.isConnected || (resident == null || body == null) && cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
                 requireCurrent(started)
-                requireAvailable()
+                if (!bypassWait) requireAvailable()
                 val key = UUID.randomUUID()
+                val headers = if (idempotent) {
+                    """{"content-type":"application/json","Idempotency-Key":"$key"}"""
+                } else {
+                    """{"content-type":"application/json"}"""
+                }
                 val request = if (body == null) CloudProxyRequest("$prefix-$key", "GET", path, resident = resident) else CloudProxyRequest(
                     "$prefix-$key", "POST", path, bodyJson = body, resident = resident,
-                    headersJson = """{"content-type":"application/json","Idempotency-Key":"$key"}""",
+                    headersJson = headers,
                 )
                 cloudProbe.request(request)?.takeIf { it.callId == request.callId }
             } else null
@@ -470,20 +543,140 @@ class HybridMapsRemoteService(
         requireCurrent(started)
         if (response?.isSuccess == true) return response.bodyText
         val wait = response?.cloudWait(nowMs(), elapsedMs())
-        if (wait != null) synchronized(this) {
-            if (visit !== started || !isCurrent()) throw CancellationException("Maps visit ended")
-            if (wait.untilElapsedMs > (waiting.value?.untilElapsedMs ?: 0L)) waiting.value = wait
-        }
+        if (wait != null) recordWait(started, wait)
         // A named refusal must not send the same query or coordinates to a fallback provider.
-        requireAvailable()
+        if (!bypassWait) requireAvailable()
         return null
     }
 
+    private fun recordWait(started: Any, wait: MapsCloudWait) {
+        synchronized(this) {
+            if (visit !== started || !isCurrent()) throw CancellationException("Maps visit ended")
+            if (wait.untilElapsedMs > (waiting.value?.untilElapsedMs ?: 0L)) waiting.value = wait
+        }
+    }
+
+    // spec/app/maps/connection.md, "Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account"
+    internal suspend fun loadCapabilities(resident: ResidentSession? = null): MapsCloudSurface? {
+        val started = visit
+        val body = try {
+            requestCloud(started, "maps-coverage", MapsCloudContract.PATH_CAPABILITIES, null, resident, bypassWait = true)
+        } catch (_: MapsCloudWaiting) {
+            null
+        } ?: return null
+        return MapsJsonCodec.parseCloudCapabilities(body)
+    }
+
+    private suspend fun sendTileRequest(started: Any, coord: TileCoord, resident: ResidentSession?): CloudProxyResponse? {
+        return try {
+            if (cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)) {
+                requireCurrent(started)
+                expireWait()
+                if (waiting.value != null) return null
+                val key = UUID.randomUUID()
+                val request = CloudProxyRequest(
+                    callId = "maps-tile-$key",
+                    method = "GET",
+                    path = "${MapsCloudContract.PATH_TILES_PREFIX}${coord.z}/${coord.x}/${coord.y}",
+                    headersJson = """{"Idempotency-Key":"$key"}""",
+                    resident = resident,
+                    expectsBinary = true,
+                )
+                cloudProbe.request(request)?.takeIf { it.callId == request.callId }
+            } else null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun shortTileRetryWaitMs(response: CloudProxyResponse): Long? {
+        if (response.errorCode != null || response.status != 503) return null
+        val now = nowMs()
+        val body = try {
+            JSONObject(response.bodyText)
+        } catch (_: JSONException) {
+            null
+        }
+        val bodyUntil = when (val time = body?.opt("retryAt")) {
+            is Long -> time
+            is Int -> time.toLong()
+            else -> null
+        }?.takeIf { it in 1L..9_007_199_254_740_991L }
+        val until = bodyUntil ?: retryAt(response.retryAfter, now) ?: return null
+        if (until <= 0L || until - now > MapsCloudContract.TILE_RETRY_LIMIT_MS) return null
+        return (until - now).coerceAtLeast(0L)
+    }
+
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
+    // spec/app/maps/connection.md, "A tile Cloud cannot answer yet is asked again once, when the short wait it names ends"
+    internal suspend fun fetchCloudTile(coord: TileCoord, resident: ResidentSession? = null): CloudTileAnswer? {
+        val started = visit
+        requireCurrent(started)
+        expireWait()
+        if (waiting.value != null) return null
+        var response = sendTileRequest(started, coord, resident) ?: return null
+        requireCurrent(started)
+        if (!response.isSuccess) {
+            val retryWaitMs = shortTileRetryWaitMs(response)
+            if (retryWaitMs != null) {
+                delay(retryWaitMs)
+                requireCurrent(started)
+                expireWait()
+                if (waiting.value != null) return null
+                response = sendTileRequest(started, coord, resident) ?: return null
+                requireCurrent(started)
+            }
+        }
+        if (response.isSuccess) {
+            val bytes = response.bodyBytes?.takeIf { it.isNotEmpty() } ?: return null
+            return CloudTileAnswer(
+                bytes = bytes,
+                maxAgeSeconds = MapsJsonCodec.parseCacheMaxAgeSeconds(response.cacheControl),
+                contentType = response.contentType,
+            )
+        }
+        // spec/app/maps/connection.md: a tile's rate limit/503 affects that tile alone; only allowance_exhausted (402) holds Maps.
+        if (response.status == 402) {
+            response.cloudWait(nowMs(), elapsedMs())?.let { recordWait(started, it) }
+        }
+        return null
+    }
+
+    // spec/app/maps/credits.md, "On Google's map the Google Maps badge is the only credit; tapping it opens the full copyright of the view"
+    internal suspend fun fetchViewportCopyright(
+        zoom: Int,
+        north: Double,
+        south: Double,
+        east: Double,
+        west: Double,
+        expectedProviderId: String,
+        resident: ResidentSession? = null,
+    ): String? {
+        val started = visit
+        val body = try {
+            requestCloud(
+                started,
+                "maps-viewport",
+                MapsCloudContract.PATH_TILES_VIEWPORT,
+                MapsJsonCodec.buildViewportBody(zoom, north, south, east, west),
+                resident,
+                idempotent = false,
+            )
+        } catch (_: MapsCloudWaiting) {
+            null
+        } ?: return null
+        return MapsJsonCodec.parseViewportCopyright(body, expectedProviderId)
+    }
+
     // spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
-    override suspend fun readPlace(id: String): MapPlace? {
+    override suspend fun readPlace(id: String): MapPlace? = readPlace(id, null)
+
+    override suspend fun readPlace(id: String, activeGoogleProvider: String?): MapPlace? {
         if (!placeIdPattern.matches(id) || selectionHandle.matches(id) || id.startsWith("coordinates:")) return null
         val body = requestCloud(visit, "maps-details", MapsCloudContract.PATH_PLACES_DETAILS, """{"id":"$id"}""") ?: return null
-        return MapsJsonCodec.parseCloudPlace(body)
+        return MapsJsonCodec.parseCloudPlace(body, activeGoogleProvider)
     }
 
     // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
@@ -652,18 +845,123 @@ object MapsJsonCodec {
             (!has("provider") || opt("provider") == provider) &&
             text("attribution")?.contains("Google", ignoreCase = true) == false
 
+    private fun JSONObject.googleSource(provider: String, expectedProvider: String): Boolean =
+        provider == expectedProvider && provider.isGoogleProvider() && opt("providerId") == provider &&
+            (!has("provider") || opt("provider") == provider)
+
     private fun JSONObject.point(): GeoPoint? {
         val lat = number("latitude") ?: return null
         val lng = number("longitude") ?: return null
         return GeoPoint(lat, lng).takeIf { it.valid() }
     }
 
-    internal fun parseCloudPlace(json: String): MapPlace? {
+    private fun JSONObject.wholeInt(key: String, default: Int): Int? {
+        if (!has(key)) return default
+        val raw = opt(key) as? Number ?: return null
+        val value = raw.toDouble()
+        if (!value.isFinite() || value != floor(value) || value < Int.MIN_VALUE || value > Int.MAX_VALUE) return null
+        return value.toInt()
+    }
+
+    internal fun parseCloudCapabilities(json: String): MapsCloudSurface? {
+        val coverage = cloudObject(json) ?: return null
+        if (coverage.opt("available") != true) return null
+        val providerId = coverage.text("providerId") ?: return null
+        if (coverage.has("provider") && coverage.opt("provider") != providerId) return null
+        val caps = coverage.optJSONObject("capabilities") ?: return null
+        val rawModes = caps.optJSONArray("modes")
+        val modes = buildSet {
+            if (rawModes != null) {
+                for (i in 0 until rawModes.length()) {
+                    val modeStr = rawModes.opt(i) as? String ?: continue
+                    TravelMode.fromWire(modeStr)?.let(::add)
+                }
+            }
+        }
+        if (modes.isEmpty()) return null
+        val sources = coverage.optJSONObject("sources")
+        val google = providerId.isGoogleProvider() ||
+            sources?.text("data")?.equals("Google Maps", ignoreCase = true) == true ||
+            coverage.text("attribution")?.contains("Google Maps", ignoreCase = true) == true
+        val tilesObj = coverage.optJSONObject("tiles")
+        val tiles = if (caps.opt("map") == true && tilesObj != null) {
+            val size = tilesObj.wholeInt("tileSize", 256)
+            val minZ = tilesObj.wholeInt("minZoom", 0)
+            val maxZ = tilesObj.wholeInt("maxZoom", 22)
+            val templateOk = !tilesObj.has("urlTemplate") ||
+                tilesObj.text("urlTemplate") == MapsCloudContract.TILE_URL_TEMPLATE
+            if (!templateOk || (size != 256 && size != 512) ||
+                minZ == null || maxZ == null || minZ !in 0..22 || maxZ !in 0..22 || minZ > maxZ
+            ) null else {
+                CloudTileConfig(
+                    tileSize = size,
+                    minZoom = minZ,
+                    maxZoom = maxZ,
+                    attribution = tilesObj.text("attribution").orEmpty(),
+                )
+            }
+        } else null
+        val disclosureLines = buildList {
+            val recipients = coverage.optJSONObject("disclosure")?.optJSONArray("recipients")
+            if (recipients != null) {
+                for (i in 0 until recipients.length()) {
+                    val rec = recipients.optJSONObject(i) ?: continue
+                    val name = rec.text("name") ?: continue
+                    val op = rec.text("operator")
+                    add(if (op != null && !op.equals(name, ignoreCase = true)) "$name · $op" else name)
+                }
+            }
+        }
+        val attribution = coverage.text("attribution") ?: if (google) "Google Maps" else "Alpha Cloud Maps"
+        return MapsCloudSurface(
+            providerId = providerId,
+            google = google,
+            attribution = attribution,
+            tiles = tiles,
+            modes = modes,
+            disclosureLines = disclosureLines,
+        )
+    }
+
+    internal fun parseCacheMaxAgeSeconds(cacheControl: String?): Int {
+        val raw = cacheControl?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
+        val parts = raw.split(',').map { it.trim().lowercase(Locale.ROOT) }
+        if (parts.any { it == "no-store" || it == "no-cache" || it.startsWith("no-cache=") }) return 0
+        for (part in parts) {
+            if (part.startsWith("max-age=")) {
+                val value = part.removePrefix("max-age=").trim().trim('"')
+                if (value.isNotEmpty() && value.all { it in '0'..'9' }) {
+                    val seconds = value.toLongOrNull() ?: return 0
+                    if (seconds <= 0L) return 0
+                    return seconds.coerceAtMost(MapsCloudContract.TILE_KEEP_LIMIT_SECONDS.toLong()).toInt()
+                }
+                return 0
+            }
+        }
+        return 0
+    }
+
+    internal fun buildViewportBody(zoom: Int, north: Double, south: Double, east: Double, west: Double): String =
+        """{"zoom":$zoom,"north":${north.routeNumber()},"south":${south.routeNumber()},"east":${east.routeNumber()},"west":${west.routeNumber()}}"""
+
+    internal fun parseViewportCopyright(json: String, expectedProviderId: String): String? {
+        val envelope = cloudObject(json) ?: return null
+        val provider = envelope.text("providerId") ?: return null
+        if (provider != expectedProviderId) return null
+        return envelope.text("copyright")
+    }
+
+    internal fun parseCloudPlace(json: String, activeGoogleProvider: String? = null): MapPlace? {
         val envelope = cloudObject(json) ?: return null
         val row = envelope.optJSONObject("place") ?: return null
         val provider = envelope.opt("providerId") as? String ?: return null
-        if (!envelope.openSource(provider)) return null
-        return openPlace(row, provider)
+        if (envelope.openSource(provider)) return openPlace(row, provider)
+        if (activeGoogleProvider != null && activeGoogleProvider.isGoogleProvider() &&
+            envelope.googleSource(provider, activeGoogleProvider)
+        ) {
+            return googlePlace(row, provider)
+        }
+        return null
     }
 
     private fun openPlace(row: JSONObject, provider: String): MapPlace? {
@@ -684,6 +982,26 @@ object MapsJsonCodec {
         )
     }
 
+    private fun googlePlace(row: JSONObject, provider: String): MapPlace? {
+        if (!row.googleSource(provider, provider)) return null
+        val id = row.opt("id") as? String ?: return null
+        if (!placeIdPattern.matches(id) || selectionHandle.matches(id) || id.startsWith("coordinates:")) return null
+        if (listOf("placeId", "providerPlaceId").any { row.has(it) && row.opt(it) != id }) return null
+        return MapPlace(
+            id = id,
+            name = row.text("name")?.takeIf(::validPlaceName) ?: return null,
+            address = row.text("address").orEmpty(),
+            category = (row.optJSONArray("categories")?.opt(0) as? String).orEmpty(),
+            point = row.optJSONObject("coordinate")?.point() ?: return null,
+            providerId = provider,
+            phone = row.text("phone"),
+            website = row.text("website"),
+            openingHours = row.text("openingHours"),
+            source = MapsDataSource.ALPHA_CLOUD,
+            google = true,
+        )
+    }
+
     private val osmId = Regex("[NWR][1-9][0-9]{0,18}")
 
     private fun validSearchId(place: MapPlace): Boolean {
@@ -694,7 +1012,10 @@ object MapsJsonCodec {
     internal fun searchProvider(json: String): String? {
         val coverage = cloudObject(json) ?: return null
         if (coverage.opt("available") != true || coverage.optJSONObject("capabilities")?.opt("search") != true) return null
-        return (coverage.opt("providerId") as? String)?.takeIf { coverage.openSource(it) }
+        val provider = coverage.opt("providerId") as? String ?: return null
+        if (coverage.openSource(provider)) return provider
+        val surface = parseCloudCapabilities(json) ?: return null
+        return provider.takeIf { surface.drawsGoogleMap && coverage.text("attribution") != null }
     }
 
     fun parseCloudSearchResponse(json: String): MapsSearchOutcome? = parseCloudSearchResponse(json, null)
@@ -703,14 +1024,17 @@ object MapsJsonCodec {
         val envelope = cloudObject(json) ?: return null
         val rows = envelope.optJSONArray("places") ?: return null
         if (expectedProvider != null) {
-            if (!envelope.openSource(expectedProvider)) return null
+            val isGoogle = expectedProvider.isGoogleProvider()
+            val validEnvelope = if (isGoogle) envelope.googleSource(expectedProvider, expectedProvider)
+                else envelope.openSource(expectedProvider)
+            if (!validEnvelope) return null
             val attribution = envelope.text("attribution") ?: return null
             val places = linkedMapOf<String, MapPlace>()
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: return null
                 if (row.text("attribution") != attribution) return null
-                val place = openPlace(row, expectedProvider) ?: return null
-                if (!validSearchId(place)) return null
+                val place = if (isGoogle) googlePlace(row, expectedProvider) else openPlace(row, expectedProvider)
+                if (place == null || !validSearchId(place)) return null
                 val previous = places.put(place.id, place)
                 if (previous != null && previous != place) return null
             }
@@ -801,10 +1125,23 @@ object MapsJsonCodec {
         if (geometry.size < 2) return null
 
         val rows = firstRoute.optJSONArray("steps") ?: return null
-        var google = envelope.googleData() || firstRoute.googleData()
+        val envelopeProvider = envelope.text("providerId") ?: envelope.text("provider")
+        val routeProvider = firstRoute.text("providerId") ?: firstRoute.text("provider")
+        val effectiveProvider = routeProvider ?: envelopeProvider.orEmpty()
+        val envelopeGoogle = envelope.googleData()
+        val routeGoogle = firstRoute.googleData()
+        var anyStepGoogle = false
+        var mixedProvider = (envelopeProvider != null && routeProvider != null && envelopeProvider != routeProvider) ||
+            (envelopeProvider != null && !envelopeProvider.isGoogleProvider() && (envelopeGoogle || routeGoogle)) ||
+            (envelopeGoogle && routeProvider != null && !routeProvider.isGoogleProvider())
         val steps = (0 until rows.length()).map { index ->
             val step = rows.optJSONObject(index) ?: return null
-            if (step.googleData()) google = true
+            val stepProvider = step.text("providerId") ?: step.text("provider")
+            val stepGoogle = step.googleData()
+            if (stepGoogle) anyStepGoogle = true
+            if (stepGoogle && !envelopeGoogle && !routeGoogle) mixedProvider = true
+            if (stepProvider != null && effectiveProvider.isNotEmpty() && stepProvider != effectiveProvider) mixedProvider = true
+            if ((envelopeGoogle || routeGoogle) && stepProvider != null && !stepProvider.isGoogleProvider()) mixedProvider = true
             RouteStep(
                 instruction = step.text("instruction") ?: return null,
                 maneuver = step.text("maneuver") ?: "straight",
@@ -812,6 +1149,7 @@ object MapsJsonCodec {
                 point = step.optJSONObject("coordinate")?.point() ?: return null,
             )
         }
+        val google = envelopeGoogle || routeGoogle || anyStepGoogle
 
         return RoutePlan(
             mode = requestedMode,
@@ -822,6 +1160,8 @@ object MapsJsonCodec {
             attribution = attribution,
             source = MapsDataSource.ALPHA_CLOUD,
             google = google,
+            providerId = effectiveProvider,
+            mixedProvider = mixedProvider,
         ).takeIf { it.validPreview }
     }
 

@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { createCloudClient, parseProfile } from "@elizaos/cloud"
 import { deployment } from "@repo/deployment"
-import { storeLayer } from "@elizaos/cloud-worker"
+import { Store, storeLayer, type Tx } from "@elizaos/cloud-worker"
 import { dispatchSlackEvents, slackRelay } from "../src/slack-events.vibe"
 import { prepareSlackMailbox, pruneSlackMailbox } from "../src/slack-mailbox.vibe"
 import { prepared, said, startSlackProvider } from "@repo/eliza-harness"
@@ -560,6 +560,7 @@ describe(`Secrets stay private and fit their environment (spec/cloud/rollout.md,
     const directory = try files.makeTempDirectoryScoped({ prefix: "alpha-cloud-secrets-" })
     const file = path.join(directory, "staging.env")
     try files.writeFileString(file, Object.entries(provided).map(([name, value]) => `${name}=${value}`).join("\n"), { mode: 0o644 })
+    try files.chmod(file, 0o644)
     const open = readSecrets(file) catch (failure) => failure._tag
     try files.chmod(file, 0o600)
     const frozen = settledIn(file, true) catch (failure) => failure._tag === "OperatorFailed" ? failure.problem : failure._tag
@@ -722,11 +723,21 @@ describe(`A deployed environment is ready when every public gate passes (spec/cl
     const fixture = try files.readFileString(`${cloud}/test/fixtures/secrets.env`)
     const profileFile = `${run}/operator-profile.json`
     const secretsFile = `${run}/secrets.env`
-    const store = `pglite:${run}/cloud.pglite`
+    const file = `${run}/cloud.pglite`
+    const store = `pglite:${file}`
     const values = { ...provided, DATABASE_URL: store, STRIPE_SECRET_KEY: "sk_test_local" }
     const flags = ["--environment", "staging", "--profile", profileFile, "--env-file", secretsFile]
     try files.writeFileString(profileFile, JSON.stringify({ ...profile, environments: { ...profile.environments, staging: priced } }))
     try files.writeFileString(secretsFile, [fixture, ...Object.entries(values).map(([name, value]) => `${name}=${value}`)].join("\n") + "\n", { mode: 0o600 })
+    try operate("migrate", flags)
+    const changeFixture = (sql: string) => Effect.provide(effect {
+      try (try Store).transaction((tx: Tx) => tx.script(sql))
+    }, storeLayer({ kind: "pglite", file }))
+    try changeFixture("ALTER INDEX alpha_slack_owners RENAME TO legacy_owners; ALTER TABLE alpha_slack_grants RENAME COLUMN team TO legacy_team")
+    const rejected = operate("migrate", flags) catch (failure) => failure._tag === "OperatorFailed" ? [failure.problem, failure.message] : failure._tag
+    const diagnostic = "the Slack mailbox migration failed while applying the schema"
+    try holds(() => assert.deepStrictEqual(rejected, [diagnostic, diagnostic]))
+    try changeFixture("ALTER TABLE alpha_slack_grants RENAME COLUMN legacy_team TO team; ALTER INDEX legacy_owners RENAME TO alpha_slack_owners")
     try operate("migrate", flags)
     const secrets = try readSecrets(secretsFile)
     for (const model of settings.inference!.models) {

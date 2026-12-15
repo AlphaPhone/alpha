@@ -22,6 +22,11 @@ public final class AlphaIpcContract {
     public static final int DOCK_RING_DP = 2;
     public static final int DOCK_BAR_HEIGHT_DP = 58;
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
+    public static final String WORKFLOWS_PACKAGE = "ai.alphacompute.workflows";
+    public static final String NATIVE_WORKFLOWS_PACKAGE = "ai.alphacompute.native.workflows";
+    public static final String WORKFLOW_NOTICE_OPEN = CORE_PACKAGE + ".OPEN_WORKFLOW_NOTICE";
+    public static final String WORKFLOW_NOTICE_ASK = CORE_PACKAGE + ".ASK_WORKFLOW_NOTICE";
+    public static final String WORKFLOW_NOTICE_PREFIX = "alpha-workflow-notice:";
     public static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
     public static final String NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera";
     public static final String CORE_RECORDS_ACTIVITY = CORE_PACKAGE + ".AlphaRecordsActivity";
@@ -69,9 +74,13 @@ public final class AlphaIpcContract {
     public static final String LOCAL_PII_CHOOSE = "chooseLocalPii";
     public static final String CONTROL_UPGRADE_READ = "readMissingPhoneControls";
     public static final String CONTROL_UPGRADE_CONFIRM = "confirmMissingPhoneControls";
+    public static final String CONTROL_UPGRADE_ERROR = "error";
+    public static final String CONTROL_ACTIVITY_READ = "readPhoneControlActivity";
+    public static final String CONTROL_ACTIVITY_DECIDE = "decidePhoneControlActivity";
     public static final String CONTROL_UPGRADE_ROUTE = "/api/client-devices/upgrade";
     public static final String PREF_RESULT_FOUND = "found";
     public static final String PREF_RESULT_OK = "ok";
+    public static final String PREF_RESULT_PROPOSALS = "proposals";
     public static final String PREF_RESULT_SNAPSHOT = "snapshot";
 
     public static final String APPEARANCE_APPLY = "applyReviewedAppearance";

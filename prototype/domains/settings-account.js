@@ -65,15 +65,7 @@ function createSettingsState() {
   return {
     page: "Top",
     micWarning: false,
-    carrier: {
-      showIds: false,
-      carrier: "Alpha Wireless",
-      sim: "Active · eSIM 1",
-      imei: "354829104829103",
-      iccid: "89014103211118510720",
-      mccMnc: "310-410",
-      eid: "89049032005008882600012345678901",
-    },
+    carrier: { status: "Idle", eid: "NotRead" },
     display: {
       appearance: "light", // system | light | dark
       brightness: 74,
@@ -624,6 +616,17 @@ function signedOut(S) {
   S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
 }
 
+function signedOutWithLocalModel(S) {
+  signedOut(S);
+  S.account.ai = createAccountState().ai;
+  const ai = S.account.ai;
+  ai.modelMode = "local";
+  const model = ai.models.find(canActivateModel);
+  model.status = "active";
+  ai.activeModelId = model.id;
+  S.account.records.agentState = "Ready";
+}
+
 function canReviewKept(S) {
   const records = S.account.records;
   return accountKnown(S) && !S.updateHolding && records.agentState === "Review"
@@ -1103,6 +1106,70 @@ function renderActivitySlot(S) {
 /* ============================================================================
    Settings Pages Renderer (canonical hierarchy, depth <= 2)
    ============================================================================ */
+const carrierStory = 'spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"';
+
+function forgetCarrier(S) {
+  const { retire } = S.sys.carrier;
+  if (retire) {
+    window.removeEventListener("blur", retire);
+    window.removeEventListener("pagehide", retire);
+    document.removeEventListener("visibilitychange", retire);
+  }
+  S.sys.carrier = { status: "Idle", eid: "NotRead" };
+}
+
+function askCarrier(S, ctx, eidOnly) {
+  const before = S.sys.carrier;
+  if (S.view !== "Settings" || S.sys.page !== "Carrier" || before.status === "Loading" || before.eid === "Loading") return;
+  if (eidOnly && (before.status !== "Loaded" || S.scenario === "empty")) return;
+  forgetCarrier(S);
+  const read = S.sys.carrier;
+  read.status = eidOnly ? "Loaded" : "Loading";
+  read.eid = eidOnly ? "Loading" : "NotRead";
+  read.due = Date.now() + 10000;
+  read.retire = () => {
+    if (S.sys.carrier !== read) return;
+    forgetCarrier(S);
+    ctx.render();
+  };
+  window.addEventListener("blur", read.retire);
+  window.addEventListener("pagehide", read.retire);
+  document.addEventListener("visibilitychange", read.retire);
+}
+
+function advanceCarrier(S) {
+  const read = S.sys.carrier;
+  if (read.status !== "Loading" && read.eid !== "Loading") return false;
+  if (S.view !== "Settings" || S.sys.page !== "Carrier" || document.hidden) {
+    forgetCarrier(S);
+    return true;
+  }
+  const expired = Date.now() >= read.due;
+  if (S.scenario === "loading" && !expired) return false;
+  const failed = expired || S.scenario === "carrier-error";
+  if (read.eid === "Loading") read.eid = failed ? "NotRead" : "Returned";
+  else {
+    read.status = failed ? "Failed" : "Loaded";
+    read.smsChoice = !failed && S.scenario !== "empty";
+  }
+  return true;
+}
+
+function carrierIds(S) {
+  if (S.view !== "Settings" || S.sys.page !== "Carrier" || S.sys.carrier.status !== "Loaded") return [];
+  return [
+    ["IMEI", "000000000000000"],
+    ...(S.scenario === "empty" ? [] : [["ICCID", "00000000000000000000"]]),
+    ...(S.sys.carrier.eid === "Returned" ? [["EID", "00000000000000000000000000000000"]] : []),
+  ];
+}
+
+function settingsParent(S) {
+  const page = S.sys.page;
+  forgetCarrier(S);
+  return P.nativeSuite && (page === "Carrier" || HUB.some(([id]) => page === id)) ? "Top" : PARENT_PAGE[page] || "Top";
+}
+
 function renderSettingsSubPage(S, ctx) {
   const sys = S.sys;
   const p = sys.page;
@@ -1167,38 +1234,46 @@ function renderSettingsSubPage(S, ctx) {
 
   if (p === "Carrier") {
     const c = sys.carrier;
-    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-carrier">
+    const loaded = c.status === "Loaded";
+    const empty = S.scenario === "empty";
+    const reading = c.status === "Loading" || c.eid === "Loading";
+    const control = (name, action, transition, id) => ui.listRow({
+      title: name, act: action, id, attrs: { "data-story": carrierStory, "data-quint": transition },
+    });
+    return `<div class="sys-stack" data-proto-id="settings-carrier" data-screen-withheld>
       ${ui.listGroup({
         id: "carrier-summary",
         rows: [
-          ui.listRow({ id: "carrier-name", title: "Carrier", detail: esc(c.carrier) }),
-          ui.listRow({ id: "carrier-sim", title: "SIM status", detail: esc(c.sim) }),
-          ui.listRow({
-            id: "carrier-toggle-ids",
-            title: c.showIds ? "Hide identifiers" : "Show identifiers",
-            detail: "IMEI, ICCID, MCC-MNC, and EID",
-            trailing: ui.icon(c.showIds ? "chevronUp" : "chevronDown", "ico-sm"),
-            act: "sys-carrier-toggle-ids",
-          }),
+          ui.listRow({ title: "Private device information", detail: "You can check the IMEI before installing a SIM. Details clear when you leave this page." }),
+          ...(c.status === "Failed" ? [ui.listRow({ title: "Read unavailable", detail: "Try again or open About phone." })] : []),
+          ...(reading ? [ui.listRow({ title: loaded ? "Reading EID…" : "Reading identifiers…" })]
+            : [control(loaded ? "Refresh identifiers" : "Show identifiers", "sys-carrier-read", "showIdentifiers", "carrier-toggle-ids")]),
+          ...(loaded && !empty && !reading ? [control("Read EID", "sys-carrier-eid", "askEid", "carrier-request-eid")] : []),
         ],
       })}
-      ${c.showIds ? ui.listGroup({
-        id: "carrier-identifiers",
-        heading: "Identifiers",
+      ${loaded ? ui.listGroup({
+        id: "carrier-identifiers", heading: "Identifiers",
         rows: [
-          ["IMEI", c.imei],
-          ["ICCID", c.iccid],
-          ["MCC-MNC", c.mccMnc],
-          ["EID", c.eid],
-        ].map(([k, v]) => ui.listRow({
-          id: `carrier-id-${k.toLowerCase()}`,
-          title: `<span class="mono">${esc(v)}</span>`,
-          detail: k,
-          trailing: ui.icon("copy", "ico-sm"),
-          act: "toast-msg",
-          attrs: { "data-text": `Copied ${k}` },
-        })),
+          ...carrierIds(S).map(([name, value]) => ui.listRow({
+            id: "carrier-id-" + name.toLowerCase(), title: name, detail: value, trailing: "Copy",
+            act: "sys-carrier-copy", attrs: { "data-story": carrierStory, "data-quint": "copyValue", "data-field": name },
+          })),
+          ui.listRow({ title: "IMEI 2", detail: "Access denied by Android" }),
+          ui.listRow({ id: "carrier-sim", title: "SIM status", detail: empty ? "No SIM" : "Active · eSIM 1" }),
+          ui.listRow({ title: "Active SIMs", detail: empty ? "0" : "1" }),
+          ...(empty ? [] : [
+            ui.listRow({ id: "carrier-name", title: "Carrier", detail: "Alpha Wireless" }),
+            ui.listRow({ id: "carrier-id-mcc-mnc", title: "MCC/MNC", detail: "310-410" }),
+            ui.listRow({ title: "Mobile data", detail: "On · Connected · 5G NR" }),
+            ui.listRow({ title: "Roaming", detail: "Not roaming" }),
+          ]),
+        ],
       }) : ""}
+      ${ui.listGroup({
+        heading: "Android settings",
+        rows: ["About phone", "SIMs", "Mobile networks", "Access point names", ...(loaded && c.smsChoice ? ["Choose default SMS app"] : [])]
+          .map(label => ui.listRow({ title: label, trailing: ui.icon("chevronRight"), act: "sys-carrier-settings" })),
+      })}
     </div>`;
   }
 
@@ -1748,7 +1823,11 @@ function renderNativeSettings(S, ctx) {
   const group = rows => ui.listGroup({ rows: rows.join("") });
   let body;
   if (top) {
-    body = group(HUB.map(([id, label, icon]) => row(label, "sys-page", { "data-page": id }, icon)));
+    body = group(HUB.map(([id, label, icon]) => row(label, "sys-page", { "data-page": id }, icon)))
+      + ui.listGroup({ heading: "System", rows: [ui.listRow({
+        id: "gen-carrier-row", title: "Carrier &amp; SIM setup", leading: ui.icon("phone"), trailing: ui.icon("chevronRight"),
+        act: "sys-page", attrs: { "data-page": "Carrier" },
+      })] });
   } else if (page === "Themes") {
     body = group(P.THEME_PACKS.map(t => row(t.label, "set-theme", {
       "data-theme": t.id, "aria-pressed": String(t.id === S.themePack), disabled: t.id === S.themePack,
@@ -1943,6 +2022,7 @@ P.registerDomain("settings-account", {
       ctx.navTo("Settings", { settingsPage: "General" });
     },
     "signed-out": signedOut,
+    "signed-out-local": signedOutWithLocalModel,
     "agent-kept": (S, ctx) => {
       Object.assign(S.account.records, { agentState: "Review", count: 14 });
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
@@ -1956,12 +2036,7 @@ P.registerDomain("settings-account", {
       openAgentAccount(S, ctx, null, true);
     },
     "agent-local": (S, ctx) => {
-      signedOut(S);
-      S.account.ai = createAccountState().ai;
-      S.account.ai.modelMode = "local";
-      const model = S.account.ai.models.find(canActivateModel);
-      model.status = "active";
-      S.account.ai.activeModelId = model.id;
+      signedOutWithLocalModel(S);
       S.account.records.agentState = "Starting";
       S.account.records.exhausting = true;
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
@@ -1977,6 +2052,7 @@ P.registerDomain("settings-account", {
       S.sys.update.status = "upToDate";
     },
     "*": (S, name) => {
+      forgetCarrier(S);
       if (S.account.ai.models.some(m => m.badges.includes("Needs more RAM"))) {
         S.account.ai.models = createAccountState().ai.models;
         S.account.ai.activeModelId = null;
@@ -2001,13 +2077,14 @@ P.registerDomain("settings-account", {
   },
 
   onNavigate: (S, view, opts) => {
+    forgetCarrier(S);
     discardKeyDrafts(S.account.ai);
     if (S.confirmDialog?.keyCurrent || ["account-signout-dialog", "account-archive-records-dialog", "billing-switch-dialog", "billing-cancel-dialog",
       "ai-switch-key-dialog", "ai-switch-cloud-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
     if (S.account.records.agentReview) S.account.records.agentReview.id = String(++nextVisit);
     closeBillingReview(S.account.billing);
     if (view === "Settings" && opts && opts.settingsPage) {
-      S.sys.page = opts.settingsPage;
+      S.sys.page = opts.settingsPage === "Carrier" ? "Top" : opts.settingsPage;
     }
     if (opts && opts.accountTab) {
       S.account.tab = opts.accountTab;
@@ -2025,7 +2102,7 @@ P.registerDomain("settings-account", {
         return true;
       }
       if (S.sys.page !== "Top") {
-        S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
+        S.sys.page = settingsParent(S);
         return true;
       }
     }
@@ -2035,7 +2112,7 @@ P.registerDomain("settings-account", {
   tick: (S, ctx) => {
     const B = S.account.billing;
     const visit = B.visit;
-    let dirty = false;
+    let dirty = advanceCarrier(S);
     const rec = S.account.records;
     if (rec.agentState === "Starting" && accountKnown(S) && !S.updateHolding) {
       if (rec.exhausting) offerAgentDecision(S);
@@ -2199,17 +2276,26 @@ P.registerDomain("settings-account", {
     "os-status": (S) => { S.sys.statusChecked = true; },
     "sys-page": (S, el) => {
       closeBillingReview(S.account.billing);
+      forgetCarrier(S);
       S.sys.page = el.dataset.page || "Top";
       S.sys.statusChecked = false;
       S.sys.preview = null;
     },
     "sys-back": (S) => {
       closeBillingReview(S.account.billing);
-      S.sys.page = P.nativeSuite && HUB.some(([id]) => S.sys.page === id) ? "Top" : PARENT_PAGE[S.sys.page] || "Top";
+      S.sys.page = settingsParent(S);
     },
     "sys-open-google": (S) => { S.sys.page = "Account"; S.account.tab = "google"; },
 
-    "sys-carrier-toggle-ids": (S) => { S.sys.carrier.showIds = !S.sys.carrier.showIds; },
+    "sys-carrier-read": (S, _el, ctx) => askCarrier(S, ctx, false),
+    "sys-carrier-eid": (S, _el, ctx) => askCarrier(S, ctx, true),
+    "sys-carrier-copy": (S, el, ctx) => {
+      if (el.isConnected && carrierIds(S).some(([name]) => name === el.dataset.field)) ctx.showToast("Copied");
+    },
+    "sys-carrier-settings": (S, _el, ctx) => {
+      forgetCarrier(S);
+      ctx.showToast("Opened Android settings");
+    },
     "sys-display-appearance": (S, el) => {
       const m = el.dataset.mode || "light";
       S.sys.display.appearance = m;
@@ -2690,7 +2776,7 @@ P.registerDomain("settings-account", {
       S.account.signedIn = true;
       S.account.notice = null;
       S.account.sheetOpen = false;
-      if (S.scenario === "signed-out") S.scenario = "happy";
+      if (["signed-out", "signed-out-local", "agent-local"].includes(S.scenario)) S.scenario = "happy";
       ctx.showToast("Signed in to Alpha");
     },
   },

@@ -35,7 +35,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class ResidentOwnerInfo(
@@ -1031,8 +1030,8 @@ class AccountBillingController(
                         }
                     }
 
-                    val listing = GoogleDisconnectSync.changes.withLock {
-                        val fresh = readGoogleAccounts()
+                    val listing = calendarSync.withChanges(signInInfo) {
+                        val fresh = readGoogleAccounts(signInInfo)
                         if (fresh.complete && fresh.links != null) {
                             calendarSync.reconcile(signInInfo, fresh.links) {
                                 confirmedAccount()?.let { signInInfo.sameAccount(it) } == true
@@ -2217,13 +2216,15 @@ class AccountBillingController(
         val leaseNeeded: Boolean = false,
     )
 
-    private suspend fun readGoogleAccounts(): GoogleListing {
-        val reply = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_ACCOUNTS)
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+    private suspend fun readGoogleAccounts(owner: SignInAccountInfo): GoogleListing {
+        val id = owner.credentialId?.takeIf { owner.signedIn && it.isNotBlank() } ?: return GoogleListing()
+        val reply = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_ACCOUNTS, expectedCredentialId = id)
         if (isMailLeaseRefusal(reply)) return GoogleListing(leaseNeeded = true)
         val links = if (reply.isSuccess) googleList(reply.body) else null
         if (!links.isNullOrEmpty()) return GoogleListing(links, complete = true)
         if (links == null && reply.status != 404) return GoogleListing()
-        val fallback = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_STATUS)
+        val fallback = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_STATUS, expectedCredentialId = id)
         val single = if (fallback.isSuccess) parseGoogleSingleStatus(fallback.body) else emptyList()
         if (single.isNotEmpty()) return GoogleListing(single)
         if (links != null) return GoogleListing(links, complete = true)
@@ -2248,10 +2249,10 @@ class AccountBillingController(
         if (!selected.canDisconnect) return
         val visit = billingVisit
         launchAction("disconnect-google") {
-            GoogleDisconnectSync.changes.withLock {
-                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-                val before = readGoogleAccounts()
-                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+            calendarSync.withChanges(reviewed.signIn) {
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@withChanges
+                val before = readGoogleAccounts(reviewed.signIn)
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@withChanges
                 if (before.links != reviewed.googleAccounts) {
                     _state.update {
                         it.copy(
@@ -2261,27 +2262,27 @@ class AccountBillingController(
                             errorMessage = "Check your Google accounts before disconnecting.",
                         )
                     }
-                    return@launchAction
+                    return@withChanges
                 }
                 suspend fun active() = googleVisitCurrent(reviewed.signIn, visit, current)
                 if (before.complete) {
                     calendarSync.reconcile(reviewed.signIn, reviewed.googleAccounts, selected, ::active)
-                    if (!active()) return@launchAction
+                    if (!active()) return@withChanges
                 }
                 calendarSync.pause(reviewed.signIn, selected, ::active)
-                if (!active()) return@launchAction
+                if (!active()) return@withChanges
                 val reply = bridge.cloudRequest(
                     method = "POST",
                     path = PATH_GOOGLE_DISCONNECT,
                     bodyJson = SettingsJson.obj("grantId" to SettingsJson.quote(grantId)),
                     expectedCredentialId = reviewed.signIn.credentialId,
                 )
-                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-                val after = readGoogleAccounts()
-                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@withChanges
+                val after = readGoogleAccounts(reviewed.signIn)
+                if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@withChanges
                 if (after.complete && after.links != null) {
                     calendarSync.reconcile(reviewed.signIn, after.links, current = ::active)
-                    if (!active()) return@launchAction
+                    if (!active()) return@withChanges
                 }
                 val stillConnected = after.links?.any { it.grantId == grantId } == true
                 val disconnected = after.complete && !stillConnected

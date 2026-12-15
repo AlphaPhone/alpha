@@ -31,25 +31,38 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
-internal class TopResumedContext {
-    class Visit(val topSinceNanos: Long)
+internal class TopResumedContext(
+    private val secureWindow: () -> Boolean = { false },
+    private val retireOffers: () -> Unit = {},
+) {
+    class Visit(val topSinceNanos: Long, val secure: Boolean, val foreground: Any = Any())
     var visit by mutableStateOf<Visit?>(null)
         private set
     private var published: AlphaContextPublisher? = null
 
     fun setTopResumed(top: Boolean, topSinceNanos: Long = 0L) {
         if (top == (visit != null)) return
-        visit = if (top) Visit(topSinceNanos) else null
+        visit = if (top) Visit(topSinceNanos, secureWindow()) else null
         if (!top) release()
+    }
+
+    fun windowChanged() {
+        val from = visit ?: return
+        val secure = secureWindow()
+        if (secure == from.secure) return
+        visit = Visit(from.topSinceNanos, secure, from.foreground)
+        if (secure) published?.protectCurrentVisit(from.topSinceNanos)
+        retireOffers()
     }
 
     fun authorizationForVisit(authorized: () -> Boolean): () -> Boolean {
         val origin = visit
-        return { origin != null && origin === visit && authorized() }
+        return { origin != null && !origin.secure && origin === visit && authorized() }
     }
 
     fun publish(from: Visit, publisher: AlphaContextPublisher, snapshot: ForegroundContextSnapshot?) {
-        if (from !== visit) return
+        windowChanged()
+        if (from !== visit || (from.secure && snapshot?.sensitive == false)) return
         if (publisher !== published) release()
         if (snapshot == null) {
             published?.clear()
@@ -68,8 +81,8 @@ internal class TopResumedContext {
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
-    private val screenContext = TopResumedContext()
-    protected val foregroundVisitToken: Any? get() = screenContext.visit
+    private val screenContext = TopResumedContext(::secureWindow, ::retireScreenOffer)
+    protected val foregroundVisitToken: Any? get() = screenContext.visit?.foreground
     private val topResumed get() = foregroundVisitToken != null
     private var ownerImeAtBlur: Int? = null
     private var rendered: State? = null
@@ -100,6 +113,13 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     private fun keyboardInset() = ViewCompat.getRootWindowInsets(window.decorView)
         ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+
+    private fun secureWindow() = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+
+    final override fun onWindowAttributesChanged(params: WindowManager.LayoutParams) {
+        super.onWindowAttributesChanged(params)
+        screenContext.windowChanged()
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -198,8 +218,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
     private fun screenActionCaller(cancellationSignal: CancellationSignal): VoiceInteractor? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !topResumed ||
-            isFinishing || isDestroyed || cancellationSignal.isCanceled ||
-            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+            isFinishing || isDestroyed || cancellationSignal.isCanceled || secureWindow()
         ) return null
         if (!AlphaIpcContract.isInteractiveAndUnlocked(this)) return null
         val caller = voiceInteractor ?: return null

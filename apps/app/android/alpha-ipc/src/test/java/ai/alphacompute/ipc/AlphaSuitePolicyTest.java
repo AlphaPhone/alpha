@@ -2973,6 +2973,15 @@ public final class AlphaSuitePolicyTest {
             {"protocol":"ai.alphacompute.screen.v1","view":"camera","layer":"camera-mode","revision":8,
              "controls":[{"role":"button","label":"%s","id":"%s"}]}
             """;
+        var app = camera.app();
+        var wrongPackage = new ThinNotesObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            photos.app().applicationId(), app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), false),
+            ThinNotesObservation.APP_ACTION);
+        String focus = template.formatted("Focus at center", handle);
+        assertNull(ThinNotesObservation.offer(camera, focus.replace("Focus at center", "focus at center")));
+        assertNull(ThinNotesObservation.offer(camera, focus.replace("Focus at center", "Focus at center ")));
+        String notice = "{\"role\":\"button\",\"label\":\"Dismiss camera message\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"}";
+        assertNull(ThinNotesObservation.offer(camera, focus.replace("]}", "," + notice + "]}")));
         for (String label : List.of("Dismiss camera message", "Focus at center")) {
             String offer = template.formatted(label, handle);
             assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", label, null, false)),
@@ -2983,6 +2992,7 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(camera, offer.replace(",\"id\":\"" + handle + "\"", "")));
             assertNull(ThinNotesObservation.offer(camera, offer.replace("\"role\":\"button\"", "\"role\":\"button\",\"disabled\":true")));
             assertNull(ThinNotesObservation.offer(camera, offer.replace("\"role\":\"button\"", "\"role\":\"button\",\"value\":\"private\"")));
+            assertNull(ThinNotesObservation.offer(wrongPackage, offer));
             assertNull(ThinNotesObservation.offer(wrongCarrier, offer));
             assertNull(ThinNotesObservation.offer(photos, offer.replace("\"view\":\"camera\"", "\"view\":\"photos\"")));
         }
@@ -4124,8 +4134,11 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Search Maps", "Back", "Coffee", "Raise the search", "Map credits", "Food", "Gas", "Pharmacy", "Groceries", "Gym"),
             empty.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(otherCarrier, categories));
-        var recenter = categories.replace("Coffee", "Recenter");
+        var recenter = categories.replace("Coffee", "Recenter").replace("Raise the search", "Show half the search");
         assertNotNull(ThinNotesObservation.offer(maps, recenter));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Recenter", "recenter")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Show half the search", "Raise the search")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Show half the search", "Lower the search")));
         assertNull(ThinNotesObservation.offer(otherCarrier, recenter));
         assertNull(ThinNotesObservation.offer(maps, recenter.replace("Recenter", "Recenter on home")));
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace("Map credits", "Recenter")));

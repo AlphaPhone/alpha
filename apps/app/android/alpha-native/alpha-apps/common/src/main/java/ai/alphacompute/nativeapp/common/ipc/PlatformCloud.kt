@@ -60,15 +60,21 @@ internal suspend fun BrokerRequestFrame.exchangeCloudFrame(
                         }
                         if (bodyFd != null) result.invokeOnCompletion { PfdStreams.closeQuietly(bodyFd) }
                         val reply = decodeResponse(callId, status, inlineBody, bodyFd, maxBytes)
-                        // Core supplies Retry-After as retryAfter. Retain only that field on an HTTP refusal.
-                        val wait = if (reply != null && !reply.isSuccess && headersJson != null) {
+                        val headers = if (reply != null && headersJson != null) {
                             try {
-                                JSONObject(headersJson).opt("retryAfter") as? String
+                                JSONObject(headersJson)
                             } catch (_: JSONException) {
                                 null
                             }
                         } else null
-                        result.complete(if (wait == null) reply else reply?.copy(retryAfter = wait))
+                        // Core supplies Retry-After as retryAfter on HTTP refusals, and contentType/cacheControl on binary replies.
+                        val wait = if (reply != null && !reply.isSuccess) headers?.opt("retryAfter") as? String else null
+                        val contentType = if (reply != null && reply.isSuccess && expectsBinary) headers?.opt("contentType") as? String else null
+                        val cacheControl = if (reply != null && reply.isSuccess && expectsBinary) headers?.opt("cacheControl") as? String else null
+                        result.complete(
+                            if (wait == null && contentType == null && cacheControl == null) reply
+                            else reply?.copy(retryAfter = wait, contentType = contentType, cacheControl = cacheControl),
+                        )
                     }
 
                     override fun onError(callId: String?, failureCode: String?, message: String?) {

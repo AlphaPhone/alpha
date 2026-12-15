@@ -44,6 +44,10 @@ public final class ReversibleProfileController {
             this.wireName = wireName;
         }
 
+        private boolean readable(String value) {
+            return value != null || this == NOTIFICATION_SILENCE || this == HOME_SHORTCUTS;
+        }
+
         /** Resolve a wire name into a typed {@link SettingKey}, or null if unknown. */
         public static SettingKey fromWireName(String name) {
             if (name == null) return null;
@@ -351,8 +355,8 @@ public final class ReversibleProfileController {
         /** Convert {@link Settings.System#SCREEN_OFF_TIMEOUT} milliseconds to wire seconds string. */
         static String timeoutMsToSecondsWire(int timeoutMs) {
             if (timeoutMs <= 0) return null;
-            int seconds = Math.max(1, Math.round(timeoutMs / 1000.0f));
-            return String.valueOf(seconds);
+            String seconds = String.valueOf(timeoutMs / 1000);
+            return secondsWireToTimeoutMs(seconds) == timeoutMs ? seconds : null;
         }
 
         /** Parse wire seconds string to bounded {@link Settings.System#SCREEN_OFF_TIMEOUT} milliseconds, or -1. */
@@ -715,7 +719,7 @@ public final class ReversibleProfileController {
 
     /**
      * Stage 3 (Apply): Write only changed settings and record an immutable attribution receipt.
-     * When every needed write is denied, nothing is recorded and the returned receipt has an empty id.
+     * Only a setting actually changed by this profile earns a receipt.
      */
     public ProfileReceipt apply(ProfileSpec spec, long nowMs, long ttlMs) {
         if (spec == null) {
@@ -732,13 +736,13 @@ public final class ReversibleProfileController {
                 String baseline = store.read(key);
                 String desired = target.getValue();
                 if (Objects.equals(baseline, desired)) continue;
-                if (store.write(key, desired)) {
+                if (key.readable(baseline) && store.write(key, desired)) {
                     entries.put(key, new ReceiptEntry(key, baseline, desired));
                 } else {
                     failedKeys.add(key);
                 }
             }
-            if (entries.isEmpty() && !failedKeys.isEmpty()) {
+            if (entries.isEmpty()) {
                 return new ProfileReceipt("", spec.profileId, nowMs, expiresAtMs, entries, failedKeys, false);
             }
             String receiptId = "profile-" + nextReceiptSeq.incrementAndGet();
@@ -788,20 +792,19 @@ public final class ReversibleProfileController {
             Map<SettingKey, ReceiptEntry> remainingEntries = new EnumMap<>(SettingKey.class);
             for (ReceiptEntry entry : receipt.entries.values()) {
                 String liveValue = store.read(entry.key);
-                if (Objects.equals(liveValue, entry.appliedValue)) {
-                    if (store.write(entry.key, entry.baselineValue)) {
-                        restoredKeys.add(entry.key);
-                    } else {
-                        failedRestoreKeys.add(entry.key);
-                        remainingEntries.put(entry.key, entry);
-                    }
-                } else {
+                boolean readable = entry.key.readable(liveValue);
+                if (readable && !Objects.equals(liveValue, entry.appliedValue)) {
                     preservedEdits.add(new PreservedManualEdit(
                         entry.key,
                         entry.baselineValue,
                         entry.appliedValue,
                         liveValue
                     ));
+                } else if (readable && store.write(entry.key, entry.baselineValue)) {
+                    restoredKeys.add(entry.key);
+                } else {
+                    failedRestoreKeys.add(entry.key);
+                    remainingEntries.put(entry.key, entry);
                 }
             }
             if (!failedRestoreKeys.isEmpty()) {

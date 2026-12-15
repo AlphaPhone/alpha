@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { type Calendar as CalendarView, Machine as View } from "../gen/app__calendar.effect.vibe";
+import { empty as dayEmpty, listReturnPanel } from "../gen/app__calendar.ts";
 import { Machine as Changes } from "../gen/app__calendar__agent.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as Editor } from "../gen/app__calendar__editor.effect.vibe";
@@ -1279,6 +1280,26 @@ describe("on a phone", () => {
     await later(third.alpha, 100);
     const held = await third.runtime.runPromise(Held.use((d) => d.get()));
     expect([held.waiting, held.undo.holding, document.body.textContent?.includes("Alpha restarted before deleting"), world.calendar.phoneEvents.map((event) => event.title)]).toEqual([0, "Undone", false, ["Walk", "Gym"]]);
+  });
+
+  it('A truncated phone window with no event today leaves today uncertain (spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"; spec/app/calendar/index.md, "A day is empty only when every source it may read answered whole with nothing, no calendar is hidden, and there are no reminders")', async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.truncated = true;
+    world.calendar.events = [];
+    world.calendar.phoneEvents = [{ id: "p9", calendarId: "local", title: "Optician", begin: world.at(1, 10), end: world.at(1, 11), allDay: false, recurring: false }];
+    const { alpha, runtime } = await onCalendar(world, (s) => s.phone.status === "Loaded" && s.google.status === "Loaded");
+    const day = View.use((v) => v.get());
+    const partial = await runtime.runPromise(day);
+    expect([shown.all("Phone").length, partial.phoneRows, partial.phoneLimited, dayEmpty(partial)]).toEqual([1, 0, true, false]);
+    expect(document.body.textContent).not.toContain("Nothing scheduled today");
+
+    // spec/app/calendar/index.md, "What Android answers replaces what Calendar believed; granted, the day is read, withdrawn, the phone's rows go"
+    world.calendar.granted = false;
+    await runtime.runPromise(View.use((v) => v.send({ type: "accessAnswered", grant: "Denied" })));
+    await until(alpha, runtime, View, (s) => s.access.grant === "Denied");
+    const withdrawn = await runtime.runPromise(day);
+    expect([withdrawn.phoneLimited, dayEmpty(withdrawn)]).toEqual([false, true]);
   });
 
   it(`A doubt and a hide are let go only by a whole read of the day their event was last seen on (spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"; spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")`, async () => {
@@ -2923,11 +2944,17 @@ describe("in a browser", () => {
     await press("Search events");
     await until(alpha, runtime, View, (s) => s.overlay === "Search");
     await fill("Search events", "dent");
+    const view = View.use((v) => v.get());
+    const searching = await runtime.runPromise(view);
     await tap("Dentist");
     await until(alpha, runtime, View, (s) => s.open !== 0 && s.overlay === "NoOverlay");
     expect(document.querySelector("[data-alpha-subview=calendar-detail] h1")?.textContent).toBe("Dentist");
     await press("Back to calendar");
     await until(alpha, runtime, View, (s) => s.open === 0);
+    const returned = await runtime.runPromise(view);
+    expect(returned.overlay).toBe(listReturnPanel(searching.overlay, false, returned.owner === searching.owner));
+    expect(returned.anchor).toBe(searching.anchor);
+    expect(returned.layout).toBe(searching.layout);
     await press(dayButton(world.today + 2));
     await until(alpha, runtime, View, (s) => s.anchor === world.today + 2 && s.google.status === "Loaded");
     expect(titles()).toEqual(["Dentist"]);

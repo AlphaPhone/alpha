@@ -6,7 +6,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
-private fun RemindersPersistence.selected(id: String) =
+internal fun RemindersPersistence.selected(id: String) =
     if (this is SqliteRemindersPersistence) loadItem(id) else loadItems().singleOrNull { it.id == id }
 
 // spec/app/reminders/alerts.md, "Snoozing the selected reminder in Calendar reserves one attempt and re-arms only after that exact item revision was saved"
@@ -51,26 +51,7 @@ internal suspend fun snoozeFromCalendar(
         if (!live()) return false
         val receipt = agent.syncBanner(ReminderBannerAction.SNOOZE, saved, next) ?: return false
         if (!live() || receipt.version <= (first?.version ?: prior.version)) return false
-        val committed = persistence.atomic {
-            val known = persistence.loadRevisions()
-            if (!live() || known.items[id] != local?.revision || receipt.version <= known.version) return@atomic false
-            if (local != null) {
-                if (!persistence.replaceCurrentItem(local, receipt.item, receipt.version)) return@atomic false
-            } else {
-                val items = persistence.loadItems()
-                if (items.any { it.id == id }) return@atomic false
-                val lists = persistence.loadLists()
-                val added = list?.takeIf { lists.none { row -> row.id == it.id } }
-                if (added != null && added.id in known.lists) return@atomic false
-                persistence.commitSnapshot(lists + listOfNotNull(added), items + receipt.item, known.copy(
-                    version = receipt.version,
-                    items = known.items + (id to receipt.item.revision),
-                    lists = if (added == null) known.lists else known.lists + (added.id to added.updatedAtMs),
-                ))
-            }
-            if (persistence.loadUndo()?.itemId == id) persistence.saveUndo(null)
-            true
-        }
+        val committed = persistence.commitCalendarRow(local, list, receipt.item, receipt.version, ::live)
         if (!committed || persistence.selected(id) != receipt.item || !live()) return false
         scheduler.schedule(receipt.item, untilMs)
         true
@@ -78,5 +59,36 @@ internal suspend fun snoozeFromCalendar(
         throw cancelled
     } catch (_: Exception) {
         false
+    }
+}
+
+internal fun RemindersPersistence.commitCalendarRow(
+    local: ReminderItem?, list: ReminderList?, item: ReminderItem, version: Int,
+    live: () -> Boolean, undo: CompletionUndo? = null,
+): Boolean {
+    val id = item.id
+    return atomic {
+        val known = loadRevisions()
+        if (!live() || known.items[id] != local?.revision || version <= known.version || selected(id) != local) return@atomic false
+        if (local != null && local.listId == item.listId) {
+            if (!replaceCurrentItem(local, item, version)) return@atomic false
+        } else {
+            // A newer acknowledged revision may have moved to a list absent from this device.
+            val items = loadItems()
+            if (local == null && items.any { it.id == id }) return@atomic false
+            val lists = loadLists()
+            val added = if (lists.any { it.id == item.listId }) null else {
+                if (item.listId in known.lists || list?.id != item.listId) return@atomic false
+                list
+            }
+            commitSnapshot(lists + listOfNotNull(added), items.filterNot { it.id == id } + item, known.copy(
+                version = version,
+                items = known.items + (id to item.revision),
+                lists = if (added == null) known.lists else known.lists + (added.id to added.updatedAtMs),
+            ))
+        }
+        if (loadUndo()?.itemId == id) saveUndo(null)
+        if (undo != null || loadUndo(UndoSource.CALENDAR)?.itemId == id) saveUndo(undo, UndoSource.CALENDAR)
+        true
     }
 }

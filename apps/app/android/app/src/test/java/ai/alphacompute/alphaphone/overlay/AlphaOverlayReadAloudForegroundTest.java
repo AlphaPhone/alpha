@@ -93,6 +93,7 @@ public final class AlphaOverlayReadAloudForegroundTest {
         var client = AlphaFloatingOverlayController.shared(first.get()).chatClientForTest();
         var calls = new ArrayList<String>();
         client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             resolve.accept("startRecording".equals(method)
                 ? new JSONObject(Map.of("recordingId", id, "status", "recording")) : new JSONObject());

@@ -9,7 +9,9 @@ import static org.robolectric.util.ReflectionHelpers.getField;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import android.app.Application;
+import android.content.res.Configuration;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -866,6 +868,36 @@ public final class AlphaOverlayAnchorTransitionTest {
         advanceMs(64);
         assertFalse(controller.isSystemOverlayHidden());
         assertEquals(View.VISIBLE, root.getVisibility());
+    }
+
+    @Test public void landscapeFallbackDockAnchorsAtBottomInsteadOfMiddleWhilePortraitPreservesClearance() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        Configuration cfg = app.getResources().getConfiguration();
+        DisplayMetrics dm = app.getResources().getDisplayMetrics();
+        int origOrientation = cfg.orientation;
+        int origW = dm.widthPixels;
+        int origH = dm.heightPixels;
+        try {
+            // Portrait fallback without Accessibility reserves BOTTOM_NAV_CLEARANCE_DP (64dp).
+            cfg.orientation = Configuration.ORIENTATION_PORTRAIT;
+            dm.widthPixels = 1080;
+            dm.heightPixels = 2424;
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "onDisplayConfigurationChanged");
+            advanceMs(32);
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, controller.currentPlacement().yMarginDp());
+
+            // Rotating to landscape anchors the dock cleanly at DEFAULT_BOTTOM_MARGIN_DP (8dp) instead of mid-screen.
+            cfg.orientation = Configuration.ORIENTATION_LANDSCAPE;
+            dm.widthPixels = 2424;
+            dm.heightPixels = 1080;
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "onDisplayConfigurationChanged");
+            advanceMs(32);
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
+        } finally {
+            cfg.orientation = origOrientation;
+            dm.widthPixels = origW;
+            dm.heightPixels = origH;
+        }
     }
 
     private void layoutDockRoot() {

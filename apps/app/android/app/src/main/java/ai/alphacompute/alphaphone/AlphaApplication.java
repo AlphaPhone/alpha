@@ -29,9 +29,11 @@ import android.util.Log;
 import androidx.core.content.ContextCompat;
 import androidx.work.Configuration;
 import androidx.work.WorkManager;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 public final class AlphaApplication extends Application {
@@ -181,7 +183,7 @@ public final class AlphaApplication extends Application {
   });
   var startup = new CredentialStartup(
    () -> DeviceCustody.reader(this, BuildConfig.CLOUD_API_ORIGIN),
-   reader -> watchCredentials(main, reader),
+   (reader, initial) -> watchCredentials(main, reader, initial),
    () -> {
     if (credentialWake != null) {
      unregisterReceiver(credentialWake);
@@ -214,13 +216,13 @@ public final class AlphaApplication extends Application {
  // Main-thread only. Retry the read, never registration or any key deletion or reset.
  static final class CredentialStartup implements Runnable {
   private final Supplier<CredentialReader> open;
-  private final Consumer<CredentialReader> install;
+  private final BiConsumer<CredentialReader, Expiry.Deadline> install;
   private final Runnable recovered;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private long retryDelay;
   private volatile boolean ready;
 
-  CredentialStartup(Supplier<CredentialReader> open, Consumer<CredentialReader> install, Runnable recovered) {
+  CredentialStartup(Supplier<CredentialReader> open, BiConsumer<CredentialReader, Expiry.Deadline> install, Runnable recovered) {
    this.open = open;
    this.install = install;
    this.recovered = recovered;
@@ -230,11 +232,13 @@ public final class AlphaApplication extends Application {
    if (ready) return;
    handler.removeCallbacks(this);
    CredentialReader reader;
+   Expiry.Deadline initial;
    try {
     reader = open.get();
     // A readable journal may point at an unreadable or missing key.
     var active = reader.current();
     if (active != null && active.value().isBlank()) throw new IllegalStateException("Empty credential");
+    initial = Expiry.Deadline.from(active);
    } catch (RuntimeException unavailable) {
     if (retryDelay == 0L) android.util.Log.w("AlphaApplication", "Credential storage unavailable, retrying");
     retryDelay = retryDelay == 0L ? 2_000L : Math.min(300_000L, retryDelay * 3);
@@ -242,16 +246,17 @@ public final class AlphaApplication extends Application {
     return;
    }
    ready = true;
-   install.accept(reader);
+   install.accept(reader, initial);
    if (retryDelay != 0L) recovered.run();
   }
  }
 
- private void watchCredentials(boolean main, CredentialReader reader) {
+ private void watchCredentials(boolean main, CredentialReader reader, Expiry.Deadline initial) {
   AgentService.useCredentials(new AlphaAgentCredentials(this));
   if (main) {
    AgentService.useGoogleBroker(DeviceCustody.googleBroker(this, BuildConfig.CLOUD_API_ORIGIN));
    AgentService.observe(AlphaAgentService::retireStaleBridges);
+   AlphaHeadlessPhoneStatus.reconcileAccountContactAsync(this);
   }
   HostedDigestDelivery digests = main ? HostedDigestDelivery.start(this, reader) : null;
   InboxNoticeDelivery inbox = main ? InboxNoticeDelivery.get(this) : null;
@@ -260,13 +265,21 @@ public final class AlphaApplication extends Application {
    ? ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync.shared(this) : null;
   var overlay = widgets == null ? null : AlphaFloatingOverlayController.shared(this);
   var lastOwner = new AtomicReference<>(widgets == null ? null : AlphaAgentCredentials.owner(this));
-  CredentialReader.Listener observed = notice -> {
+  BiConsumer<Notice, String> observed = (notice, expired) -> {
+   if (expired != null) {
+    if (Looper.getMainLooper().isCurrentThread())
+     AlphaAgentNoticesPlugin.PendingExpiry.remember(this, expired, AlphaAgentNoticesPlugin::checkExpiry);
+    else AlphaAgentNoticesPlugin.PendingExpiry.remember(this, expired);
+   }
    boolean retired = notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice;
    boolean changed = retired || notice instanceof Notice.Announce;
    if (main && changed) AlphaAgentService.retireStaleBridges();
    if (main && retired) {
+    AlphaHeadlessPhoneStatus.clearAccountContact(this);
     AlphaCoreSignInHost.credentialRetired();
     MainActivity.notifyCredentialRetired();
+   } else if (main && changed) {
+    AlphaHeadlessPhoneStatus.reconcileAccountContactAsync(this);
    }
    if (widgets != null && changed) {
     var current = AlphaAgentCredentials.owner(this);
@@ -279,77 +292,121 @@ public final class AlphaApplication extends Application {
      widgets.custodyChanged();
     }
    }
-   if (main) AlphaNotificationOwner.observe(this, reader, notice);
-   if (main) AlphaAgentNoticesPlugin.observe(this, reader, notice);
+   if (main) AlphaNotificationOwner.observe(this, reader, notice, expired);
+   if (main) AlphaAgentNoticesPlugin.observe(this, reader, notice, expired);
    if (digests != null) digests.custodyChanged(notice);
    if (inbox != null && changed) inbox.resume();
    if (main && changed) AlphaAgentService.onCloudCredentialNotice(this, notice instanceof Notice.Announce);
   };
   // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
   var expiry = main && reader instanceof DeviceCredentialStore store
-   ? new Expiry(store, () -> observed.notice(new Notice.ExpiredNotice())) : null;
-  listening = reader.listen(notice -> {
-   if (expiry != null) expiry.refresh();
-   observed.notice(notice);
-  });
-  if (main) AlphaNotificationOwner.observe(this, reader, null);
-  if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);
+   ? new Expiry(store, initial, observed, System::currentTimeMillis, AlphaAgentNoticesPlugin::checkExpiry) : null;
+  listening = reader.listen(notice -> observed.accept(notice, expiry == null ? null : expiry.notice(notice)));
+  if (main) AlphaNotificationOwner.observe(this, reader, null, null);
+  if (main) AlphaAgentNoticesPlugin.observe(this, reader, null, null);
   if (expiry != null) expiry.refresh();
   if (widgets != null) {
    widgets.start();
    AlphaAgentService.onReady(overlay::onResidentReady);
    AlphaAgentService.onReady(() -> AlphaLocalPiiChoice.ready(this));
-   Runnable refresh = () -> { if (expiry != null) expiry.refresh(); };
-   var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);
-   actions.addAction(Intent.ACTION_USER_FOREGROUND);
-   actions.addAction(Intent.ACTION_TIME_CHANGED);
-   actions.addAction(Intent.ACTION_TIMEZONE_CHANGED);
-   actions.addAction(Intent.ACTION_DATE_CHANGED);
+   AlphaAgentService.onReady(() -> AlphaWorkflowNotices.observe(this, null));
+  }
+  if (main) {
    registerWithUserPresent(this, userTransitions(() -> {
     AlphaContextRegistryService.clearResident();
-    overlay.onResidentChanged();
-    widgets.custodyChanged();
-   }, refresh, widgets::localTimeChanged), actions);
-  } else if (expiry != null) {
-   var actions = new IntentFilter(Intent.ACTION_TIME_CHANGED);
-   actions.addAction(Intent.ACTION_USER_FOREGROUND);
-   registerWithUserPresent(this, expiry, actions);
+    if (widgets != null) {
+     overlay.onResidentChanged();
+     widgets.custodyChanged();
+    }
+   }, () -> { if (expiry != null) expiry.refresh(); },
+    () -> { if (widgets != null) widgets.localTimeChanged(); }), userTransitionActions());
   }
  }
 
- static final class Expiry extends BroadcastReceiver implements Runnable {
-  private final DeviceCredentialStore store;
-  private final Runnable expired;
-  private final Handler handler = new Handler(Looper.getMainLooper());
-  private int expiredVersion;
+ static IntentFilter userTransitionActions() {
+  var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);
+  actions.addAction(Intent.ACTION_USER_FOREGROUND);
+  actions.addAction(Intent.ACTION_TIME_CHANGED);
+  if (BuildConfig.ALPHA_CORE_HEADLESS) {
+   actions.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+   actions.addAction(Intent.ACTION_DATE_CHANGED);
+  }
+  return actions;
+ }
 
-  Expiry(DeviceCredentialStore store, Runnable expired) {
-   this.store = store;
-   this.expired = expired;
+ static final class Expiry implements Runnable {
+  private final DeviceCredentialStore store;
+  private final BiConsumer<Notice, String> observed;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private final AlphaAgentNoticesPlugin.Retry retry =
+   new AlphaAgentNoticesPlugin.Retry((seconds, task) -> handler.postDelayed(task, seconds * 1000L));
+  record Deadline(int version, String visit, long at) {
+   static Deadline from(CredentialReader.Credential active) {
+    return active == null ? null : new Deadline(active.version(),
+      AlphaAgentNoticesPlugin.presentationOf(active.account(), active.ownerGeneration()), active.keyExpiresAt());
+   }
   }
 
-  @Override public void onReceive(Context context, Intent intent) { refresh(); }
+  private final LongSupplier now;
+  private final Runnable poll;
+  private final Runnable alarm;
+  private final AtomicReference<Deadline> armed = new AtomicReference<>();
+  private int expiredVersion;
+
+  Expiry(DeviceCredentialStore store, Deadline initial, BiConsumer<Notice, String> observed, LongSupplier now, Executor worker) {
+   armed.set(initial);
+   this.store = store;
+   this.observed = observed;
+   this.now = now;
+   poll = () -> worker.execute(this);
+   alarm = this::refresh;
+  }
 
   void refresh() {
-   handler.removeCallbacks(this);
-   handler.post(this);
+   handler.removeCallbacks(poll);
+   handler.post(poll);
+  }
+
+  String notice(Notice notice) {
+   String ended = null;
+   if (notice instanceof Notice.Announce next) {
+    long at = now.getAsLong();
+    Deadline prior = armed.getAndUpdate(old -> old == null || next.version() > old.version()
+      ? new Deadline(next.version(), null, Long.MAX_VALUE) : old);
+    if (prior != null && next.version() > prior.version() && at >= prior.at()) ended = prior.visit();
+   }
+   refresh();
+   return ended;
   }
 
   @Override public void run() {
-   handler.removeCallbacks(this);
+   handler.removeCallbacks(alarm);
+   Deadline prior = armed.get();
    CredentialPolicy.State state;
    try {
     state = store.state();
    } catch (DeviceCredentialStore.StorageFailure unavailable) {
-    handler.postDelayed(this, 60_000L);
+    retry.schedule(poll);
     return;
    }
-   if (!(state.custody() instanceof CredentialPolicy.Custody.Active active)) return;
+   retry.recovered();
+   if (!(state.custody() instanceof CredentialPolicy.Custody.Active active)) {
+    armed.compareAndSet(prior, null);
+    return;
+   }
    long remaining = active.keyExpiresAt() - state.now();
-   if (remaining > 0) handler.postDelayed(this, remaining);
-   else if (active.version() != expiredVersion) {
+   String visit = AlphaAgentNoticesPlugin.presentationOf(active.account(), active.ownerGeneration());
+   if (remaining > 0) {
+    var next = new Deadline(active.version(), visit, active.keyExpiresAt());
+    if (!armed.compareAndSet(prior, next)) return;
+    handler.postDelayed(alarm, remaining);
+    if (prior != null && active.version() > prior.version() && prior.at() <= state.now()
+      && visit != null && visit.equals(prior.visit())) {
+     observed.accept(new Notice.Announce(active.version(), active.account()), visit);
+    }
+   } else if (active.version() != expiredVersion && armed.compareAndSet(prior, null)) {
     expiredVersion = active.version();
-    expired.run();
+    observed.accept(new Notice.ExpiredNotice(), visit);
    }
   }
  }
@@ -369,9 +426,9 @@ public final class AlphaApplication extends Application {
   return new BroadcastReceiver() {
    @Override public void onReceive(Context context, Intent intent) {
     if (Intent.ACTION_USER_BACKGROUND.equals(intent.getAction())) {
-     AlphaAgentService.stopRuntime(context);
+     AlphaAgentService.suspendForBackground(context);
      retire.run();
-     context.stopService(new Intent(context, AlphaFloatingOverlayService.class));
+     if (BuildConfig.ALPHA_CORE_HEADLESS) context.stopService(new Intent(context, AlphaFloatingOverlayService.class));
     } else if (Intent.ACTION_TIME_CHANGED.equals(intent.getAction())) {
      refresh.run();
      localTimeChanged.run();

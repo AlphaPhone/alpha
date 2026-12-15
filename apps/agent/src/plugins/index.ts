@@ -25,6 +25,7 @@ import {
 import { AlphaLocalPiiController, localPiiRoutes } from "./local-pii.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
 import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
+import { guardPhoneDialFallback } from "./phone-dial.ts";
 import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
 import { guardFilesPlaces } from "./screen-premodel.ts";
@@ -105,6 +106,7 @@ export function createAlphaAppsPlugin(options: {
     init: async (_config, runtime) => {
       guardSlackHistory(runtime);
       guardFilesPlaces(runtime);
+      guardPhoneDialFallback(runtime);
       void localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);
       registerAlphaDecisionModels(runtime, {
@@ -273,24 +275,40 @@ export const ALPHA_BACK_NAVIGATION_VIEW: NonNullable<AgentPlugin["views"]>[numbe
   navigationAliases: ["go back", "previous", "previous screen"],
 };
 
+/** GUI view declaration for Telegram Saved Messages, registered before `@elizaos/agent/views`. */
+export const ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW: NonNullable<AgentPlugin["views"]>[number] = {
+  id: "telegram-saved-messages",
+  label: "Telegram Saved Messages",
+  path: "/telegram/saved-messages",
+  modalities: ["gui"],
+  navigationAliases: ["saved messages", "saved-messages", "telegram saved messages", "saved messages chat"],
+};
+
 /**
- * Attach Alpha's GUI `"back"` view to a bundled plugin loaded before `@elizaos/agent/views`
- * so Eliza's `ViewHost` declares `"back"` alongside launch views without modifying `spec/`.
+ * Attach Alpha's GUI `"back"` and `"telegram-saved-messages"` views to a bundled plugin loaded
+ * before `@elizaos/agent/views` so Eliza's `ViewHost` declares them alongside launch views without
+ * modifying `spec/`.
  * @public main.vibe imports it by name in the generated host entry.
  */
 export function withBackNavigationView(plugin: AgentPlugin): AgentPlugin {
   const existing = plugin.views ?? [];
-  if (existing.some((view) => view.id === ALPHA_BACK_NAVIGATION_VIEW.id)) {
+  const additions = [ALPHA_BACK_NAVIGATION_VIEW, ALPHA_TELEGRAM_SAVED_MESSAGES_VIEW].filter(
+    (candidate) => !existing.some((view) => view.id === candidate.id),
+  );
+  if (additions.length === 0) {
     return plugin;
   }
   return {
     ...plugin,
-    views: [...existing, ALPHA_BACK_NAVIGATION_VIEW],
+    views: [...existing, ...additions],
   };
 }
 
 /** @public main.vibe imports it by name in the generated host entry. */
 export { makeNativeNotesCleanup } from "./notes-cleanup.vibe";
+
+/** @public The generated host entry binds the workflow notice identity to the signed-in launch. */
+export { workflowNoticeIdentityRoute } from "./workflow-notice.vibe";
 
 /** @public Used by the generated host entry with the local inference engine. */
 export { notesTranscriptionRoutes } from "./notes-transcription.ts";
@@ -307,8 +325,17 @@ export { withInboxReads } from "./inbox.vibe";
 /** @public Used by the generated host entry with the resident Slack module. */
 export { withSlackActions } from "./slack.vibe";
 
+/** @public Used by the generated host entry with the resident Telegram module. */
+export { isSavedMessagesQuery, withTelegramSavedMessages } from "./telegram.ts";
+
+/** @public Downgrades `phone_call` to reviewed `phone_dial` when a phone lacks `phone.call.v1`. */
+export { guardPhoneDialFallback } from "./phone-dial.ts";
+
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";
+
+/** @public Wraps the bundled workflow plugin so `occurrencesOn()` works when Node disables Temporal. */
+export { withWorkflowScheduleCompat } from "./workflow-schedule.ts";
 
 /** @public Path E Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
 export {

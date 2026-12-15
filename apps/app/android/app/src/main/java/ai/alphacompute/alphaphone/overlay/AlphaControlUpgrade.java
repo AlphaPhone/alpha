@@ -34,6 +34,9 @@ import org.json.JSONObject;
 public final class AlphaControlUpgrade {
     private static final AtomicReference<Ticket> pending = new AtomicReference<>();
     public static final String DETAIL = "x-eliza-device-context";
+    static final String ERROR_DEVICE_BUSY = "device_busy";
+    static final String ERROR_REGISTRATION_CHANGED = "registration_changed";
+    static final String ERROR_CONFLICT = "conflict";
     private static final String HASH = "[a-f0-9]{64}";
 
     public static boolean reserved(JSONObject options) {
@@ -54,6 +57,14 @@ public final class AlphaControlUpgrade {
     private record Identity(String agent, String subject, String enrollment, String scope) {}
     private record ContextProof(Identity identity, String revision, List<String> registered) {}
     private record Proposal(ContextProof before, List<String> additions) {}
+    private record HttpReply(int status, JSONObject body) {
+        String errorCode() {
+            if (body == null) return null;
+            String code = body.optString("error", "").trim();
+            return code.isEmpty() ? null : code;
+        }
+    }
+    record ConfirmOutcome(String enrollmentId, String error) {}
     record Ticket(Object visit, Session owner, String token, long expires, Proposal proposal) {
         boolean notes() { return proposal.additions().contains(CAP_NOTES_ORGANIZE_V1); }
         boolean system() { return proposal.additions().contains(CAP_SYSTEM_CONTROLS_V1); }
@@ -124,8 +135,15 @@ public final class AlphaControlUpgrade {
                 result.putBoolean("notes", ticket.notes());
                 result.putBoolean("system", ticket.system());
             } else {
-                if (review.confirm(binder, args.getString("token")) == null) return null;
-                result.putBoolean(AlphaIpcContract.PREF_RESULT_OK, true);
+                ConfirmOutcome outcome = review.confirmWithOutcome(binder, args.getString("token"));
+                if (outcome.enrollmentId() != null) {
+                    result.putBoolean(AlphaIpcContract.PREF_RESULT_OK, true);
+                } else if (outcome.error() != null) {
+                    result.putBoolean(AlphaIpcContract.PREF_RESULT_OK, false);
+                    result.putString(AlphaIpcContract.CONTROL_UPGRADE_ERROR, outcome.error());
+                } else {
+                    return null;
+                }
             }
             return result;
         } catch (InterruptedException stopped) {
@@ -145,29 +163,46 @@ public final class AlphaControlUpgrade {
     }
 
     String confirm(Object binder, String token) throws Exception {
+        return confirmWithOutcome(binder, token).enrollmentId();
+    }
+
+    ConfirmOutcome confirmWithOutcome(Object binder, String token) throws Exception {
         Ticket ticket = pending.get();
         if (ticket == null || ticket.visit() != binder || !ticket.token().equals(token)
             || !pending.compareAndSet(ticket, null) || !owner.equals(ticket.owner())
-            || clock.getAsLong() >= ticket.expires() || !ticket.proposal().equals(inspect())) return null;
+            || clock.getAsLong() >= ticket.expires() || !ticket.proposal().equals(inspect())) {
+            return new ConfirmOutcome(null, null);
+        }
         var before = ticket.proposal().before();
         var identity = before.identity();
         var additions = ticket.proposal().additions();
         String key = existing.keyForSlot(slotForDevice(identity.agent()));
-        if (key == null || !key.matches(HASH)) return null;
+        if (key == null || !key.matches(HASH)) return new ConfirmOutcome(null, null);
         var headers = Map.<String, Object>of(HEADER_DEVICE_ID, identity.agent(), HEADER_DEVICE_KEY, key,
             HEADER_DEVICE_CAPABILITIES, String.join(",", additions));
         byte[] body = new JSONObject().put("registrationRevision", before.revision())
             .put("addedCapabilities", new JSONArray(additions)).put("ownerConfirmed", true)
             .toString().getBytes(StandardCharsets.UTF_8);
         if (!visit.current() || clock.getAsLong() >= ticket.expires() || !visit.claim(ticket.notes(), ticket.system())
-            || !visit.current() || clock.getAsLong() >= ticket.expires()) return null;
-        var receipt = parse(call(AlphaIpcContract.CONTROL_UPGRADE_ROUTE, headers, body), identity.agent(), identity.subject());
+            || !visit.current() || clock.getAsLong() >= ticket.expires()) {
+            return new ConfirmOutcome(null, null);
+        }
+        HttpReply upgradeReply = callReply(AlphaIpcContract.CONTROL_UPGRADE_ROUTE, headers, body);
+        if (upgradeReply != null && upgradeReply.status() == 409) {
+            if (!visit.current()) return new ConfirmOutcome(null, null);
+            String code = upgradeReply.errorCode();
+            return new ConfirmOutcome(null, code == null ? ERROR_CONFLICT : code);
+        }
+        var receipt = parse(upgradeReply != null && upgradeReply.status() == 200 ? upgradeReply.body() : null,
+            identity.agent(), identity.subject());
         var expected = new ArrayList<>(before.registered());
         expected.addAll(additions);
         if (receipt == null || !identity.equals(receipt.identity()) || before.revision().equals(receipt.revision())
-            || !expected.equals(receipt.registered()) || !visit.current()) return null;
+            || !expected.equals(receipt.registered()) || !visit.current()) {
+            return new ConfirmOutcome(null, null);
+        }
         return receipt.equals(detail(identity.agent(), identity.subject(), key)) && visit.current()
-            ? identity.enrollment() : null;
+            ? new ConfirmOutcome(identity.enrollment(), null) : new ConfirmOutcome(null, null);
     }
 
     private Proposal inspect() throws Exception {
@@ -217,11 +252,23 @@ public final class AlphaControlUpgrade {
     }
 
     private JSONObject call(String route, Map<String, Object> headers, byte[] body) throws Exception {
+        HttpReply reply = callReply(route, headers, body);
+        return reply != null && reply.status() == 200 ? reply.body() : null;
+    }
+
+    private HttpReply callReply(String route, Map<String, Object> headers, byte[] body) throws Exception {
         var response = rpc.request(body == null ? "GET" : "POST", route, body, headers);
         try {
             var reply = response.get(4, TimeUnit.SECONDS);
-            return reply != null && reply.status() == 200 && reply.body() != null
-                ? new JSONObject(new String(reply.body(), StandardCharsets.UTF_8)) : null;
+            if (reply == null) return null;
+            JSONObject json = null;
+            if (reply.body() != null && reply.body().length > 0) {
+                try {
+                    json = new JSONObject(new String(reply.body(), StandardCharsets.UTF_8));
+                } catch (Exception ignored) {
+                }
+            }
+            return new HttpReply(reply.status(), json);
         } finally {
             response.cancel(false);
         }

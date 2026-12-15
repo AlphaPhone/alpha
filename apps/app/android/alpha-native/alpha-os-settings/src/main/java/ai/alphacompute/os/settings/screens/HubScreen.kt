@@ -84,13 +84,20 @@ internal fun HubScreen(
     onNavigate: (SettingsHubLink) -> Unit,
     onLinkPlaced: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
     onLinkRemoved: (MountedSettingsHubLink) -> Unit,
+    onOpenCarrierSetup: () -> Unit,
     onOpenWelcomeSetup: () -> Unit = {},
     onOpenAndroidSettings: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
         if (activeProfile != null) {
-            append("${activeProfile.displayName} active")
+            val change = state.phoneUse.profileChange
+            append(activeProfile.displayName)
+            append(when {
+                change is ai.alphacompute.nativeipc.ProfileRestoreSummary -> " restore pending"
+                change?.failedKeys?.isNotEmpty() == true -> " partially applied"
+                else -> " active"
+            })
         } else if (state.phoneUse.executionMode == PhoneUseExecutionMode.VIRTUAL_DISPLAY) {
             append("Background sandbox")
         } else {
@@ -319,6 +326,15 @@ internal fun HubScreen(
                         leadingIcon = Icons.Rounded.Settings,
                         showChevron = true,
                         onClick = onOpenAndroidSettings,
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = "Carrier & SIM setup",
+                        summary = "Find the IMEI or SIM details your carrier needs",
+                        leadingIcon = Icons.Rounded.PhonelinkSetup,
+                        showChevron = true,
+                        onClick = onOpenCarrierSetup,
                     )
                 }
                 item {

@@ -84,6 +84,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,6 +127,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -173,6 +175,8 @@ internal fun MapsScreen(
     onOpenWebsite: (String) -> Unit = {},
     onDismissStatus: () -> Unit,
     onTryNetwork: () -> Unit,
+    onViewportCleared: (() -> Unit)? = null,
+    onViewportChanged: ((zoom: Int, north: Double, south: Double, east: Double, west: Double) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
@@ -180,8 +184,18 @@ internal fun MapsScreen(
     val tileStyle = if (isDark) MapTileStyle.DARK else MapTileStyle.LIGHT
     SideEffect { onScreenRendered(tileStyle) }
     val pane = uiState.searchPane?.takeIf { uiState.activeSheet == MapsSheet.NONE }
-    val plane = remember(tileStyle, uiState.cameraCenter, uiState.zoom, uiState.googleMapMissing, uiState.selectedPlace) { Any() }
+    val plane = remember(
+        tileStyle,
+        uiState.cameraCenter,
+        uiState.zoom,
+        uiState.googleMapMissing,
+        uiState.usesCloudRasterMap,
+        uiState.cloudSurface?.providerId,
+        uiState.selectedPlace,
+    ) { Any() }
     var drawn by remember(plane) { mutableStateOf(false) }
+    val canvasVisit = remember(placements, uiState.googleMapMissing, uiState.selectedPlace) { Any() }
+    var centered by remember(plane, uiState.userFix) { mutableStateOf(false) }
     val info = if (drawn && uiState.activeSheet == MapsSheet.NONE) MapsPlacement.Credits(plane) else null
     if (credits != null) {
         if (credits.button != info || credits.from.state !== uiState) {
@@ -215,13 +229,18 @@ internal fun MapsScreen(
             uiState = uiState,
             tileStyle = tileStyle,
             tileLoader = tileLoader,
-            onDrawn = { drawn = it },
+            onDrawn = { complete, dot ->
+                drawn = complete
+                centered = complete && dot
+            },
             renderTileSize = renderTileSize,
             onPanAndZoom = { dx, dy, zoomFactor -> onPanAndZoom(dx, dy, zoomFactor, renderTileSize) },
             onZoomIn = onZoomIn,
             onLongPressMap = onLongPressMap,
+            onViewportCleared = onViewportCleared,
+            onViewportChanged = onViewportChanged,
             // Resize the canvas itself so drawing and long presses agree about the visible center.
-            modifier = Modifier.fillMaxSize().padding(bottom = bottomInset),
+            modifier = Modifier.fillMaxSize().padding(bottom = bottomInset).trackMapsPlacement(placements, MapsPlacement.Canvas),
         )
 
         Box(
@@ -338,9 +357,13 @@ internal fun MapsScreen(
                         shadowElevation = 2.dp,
                     ) {
                         Text(
-                            text = if (uiState.searchResults.any { it.google }) tileStyle.attribution
-                                else uiState.searchAttribution.ifBlank { tileStyle.attribution },
+                            text = when {
+                                uiState.hasGoogleRasterMap -> "Google Maps"
+                                uiState.searchResults.any { it.google } -> tileStyle.attribution
+                                else -> uiState.searchAttribution.ifBlank { tileStyle.attribution }
+                            },
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (uiState.hasGoogleRasterMap) FontWeight.SemiBold else FontWeight.Normal,
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -348,7 +371,13 @@ internal fun MapsScreen(
                         )
                     }
 
+                    val recenter = info != null && uiState.locationPermissionGranted && !uiState.isLocatingUser &&
+                        uiState.emptyMapSearch && (pane == null || pane.size == MapsPlacement.Resize.PEEK)
                     FloatingLocateButton(
+                        modifier = if (recenter) Modifier.trackMapsPlacement(
+                            placements, MapsPlacement.Recenter(canvasVisit, uiState.userFix.takeIf { centered }),
+                        ) else Modifier,
+                        description = if (recenter) RECENTER_LABEL else "Center on my location",
                         isFollowing = uiState.isFollowingUser,
                         isLocating = uiState.isLocatingUser,
                         surfaceColor = floatingSurface,
@@ -409,11 +438,26 @@ private fun MapCreditsPanel(
         onDismissRequest = onClose,
         title = { Text(MAP_CREDITS) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(style.attribution)
-                Text("© OpenStreetMap contributors · ODbL")
-                if (state.searchAttribution.isNotBlank() && state.searchResults.none { it.google }) {
-                    Text(state.searchAttribution)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (state.hasGoogleRasterMap) {
+                    Text("Google Maps", fontWeight = FontWeight.SemiBold)
+                    val copyright = state.viewportCopyright.ifBlank {
+                        state.cloudSurface?.tiles?.attribution.orEmpty().ifBlank { "Map data © Google" }
+                    }
+                    Text(copyright)
+                    val disclosures = state.cloudSurface?.disclosureLines.orEmpty()
+                    if (disclosures.isNotEmpty()) {
+                        Text("Providers receiving searches and route points:")
+                        disclosures.forEach { line -> Text("• $line") }
+                    } else {
+                        Text("Alpha Cloud and Google receive searches and route points.")
+                    }
+                } else {
+                    Text(style.attribution)
+                    Text("© OpenStreetMap contributors · ODbL")
+                    if (state.searchAttribution.isNotBlank() && state.searchResults.none { it.google }) {
+                        Text(state.searchAttribution)
+                    }
                 }
             }
         },
@@ -494,30 +538,74 @@ private fun MapsSlippyCanvas(
     uiState: MapsUiState,
     tileStyle: MapTileStyle,
     tileLoader: AndroidMapsTileLoader,
-    onDrawn: (Boolean) -> Unit,
+    onDrawn: (Boolean, Boolean) -> Unit,
     renderTileSize: Double,
     onPanAndZoom: (dx: Float, dy: Float, zoomFactor: Float) -> Unit,
     onZoomIn: () -> Unit,
     onLongPressMap: (GeoPoint) -> Unit,
+    onViewportCleared: (() -> Unit)? = null,
+    onViewportChanged: ((zoom: Int, north: Double, south: Double, east: Double, west: Double) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tileRevision by tileLoader.revision.collectAsState()
+    val holdMap by rememberUpdatedState(onLongPressMap)
+    val viewportClearedCallback by rememberUpdatedState(onViewportCleared)
+    val viewportCallback by rememberUpdatedState(onViewportChanged)
+    val useCloudTiles = uiState.usesCloudRasterMap
+    val cloudTiles = uiState.cloudSurface?.tiles
     val colors = MaterialTheme.colorScheme
     val routePrimary = AlphaElectricBlue
     val routeGlow = AlphaElectricBlue
     val gpsDotColor = AlphaElectricBlue
     val gpsHaloColor = AlphaElectricBlue
     val gridLineColor = colors.outlineVariant.copy(alpha = 0.25f)
-    val tileColorFilter = remember(tileStyle) {
-        if (tileStyle.applyDarkOledFilter) {
+    // Never apply OSM dark-OLED hue inversion to Cloud/Google raster tiles.
+    val tileColorFilter = remember(tileStyle, useCloudTiles) {
+        if (!useCloudTiles && tileStyle.applyDarkOledFilter) {
             ColorFilter.colorMatrix(ColorMatrix(MapTileColorFilter.DARK_OLED_MATRIX.copyOf()))
         } else {
             null
         }
     }
+    var canvasWidthPx by remember { mutableFloatStateOf(0f) }
+    var canvasHeightPx by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(
+        useCloudTiles,
+        uiState.cloudSurface?.providerId,
+        uiState.cameraCenter,
+        uiState.zoom,
+        canvasWidthPx,
+        canvasHeightPx,
+    ) {
+        // spec/app/maps/credits.md: clear previous area copyright immediately when the camera moves.
+        viewportClearedCallback?.invoke()
+        if (!useCloudTiles || canvasWidthPx <= 0f || canvasHeightPx <= 0f) return@LaunchedEffect
+        val callback = viewportCallback ?: return@LaunchedEffect
+        delay(300L)
+        val tileConfig = uiState.cloudSurface?.tiles
+        val tileZoom = floor(MapsProjection.clampZoom(uiState.zoom)).toInt()
+            .coerceIn(tileConfig?.minZoom ?: 0, tileConfig?.maxZoom ?: 22)
+        val topLeft = MapsProjection.screenOffsetToLatLng(
+            0f, 0f, uiState.cameraCenter, uiState.zoom, canvasWidthPx, canvasHeightPx, renderTileSize,
+        )
+        val bottomRight = MapsProjection.screenOffsetToLatLng(
+            canvasWidthPx, canvasHeightPx, uiState.cameraCenter, uiState.zoom, canvasWidthPx, canvasHeightPx, renderTileSize,
+        )
+        val north = topLeft.latitude.coerceIn(-90.0, 90.0)
+        val south = bottomRight.latitude.coerceIn(-90.0, 90.0)
+        val east = bottomRight.longitude.coerceIn(-180.0, 180.0)
+        val west = topLeft.longitude.coerceIn(-180.0, 180.0)
+        if (north.isFinite() && south.isFinite() && east.isFinite() && west.isFinite() && north > south) {
+            callback(tileZoom, north, south, east, west)
+        }
+    }
 
     Canvas(
         modifier = modifier
+            .onSizeChanged {
+                canvasWidthPx = it.width.toFloat()
+                canvasHeightPx = it.height.toFloat()
+            }
             .pointerInput(renderTileSize) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     if (pan != Offset.Zero || zoom != 1f) {
@@ -525,7 +613,7 @@ private fun MapsSlippyCanvas(
                     }
                 }
             }
-            .pointerInput(uiState.cameraCenter, uiState.zoom, renderTileSize) {
+            .pointerInput(uiState.cameraCenter, uiState.zoom, renderTileSize, uiState.canHoldMap) {
                 detectTapGestures(
                     onDoubleTap = { onZoomIn() },
                     onLongPress = { offset ->
@@ -538,7 +626,7 @@ private fun MapsSlippyCanvas(
                             viewportHeightPx = size.height.toFloat(),
                             tileSize = renderTileSize,
                         )
-                        onLongPressMap(point)
+                        if (uiState.canHoldMap) holdMap(point)
                     },
                 )
             },
@@ -554,12 +642,17 @@ private fun MapsSlippyCanvas(
             viewportWidthPx = size.width,
             viewportHeightPx = size.height,
             renderTileSize = renderTileSize,
+            minTileZoom = if (useCloudTiles && cloudTiles != null) cloudTiles.minZoom else MapsProjection.MIN_ZOOM.toInt(),
+            maxTileZoom = if (useCloudTiles && cloudTiles != null) cloudTiles.maxZoom else MapsProjection.MAX_ZOOM.toInt(),
         )
 
-        val missing = mutableMapOf<TileCoord, TileCacheKey>()
+        val missingOsm = mutableMapOf<TileCoord, TileCacheKey>()
+        val missingCloud = mutableSetOf<TileCoord>()
+        val visibleCoords = if (useCloudTiles) HashSet<TileCoord>(placements.size) else null
         for (placement in placements) {
+            visibleCoords?.add(placement.coord)
             val key = TileCacheKey(style = tileStyle, coord = placement.coord)
-            val bitmap = tileLoader.peekBitmap(key)
+            val bitmap = if (useCloudTiles) tileLoader.peekCloudBitmap(placement.coord) else tileLoader.peekBitmap(key)
             val dstLeft = floor(placement.leftPx).toInt()
             val dstTop = floor(placement.topPx).toInt()
             val dstSize = ceil(placement.tileSizePx).toInt() + 1
@@ -572,10 +665,11 @@ private fun MapsSlippyCanvas(
                     colorFilter = tileColorFilter,
                 )
             } else {
-                missing[key.coord] = key
+                if (useCloudTiles) missingCloud.add(placement.coord) else missingOsm[key.coord] = key
                 val parentDrawn = drawParentTileFallback(
                     tileLoader = tileLoader,
                     style = tileStyle,
+                    useCloudTiles = useCloudTiles,
                     coord = placement.coord,
                     dstOffset = IntOffset(dstLeft, dstTop),
                     dstSize = IntSize(dstSize, dstSize),
@@ -592,10 +686,14 @@ private fun MapsSlippyCanvas(
             }
         }
 
-        onDrawn(placements.isNotEmpty() && missing.isEmpty())
-        tileLoader.requestVisible(missing)
+        val complete = placements.isNotEmpty() && if (useCloudTiles) missingCloud.isEmpty() else missingOsm.isEmpty()
+        if (useCloudTiles) {
+            tileLoader.requestVisibleCloud(missingCloud, visibleCoords.orEmpty())
+        } else {
+            tileLoader.requestVisible(missingOsm)
+        }
         val route = uiState.activeRoute
-        if (route != null && route.geometry.size >= 2) {
+        if (route != null && route.geometry.size >= 2 && (!route.google || uiState.hasGoogleRasterMap)) {
             val path = Path()
             route.geometry.forEachIndexed { index, pt ->
                 val (sx, sy) = MapsProjection.latLngToScreenOffset(
@@ -643,7 +741,7 @@ private fun MapsSlippyCanvas(
         }
 
         uiState.searchResults.forEach { place ->
-            if (!place.canKeepOrShare) return@forEach
+            if (!uiState.canDrawPlaceOnMap(place)) return@forEach
             val (sx, sy) = MapsProjection.latLngToScreenOffset(
                 point = place.point,
                 center = uiState.cameraCenter,
@@ -659,7 +757,7 @@ private fun MapsSlippyCanvas(
         }
 
         val selected = uiState.selectedPlace
-        if (selected != null) {
+        if (selected != null && uiState.canDrawPlaceOnMap(selected)) {
             val (sx, sy) = MapsProjection.latLngToScreenOffset(
                 point = selected.point,
                 center = uiState.cameraCenter,
@@ -674,6 +772,7 @@ private fun MapsSlippyCanvas(
             drawCircle(color = Color.White, radius = 3.5f, center = Offset(sx, sy))
         }
 
+        var centered = false
         val userLoc = uiState.userLocation
         if (userLoc != null) {
             val (ux, uy) = MapsProjection.latLngToScreenOffset(
@@ -684,16 +783,19 @@ private fun MapsSlippyCanvas(
                 viewportHeightPx = size.height,
                 tileSize = renderTileSize,
             )
-            drawCircle(color = gpsHaloColor.copy(alpha = 0.24f), radius = 30f, center = Offset(ux, uy))
+            drawCircle(color = gpsHaloColor.copy(alpha = 0.24f), radius = MAP_DOT_RADIUS, center = Offset(ux, uy))
             drawCircle(color = Color.White, radius = 12f, center = Offset(ux, uy))
             drawCircle(color = gpsDotColor, radius = 8.5f, center = Offset(ux, uy))
+            centered = (Offset(ux, uy) - center).getDistance() <= 1f
         }
+        onDrawn(complete, centered)
     }
 }
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawParentTileFallback(
     tileLoader: AndroidMapsTileLoader,
     style: MapTileStyle,
+    useCloudTiles: Boolean,
     coord: TileCoord,
     dstOffset: IntOffset,
     dstSize: IntSize,
@@ -703,7 +805,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawParentTileFallb
     // Reuse the matching part of a cached tile without making another network request.
     for (levels in 1..2) {
         val ancestor = coord.ancestor(levels) ?: break
-        val bitmap = tileLoader.peekBitmap(TileCacheKey(style, ancestor)) ?: continue
+        val bitmap = if (useCloudTiles) tileLoader.peekCloudBitmap(ancestor) else tileLoader.peekBitmap(TileCacheKey(style, ancestor))
+        if (bitmap == null) continue
         val side = 1 shl levels
         val width = bitmap.width / side
         val height = bitmap.height / side
@@ -991,12 +1094,14 @@ private fun FloatingLocateButton(
     isLocating: Boolean,
     surfaceColor: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    description: String = "Center on my location",
 ) {
     val colors = MaterialTheme.colorScheme
     val active = isFollowing || isLocating
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(50.dp),
+        modifier = modifier.size(50.dp),
         shape = CircleShape,
         color = if (active) AlphaElectricBlue else surfaceColor,
         contentColor = if (active) Color.White else colors.onSurface,
@@ -1013,7 +1118,7 @@ private fun FloatingLocateButton(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.MyLocation,
-                    contentDescription = "Center on my location",
+                    contentDescription = description,
                     tint = if (active) Color.White else colors.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1141,6 +1246,7 @@ private fun MapsBottomSheetContainer(
                             place = place,
                             placements = placements,
                             isSaved = existingSaved != null,
+                            canRequestDirections = uiState.canRequestDirections(place),
                             onName = onNameSelectedPlace.takeIf { uiState.mayName(place) },
                             savedReadable = uiState.savedReadable,
                             onDirections = { onRequestDirections(uiState.travelMode) },
@@ -1165,6 +1271,7 @@ private fun MapsBottomSheetContainer(
                     travelMode = uiState.travelMode,
                     isLoading = uiState.isLoadingRoute,
                     route = uiState.activeRoute,
+                    supportsGuidance = uiState.supportsGuidance(uiState.activeRoute),
                     routeFromFix = uiState.routeFromFix,
                     isNavigating = uiState.isNavigating,
                     activeStepIndex = uiState.activeStepIndex,
@@ -1379,6 +1486,7 @@ private fun PlaceDetailSheet(
     place: MapPlace,
     placements: MapsPlacements,
     isSaved: Boolean,
+    canRequestDirections: Boolean,
     onName: (() -> Unit)?,
     savedReadable: Boolean,
     onDirections: () -> Unit,
@@ -1469,7 +1577,7 @@ private fun PlaceDetailSheet(
         ) {
             Button(
                 onClick = onDirections,
-                enabled = place.canRequestDirections,
+                enabled = canRequestDirections,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = AlphaElectricBlue, contentColor = Color.White),
             ) {
@@ -1576,6 +1684,7 @@ internal fun DirectionsSheet(
     onStartNavigation: () -> Unit,
     onStopNavigation: () -> Unit,
     onClose: () -> Unit,
+    supportsGuidance: Boolean = route?.supportsGuidance == true,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
@@ -1670,12 +1779,12 @@ internal fun DirectionsSheet(
                 Text("Calculating route...", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
         } else if (route != null) {
-            if (!route.supportsGuidance || !routeFromFix) {
+            if (!supportsGuidance || !routeFromFix) {
                 Text(
                     text = when {
                         route.source == MapsDataSource.DIRECT_GEODESIC ->
                             "No route available. The line shows distance only."
-                        !route.supportsGuidance -> "Route preview only. Turn guidance is unavailable."
+                        !supportsGuidance -> "Route preview only. Turn guidance is unavailable."
                         else -> "Preview from the selected starting point. Use your current location for guidance."
                     },
                     color = colors.onSurface,
