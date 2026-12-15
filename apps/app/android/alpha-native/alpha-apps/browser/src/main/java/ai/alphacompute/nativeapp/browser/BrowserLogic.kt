@@ -931,6 +931,60 @@ class BrowserStore(
         return true
     }
 
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    fun onWebAddressReplaced(
+        load: BrowserLoad,
+        url: String,
+        title: String?,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+    ): Boolean {
+        val tabId = load.tabId
+        revokeStaleSearches()
+        val targetBefore = _uiState.value.tabs.firstOrNull(load::matches) ?: return false
+        if (!targetBefore.committed || targetBefore.isLoading || targetBefore.errorMessage != null || targetBefore.stopped) {
+            return false
+        }
+        val effectiveUrl = BrowserUrlEngine.sanitizeWebUrl(url) ?: return false
+        if (!BrowserUrlEngine.sameOrigin(targetBefore.url, effectiveUrl) || effectiveUrl == targetBefore.url) {
+            return false
+        }
+        val stamp = nowMs()
+        val effectiveTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: targetBefore.title.takeIf { it != "New Tab" }
+            ?: BrowserUrlEngine.displayHost(effectiveUrl).ifBlank { "New Tab" }
+        val urlSensitive = !targetBefore.isPrivate && BrowserUrlEngine.isSensitivePageUrl(effectiveUrl)
+        val canonicalChanged = AlphaContextContract.canonicalHttpUrl(effectiveUrl) !=
+            AlphaContextContract.canonicalHttpUrl(targetBefore.url)
+        _uiState.update { state ->
+            val updatedTabs = state.tabs.map { tab ->
+                if (tab.id == tabId) {
+                    tab.copy(
+                        url = effectiveUrl,
+                        title = effectiveTitle,
+                        canGoBack = canGoBack,
+                        canGoForward = canGoForward,
+                        updatedEpochMs = stamp,
+                        pageText = "",
+                        pageTextTruncated = false,
+                        pageTextCapturedAtMs = 0L,
+                        pageTextSensitive = if (tab.isPrivate) false else urlSensitive || tab.pageTextSensitive,
+                    )
+                } else {
+                    tab
+                }
+            }
+            val shouldSyncOmnibox = state.activeTabId == tabId && !state.isEditingOmnibox
+            state.copy(
+                tabs = updatedTabs,
+                omniboxText = if (shouldSyncOmnibox) effectiveUrl else state.omniboxText,
+                findState = if (state.activeTabId == tabId && canonicalChanged) FindInPageState() else state.findState,
+            )
+        }
+        persistNormalTabs()
+        return true
+    }
+
     fun onWebNavigationError(tabId: String, description: String, load: BrowserLoad? = null) {
         revokeStaleSearches()
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return

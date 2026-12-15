@@ -257,6 +257,23 @@ object BrowserUrlEngine {
         return clean.startsWith("https://", ignoreCase = true)
     }
 
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    fun sameOrigin(firstUrl: String?, secondUrl: String?): Boolean {
+        val first = sanitizeWebUrl(firstUrl) ?: return false
+        val second = sanitizeWebUrl(secondUrl) ?: return false
+        val a = runCatching { URI(first) }.getOrNull() ?: return false
+        val b = runCatching { URI(second) }.getOrNull() ?: return false
+        val schemeA = a.scheme?.lowercase(Locale.ROOT) ?: return false
+        val schemeB = b.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (schemeA != schemeB) return false
+        val hostA = a.host?.lowercase(Locale.ROOT).orEmpty()
+        val hostB = b.host?.lowercase(Locale.ROOT).orEmpty()
+        if (hostA.isEmpty() || hostA != hostB) return false
+        fun effectivePort(uri: URI, scheme: String): Int =
+            if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+        return effectivePort(a, schemeA) == effectivePort(b, schemeB)
+    }
+
     fun isSensitivePageUrl(rawUrl: String?): Boolean {
         val clean = sanitizeWebUrl(rawUrl) ?: return true
         if (isAlphaAppLinkCallback(clean)) return true

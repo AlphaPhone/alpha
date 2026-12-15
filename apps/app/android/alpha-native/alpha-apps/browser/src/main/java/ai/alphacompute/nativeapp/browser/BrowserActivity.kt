@@ -141,6 +141,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onExternalScheme = ::openExternalLink,
             onReleaseDownload = ::reviewReleaseDownload,
             onPageTextExtracted = store::onWebPageTextExtracted,
+            onAddressReplaced = store::onWebAddressReplaced,
             isCurrentSearch = store::isCurrentSearch,
             onSearchForm = { id, seq, form, field ->
                 if (topVisit.active && isActivityResumed && AlphaCrossAppIntents.isUnlocked(this)) {
