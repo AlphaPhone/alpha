@@ -252,14 +252,14 @@ jobs:
             test -s "$receipts/suite-receipt.json"
             install -m 600 "$receipts/suite-receipt.json" "$archive/suite-receipt.json"
           fi
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: inputs.pixel_run != ''
         with:
           name: pixel-publication-inputs-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pixel-publication-inputs
           if-no-files-found: error
           retention-days: 90
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: os-publish-ledger-${{ github.run_id }}-${{ github.run_attempt }}

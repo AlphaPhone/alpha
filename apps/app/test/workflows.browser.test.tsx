@@ -636,6 +636,240 @@ it.each([{ account: "signed in", signedIn: true }, { account: "signed out", sign
   expect((await workflow.runPromise(Clock.use((machine) => machine.get()))).handoff.id).toBe(0);
 });
 
+it('Blocks a reviewed removal while Run now awaits an answer (spec/app/workflows/index.md, "Story: Change a workflow"; spec/app/workflows/runs.md, "Story: Run a workflow now")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  world.workflows.refuseRun = true;
+  const { id, name, versionId } = world.workflows.statement;
+  const { agent } = services(world);
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await openOver(fakeWorld(world, { agent: async (request) => {
+    if (request.method === "POST" && new URL(request.url).pathname === `/api/workflow/workflows/${id}/run`) {
+      requested.resolve();
+      await release.promise;
+    }
+    return agent(request);
+  } }), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.getByRole("list", { name: "Workflows", exact: true }).getByText(name, { exact: true }).click();
+  await expect.element(action("Run now")).toBeVisible();
+  await action("Workflow actions").click();
+  await page.getByRole("menuitem", { name: "Remove workflow", exact: true }).click();
+  const remove = page.getByRole("group", { name: "Review workflow change" }).getByRole("button", { name: "Remove", exact: true });
+  await expect.element(remove).toBeEnabled();
+  try {
+    await action("Run now").click();
+    await action("Confirm run").click();
+    await requested.promise;
+    await expect.element(remove).toBeDisabled();
+    expect(world.workflows.changes).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+  await expect.element(remove).toBeEnabled();
+  await remove.click();
+  await expect.poll(() => world.workflows.changes).toEqual([{ operation: "remove", version: versionId }]);
+});
+
+function renameControls() {
+  const action = (name: string) => page.getByRole("button", { name, exact: true });
+  const review = page.getByRole("group", { name: "Review workflow change", exact: true });
+  const openName = async () => {
+    await action("Workflow actions").click();
+    await page.getByRole("menuitem", { name: "Change", exact: true }).click();
+    return page.getByRole("textbox", { name: "Workflow name" });
+  };
+  return { action, review, openName };
+}
+
+// spec/app/workflows/index.md, "Story: Change a workflow"
+it.each(["same version", "newer version", "offline release", "verification retry"])(
+  'Reopens a pending rename (%s) (spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart")', async (scenario) => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  world.workflows.statement.description = "Household archive";
+  const original = world.workflows.statement;
+  const proposal = "April statement";
+  const path = `/api/workflow/workflows/${original.id}/metadata`;
+  const { agent } = services(world);
+  const writes: Record<string, unknown>[] = [];
+  const checks: string[] = [];
+  let receipt: Record<string, unknown> | null = null;
+  let capabilitiesAvailable = true;
+  const launch = async (failDetail = false) => {
+    const { close } = await openOver(fakeWorld(world, { agent: async (request) => {
+      const url = new URL(request.url);
+      if (!capabilitiesAvailable && url.pathname === "/api/client-devices/capabilities") return Response.json({}, { status: 503 });
+      if (request.method === "GET" && url.pathname.startsWith(`${path}-mutations/`)) {
+        checks.push(url.pathname);
+        return Response.json({ mutationId: writes[0]?.mutationId, receipt });
+      }
+      if (request.method !== "POST" || url.pathname !== path) return agent(request);
+      const body = await readJsonBody(request);
+      writes.push(body);
+      if (writes.length === 1) return Response.json({}, { status: 503 });
+      const { mutationId, expectedVersionId, name, description } = body;
+      if (typeof name !== "string" || expectedVersionId !== world.workflows.statement.versionId) return new Response(null, { status: 409 });
+      const versionId = `${original.id}-v4`;
+      world.workflows.statement = { ...original, name, versionId };
+      receipt = { mutationId, workflowId: original.id, previousVersionId: expectedVersionId, versionId,
+        name, description, active: original.active, appliedAt: "2026-11-24T08:00:00.000Z" };
+      return Response.json({ receipt });
+    } }), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
+    const row = page.getByRole("list", { name: "Workflows", exact: true }).getByText(original.name, { exact: true });
+    await expect.element(row).toBeVisible();
+    if (failDetail) capabilitiesAvailable = false;
+    await row.click();
+    return close;
+  };
+  const { action, review, openName } = renameControls();
+  const close = await launch();
+  const field = await openName();
+  await field.fill(proposal);
+  await action("Review").click();
+  await expect.element(review.getByText(proposal, { exact: false })).toBeVisible();
+  await action("Rename").click();
+  await expect.element(action("Check change")).toBeVisible();
+  const mutationId = writes[0]?.mutationId;
+  if (typeof mutationId !== "string") throw new Error("The rename did not reach the workflow");
+  const pending = { mutationId, expectedVersionId: original.versionId, name: proposal, description: original.description };
+  expect(writes).toEqual([pending]);
+  await close();
+
+  const noResend = async () => {
+    await expect.element(action("Review the same change")).not.toBeInTheDocument();
+    await expect.element(action("Send again")).not.toBeInTheDocument();
+    await expect.element(page.getByText(proposal, { exact: false })).not.toBeInTheDocument();
+    expect(writes).toEqual([pending]);
+  };
+  if (scenario === "same version") {
+    const owner = world.notes.ownerIdentity;
+    world.notes.ownerIdentity = "second-account";
+    const closeOther = await launch();
+    await expect.element(action("Run now")).toBeVisible();
+    await expect.element(action("Check change")).not.toBeInTheDocument();
+    await noResend();
+    expect(checks).toEqual([]);
+    await closeOther();
+    world.notes.ownerIdentity = owner;
+  } else if (scenario === "newer version") {
+    world.workflows.statement = { ...original, versionId: `${original.id}-v5` };
+  }
+  const closeReopened = await launch(scenario === "verification retry");
+  if (scenario === "verification retry") {
+    await expect.element(action("Retry")).toBeVisible();
+    await expect.element(action("Workflow actions")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("switch", { name: `Turn ${original.name} on or off` })).not.toBeInTheDocument();
+    await noResend();
+    capabilitiesAvailable = true;
+    await action("Retry").click();
+  }
+  await action("Check change").click();
+  if (scenario === "offline release") {
+    const release = action("Allow a different change");
+    await expect.element(action("Review the same change")).toBeVisible();
+    await expect.element(release).toBeVisible();
+    capabilitiesAvailable = false;
+    await release.click();
+    await expect.element(release).not.toBeInTheDocument();
+    await closeReopened();
+    capabilitiesAvailable = true;
+    await launch();
+    await expect.element(action("Workflow actions")).toBeVisible();
+    await expect.element(action("Check change")).not.toBeInTheDocument();
+    await expect.element(release).not.toBeInTheDocument();
+    await noResend();
+    expect(checks).toEqual([`${path}-mutations/${mutationId}`]);
+    return;
+  }
+  if (scenario === "newer version") {
+    await expect.element(page.getByText("Not applied", { exact: true })).toBeVisible();
+    await noResend();
+    expect(checks).toEqual([`${path}-mutations/${mutationId}`]);
+    return;
+  }
+  await action("Review the same change").click();
+  await expect.element(review.getByText(proposal, { exact: false })).toBeVisible();
+  expect(checks).toEqual([`${path}-mutations/${mutationId}`]);
+  expect(writes).toEqual([pending]);
+  await action("Send again").click();
+  await expect.element(page.getByRole("heading", { name: proposal, exact: true }).first()).toBeVisible();
+  expect(writes).toEqual([pending, pending]);
+});
+
+// spec/app/workflows/index.md, "Story: Change a workflow"
+it.each(["pending", "applied", "newer"])(
+  'Checks an older rename (%s) (spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart")', async (scenario) => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true };
+  const original = world.workflows.statement;
+  const mutation = "9e0058bc-a9b7-4281-abd4-6c94c69dc767";
+  const key = `alpha/workflows/change/${encodeURIComponent(world.notes.owner)}/${encodeURIComponent(original.id)}`;
+  localStorage.setItem(key, JSON.stringify({ id: 7, mutation, workflowId: original.id, version: original.versionId, change: "Rename" }));
+  const current = scenario === "pending" ? original : { ...original, versionId: `${original.id}-v4`, name: "Updated statement" };
+  world.workflows.statement = current;
+  const receipt = (mutationId: string, previousVersionId: string) => {
+    const { versionId, name, description, active } = world.workflows.statement;
+    return { mutationId, workflowId: original.id, previousVersionId, versionId, name, description, active, appliedAt: "2026-11-24T08:00:00.000Z" };
+  };
+  const { agent } = services(world);
+  const path = `/api/workflow/workflows/${original.id}/metadata`;
+  const writes: Record<string, unknown>[] = [];
+  let checks = 0;
+  const launch = async () => {
+    const { close } = await openOver(fakeWorld(world, { agent: async (request) => {
+      const url = new URL(request.url);
+      if (request.method === "GET" && url.pathname === `${path}-mutations/${mutation}`) {
+        checks += 1;
+        return Response.json({ mutationId: mutation, receipt: scenario === "applied" ? receipt(mutation, original.versionId) : null });
+      }
+      if (request.method !== "POST" || url.pathname !== path) return agent(request);
+      const body = await readJsonBody(request);
+      writes.push(body);
+      const { mutationId, expectedVersionId, name } = body;
+      if (typeof mutationId !== "string" || mutationId === mutation || expectedVersionId !== current.versionId || typeof name !== "string") {
+        return new Response(null, { status: 409 });
+      }
+      world.workflows.statement = { ...current, name, versionId: `${original.id}-v5` };
+      return Response.json({ receipt: receipt(mutationId, current.versionId) });
+    } }), only("notice", "view:Workflows"), { world, surface: { mode: "app", view: "Workflows" } });
+    await page.getByRole("list", { name: "Workflows", exact: true }).getByText(current.name, { exact: true }).click();
+    return close;
+  };
+  const { action, review, openName } = renameControls();
+  const close = await launch();
+  await action("Check change").click();
+  const release = action("Allow a different change");
+  await expect.element(scenario === "pending" ? release : action("Workflow actions")).toBeVisible();
+  await expect.element(action("Review the same change")).not.toBeInTheDocument();
+  await expect.element(action("Send again")).not.toBeInTheDocument();
+  await expect.element(review).not.toBeInTheDocument();
+  if (scenario === "applied") await expect.element(page.getByText("Not applied", { exact: true })).not.toBeInTheDocument();
+  if (scenario === "pending") await release.click();
+  await expect.element(action("Workflow actions")).toBeVisible();
+  expect(checks).toBe(1);
+  expect(writes).toEqual([]);
+  await close();
+
+  await launch();
+  const field = await openName();
+  await expect.element(field).toHaveValue(current.name);
+  const proposal = "Fresh statement";
+  await field.fill(proposal);
+  await action("Review").click();
+  await expect.element(review.getByText(proposal, { exact: false })).toBeVisible();
+  expect(writes).toEqual([]);
+  await action("Rename").click();
+  await expect.element(page.getByRole("heading", { name: proposal, exact: true }).first()).toBeVisible();
+  expect(writes).toEqual([{
+    mutationId: expect.any(String) as unknown, expectedVersionId: current.versionId, name: proposal, description: current.description,
+  }]);
+});
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Open routine after cancelling and confirming a rename (spec/app/workflows/index.md, "Story: Change a workflow")', async () => {
   onTestFinished(closeAll);

@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Validate immutable carrier inputs
@@ -58,7 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/embedding-artifacts.py --prepare-carrier
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         id: receipt
         with:
           name: embedding-semantic-qualification-${{ github.run_id }}

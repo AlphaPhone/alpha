@@ -92,7 +92,7 @@ jobs:
           test "$(stat -f -c %T /dev/shm)" = tmpfs
           mkdir -p artifacts
           pnpm -s release custody --out artifacts/release-custody-proof.json --scratch /dev/shm
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: release-custody-proof-${{ github.sha }}-${{ github.run_id }}
           path: apps/app/artifacts/release-custody-proof.json

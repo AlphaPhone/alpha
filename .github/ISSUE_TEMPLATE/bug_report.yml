@@ -1,0 +1,65 @@
+name: Bug report
+description: Report a bug in Alpha or the launcher
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue. Please do **not** report security vulnerabilities here — use [private vulnerability reporting](https://github.com/AlphaPhone/alpha/security/advisories/new) instead.
+  - type: input
+    id: launcher-version
+    attributes:
+      label: Launcher / app version
+      description: Version shown in Settings or the release tag
+      placeholder: e.g. 0.4.2
+    validations:
+      required: true
+  - type: input
+    id: phone-model
+    attributes:
+      label: Phone model
+      placeholder: e.g. Pixel 8, Pixel 9 Pro
+    validations:
+      required: true
+  - type: input
+    id: android-version
+    attributes:
+      label: Android version
+      placeholder: e.g. Android 15
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Agent mode
+      default: 2
+      options:
+        - Local (on-device)
+        - Cloud
+        - Unknown / Not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to trigger the issue
+      placeholder: |
+        1. Open...
+        2. Tap...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+    validations:
+      required: true

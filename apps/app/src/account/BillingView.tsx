@@ -7,7 +7,7 @@ import { type Notice as BillingNotice, quiet as billingQuiet } from "../../gen/a
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
 import type { Notice as ChangeNotice } from "../../gen/app__account__change.ts";
 import { useMachine as useChange } from "../../gen/app__account__change.react.ts";
-import { mayShareReferral, type Notice as CodesNotice } from "../../gen/app__account__codes.ts";
+import { mayShareReferral, type Codes, type Notice as CodesNotice } from "../../gen/app__account__codes.ts";
 import { useMachine as useCodes } from "../../gen/app__account__codes.react.ts";
 import { aiOn, type Standing } from "../../gen/app__account__plan.ts";
 import { useMachine as usePlan } from "../../gen/app__account__plan.react.ts";
@@ -23,7 +23,7 @@ import { billingSubscription } from "./profile.vibe";
 import { permitsAction, samePlan } from "./change-cloud.vibe";
 import { ChangeReviewPort, type ChangeReview, chooseChange, confirmReviewedChange, dismissReviewedChange, payInvoice } from "./change.vibe";
 import { ConfirmBillingOwner } from "./ManagePlan.tsx";
-import { codeStorageIssue } from "./codes.vibe";
+import { codeReceipt, codeStorageIssue, giftValue, referralReceipt } from "./codes.vibe";
 import { billingInFront, checkPanelChange, openInvoiceLink } from "./machines.vibe";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
@@ -68,22 +68,52 @@ const codesNotices: Partial<Record<CodesNotice, string>> = {
   ReferralInvalid: "Invalid referral code",
   ReferralUsed: "Referral already applied",
   ReferralRefused: "Couldn’t apply referral",
-  OutcomeUnknown: "Rechecking plan…",
+  OutcomeUnknown: "Couldn’t confirm this code",
 };
+
+// spec/app/account/codes.md, "One code is under way at a time, none while any outcome is unknown, and a code whose outcome was unknown is never sent again"
+type CodeDraft = {
+  readonly text: string;
+  readonly authority: string;
+  readonly receipt?: string;
+};
+
+function useCodeDraft(kind: "gift" | "referral", state: Codes | undefined) {
+  const [draft, setDraft] = useState<CodeDraft>();
+  const current = draft?.authority === state?.authority ? draft : undefined;
+  const value = current?.text ?? "";
+  const invalid = current?.receipt !== undefined && (!current.receipt || state?.unknown.includes(current.receipt) === true);
+  const check = current?.receipt ?? "";
+  const edit = (text: string) => {
+    if (!state || !text) {
+      setDraft(undefined);
+      return;
+    }
+    const next = { text, authority: state.authority };
+    setDraft(next);
+    if (!text.trim()) return;
+    const digest = kind === "gift" ? codeReceipt(next.authority, giftValue(text)) : referralReceipt(next.authority, text, state.unknown);
+    const finish = (receipt: string) => setDraft((active) => active === next ? { ...next, receipt } : active);
+    void digest.then(finish, () => finish(""));
+  };
+  return { value, edit, invalid, check };
+}
 
 /** Gift/promo code redemption and referral sharing/application card. */
 function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly runtime: AccountRuntime; readonly signIn: number; readonly elsewhere: boolean; readonly showRedemption: boolean }) {
   const codes = useTimed(runtime, useCodes);
   const shelf = useAccountShelf(runtime);
-  const [redeemInput, setRedeemInput] = useState("");
-  const [referralInput, setReferralInput] = useState("");
   const codeState = codes.state;
+  const gift = useCodeDraft("gift", codeState);
+  const friend = useCodeDraft("referral", codeState);
   if (!codeState) return null;
   const referral = shelf.referral;
   const front = runtime.runSyncExit(billingInFront);
   const foreground = Exit.isSuccess(front) && front.value;
-  const redeem = { type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
-  const applyReferral = { type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
+  const redeem = { type: "redeem", code: gift.value.trim(), signIn, origin: "ByOwner", elsewhere } as const;
+  const applyReferral = { type: "applyReferral", code: friend.value.trim(), signIn, origin: "ByOwner", elsewhere } as const;
+  const canRedeem = codes.can({ ...redeem, code: gift.check });
+  const canApply = codes.can({ ...applyReferral, code: friend.check });
 
   return (
     <Card className="space-y-3 p-4">
@@ -93,8 +123,8 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
         className="flex items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!codes.can(redeem)) return;
-          setRedeemInput("");
+          if (!canRedeem) return;
+          gift.edit("");
           void codes.send(redeem);
         }}
       >
@@ -104,8 +134,9 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
             id="account-redeem-code"
             data-secret=""
             placeholder="GIFT-XXXX"
-            value={redeemInput}
-            onChange={(event) => setRedeemInput(event.target.value)}
+            value={gift.value}
+            invalid={gift.invalid}
+            onChange={(event) => gift.edit(event.target.value)}
           />
         </div>
         <Button
@@ -114,7 +145,7 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
           consequence="outward"
           data-story='spec/app/account/codes.md, "Story: Redeem a code"' data-quint="redeem"
           loading={codeState.redeem.outcome === "Sent"}
-          disabled={!codes.can(redeem)}
+          disabled={!canRedeem}
         >
           Redeem
         </Button>
@@ -125,8 +156,8 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
         className="flex items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!codes.can(applyReferral)) return;
-          setReferralInput("");
+          if (!canApply) return;
+          friend.edit("");
           void codes.send(applyReferral);
         }}
       >
@@ -136,8 +167,9 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
             id="account-referral-code"
             data-secret=""
             placeholder="FRIEND-2026"
-            value={referralInput}
-            onChange={(event) => setReferralInput(event.target.value)}
+            value={friend.value}
+            invalid={friend.invalid}
+            onChange={(event) => friend.edit(event.target.value)}
           />
         </div>
         <Button
@@ -147,7 +179,7 @@ function CodesCard({ runtime, signIn, elsewhere, showRedemption }: { readonly ru
           consequence="outward"
           data-story='spec/app/account/codes.md, "Story: Share or apply a referral"' data-quint="applyReferral"
           loading={codeState.apply.outcome === "Sent"}
-          disabled={!codes.can(applyReferral)}
+          disabled={!canApply}
         >
           Apply referral
         </Button>
@@ -305,6 +337,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
     && shelf.identity !== undefined && authorityOf(shelf.identity) === sesState.authority;
   const verifyPortal = ownerCurrent && shelf.verifyOwnerRequested && billState.goal === "Portal" && billState.notice === "BrowserUnopened";
   const isMember = planState.standing === "Member";
+  const paymentDue = ownerCurrent && isMember && shelf.subscription?.plan.tag === "PlanPaid" && shelf.subscription.plan.warning;
   const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
   const includedUsage = shelf.snapshot?.includedPlanUsage === true;
   const meteredUsage = shelf.snapshot !== undefined && !includedUsage
@@ -314,6 +347,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const billingTier = managingSubscription?.planKey === "pro_monthly" ? "Pro" : "Plus";
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = billingTier === "Pro" ? "Plus" : "Pro";
+  const checking = planState.check.status === "Loading";
+  const retryPlan = planState.standing === "Unavailable" || planState.standing === "Lapsed" || codeState.unsettled;
   const offersCurrent = ownerCurrent && billState.offers.status === "Loaded";
   const billingBusy = !billingQuiet(billState);
   const verifying = chgState.notice === "ConfirmItIsYou";
@@ -338,11 +373,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           />
         </div>
         {!localAiActive && (!personalCompute || isMember) ? (
-          <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
+          <p role="status" className="text-sm text-muted-foreground">{paymentDue ? "Payment due" : standingLabels[planState.standing]}</p>
         ) : null}
-        {isMember && shelf.subscription?.plan.tag === "PlanPaid" && shelf.subscription.plan.warning && (
-          <p className="text-sm text-muted-foreground">Payment due</p>
-        )}
         {includedUsage ? <p className="text-sm text-muted-foreground">{lifetimePlan ? "Unlimited cloud usage · Free for life" : "Unlimited cloud usage included in your plan"}</p>
           : personalCompute ? <p className="text-sm text-muted-foreground">Unlimited cloud chat and speech · Free for life</p> : null}
         {lifetimePlan && managingSubscription ? <p className="text-sm text-muted-foreground">Paid subscription: Alpha {billingTier}</p> : null}
@@ -365,10 +397,12 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           </div>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          {(planState.standing === "Unavailable" || planState.standing === "Lapsed") && plan.can({ type: "checkNow", signIn }) ? (
+          {retryPlan && plan.can({ type: "checkNow", signIn }) ? (
             <Button
               size="sm"
               variant="secondary"
+              aria-label="Retry plan check"
+              disabled={checking}
               onClick={() => { void plan.send({ type: "checkNow", signIn }); }}
             >
               <RefreshCw aria-hidden className="size-3.5" />
@@ -472,7 +506,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant={codeState.notice === "Redeemed" || codeState.notice === "ReferralApplied" ? "info" : "warn"}
           action={<Button size="sm" variant="ghost" onClick={() => { void codes.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          {codeStorageIssue(codeState) ?? codesNotices[codeState.notice]}
+          {codeState.notice === "OutcomeUnknown" && codeState.unsettled
+            ? checking ? "Rechecking plan…" : "Check your plan before using another code"
+            : codeStorageIssue(codeState) ?? codesNotices[codeState.notice]}
         </Banner>
       ) : null}
 

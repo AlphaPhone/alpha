@@ -187,6 +187,9 @@ async function submitInput(selector: string, value: string) {
     return found;
   });
   await drawn(() => typeInto(field, value));
+  if (field.id === "account-referral-code" || field.id === "account-redeem-code") {
+    await vi.waitFor(() => expect(field.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled).toBe(false));
+  }
   await drawn(() => { field.form?.requestSubmit(); });
 }
 
@@ -1319,6 +1322,41 @@ describe("Account", () => {
     expect(scene.billingRequests).toHaveLength(1);
   });
 
+  it('keeps a late payment warning with its owner in Billing (spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
+    const { now, snapshot } = accountScene();
+    if (!snapshot.subscription) throw new Error("Expected a subscription");
+    const { alpha, runtime, scene } = await bootAccount({
+      now, snapshot: { ...snapshot, subscription: { ...snapshot.subscription, status: "past_due" } },
+    });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.tier === "Plus");
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    const billingPanel = () => document.querySelector('[role="tabpanel"][data-state="active"]');
+    const standing = () => billingPanel()?.querySelector('[role="status"]')?.textContent;
+    const paymentWarnings = () => billingPanel()?.textContent?.match(/Payment due/gu) ?? [];
+    expect(standing()).toBe("Payment due");
+    expect(paymentWarnings()).toHaveLength(1);
+    expect(button("Manage billing")).toBeDefined();
+
+    const former = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const delayed = Promise.withResolvers<void>();
+    scene.holdSnapshot = delayed.promise;
+    scene.userId = "new-owner";
+    scene.credentialId = "new-credential";
+    scene.snapshot = makeSnapshot({ nowMs: now, planKey: "pro_monthly" });
+    try {
+      await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
+      await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
+      await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+      expect(paymentWarnings()).toHaveLength(0);
+    } finally {
+      delayed.resolve();
+    }
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.tier === "Pro");
+    expect(standing()).toBe("Active");
+    expect(button("Manage billing")).toBeDefined();
+  });
+
   it.each(["account switch", "credential renewal"] as const)('retires invoice rows and delayed reads on %s (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async (change) => {
     const { runtime, scene } = await bootFreeAccount();
     const shelf = await runtime.runPromise(AccountShelf);
@@ -1680,7 +1718,7 @@ describe("Account", () => {
     { status: 409, error: "referral_already_applied", notice: "ReferralUsed", message: "Referral already applied" },
     { status: 409, error: "billing_state_conflict", notice: "ReferralRefused", message: "Couldn’t apply referral" },
     { status: 404, error: "not_found", notice: "ReferralInvalid", message: "Invalid referral code" },
-    { status: 503, error: "service_unavailable", notice: "OutcomeUnknown", message: "Rechecking plan…" },
+    { status: 503, error: "service_unavailable", notice: "OutcomeUnknown", message: "Couldn’t confirm this code" },
   ])("reports the referral outcome for $error in Billing", async ({ status, error, notice, message }) => {
     const { alpha, scene, runtime } = await bootFreeAccount({ applyReferralFailure: { status, error } });
     await openAccountTab(alpha, "Billing");
@@ -1689,6 +1727,70 @@ describe("Account", () => {
     expect((await runtime.runPromise(Codes.Machine.use((m) => m.get()))).notice).toBe(notice);
     expect(scene.codeCredentials).toEqual([scene.credentialId]);
     await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+  });
+
+  // spec/app/account/codes.md, "One code is under way at a time, none while any outcome is unknown, and a code whose outcome was unknown is never sent again"
+  it.each(["redeem", "applyReferral"] as const)("keeps an uncertain %s disabled after a plan recheck", async (type) => {
+    const gift = type === "redeem";
+    const { alpha, runtime, scene } = await bootFreeAccount(gift
+      ? { redeemOutcome: "unavailable" }
+      : { applyReferralFailure: { status: 503, error: "service_unavailable" } });
+    await openAccountTab(alpha, "Billing");
+    const fieldId = gift ? "#account-redeem-code" : "#account-referral-code";
+    const label = gift ? "Redeem" : "Apply referral";
+    const original = gift ? "ABCD-2345-EFGH-6789" : "FRIEND-2026";
+    await submitInput(fieldId, original);
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === "OutcomeUnknown" && !c.unsettled);
+    const prior = await runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    const input = document.querySelector<HTMLInputElement>(fieldId);
+    if (!input?.form) throw new Error("Expected the code form");
+    const blocked = gift ? "abcd2345efgh6789" : "  friend-2026 ";
+    await drawn(() => typeInto(input, blocked));
+    await vi.waitFor(() => expect(input.getAttribute("aria-invalid")).toBe("true"));
+    expect(button(label)?.disabled).toBe(true);
+    await drawn(() => input.form?.requestSubmit());
+    await drawn(() => button(label)?.click());
+    expect(input.value).toBe(blocked);
+    expect(scene.codeCredentials).toEqual([scene.credentialId]);
+    const after = await runtime.runPromise(Codes.Machine.use((m) => m.get()));
+    expect([after.redeem.id, after.apply.id]).toEqual([prior.redeem.id, prior.apply.id]);
+    expect(document.body.textContent).not.toContain("Rechecking plan…");
+
+    scene.redeemOutcome = "ok";
+    delete scene.applyReferralFailure;
+    await drawn(() => typeInto(input, gift ? "ABCD-2345-EFGH-6790" : "FRIEND-2027"));
+    await vi.waitFor(() => expect(button(label)?.disabled).toBe(false));
+    await press(label, type);
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === (gift ? "Redeemed" : "ReferralApplied"));
+    expect(scene.codeCredentials).toEqual([scene.credentialId, scene.credentialId]);
+  });
+
+  // spec/app/account/codes.md, "One code is under way at a time, none while any outcome is unknown, and a code whose outcome was unknown is never sent again"
+  it("lets an existing member retry a failed plan read without resending the code", async () => {
+    const { alpha, runtime, scene } = await bootAccount({ redeemOutcome: "unavailable" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await openAccountTab(alpha, "Billing");
+    scene.snapshotStatus = 503;
+    await submitInput("#account-redeem-code", "ABCD-2345-EFGH-6789");
+    await waitFor(runtime, Codes.Machine, (c) => c.unsettled);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.check.status === "Failed");
+    const retry = () => button("Retry plan check");
+    await vi.waitFor(() => expect(retry()?.disabled).toBe(false));
+    const held = Promise.withResolvers<void>();
+    scene.holdSnapshot = held.promise;
+    scene.snapshotStatus = 200;
+    try {
+      await drawn(() => retry()?.click());
+      await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+      await vi.waitFor(() => expect(retry()?.disabled).toBe(true));
+      expect(document.body.textContent).toContain("Rechecking plan…");
+      expect(scene.codeCredentials).toEqual([scene.credentialId]);
+    } finally {
+      held.resolve();
+    }
+    await waitFor(runtime, Codes.Machine, (c) => !c.unsettled);
+    expect(retry()).toBeUndefined();
+    expect(scene.codeCredentials).toEqual([scene.credentialId]);
   });
 
   // spec/app/account/codes.md, "Story: Keep codes to their sign-in"
@@ -3612,11 +3714,11 @@ describe("Account", () => {
     };
     expectPurchasesHidden();
     await drawn(() => deferred.resolve());
-    await vi.waitFor(() => expect(button("Retry")).toBeDefined());
+    await vi.waitFor(() => expect(button("Retry plan check")).toBeDefined());
     expectPurchasesHidden();
 
     scene.snapshotStatus = 200;
-    await press("Retry");
+    await press("Retry plan check");
     await waitFor(runtime, Plan.Machine, (plan) => plan.standing === (lifetime ? "Member" : "Unfunded"));
     await vi.waitFor(() => {
       expect(document.querySelector("#account-referral-code")).not.toBeNull();
