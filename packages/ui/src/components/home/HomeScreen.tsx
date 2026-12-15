@@ -105,7 +105,7 @@ export function HomeScreen({
   }, [first]);
   const paused = covered && !portraitEditBar;
   return (
-    <div inert={paused || undefined} data-screen-shown={paused && cardsInert && !adding && !held ? "" : undefined} className={cn("@container flex h-full min-h-0 flex-1 flex-col bg-background text-base text-foreground", className)}>
+    <div data-alpha-launcher-home={launcher ? "" : undefined} inert={paused || undefined} data-screen-shown={paused && cardsInert && !adding && !held ? "" : undefined} className={cn("@container flex h-full min-h-0 flex-1 flex-col bg-background text-base text-foreground", className)}>
       <div ref={scrollRef} className={cn(dockClearance, homeSpacing, "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain")}>
         <div className={cn("shrink-0", launcher ? "min-h-[max(calc(var(--alpha-home-spacing)*16),calc(var(--alpha-safe-top)+--spacing(3)))]" : "min-h-[calc(var(--alpha-safe-top)+var(--alpha-home-spacing)*3)]")}>
           {held ? null : <h1 className="sr-only">Home</h1>}

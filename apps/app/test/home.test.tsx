@@ -192,7 +192,7 @@ describe("Home on a phone", () => {
     const homes = home.runtime(alpha);
     await until(alpha, homes, Home.Machine, (h) => h.installed.read.status === "Loaded");
     expect(tiles()).toEqual([]);
-    expect(document.querySelector(".alpha-launcher-home")).not.toBeNull();
+    expect(document.querySelector("[data-alpha-launcher-home]")).not.toBeNull();
     expect(button("Edit Home")).toBeDefined();
 
     const listed = world.launcher.apps;
@@ -316,7 +316,6 @@ describe("Home on a phone", () => {
       if (width) Object.defineProperty(window, "innerWidth", width);
       if (height) Object.defineProperty(window, "innerHeight", height);
     });
-    // An ordinary app can still show and open the owner's external favourites beside Ask.
     const world = { ...scene(), phone: true };
     const clock = "org.fixture.clock/org.fixture.clock.Main";
     localStorage.setItem(savedKey, written([{ tag: "Own", view: "Notes" }, { tag: "Installed", app: clock }]));

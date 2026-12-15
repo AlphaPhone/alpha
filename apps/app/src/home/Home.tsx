@@ -291,7 +291,6 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const deck = (
     <HomeScreen
       launcher={h.host === "AsLauncher"}
-      className={h.host === "AsLauncher" ? "alpha-launcher-home" : undefined}
       onEnableSystemUpdates={enableUpdates}
       planNotice={planNotice}
       cards={Home.showsCards(h) ? day : []}
