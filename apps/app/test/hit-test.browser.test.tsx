@@ -859,6 +859,7 @@ describe("Browser hit-test", () => {
       { role: "button", label: "Done" },
       { role: "button", label: "Notes", disabled: true },
     ]);
+    expect(document.querySelector('[data-home-tile="view:Notes"]')?.closest("[inert]")).toBeInstanceOf(HTMLElement);
     for (const locator of [add, done]) {
       const control = locator.element();
       const { x, y } = centerOf(control);
