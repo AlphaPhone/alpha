@@ -191,7 +191,8 @@ public final class AlphaHeadlessViewOpenHandler {
         }
 
         public boolean isTelegramSavedMessages() {
-            return "telegram".equals(viewId) && TELEGRAM_SAVED_SUBVIEW.equals(subview);
+            return ("telegram".equals(viewId) || "telegram-saved-messages".equals(viewId))
+                && TELEGRAM_SAVED_SUBVIEW.equals(subview);
         }
 
         public boolean isMapsHandoff() {
@@ -2217,7 +2218,8 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             String subview = values.optString("subview", "").trim();
             if ("maps".equals(viewId) && subview.startsWith(MAPS_HANDOFF_SUBVIEW_PREFIX)) subview = "";
-            if ("telegram".equals(viewId) && TELEGRAM_SAVED_SUBVIEW.equals(subview)) subview = "";
+            if (("telegram".equals(viewId) || "telegram-saved-messages".equals(viewId))
+                && TELEGRAM_SAVED_SUBVIEW.equals(subview)) subview = "";
             if (drive && (!"drive".equals(viewId) || !"drive".equals(values.opt("viewId"))
                 || !Boolean.TRUE.equals(values.opt("navigationPrepared")) || values.has("subview")
                 || !requestId.equals(values.opt("completedActionHandoffId")))) continue;
@@ -2257,7 +2259,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 return new PreparedView(
                     matched.requestId(),
                     matched.clientId(),
-                    "telegram",
+                    matched.viewId(),
                     matched.viewType(),
                     matched.installationId(),
                     TELEGRAM_SAVED_SUBVIEW

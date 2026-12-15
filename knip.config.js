@@ -14,6 +14,7 @@
 //   eliza-harness entry src/qa.ts           spawned as a standalone service by packages/cli/src/commands/qa/services.ts
 //   root @vitest/browser                    loaded by Vitest's browser mode, beside @vitest/browser-playwright
 //   root @repo/design-system                read as files by vibestack/design/test/design.test.ts
+//   root openssl                            the system executable used by test/website-twins.test.ts for a temporary certificate
 //   apps adb, openssl                       the system's own, run by apps/app/scripts/release.ts and its tests for pilot updates, readback and key custody
 //   apps/app findmnt, make                  the system's own, run by apps/app/scripts/release.ts for mount options and apps/app/test/image.test.ts for makefile clauses
 //   apps/app project scripts/release.ts, scripts/pixel-archive.ts  the release script and the archive check it imports, the one user of yauzl
@@ -79,6 +80,7 @@ export default {
         "alchemy",
         "boat",
         "forge",
+        "openssl",
         "rustc",
         "systemd-run",
         "xz"
