@@ -878,6 +878,7 @@ class MapsStore(
         accuracyMeters: Float?,
         isApproximate: Boolean = false,
         capturedAtMs: Long = elapsedMs(),
+        recenterOnce: Boolean = false,
         onArrival: (MapPlace) -> Unit = {},
     ): Boolean {
         val fix = MapsLocationFix(point, accuracyMeters, isApproximate, capturedAtMs)
@@ -898,12 +899,12 @@ class MapsStore(
         }
         _uiState.update { state ->
             val hadLocation = state.userLocation != null
-            val shouldSnap = state.isFollowingUser ||
+            val shouldSnap = recenterOnce || state.isFollowingUser ||
                 state.isLocatingUser ||
                 (!hadLocation && state.autoCenterOnFirstFix && state.selectedPlace == null && state.searchResults.isEmpty())
             val nextZoom = when {
                 !shouldSnap -> state.zoom
-                state.isLocatingUser || state.isFollowingUser -> {
+                recenterOnce || state.isLocatingUser || state.isFollowingUser -> {
                     val recenterZoom = if (isApproximate && (accuracyMeters == null || accuracyMeters > APPROXIMATE_CITY_ACCURACY_METERS)) {
                         APPROXIMATE_RECENTER_ZOOM
                     } else {

@@ -182,6 +182,8 @@ internal fun MapsScreen(
     val pane = uiState.searchPane?.takeIf { uiState.activeSheet == MapsSheet.NONE }
     val plane = remember(tileStyle, uiState.cameraCenter, uiState.zoom, uiState.googleMapMissing, uiState.selectedPlace) { Any() }
     var drawn by remember(plane) { mutableStateOf(false) }
+    val canvasVisit = remember(placements, uiState.googleMapMissing, uiState.selectedPlace) { Any() }
+    var centered by remember(plane, uiState.userFix) { mutableStateOf(false) }
     val info = if (drawn && uiState.activeSheet == MapsSheet.NONE) MapsPlacement.Credits(plane) else null
     if (credits != null) {
         if (credits.button != info || credits.from.state !== uiState) {
@@ -215,13 +217,16 @@ internal fun MapsScreen(
             uiState = uiState,
             tileStyle = tileStyle,
             tileLoader = tileLoader,
-            onDrawn = { drawn = it },
+            onDrawn = { complete, dot ->
+                drawn = complete
+                centered = complete && dot
+            },
             renderTileSize = renderTileSize,
             onPanAndZoom = { dx, dy, zoomFactor -> onPanAndZoom(dx, dy, zoomFactor, renderTileSize) },
             onZoomIn = onZoomIn,
             onLongPressMap = onLongPressMap,
             // Resize the canvas itself so drawing and long presses agree about the visible center.
-            modifier = Modifier.fillMaxSize().padding(bottom = bottomInset),
+            modifier = Modifier.fillMaxSize().padding(bottom = bottomInset).trackMapsPlacement(placements, MapsPlacement.Canvas),
         )
 
         Box(
@@ -348,7 +353,13 @@ internal fun MapsScreen(
                         )
                     }
 
+                    val recenter = info != null && uiState.locationPermissionGranted && !uiState.isLocatingUser &&
+                        uiState.emptyMapSearch && (pane == null || pane.size == MapsPlacement.Resize.PEEK)
                     FloatingLocateButton(
+                        modifier = if (recenter) Modifier.trackMapsPlacement(
+                            placements, MapsPlacement.Recenter(canvasVisit, uiState.userFix.takeIf { centered }),
+                        ) else Modifier,
+                        description = if (recenter) RECENTER_LABEL else "Center on my location",
                         isFollowing = uiState.isFollowingUser,
                         isLocating = uiState.isLocatingUser,
                         surfaceColor = floatingSurface,
@@ -494,7 +505,7 @@ private fun MapsSlippyCanvas(
     uiState: MapsUiState,
     tileStyle: MapTileStyle,
     tileLoader: AndroidMapsTileLoader,
-    onDrawn: (Boolean) -> Unit,
+    onDrawn: (Boolean, Boolean) -> Unit,
     renderTileSize: Double,
     onPanAndZoom: (dx: Float, dy: Float, zoomFactor: Float) -> Unit,
     onZoomIn: () -> Unit,
@@ -592,7 +603,7 @@ private fun MapsSlippyCanvas(
             }
         }
 
-        onDrawn(placements.isNotEmpty() && missing.isEmpty())
+        val complete = placements.isNotEmpty() && missing.isEmpty()
         tileLoader.requestVisible(missing)
         val route = uiState.activeRoute
         if (route != null && route.geometry.size >= 2) {
@@ -674,6 +685,7 @@ private fun MapsSlippyCanvas(
             drawCircle(color = Color.White, radius = 3.5f, center = Offset(sx, sy))
         }
 
+        var centered = false
         val userLoc = uiState.userLocation
         if (userLoc != null) {
             val (ux, uy) = MapsProjection.latLngToScreenOffset(
@@ -684,10 +696,12 @@ private fun MapsSlippyCanvas(
                 viewportHeightPx = size.height,
                 tileSize = renderTileSize,
             )
-            drawCircle(color = gpsHaloColor.copy(alpha = 0.24f), radius = 30f, center = Offset(ux, uy))
+            drawCircle(color = gpsHaloColor.copy(alpha = 0.24f), radius = MAP_DOT_RADIUS, center = Offset(ux, uy))
             drawCircle(color = Color.White, radius = 12f, center = Offset(ux, uy))
             drawCircle(color = gpsDotColor, radius = 8.5f, center = Offset(ux, uy))
+            centered = (Offset(ux, uy) - center).getDistance() <= 1f
         }
+        onDrawn(complete, centered)
     }
 }
 
@@ -991,12 +1005,14 @@ private fun FloatingLocateButton(
     isLocating: Boolean,
     surfaceColor: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    description: String = "Center on my location",
 ) {
     val colors = MaterialTheme.colorScheme
     val active = isFollowing || isLocating
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(50.dp),
+        modifier = modifier.size(50.dp),
         shape = CircleShape,
         color = if (active) AlphaElectricBlue else surfaceColor,
         contentColor = if (active) Color.White else colors.onSurface,
@@ -1013,7 +1029,7 @@ private fun FloatingLocateButton(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.MyLocation,
-                    contentDescription = "Center on my location",
+                    contentDescription = description,
                     tint = if (active) Color.White else colors.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
