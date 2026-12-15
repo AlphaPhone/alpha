@@ -74,10 +74,29 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         remote, SqliteSavedPlacesPersistence(database),
         elapsedMs = SystemClock::elapsedRealtime, cancelFinder = ::cancelFinder,
     )
-    val tiles = AndroidMapsTileLoader(application)
+    val tiles = AndroidMapsTileLoader(
+        context = application,
+        fetchCloudTile = { coord ->
+            val visit = visits.current.value
+            val session = visit.session ?: return@AndroidMapsTileLoader null
+            if (!visits.accepts(visit) || !store.uiState.value.usesCloudRasterMap) return@AndroidMapsTileLoader null
+            val surfaceProvider = store.uiState.value.cloudSurface?.providerId ?: return@AndroidMapsTileLoader null
+            val answer = remote.fetchCloudTile(coord, session) ?: return@AndroidMapsTileLoader null
+            if (!visits.accepts(visit) || !store.uiState.value.usesCloudRasterMap ||
+                store.uiState.value.cloudSurface?.providerId != surfaceProvider
+            ) {
+                return@AndroidMapsTileLoader null
+            }
+            answer
+        },
+    )
     val reviewedRecenter = ReviewedRecenter()
     private val tracker = AndroidMapsLocationTracker(application, { acceptFix(it, null) }, ::locationLost, ::acceptFix)
     private var scope: CoroutineScope? = null
+    private var capabilitiesJob: Job? = null
+    private var capabilitiesVisit: MapsVisits.Visit? = null
+    private var capabilitiesResolved = false
+    private var viewportJob: Job? = null
     private var expiry: Job? = null
     private var waiting: Job? = null
     private var fine = false
@@ -128,7 +147,12 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         val guiding = store.uiState.value.isNavigating
         val owner = visits.current.value.owner
         if (!visits.refresh(store, leaving) { stopWork() }) return
-        if (owner != visits.current.value.owner) remote.forgetAccount()
+        if (owner != visits.current.value.owner) {
+            remote.forgetAccount()
+            tiles.clearCloudTiles()
+            capabilitiesVisit = null
+            capabilitiesResolved = false
+        }
         speech.close()
         pendingGuide = null
         arrival?.clearArrival()
@@ -153,12 +177,109 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
             tiles.start()
             remote.connect()
+            watchCapabilities()
         }
         if (!syncLocation()) return
         if (store.currentLocation() == null) {
             val policy = MapsInitialLocationPolicy.forStartupSync(tracker.hasLocationPermission(), tracker.isLocationEnabled())
                 ?: return
             tracker.requestFreshFix(policy)
+        }
+    }
+
+    private fun watchCapabilities() {
+        capabilitiesJob?.cancel()
+        capabilitiesJob = scope?.launch {
+            combine(visits.current, platform.bindings) { visit, binding -> visit to binding }
+                .collectLatest { (visit, binding) ->
+                    if (!visits.accepts(visit)) return@collectLatest
+                    if (visit.session == null) {
+                        if (visit.owner == null) applyCloudSurface(visit, null, resolved = false)
+                        return@collectLatest
+                    }
+                    if (binding == null) {
+                        platform.connect()
+                        return@collectLatest
+                    }
+                    var retryDelayMs = 3_000L
+                    while (visits.accepts(visit)) {
+                        if (capabilitiesVisit === visit && capabilitiesResolved && store.uiState.value.cloudSurface != null) {
+                            return@collectLatest
+                        }
+                        val surface = remote.loadCapabilities(visit.session)
+                        if (!visits.accepts(visit)) return@collectLatest
+                        if (surface != null) {
+                            applyCloudSurface(visit, surface, resolved = true)
+                            return@collectLatest
+                        }
+                        delay(retryDelayMs)
+                        retryDelayMs = 30_000L
+                    }
+                }
+        }
+    }
+
+    private suspend fun ensureCapabilities(visit: MapsVisits.Visit) {
+        if (capabilitiesVisit === visit && capabilitiesResolved) return
+        val session = visit.session ?: return
+        val surface = withTimeoutOrNull(3_000L) {
+            remote.loadCapabilities(session)
+        }
+        if (visits.accepts(visit) && surface != null) {
+            applyCloudSurface(visit, surface, resolved = true)
+        }
+    }
+
+    private fun applyCloudSurface(visit: MapsVisits.Visit, surface: MapsCloudSurface?, resolved: Boolean) {
+        if (!visits.accepts(visit)) return
+        val previous = store.uiState.value.cloudSurface
+        if (previous?.providerId != surface?.providerId || previous?.drawsCloudMap != surface?.drawsCloudMap) {
+            tiles.clearCloudTiles()
+        }
+        store.setCloudSurface(surface)
+        capabilitiesVisit = visit
+        capabilitiesResolved = resolved
+    }
+
+    fun clearViewportCopyright(visit: MapsVisits.Visit) {
+        if (!visits.accepts(visit)) return
+        viewportJob?.cancel()
+        viewportJob = null
+        store.clearViewportCopyright()
+    }
+
+    fun refreshViewportCopyright(
+        visit: MapsVisits.Visit,
+        zoom: Int,
+        north: Double,
+        south: Double,
+        east: Double,
+        west: Double,
+    ) {
+        val work = scope ?: return
+        if (!visits.accepts(visit)) return
+        viewportJob?.cancel()
+        viewportJob = null
+        store.clearViewportCopyright()
+        val surface = store.uiState.value.cloudSurface?.takeIf { it.drawsCloudMap } ?: return
+        if (!north.isFinite() || !south.isFinite() || !east.isFinite() || !west.isFinite() ||
+            north !in -90.0..90.0 || south !in -90.0..90.0 ||
+            east !in -180.0..180.0 || west !in -180.0..180.0 ||
+            north <= south
+        ) return
+        viewportJob = work.launch {
+            val copyright = remote.fetchViewportCopyright(
+                zoom = zoom,
+                north = north,
+                south = south,
+                east = east,
+                west = west,
+                expectedProviderId = surface.providerId,
+                resident = visit.session,
+            )
+            if (visits.accepts(visit)) {
+                store.setViewportCopyright(surface.providerId, copyright)
+            }
         }
     }
 
@@ -261,7 +382,11 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     fun search() {
-        scope?.launch { store.submitSearch() }
+        val visit = visits.current.value
+        scope?.launch {
+            ensureCapabilities(visit)
+            if (visits.accepts(visit)) store.submitSearch()
+        }
     }
 
     suspend fun watchCategories(visit: MapsVisits.Visit, show: (MapsCategoryProvider?) -> Unit) {
@@ -304,7 +429,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         val state = store.uiState.value
         if (state.activeRoute !== route || state.isNavigating || state.isLoadingRoute) return
         if (ask != null && visit.session != null && !MapsJourney.permitted(getApplication()) &&
-            route.supportsGuidance && state.routeFromFix && store.guidanceLocation() != null
+            state.supportsGuidance(route) && state.routeFromFix && store.guidanceLocation() != null
         ) {
             pendingGuide = visit to route
             notificationAnswered = false
@@ -415,6 +540,11 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                         return@handoff
                     }
+                    ensureCapabilities(visit)
+                    if (!visits.accepts(visit)) {
+                        verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                        return@handoff
+                    }
                     MapsAgentOpenHandler.apply(store, verified) {
                         if (route) tracker.awaitInitialLocation(15_000L) else tracker.awaitInitialLocation()
                     }
@@ -424,7 +554,10 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
             } else {
                 val parsed = MapsIntentParser.parseUri(intent.dataString) ?: return@launch
                 work.launch {
-                    if (work === scope && current()) store.handleParsedIntent(parsed) { tracker.awaitInitialLocation(15_000L) }
+                    ensureCapabilities(visit)
+                    if (work === scope && current() && visits.accepts(visit)) {
+                        store.handleParsedIntent(parsed) { tracker.awaitInitialLocation(15_000L) }
+                    }
                 }
             }
         }
@@ -464,6 +597,11 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         speech.close()
         retireJourney()
         if (scope == null) return
+        capabilitiesJob?.cancel()
+        capabilitiesJob = null
+        viewportJob?.cancel()
+        viewportJob = null
+        capabilitiesResolved = false
         scope?.cancel()
         scope = null
         lastRerouteMs = null
@@ -723,6 +861,10 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         if (active() && shown.canTryNetwork && store.uiState.value === shown) {
                             disclosure = LocationDisclosure(visit, shown)
                         }
+                    },
+                    onViewportCleared = { task.clearViewportCopyright(visit) },
+                    onViewportChanged = { zoom, north, south, east, west ->
+                        task.refreshViewportCopyright(visit, zoom, north, south, east, west)
                     },
                 )
             }

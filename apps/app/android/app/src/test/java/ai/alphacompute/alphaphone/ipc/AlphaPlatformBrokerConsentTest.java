@@ -662,6 +662,78 @@ public final class AlphaPlatformBrokerConsentTest {
     }
 
     @Test
+    public void mapsCloudTileAndViewportRoutesAdmitExpectedHeadersAndEncodeCacheControl() throws Exception {
+        CloudRequestPolicy policy = new CloudRequestPolicy(
+            "[{\"prefixes\":[\"/api\"],\"id\":\"[A-Za-z0-9._:@+-]{1,512}\",\"routes\":["
+                + "{\"method\":\"GET\",\"path\":\"/api/v1/maps/capabilities\"},"
+                + "{\"method\":\"GET\",\"path\":\"/api/v1/maps/tiles/{z}/{x}/{y}\"},"
+                + "{\"method\":\"POST\",\"path\":\"/api/v1/maps/tiles/viewport\"}"
+                + "]}]"
+        );
+        assertTrue(policy.loaded());
+        CloudRequestPolicy.Holding signedInKey = new CloudRequestPolicy.Holding(1, false, false, false, false);
+        CloudRequestPolicy.Origin origin = CloudRequestPolicy.originOf("https://cloud.alphaphone.dev");
+
+        assertTrue(policy.plan(
+            signedInKey,
+            origin,
+            "GET",
+            "/api/v1/maps/capabilities",
+            Map.of("content-type", "application/json"),
+            null
+        ).plan() instanceof CloudRequestPolicy.Send);
+
+        assertTrue(policy.plan(
+            signedInKey,
+            origin,
+            "GET",
+            "/api/v1/maps/tiles/12/654/1582",
+            Map.of("Idempotency-Key", "tile-k1"),
+            null
+        ).plan() instanceof CloudRequestPolicy.Send);
+
+        byte[] viewportBody = "{\"zoom\":12,\"north\":37.8,\"south\":37.7,\"east\":-122.3,\"west\":-122.5}"
+            .getBytes(StandardCharsets.UTF_8);
+        assertTrue(policy.plan(
+            signedInKey,
+            origin,
+            "POST",
+            "/api/v1/maps/tiles/viewport",
+            Map.of("content-type", "application/json"),
+            viewportBody
+        ).plan() instanceof CloudRequestPolicy.Send);
+
+        CloudRequestPolicy.Planned viewportWithIdempotency = policy.plan(
+            signedInKey,
+            origin,
+            "POST",
+            "/api/v1/maps/tiles/viewport",
+            Map.of("content-type", "application/json", "Idempotency-Key", "k1"),
+            viewportBody
+        );
+        assertTrue(viewportWithIdempotency.plan() instanceof CloudRequestPolicy.Refuse);
+        assertEquals(
+            CloudRequestPolicy.Refusal.HEADER_REFUSED,
+            ((CloudRequestPolicy.Refuse) viewportWithIdempotency.plan()).why()
+        );
+
+        CloudRequests.Answered answered = new CloudRequests.Answered(
+            200,
+            "\"etag-1\"",
+            "image/png",
+            null,
+            "private, max-age=120",
+            new byte[] { 1, 2, 3 },
+            null
+        );
+        JSONObject headers = new JSONObject(AlphaPlatformBrokerService.encodeCloudHeaders(answered));
+        assertEquals("\"etag-1\"", headers.getString("etag"));
+        assertEquals("image/png", headers.getString("contentType"));
+        assertEquals("private, max-age=120", headers.getString("cacheControl"));
+        assertFalse(headers.has("retryAfter"));
+    }
+
+    @Test
     @Config(shadows = TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
     public void diagnosticsFactsJsonIncludesPersistedAgentGoogleConsentAndEnrichTurnInjectsAskBeforeActing() throws Exception {
         AlphaPlatformBrokerService broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();

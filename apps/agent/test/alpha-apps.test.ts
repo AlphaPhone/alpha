@@ -664,6 +664,15 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     expect(timeIn?.success).toBe(true);
     expect(timeIn?.text).toContain("London");
 
+    const tokyoStore = new AlphaAppsStore({ now: () => Date.UTC(2026, 11, 15, 10, 8, 0) });
+    const tokyoPlugin = createAlphaAppsPlugin({ store: tokyoStore, timeZone: "America/Los_Angeles", runtime }).plugin;
+    const tokyoWorld = actionOf(tokyoPlugin, "CLOCK_WORLD");
+    const tokyoTime = await tokyoWorld.handler(runtime, emptyMessage("What time is it in Tokyo?"), emptyState, { parameters: { action: "time_in", city: "Tokyo" } });
+    expect(tokyoTime?.success).toBe(true);
+    expect(tokyoTime?.text).toContain("Tokyo");
+    expect(tokyoTime?.text).toMatch(/7:08\s*PM/u);
+    expect(tokyoTime?.data).toMatchObject({ op: "time_in", city: { city: "Tokyo", timeZone: "Asia/Tokyo" }, readOnlyOperation: true });
+
     advance(300_000);
     const context = await provider.get(runtime, emptyMessage("stop it"), emptyState);
     expect(context.text).toContain("Ringing right now");

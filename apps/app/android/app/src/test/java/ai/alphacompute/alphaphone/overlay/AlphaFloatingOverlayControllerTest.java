@@ -2999,15 +2999,18 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void keepsNativePreviewCommandsBoundToTheirModeAndOwnerReview() throws Exception {
         var camera = new ComponentName("ai.alphacompute.native.camera", "ai.alphacompute.nativeapp.camera.CameraActivity");
         var light = nativeAction("camera", "camera-video", "button", "Light on");
+        var lightOff = nativeAction("camera", "camera-video", "selected", "Light off");
         var zoom = nativeAction("camera", "camera-video", "button", "2x");
-        var live = AlphaNativeScreen.Offer.parse(camera, List.of(light, zoom), 1);
+        var live = AlphaNativeScreen.Offer.parse(camera, List.of(light, lightOff, zoom), 1);
         assertNotNull(live);
         JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, live));
         var controls = metadata.getJSONObject("screen").getJSONArray("controls");
         assertEquals("outward", controls.getJSONObject(0).getString("consequence"));
-        assertFalse(controls.getJSONObject(1).has("consequence"));
+        assertEquals("selected", controls.getJSONObject(1).getString("value"));
+        assertFalse(controls.getJSONObject(2).has("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(light, zoom), 1));
         assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(nativeAction("camera", "camera-photo", "button", "Light on")), 2));
-        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(light, nativeAction("camera", "camera-video", "button", "Start recording")), 3));
+        assertNull(AlphaNativeScreen.Offer.parse(camera, List.of(light, lightOff, nativeAction("camera", "camera-video", "button", "Start recording")), 3));
         for (String layer : List.of("camera-photo", "camera-video")) {
             for (String state : List.of("Off", "3s", "10s")) {
                 var timer = nativeAction("camera", layer, "button", "Timer: " + state);

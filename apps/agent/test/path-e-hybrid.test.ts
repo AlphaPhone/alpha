@@ -68,6 +68,11 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("CLOCK_ALARM");
     expect(character.system).toContain("CLOCK_TIMER");
     expect(character.system).toContain("CLOCK_STOPWATCH");
+    expect(character.system).toContain("CLOCK_WORLD");
+    expect(character.system).toContain("MAPS_COVERAGE");
+    expect(character.system).toContain("camera_capture_photo");
+    expect(character.system).toContain("photos_filter");
+    expect(character.system).toContain("photos_open");
     expect(character.system).toContain("macOS/desktop/coding/computer-use");
     expect(character.system).toContain("DECIDE_PENDING_REVIEW");
     expect(character.system).toContain("Wallet transfers are NEVER voice-approvable");
@@ -115,12 +120,14 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(source).toContain(`withBackNavigationView(plugin${filesIndex}.default ?? plugin${filesIndex}.plugin)`);
   });
 
-  it("freezes the ASCII-sorted Layer-0 core tool set, 30 direct device ops, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(23);
+  it("freezes the ASCII-sorted Layer-0 core tool set, 33 direct device ops, and macOS core parity", () => {
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(24);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
+    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("CLOCK_WORLD");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toEqual(expect.arrayContaining(["OWNER_GOALS", "OWNER_ROUTINES"]));
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("CLOCK_WORLD");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_COMPOSE_EMAIL");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("INBOX_READ");
@@ -138,7 +145,10 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("tool_search");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("run_action");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("get_live_context");
-    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(30);
+    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(33);
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("camera_capture_photo");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("photos_filter");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("photos_open");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("browser_tab_switch");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("browser_tab_new");
     expect(ALPHA_DIRECT_DEVICE_OPS).toEqual(expect.arrayContaining(["browser_tabs_show", "browser_history", "browser_find"]));
