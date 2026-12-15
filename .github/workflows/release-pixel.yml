@@ -386,7 +386,7 @@ jobs:
       ((needs.admit.result == 'success' && needs.retained-pair.result == 'skipped') ||
       (needs.admit.result == 'skipped' && needs.retained-pair.result == 'success')) }}
     concurrency:
-      group: alpha-production-pixel-compute
+      group: alpha-pixel-delivery-${{ inputs.purpose == 'qualification' && github.run_id || 'production' }}
       queue: max
     permissions:
       actions: write
