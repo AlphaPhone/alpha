@@ -243,6 +243,7 @@ type BridgePartition = {
 type BridgeManifest = {
   readonly minor: number; readonly timestamp: number; readonly securityPatch: string;
   readonly blockSize: number; readonly dynamic: readonly string[]; readonly groups: string;
+  readonly vabc?: boolean;
   readonly properties: Readonly<Record<string, string>>;
   readonly partitions: readonly BridgePartition[];
 };
@@ -308,7 +309,7 @@ for p in manifest.partitions:
 groups = manifest.dynamic_partition_metadata
 print(json.dumps(dict(minor=manifest.minor_version,timestamp=manifest.max_timestamp,securityPatch=manifest.security_patch_level,
     blockSize=manifest.block_size,groups=hashlib.sha256(groups.SerializeToString(deterministic=True)).hexdigest(),
-    dynamic=sorted(n for g in groups.groups for n in g.partition_names),partitions=partitions)))
+    vabc=bool(groups.vabc_enabled),dynamic=sorted(n for g in groups.groups for n in g.partition_names),partitions=partitions)))
 `;
 
 function objectOf(value: unknown, name: string): Record<string, unknown> {
@@ -378,9 +379,10 @@ function verifiedVerity(delta: BridgeManifest, canonicalVbmeta: readonly string[
     const roots = number("FEC num roots");
     const fecOffset = number("FEC offset");
     const tree = { hash_tree_data_extent: region(0, number("Image Size")), hash_tree_extent: region(number("Tree Offset"), number("Tree Size")) };
-    assert.deepEqual(partition.extents, roots ? { ...tree, fec_data_extent: region(0, fecOffset),
-      fec_extent: region(fecOffset, number("FEC size")) } : tree, `Pixel bridge verity differs from signed AVB: ${name}`);
-    assert.deepEqual(partition.verity, { hashAlgorithm: fields.get("Hash Algorithm"), salt: fields.get("Salt"), fecRoots: roots },
+    const fec = roots ? { fec_data_extent: region(0, fecOffset), fec_extent: region(fecOffset, number("FEC size")) } : undefined;
+    const omitFec = Boolean(delta.vabc) && roots > 0 && !Object.hasOwn(partition.extents, "fec_extent") && !Object.hasOwn(partition.extents, "fec_data_extent");
+    assert.deepEqual(partition.extents, fec && !omitFec ? { ...tree, ...fec } : tree, `Pixel bridge verity differs from signed AVB: ${name}`);
+    assert.deepEqual(partition.verity, { hashAlgorithm: fields.get("Hash Algorithm"), salt: fields.get("Salt"), fecRoots: omitFec ? 0 : roots },
       `Pixel bridge verity parameters differ from signed AVB: ${name}`);
   }
   assert.deepEqual([...bound].sort(), [...delta.dynamic].sort(), "Missing signed AVB hashtree for a dynamic Pixel partition");
@@ -413,7 +415,7 @@ export async function verifyBridgePartitions(
   }
   const system = delta.partitions.find(p => p.name === "system");
   assert(system?.postinstall[0] && delta.dynamic.includes("system") &&
-    system.extents.hash_tree_extent && system.extents.fec_extent, "Missing verity tree or FEC for Pixel system postinstall");
+    system.extents.hash_tree_extent && (system.extents.fec_extent || delta.vabc === true), "Missing verity tree or FEC for Pixel system postinstall");
   verifiedVerity(delta, canonicalVbmeta);
   assert(delta.partitions.some(p => p.sourceOperations > 0), "No verified operations read the Pixel source");
   const verified: (BridgePartition & { readonly prior: ImageDigest })[] = [];

@@ -93,10 +93,17 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     private record AcknowledgedObservation(
-        AlphaAccessibilityService service, int snapshotId, int localRevision, String packageName, int primaryWindowId
+        AlphaAccessibilityService service, int snapshotId, int localRevision, String packageName, String activityName,
+        int primaryWindowId
     ) {
         private boolean hasActionTarget(AlphaAccessibilityService currentService) {
-            return currentService == service && localRevision > 0 && primaryWindowId >= 0;
+            return currentService == service && localRevision > 0 && primaryWindowId >= 0
+                && (service == null || service.matchesActivity(packageName, activityName));
+        }
+
+        private boolean matches(AlphaAccessibilityService.CapturedObservation fresh) {
+            return matchesCaptureWindow(fresh, packageName, primaryWindowId)
+                && AlphaControlPolicy.matchesObservedActivity(activityName, fresh.activityName);
         }
     }
 
@@ -373,7 +380,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
 
     @Override
     public void onForegroundChanged(String packageName, String activityName) {
-        boolean blocked = AlphaControlPolicy.isBlockedTarget(packageName, activityName);
+        boolean blocked = AlphaControlPolicy.isBlockedObservation(packageName, activityName);
         if (blocked && !"com.android.systemui".equals(packageName)) submitInterrupt(() -> postInterrupt("blocked_package", packageName));
         Runnable observe = ambientObservation();
         submitWorker(() -> {
@@ -449,7 +456,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             postObservation(service, obs, null, ObservationBody.TARGET, null, access.current(), null);
             return 0;
         }
-        if (!matchesCaptureWindow(obs, bound.packageName(), bound.primaryWindowId())) return 0;
+        if (!bound.matches(obs)) return 0;
         return postObservation(service, obs, null, ObservationBody.SCREEN, null,
             () -> access.current().getAsBoolean() && focused.getAsBoolean(), null);
     }
@@ -497,7 +504,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     int postObservation(AlphaAccessibilityService service, AlphaAccessibilityService.CapturedObservation obs,
         AlphaAccessibilityService.ScreenshotCapture shot, ObservationBody body,
         AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier current, Readback readback) {
-        boolean discloseContent = body == ObservationBody.SCREEN;
+        boolean discloseContent = body == ObservationBody.SCREEN
+            && obs.protection == AlphaControlPolicy.ScreenProtection.ScreenClear
+            && !AlphaControlPolicy.isBlockedObservation(obs.packageName, obs.activityName);
+        if (shot != null && !discloseContent) return 0;
         int version = interruptionVersion.get();
         if (prepared == null && shot == null) lastObservedPackage = obs.packageName;
         try {
@@ -561,7 +571,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                         if (interruptionVersion.get() != version) return 0;
                         acknowledgedObservation = new AcknowledgedObservation(
                             service, assigned, body == ObservationBody.PRIVATE_READBACK ? 0 : published.localRevision,
-                            published.packageName, published.primaryWindowId
+                            published.packageName, published.activityName, published.primaryWindowId
                         );
                     }
                 }
@@ -1082,7 +1092,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
 
     static boolean matchesCaptureWindow(AlphaAccessibilityService.CapturedObservation fresh, String owner, int windowId) {
         return windowId >= 0 && fresh.primaryWindowId == windowId && fresh.packageName.equals(owner)
-            && fresh.protection == AlphaControlPolicy.ScreenProtection.ScreenClear;
+            && fresh.protection == AlphaControlPolicy.ScreenProtection.ScreenClear
+            && !AlphaControlPolicy.isBlockedObservation(fresh.packageName, fresh.activityName);
     }
 
     private StepOutcome publishCapture(
@@ -1107,7 +1118,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             current = () -> captureStillAllowed(service, observation, version, wholeDisplay);
             if (!current.getAsBoolean()) return new StepOutcome("refused", "SCREEN_CHANGED", null);
             fresh = service.captureObservation(false, 120);
-            if (!matchesCaptureWindow(fresh, observation.packageName(), observation.primaryWindowId())) {
+            if (!observation.matches(fresh)) {
                 return new StepOutcome("refused", "SCREEN_CHANGED", null);
             }
         }
@@ -1646,7 +1657,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             return null;
         }
         if (livePackage != null && !livePackage.isEmpty()) {
-            if (AlphaControlPolicy.isBlockedTarget(livePackage, liveActivity)) {
+            if (AlphaControlPolicy.isBlockedObservation(livePackage, liveActivity)) {
                 return "BLOCKED_PACKAGE";
             }
             if (expectedPackage != null && !expectedPackage.isEmpty() && !expectedPackage.equals(livePackage)) {

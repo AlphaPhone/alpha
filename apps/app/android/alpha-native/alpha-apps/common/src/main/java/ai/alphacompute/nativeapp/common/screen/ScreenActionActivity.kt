@@ -238,9 +238,9 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
 
 internal fun dockInsetPx(nav: Int, density: Float, aboveAppBar: Boolean): Int {
     fun dp(value: Int) = (value * density).roundToInt()
-    val base = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) +
-        dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP) + 2 * dp(AlphaIpcContract.DOCK_RING_DP)
-    val bar = dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP)
+    val base = maxOf(nav, dp(AlphaIpcContract.DOCK_NAV_MIN_DP)) + dp(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP)
+    val bar = dp(AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP) + dp(AlphaIpcContract.DOCK_BAR_HEIGHT_DP) +
+        2 * dp(AlphaIpcContract.DOCK_RING_DP)
     if (!aboveAppBar) return base + bar
     val stowed = dp(AlphaIpcContract.DOCK_APP_BAR_CLEARANCE_DP) + dp(AlphaIpcContract.DOCK_STOWED_TOUCH_HEIGHT_DP)
     return base + maxOf(stowed, bar) + dp(AlphaIpcContract.DOCK_SHADOW_TOP_DP)

@@ -129,6 +129,8 @@ export type CalendarTimeRowProps = {
   /** The field's name, read aloud. */
   label: string;
   value: string;
+  /** The editor holds all time changes until the current save or conflict ends. */
+  disabled?: boolean;
   /** Whether the mounted field is offered in standalone Calendar. */
   thinField?: boolean;
   onChange: (value: string) => void;
@@ -141,18 +143,18 @@ export type CalendarTimeRowProps = {
 };
 
 /** A start or end time: its time field, and buttons a quarter of an hour earlier or later. */
-export function CalendarTimeRow({ icon, caption, label, value, thinField = false, onChange, earlierLabel, laterLabel, onEarlier, onLater, thinEarlier, thinLater }: CalendarTimeRowProps) {
+export function CalendarTimeRow({ icon, caption, label, value, disabled = false, thinField = false, onChange, earlierLabel, laterLabel, onEarlier, onLater, thinEarlier, thinLater }: CalendarTimeRowProps) {
   const inputId = useId();
   const step = cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile bg-background disabled:opacity-50");
   return (
     <div className="box-border flex min-h-14 items-center gap-3.5 py-1">
       <span aria-hidden className={cn("flex shrink-0 text-muted-foreground [&_svg]:size-5.5", icon === null && "w-6")}>{icon === undefined ? <Clock /> : icon}</span>
       <label htmlFor={inputId} className="min-w-0 flex-[1_1_0] text-sm leading-plain">{caption}
-        <input id={inputId} aria-label={label} type="time" step={60} value={value} data-alpha-thin-control={thinField ? "" : undefined} onChange={(event) => onChange(event.target.value)}
+        <input id={inputId} aria-label={label} type="time" step={60} value={value} disabled={disabled} data-alpha-thin-control={thinField && !disabled ? "" : undefined} onChange={(event) => onChange(event.target.value)}
           className={cn(focusRing, "block min-h-11 w-full min-w-0 rounded-sm border-0 bg-transparent pl-px text-date text-foreground scheme-normal")} />
       </label>
-      <button ref={thinEarlier?.ref} type="button" aria-label={earlierLabel} data-alpha-thin-control={thinEarlier?.layer} disabled={!onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
-      <button ref={thinLater?.ref} type="button" aria-label={laterLabel} data-alpha-thin-control={thinLater?.layer} disabled={!onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
+      <button ref={thinEarlier?.ref} type="button" aria-label={earlierLabel} data-alpha-thin-control={thinEarlier?.layer} disabled={disabled || !onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
+      <button ref={thinLater?.ref} type="button" aria-label={laterLabel} data-alpha-thin-control={thinLater?.layer} disabled={disabled || !onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
     </div>
   );
 }

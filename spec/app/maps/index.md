@@ -364,6 +364,10 @@ input.
 In standalone Maps, Ask Alpha confirms opening Search once the same
 map shows the empty field and the half-height sheet has settled. That
 lets the next press resize it immediately, even without a provider.
+The quiet location check on opening Maps need not finish before Ask
+Alpha resizes an empty Search, opens its visible map credits or chooses
+a category. Resizing or showing credits leaves that check alone. Choosing
+a category ends it like typing a search. Recenter waits for an idle map.
 Ask Alpha can press Clear search in the ordinary
 Search view. Maps confirms it after the same search field and sheet show
 the empty prompt. With the field empty and a provider working for the
@@ -856,6 +860,15 @@ The card's row holds Directions, Save, Share and Website, as v119's did
 offers Email, the phone's share sheet (which, where the phone has none,
 copies the text) and Copy link, as v119's did (maps/share.ts:6), and closes
 once one is chosen.
+
+In an ordinary standalone place card, **Back** and **Close place**
+return to the same map or the search that opened the card. Ask Alpha
+checks that the original card left the screen and that the expected
+view appeared. **Share** opens only the local share panel. The only
+control offered there is **Close share**, which restores the same
+place card. The owner alone chooses a destination. No address, place
+name, link or destination accompanies the offer. A change of account,
+place or visit retires the controls.
 
 ```quint
 pure def canHandOn(m: Maps, kind: HandOff): bool =
@@ -1757,9 +1770,10 @@ is on its way or shown reuses that fix; after a failed route it locates
 again. An answer from Android that allows location locates at once with
 Maps on screen, and on coming back otherwise.
 
-In standalone Maps, Ask Alpha can press **Recenter** when the button
-and map centre are visible in Browse or under an empty Search lowered
-to its peek. The map must be drawn and idle with location already
+In the signed standalone Maps WebView, Ask Alpha can press **Recenter**
+when the button and map centre are visible in Browse or under an empty
+Search lowered to its peek. At that height the resize button says
+**Show half the search**. The map must be idle and drawn with location already
 allowed. Maps checks Android's current grant without asking for access
 and starts just one fix for the same account, map and search. Changing
 the grant or opening Settings stays with the owner.
@@ -1772,6 +1786,17 @@ an earlier session cannot cancel its replacement.
 Success requires that session's fix, the same canvas settled at the new
 location and the phone dot visible at its centre. An unconfirmed press
 is never repeated. The screen offer contains no coordinates.
+
+In native Maps, Ask Alpha can offer **Recenter** only for the same
+drawn Browse or empty peek view. The owner must approve each press.
+The signed-in visit, location grant and precision must still match
+when Maps regains focus. Maps takes the next live reading captured
+after that press from the existing foreground watch. It does not use
+a cached fix, open Settings, start a new watch or request network
+location. A change of focus, map, permission or visit cancels the
+press. Confirmation requires that reading's dot drawn at the visible
+centre of the same map. The offer and receipt contain no coordinates.
+Only the owner can ask Android for access or choose network location.
 
 ```quint
 pure def reusesTheFix(m: Maps): bool =

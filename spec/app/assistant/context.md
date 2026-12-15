@@ -401,14 +401,15 @@ pure def lawATurnWithoutTheModeIsNeverResent(answer: TurnAnswer): bool = not(res
 
 ### A turn asked while Files shows a readable document attaches it for that turn
 
-When Files is showing a readable text document, each turn the owner asks,
+When Files is showing a readable text document the owner opened, each turn the owner asks,
 typed or spoken, takes with it the text that Files confirmed for that same
 preview and send, and the agent decides whether the question is about it;
 the owner's words are never matched to decide it. Secret text, an
 unreadable file, a file larger than a chat attachment may be, and a file
 whose selection or contents changed supply no attachment, and a sensitive
 screen sends none. The file belongs only to that turn and does not enter
-the typed draft.
+the typed draft. A text preview opened by a screen press stays local
+until the owner explicitly attaches it or opens the file themselves.
 
 ```quint
 type OpenDocumentTurn = { filesShowing: bool, readable: bool, sensitive: bool, currentTurn: bool }
@@ -715,8 +716,10 @@ Note and Back to notes. Each requires review because filling can trigger
 autosave and going back can flush the current draft. The review applies to
 one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
-The More menu on a new note reports **Note actions** without publishing
-draft words or offering to share, pin or delete the note.
+In standalone Notes, Ask Alpha can press More on a new, untouched text
+note in the editor that created it. The press opens the menu for that
+same draft. An edit retires the offer. The menu reports **Note actions**
+without publishing draft words or offering to share, pin or delete the note.
 A saved checklist can offer New item and More. Filling New
 item confirms the pending field without adding a row or saving the note.
 More opens the same Note actions menu as a saved text note and keeps the
@@ -789,11 +792,25 @@ Slack offers Back to conversations for a loaded conversation in the
 current workspace's list with an empty draft. If the owner types while
 Slack is closing, the phone keeps the new draft open. A return settles
 when the same account's list and its original filter are drawn again.
+In a current Slack or Telegram conversation with an empty draft,
+**Attach media** can open the attachment chooser. **Close attachments**
+returns to that same composer while the chooser remains untouched.
+In standalone Messages an empty, eligible reply offers **Message attachments**
+when the phone supports pictures. **Close message attachments** returns to
+that same empty reply from the untouched picker.
+The owner chooses what to attach. Ask Alpha receives no media, file
+names or picker choices.
 Ask Alpha can open Slack options from the unfiltered workspace or Conversation
 options in a loaded conversation with an empty draft. The button must still
 belong to that workspace and visit, and the open menu must belong to that
 button. The offer reports only the menu title. Workspace and conversation
 names, menu items and controls behind the menu stay private.
+In a loaded standalone Slack conversation with an empty draft, the
+header offers **Conversation info**. It opens the local details panel.
+Only **Close channel info** is offered there. Closing returns to the
+same conversation and empty composer. The title, topic, members and
+workspace stay out of the offer. Opening the panel from the owner's
+menu gives the agent no control of it.
 From the unfiltered, loaded Slack list in the launcher or app, Ask Alpha can
 open New message, fill Find a person and close the same sheet. The
 field searches the workspace directory. A fill confirms the local
@@ -841,7 +858,10 @@ mailbox, Inbox can open Search email, fill its visible Search mail draft and
 go Back to inbox. The owner submits a search. Once the submitted results
 have loaded, even when empty, Ask Alpha can replace the local draft with
 a nonempty search, press Clear search on a nonempty field or go Back to inbox.
-The offer omits the query and result rows. Clearing an unsubmitted draft
+The offer omits the query and the contents of result rows. A fully visible
+email on a loaded list or search can be [opened by position](../inbox/message.md)
+after the owner reviews that it may mark mail read and load remote images.
+Clearing an unsubmitted draft
 leaves the folder read alone. Clearing after submission or going Back waits
 for the same mailbox and folder to load and draw the first page. Clear keeps
 the empty field open. Neither action submits another search. The elected Assistant carries these
@@ -1066,6 +1086,9 @@ On a drawn map in standalone Maps, **Recenter** is available while
 browsing or on empty Search if the phone already grants location.
 Ask Alpha checks the grant again without prompting. Only a fresh fix
 shown on the same map confirms the press. The offer includes no location.
+In native Maps the owner reviews each press. It requires an existing
+foreground location watch, a fully visible button and the visible centre
+of the map. It cannot start a watch, ask for permission or open Settings.
 On the empty Search sheet in standalone Maps, a ready provider lets
 Ask Alpha press a fully visible Coffee, Food, Gas, Pharmacy, Groceries
 or Gym button. The same sheet must show that category's search starting
@@ -1076,6 +1099,11 @@ each fully visible result as **Open result in position N**. The number counts fr
 of the results even after scrolling. Only the same result in the same
 search can open its place card. The labels omit place details, recent
 searches, saved places and coordinates.
+On a standalone place card, the search bar's **Back** returns to the
+same view as **Close place**. Where the card offers **Share**, Ask Alpha
+can open the [local panel](../maps/index.md) and press **Close share**.
+Only that close button and the panel title are offered. The owner
+chooses where to share.
 In the launcher and the signed Calendar app, Ask Alpha can open a fully
 visible saved phone event by its position in Day, Schedule or Search.
 The position counts every row, including rows only the owner can open.
@@ -1083,6 +1111,9 @@ The event and the reads behind the list must still match. Editing or
 resetting Search retires the previous offer. Event details, search
 words and identities stay on the phone. The matching event card must
 appear before Ask Alpha reports success.
+The [invitation cards above the days](../calendar/index.md) have their
+own positions. **Open invitation in position N** shows the invitation
+and leaves Accept and Decline to the owner.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event. A standalone new-event draft for
 This phone's calendar can offer its Video link switch. The owner completes
@@ -1098,10 +1129,13 @@ the signed Photos viewer can offer **Video position** as a field. The
 offer omits the time and file details. Photos accepts seconds to the
 nearest tenth and confirms the seek on that same player and slider.
 Settings can open
-General, Display, Sound, Battery, Notifications, Phone on an Alpha image,
+General, Display, Sound, Battery, Notifications, Carrier & SIM setup on
+a phone, Phone on an Alpha image,
 About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
-search. On their General route, the standalone Sound, Battery,
+search. In standalone Settings, Carrier & SIM setup reports its fixed title
+and Back to General until the owner requests identifiers. That request
+withholds the page until a fresh visit. On their General route, the standalone Sound, Battery,
 Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
@@ -1294,9 +1328,10 @@ In the native viewer, **Video position** takes seconds to one decimal
 place on a paused, ready video. The slider and player must confirm the
 same seek. Playing, changing videos or hiding the slider retires the field.
 Files can move between categories and the library, use the tools and
-filter panels, and navigate a preview. A visible PDF or image in a
-native folder can open by position in the built-in viewer. Only the
-first page or image drawn for that file confirms the press. Private
+filter panels, and navigate a preview. A visible PDF, image or eligible
+[plain text file](../files/preview.md) in a native folder can open by
+position in the built-in viewer. Only the first page, image or text card
+drawn for that file confirms the press. Private
 paths, filenames, contents and drafts stay off the offer.
 Wallet offers the section, manual pass and
 close controls described below. It withholds account details, balances
@@ -1925,7 +1960,9 @@ pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensit
 The overlay never adds an Alpha app's picture or identifies that app from its
 screenshot context on its own. The owner can choose Screen in the composer to
 attach a picture. Android must observe the same clear, unblocked app window
-before and after taking it. The request must still belong to the same
+before and after taking it. When Android identified an activity for that
+window, losing it or seeing a different activity ends the choice even if
+the package and window number are unchanged. The request must still belong to the same
 window visit, open sheet, owner, chat and turn when the picture reaches
 the draft. Switching away and back or turning See screen off and on cannot
 revive a request. If either observation is missing, permission ends or

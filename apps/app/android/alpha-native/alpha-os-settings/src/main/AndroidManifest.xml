@@ -167,7 +167,8 @@
         <provider
             android:name=".AlphaThemeProvider"
             android:authorities="ai.alphacompute.os.settings.theme"
-            android:exported="true" />
+            android:exported="true"
+            android:permission="ai.alphacompute.permission.AGENT_IPC" />
 
         <provider
             android:name=".oobe.AlphaOobeStatusProvider"

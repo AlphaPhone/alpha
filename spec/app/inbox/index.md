@@ -190,7 +190,9 @@ current Inbox visit, where a signed-out owner can sign in. Back closes Account
 and keeps the search field and its text.
 
 In standalone Inbox, Ask Alpha can press the Inbox, Sent and Archive folder
-chips when enabled for a different folder. The action is confirmed when the
+chips or choose a different enabled folder from More folders. The menu
+can reopen from any of those folders. Opening **Trash, more folders**
+only shows the choices and never moves a message. Choosing a folder is confirmed when the
 same account's chosen folder shows the messages from that first read or its
 empty state. The folder labels are fixed and the message contents stay private.
 

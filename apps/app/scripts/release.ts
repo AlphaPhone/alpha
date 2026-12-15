@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
 import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import https from "node:https";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { gunzipSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -2306,17 +2306,16 @@ function signPixelRelease(request: ReturnType<typeof pixelSigningRequest>, scrat
     const workspace = mkdtempSync(join(dirname(out), ".alpha-signed-pixel-"));
     try {
       const pending = join(workspace, "release");
-      writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending }), { mode: 0o600, flag: "wx" });
-      for (const [name, mode] of [["admission", ["--dry-run"]], ["signing", []]] as const) {
-        const log = join(temporary, `${name}.log`);
-        const diagnostics = openSync(log, "wx", 0o600);
-        const result = spawnSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign", "--request", requestFile, ...mode], {
-          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", JAVA_HOME: process.env.JAVA_HOME, LC_ALL: "C", TMPDIR: temporary, TMP: temporary, TEMP: temporary, JAVA_TOOL_OPTIONS: `-Djava.io.tmpdir=${temporary}` },
-          stdio: ["ignore", "ignore", diagnostics], timeout: 4 * 60 * 60_000,
-        });
-        closeSync(diagnostics);
-        if (result.status !== 0) refuse(`Pixel ${name} did not complete (${result.signal ?? `exit ${result.status}`}); its last diagnostics:\n${tail(log)}`);
-      }
+      const threads = Math.min(32, Math.max(1, availableParallelism()));
+      writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending, threads }), { mode: 0o600, flag: "wx" });
+      const log = join(temporary, "signing.log");
+      const diagnostics = openSync(log, "wx", 0o600);
+      const result = spawnSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign", "--request", requestFile], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", JAVA_HOME: process.env.JAVA_HOME, LC_ALL: "C", TMPDIR: temporary, TMP: temporary, TEMP: temporary, JAVA_TOOL_OPTIONS: `-Djava.io.tmpdir=${temporary}` },
+        stdio: ["ignore", "ignore", diagnostics], timeout: 4 * 60 * 60_000,
+      });
+      closeSync(diagnostics);
+      if (result.status !== 0) refuse(`Pixel signing did not complete (${result.signal ?? `exit ${result.status}`}); its last diagnostics:\n${tail(log)}`);
       const signed: unknown = JSON.parse(readFileSync(join(pending, "release-record.json"), "utf8"));
       if (signed === null || typeof signed !== "object" || !("build" in signed) || signed.build === null || typeof signed.build !== "object"
         || !("fingerprint" in signed.build) || typeof signed.build.fingerprint !== "string" || !OS_FINGERPRINT.test(signed.build.fingerprint)

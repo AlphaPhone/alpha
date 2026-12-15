@@ -2202,10 +2202,74 @@ class CalendarLogicTest {
         assertFalse(selected.copy(unconfirmedKey = "sent").hasOtherDestination(listOf(calendar.copy(grantId = "other"))))
     }
 
+    // spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"
+    // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
+    @Test
+    fun ownerDraftRejectsSkippedRepeatedAndReversedTimesBeforeAnyWrite() = runTest {
+        val zone = ZoneId.of("America/Los_Angeles")
+        val spring = LocalDate.of(2027, 3, 14)
+        val autumn = LocalDate.of(2027, 11, 7)
+        val rows = mutableListOf<CalendarEvent>()
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), zoneProvider = { zone }, todayProvider = { spring })
+        store.refreshLocalCalendar()
+        for ((date, start, end) in listOf(
+            Triple(spring, 2, 3), Triple(spring, 1, 2), Triple(autumn, 1, 2), Triple(autumn, 0, 1),
+            Triple(spring, 4, 4), Triple(spring, 4, 3),
+        )) {
+            val visit = store.openNewEventDraft(date, start, 15, date, end, 15, prefillTitle = "Check timing")
+            val draft = requireNotNull(store.uiState.value.draft)
+            assertNull(CalendarDateMath.computeDraftEpochRange(draft, zone))
+            assertNull(store.saveDraft(visit))
+            assertTrue(store.uiState.value.draft === draft)
+            assertTrue(rows.isEmpty())
+            assertTrue(store.closeDraft(visit))
+        }
+        val visit = store.openNewEventDraft(spring, 1, 15, spring, 2, 15, prefillTitle = "Corrected")
+        assertTrue(store.adjustDraftDuration(visit, 60))
+        val saved = requireNotNull(store.saveDraft(visit))
+        assertEquals(3_600_000L, saved.endEpochMs - saved.startEpochMs)
+        assertEquals(1, rows.size)
+        val day = store.openNewEventDraft(autumn, 1, 15, prefillTitle = "All day", isAllDay = true)
+        assertTrue(requireNotNull(store.saveDraft(day)).isAllDay)
+    }
+
+    // spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
+    @Test
+    fun fallBackEventKeepsItsOriginalInstantsAndOffersNoTimingChanges() = runTest {
+        val zone = ZoneId.of("America/Los_Angeles")
+        val day = LocalDate.of(2027, 11, 7)
+        val event = standup(date = day).copy(
+            startEpochMs = day.atTime(8, 45).toInstant(ZoneOffset.UTC).toEpochMilli(),
+            endEpochMs = day.atTime(9, 15).toInstant(ZoneOffset.UTC).toEpochMilli(),
+        )
+        val rows = mutableListOf(event)
+        val store = CalendarStore(FakeCalendarSystemProvider(events = rows), zoneProvider = { zone }, todayProvider = { day })
+        store.refreshLocalCalendar()
+        val visit = requireNotNull(store.openEditEventDraft(event.id))
+        val draft = requireNotNull(store.uiState.value.draft)
+        assertTrue(draft.timingLocked)
+        val controls = CalendarTimeStep.entries.toSet<CalendarDraftControl>() + CalendarDraftControl.AllDay +
+            CalendarDraftControl.QuickDate(day.plusDays(1)) + CalendarDraftField.TITLE
+        val frame = CalendarScreenFrame(store.uiState.value, day, controls)
+        val actions = ScreenActions<Any, CalendarScreenFrame> { store.calendarScreenSurface(it) { false } }
+        val offered = requireNotNull(actions.offer(Any(), frame))
+        assertEquals(setOf("Title", CANCEL_EVENT_DRAFT_LABEL), offered.targets.map { it.label }.toSet())
+        assertFalse(store.shiftDraftStartDate(visit, 1))
+        assertFalse(store.setDraftAllDay(visit, true))
+        assertFalse(store.adjustDraftStartTime(visit, 15))
+        assertFalse(store.adjustDraftDuration(visit, 15))
+        assertTrue(store.updateDraftField(visit, CalendarDraftField.TITLE, "New title"))
+        val saved = requireNotNull(store.saveDraft(visit))
+        assertEquals("New title", saved.title)
+        assertEquals(event.startEpochMs, saved.startEpochMs)
+        assertEquals(event.endEpochMs, saved.endEpochMs)
+        assertEquals(saved, rows.single())
+    }
+
     @Test
     fun durationUsesSavedDatesIncludingShortEventsAndClockChanges() {
         fun duration(draft: CalendarDraft, zone: ZoneId = utc): String {
-            val (start, end) = CalendarDateMath.computeDraftEpochRange(draft, zone)
+            val (start, end) = requireNotNull(CalendarDateMath.computeDraftEpochRange(draft, zone))
             return CalendarDateMath.durationLabel(start, end)
         }
         val overnight = CalendarDraft(1L, startDate = fixedToday, endDate = fixedToday.plusDays(1),

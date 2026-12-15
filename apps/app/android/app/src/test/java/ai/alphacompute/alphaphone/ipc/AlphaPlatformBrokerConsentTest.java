@@ -341,20 +341,30 @@ public final class AlphaPlatformBrokerConsentTest {
         return new CloudRequests.Answered(200, null, "text/plain", null, null, text.getBytes(StandardCharsets.UTF_8), null);
     }
 
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    public void onlySignedNativeMapsLookupsAndDriveUseTheResidentReference() {
+        String session = "resident:17:" + "a".repeat(64);
+        assertTrue(AlphaPlatformBrokerService.residentBound("ai.alphacompute.native.maps", session));
+        assertFalse(AlphaPlatformBrokerService.residentBound("ai.alphacompute.native.maps", null));
+        assertFalse(AlphaPlatformBrokerService.residentBound("ai.alphacompute.maps", session));
+        assertTrue(AlphaPlatformBrokerService.residentBound(DriveCloudRequest.CALLER, null));
+    }
+
     @Test
     public void drivePinsResidentAndCredentialWhileUsingTheRightGoogleAuthorization() {
         var cloud = emptyCloud();
         String owner = ai.eliza.os.agent.AgentDirectories.accountDigest("first", "org");
         var serving = new AlphaAgentService.Session(17, owner);
         String reference = "resident:17:" + owner;
-        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(serving, reference, cloud.credentials().state().custody()));
+        assertThrows(SecurityException.class, () -> AlphaPlatformBrokerService.residentCredential(serving, reference, cloud.credentials().state().custody()));
         String id = activate(cloud, "first");
         var active = cloud.credentials().state().custody();
-        assertEquals(id, DriveCloudRequest.credential(serving, reference, active));
-        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(null, reference, active));
-        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(serving, null, active));
-        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(new AlphaAgentService.Session(18, owner), reference, active));
-        assertThrows(SecurityException.class, () -> DriveCloudRequest.credential(new AlphaAgentService.Session(17, "other"), "resident:17:other", active));
+        assertEquals(id, AlphaPlatformBrokerService.residentCredential(serving, reference, active));
+        assertThrows(SecurityException.class, () -> AlphaPlatformBrokerService.residentCredential(null, reference, active));
+        assertThrows(SecurityException.class, () -> AlphaPlatformBrokerService.residentCredential(serving, null, active));
+        assertThrows(SecurityException.class, () -> AlphaPlatformBrokerService.residentCredential(new AlphaAgentService.Session(18, owner), reference, active));
+        assertThrows(SecurityException.class, () -> AlphaPlatformBrokerService.residentCredential(new AlphaAgentService.Session(17, "other"), "resident:17:other", active));
         assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), DriveCloudRequest.binding("GET", CloudRequestPolicy.Auth.MAIL, id));
         assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.SESSION, id));
         assertThrows(SecurityException.class, () -> DriveCloudRequest.binding("PATCH", CloudRequestPolicy.Auth.SESSION, null));

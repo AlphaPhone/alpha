@@ -100,7 +100,7 @@ export interface SettingsScene {
   connectivity: ConnectivityResult;
   /** The notification channels Android holds for Alpha. The journeys' blocked one is no phone's: `alphaChannels` are those Alpha creates. */
   channels: ReadonlyArray<{ id: string; name: string; importance: number; blocked: boolean; groupBlocked: boolean }>;
-  carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField; refusesSettings?: boolean };
+  carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField; refusesSettings?: boolean; beforeRead?: () => Promise<void> };
   /** Each Google consent Alpha's host kept to launch the agent with, oldest first: one told again unchanged is kept once, as `AlphaAgentService.keep` does. */
   readonly consents: Array<{ gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }>;
   /** How many times Alpha told the host a consent at all, kept or not. */
@@ -361,7 +361,7 @@ export function alphaCarrierSetup(scene: SettingsScene, image: boolean, roles: (
   const field = (value: string): CarrierField => ({ status: "available", value });
   const role = (held: boolean) => field(held ? "held" : "not-held");
   return () => ({
-    read: () => Promise.resolve({
+    read: () => (scene.carrier.beforeRead?.() ?? Promise.resolve()).then(() => ({
       status: "ready", aospImage: image, canChooseSms: image && !roles().sms, smsRole: role(roles().sms), dialerRole: role(roles().dialer), eid: { status: "not-read" },
       hardware: {
         manufacturer: field("Google"), model: field("Pixel 9"), device: field("tokay"), android: field(scene.hostFacts.androidRelease), baseband: field("g5400c-250130-250331-B-13302564"),
@@ -372,7 +372,7 @@ export function alphaCarrierSetup(scene: SettingsScene, image: boolean, roles: (
         operator: field("Carrier"), operatorCode: field("310260"), dataState: field(scene.facts.mobileDataEnabled === true ? "Connected" : "Disconnected"),
         networkType: field("5G NR"), dataEnabled: field(scene.facts.mobileDataEnabled === true ? "On" : "Off"), roaming: field("Not roaming"),
       }] },
-    }),
+    })),
     readEid: () => Promise.resolve(scene.carrier.eid),
     openSettings: async ({ page: target }: { page: string }) => {
       if (scene.carrier.refusesSettings) throw new Error("Unsupported carrier settings page.");

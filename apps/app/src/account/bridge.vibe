@@ -226,6 +226,28 @@ export interface StoredProvider {
   readonly revision: number
 }
 
+interface AccountPreferences {
+  readonly llmMode: AiMode | undefined
+  readonly legacyMode: AiMode | undefined
+  readonly voiceMode: VoiceMode | undefined
+  readonly localModel: string | undefined
+}
+
+function openingAccount(initialPrefs: AccountPreferences): AccountDetailsSnapshot {
+  const initialMode = initialPrefs.llmMode ?? initialPrefs.legacyMode ?? "cloud"
+  const initialVoiceMode: VoiceMode = initialPrefs.voiceMode ?? (initialPrefs.legacyMode === "local" ? "local" : "cloud")
+  const initialModel = initialPrefs.localModel ?? DEFAULT_LOCAL_MODEL_ID
+  return { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
+}
+
+interface RecordsReview {
+  readonly check: number
+  readonly owner: string
+  readonly epoch: number
+  readonly count: number
+  readonly token: string
+}
+
 interface ProviderReading {
   readonly meta: StoredProvider
   readonly preferences: {
@@ -254,8 +276,8 @@ export service AccountShelf {
   invoiceUrl(): (string | undefined)!!
   setInvoiceUrl(url: string | undefined): void!!
   nextQuoteNumber(): number!!
-  recordsToken(): (string | undefined)!!
-  setRecordsToken(token: string | undefined): void!!
+  setRecordsReview(review: RecordsReview): void!!
+  takeRecordsReview(check: number): (RecordsReview | undefined)!!
   readProviderMeta(): ProviderReading!!
   writeProviderMeta(meta: StoredProvider, select: boolean): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
@@ -314,12 +336,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const wifi = try WiFi
   const agent = try Agent
   const replying = createShelf<() => boolean>(() => false)
-  effect function readAiPreferences(): {
-    readonly llmMode: AiMode | undefined
-    readonly legacyMode: AiMode | undefined
-    readonly voiceMode: VoiceMode | undefined
-    readonly localModel: string | undefined
-  }!! {
+  effect function readAiPreferences(): AccountPreferences!! {
     const [rawLlmValue, rawLegacyValue, rawVoiceValue, rawModel] = try Effect.all([
       Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
       Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
@@ -334,11 +351,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     }
   }
 
-  const initialPrefs = try readAiPreferences()
-  const initialMode = initialPrefs.llmMode ?? initialPrefs.legacyMode ?? "cloud"
-  const initialVoiceMode: VoiceMode = initialPrefs.voiceMode ?? (initialPrefs.legacyMode === "local" ? "local" : "cloud")
-  const initialModel = initialPrefs.localModel ?? DEFAULT_LOCAL_MODEL_ID
-  let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
+  let current = openingAccount(try readAiPreferences())
   activeCrossAreaShelf = current
   const listeners = new Set<() => void>()
   let pending: PendingSignIn | undefined
@@ -346,7 +359,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   let latestAttempt: SignInAttempt | undefined
   let paymentUrl: string | undefined
   let quoteCounter = 0
-  let recoveryToken: string | undefined
+  let recordsReview: RecordsReview | undefined
   let onlineOverride: boolean | undefined
   const receiptListeners = new Set<(receipt: SignInReceipt) => void>()
 
@@ -363,7 +376,10 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       ? before !== next.identity
       : authorityOf(before) !== authorityOf(next.identity)
     // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
-    if (changed) paymentUrl = undefined
+    if (changed) {
+      paymentUrl = undefined
+      recordsReview = undefined
+    }
     current = changed ? withoutPreviousAccount(next) : next
     notify()
   }
@@ -530,7 +546,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       attempts.clear()
       latestAttempt = undefined
       paymentUrl = undefined
-      recoveryToken = undefined
+      recordsReview = undefined
       mutate(() => emptySnapshot)
     }),
     pendingSignIn: () => sync(() => pending),
@@ -546,8 +562,13 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     invoiceUrl: () => sync(() => paymentUrl),
     setInvoiceUrl: (url: string | undefined) => sync(() => { paymentUrl = url }),
     nextQuoteNumber: () => sync(() => { quoteCounter += 1; return quoteCounter }),
-    recordsToken: () => sync(() => recoveryToken),
-    setRecordsToken: (token: string | undefined) => sync(() => { recoveryToken = token }),
+    setRecordsReview: (review: RecordsReview) => sync(() => { recordsReview = review }),
+    takeRecordsReview: (check: number) => sync(() => {
+      if (recordsReview?.check !== check) return undefined
+      const review = recordsReview
+      recordsReview = undefined
+      return review
+    }),
     readProviderMeta,
     writeProviderMeta,
     setAiMode,

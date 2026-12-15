@@ -679,6 +679,8 @@ describe("Notes", () => {
     const { alpha, runtime } = await openLoadedNotes(world);
     const previous = world.notes.owner;
     const delayed = { notes: world.notes.notes, revision: world.notes.revision + 10 };
+    await chooseNotesOption("Notes options", "New folder", true);
+    await fill("Folder name", "Previous owner's unsaved folder");
     world.notes.owner = "owner-after-restart";
     world.notes.notes = [];
     const { life } = runtime.runSync(Agent);
@@ -690,6 +692,9 @@ describe("Notes", () => {
     expect(rejected._tag).toBe("Failure");
     expect(content.snapshot().collection).toMatchObject({ owner: world.notes.owner, rows: [] });
     expect(listed()).toEqual([]);
+    await rendered(() => expect(document.querySelector('input[aria-label="Folder name"]')).toBeNull());
+    await chooseNotesOption("Notes options", "New folder", true);
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Folder name"]')?.value).toBe("");
   });
 
   it('Leaves folder names in the vault and does not recover an erased list (spec/app/notes/index.md, "Story: Come back after a restart")', async () => {

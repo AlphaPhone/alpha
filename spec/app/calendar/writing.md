@@ -18,11 +18,12 @@ back says of a write. A library: the [editor](./editor.md) and the
 
 Start earlier is disabled at midnight, and Start later is disabled at 23:59.
 
-In standalone Calendar, Ask Alpha can press Start earlier or Start later on a
-timed new event's ordinary draft when the nudge reaches a different valid
-local time. The existing duration is kept. The press settles when the same
-draft has been kept locally and shows its new start and end. Saving the event
-still belongs to the owner.
+In standalone Calendar, Ask Alpha can press Start earlier or Start later on
+a timed new event or a simple edit of an existing event. An edit needs the
+same account and current event revision, with no series, extras or conflict.
+The nudge must reach a different valid local time. It keeps the duration.
+The press settles when the same draft has been kept locally and shows its
+new start and end. Saving the event still belongs to the owner.
 
 ```quint
 pure def atLeast(value: int, minimum: int): int = if (value < minimum) minimum else value
@@ -40,15 +41,15 @@ pure def lawStartStaysInTheDay(start: int): bool =
 ### The duration is at least one minute, and an end at or before the start is refused
 
 A date edit changes the chosen day, never the duration.
-On a timed new event in standalone Calendar, Ask Alpha can press a fully
-visible alternative day by its displayed label. The new day must have
+On the same timed drafts in standalone Calendar, Ask Alpha can press a
+fully visible alternative day by its displayed label. The new day must have
 that local start time exactly once. Calendar confirms the new dates and
 times on the same locally kept draft. The offer omits field values and
 the selected day. A change to the draft retires the previous choices.
 
 End earlier is disabled when the duration is already exactly one minute.
-In standalone Calendar's timed new event draft, Ask Alpha can use End earlier
-and End later when they change the rendered end. The start stays fixed. The
+On those drafts Ask Alpha can use End earlier and End later when they
+change the rendered end. The start stays fixed. The
 press settles when the same locally kept draft shows the new end.
 
 ```quint

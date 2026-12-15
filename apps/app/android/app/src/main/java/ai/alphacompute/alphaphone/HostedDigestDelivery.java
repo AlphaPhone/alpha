@@ -1,6 +1,7 @@
 // spec/app/digests/index.md
 package ai.alphacompute.alphaphone;
 
+import ai.eliza.os.agent.AgentService;
 import ai.eliza.plugins.signin.CredentialPolicy.Account;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
@@ -63,6 +64,24 @@ final class HostedDigestDelivery {
   notices = new HostedDigestNotices(this.context, store);
   inbox = new HostedInbox(store, notices::publish);
  }
+
+ // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+ final class Visit implements HostedInbox.Fence {
+  private final long generation = ownerGeneration.get();
+  private final long epoch = AgentService.channel().policy().servingEpoch();
+  private final boolean admitted = current();
+
+  private boolean current() {
+   return pendingChanges.get() == 0 && !retirementPending && generation == ownerGeneration.get()
+     && epoch == AgentService.channel().policy().servingEpoch() && AlphaAssistActivity.unlocked(context);
+  }
+
+  @Override public void check() {
+   if (!admitted || !current()) throw new SecurityException("Digest visit changed");
+  }
+ }
+
+ Visit visit() { return new Visit(); }
 
  AutoCloseable subscribe(Runnable observer) {
   changed.add(observer);
@@ -174,17 +193,19 @@ final class HostedDigestDelivery {
   return current.session();
  }
 
- void syncManual(String expectedView) throws Exception {
+ void syncManual(String expectedView, Visit visit) throws Exception {
   var session = admitted(expectedView);
   session.check();
+  visit.check();
   notices.authorise(session.scope());
-  try { inbox.sync(session, session::check); }
+  try { inbox.sync(session, visit); }
   finally { publishChange(); }
  }
 
- void setBackground(boolean enabled, String expectedView) throws Exception {
+ void setBackground(boolean enabled, String expectedView, Visit visit) throws Exception {
   var session = admitted(expectedView);
   session.check();
+  visit.check();
   store.setEnabled(session.scope(), enabled);
   try { activate(session, enabled); }
   finally { publishChange(); }
@@ -254,10 +275,21 @@ final class HostedDigestDelivery {
   return notice;
  }
 
- void settleNotice(String token, String questionLease) throws Exception {
-  var session = questionLease == null ? view().session() : admitted(questionLease);
-  session.check();
-  if (!notices.consume(session.scope(), token, questionLease != null, inbox, session::check)) {
+ // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+ record Settlement(String token, String lease, boolean ask) {
+  static Settlement parse(JSONObject input) {
+   boolean ask = input.has("questionLease");
+   if (ask == input.has("lease") || !(input.opt("token") instanceof String token)
+     || !(input.opt(ask ? "questionLease" : "lease") instanceof String lease)
+     || !token.matches("[a-f0-9-]{36}") || !lease.matches("[a-f0-9-]{36}")) return null;
+   return new Settlement(token, lease, ask);
+  }
+ }
+
+ void settleNotice(Settlement receipt, Visit visit) throws Exception {
+  var session = admitted(receipt.lease());
+  HostedInbox.Fence current = () -> { session.check(); visit.check(); };
+  if (!notices.consume(session.scope(), receipt.token(), receipt.ask(), inbox, current)) {
    throw new SecurityException("Digest notice changed");
   }
   publishChange();

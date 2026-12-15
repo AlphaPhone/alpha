@@ -261,6 +261,9 @@ private fun AlphaSettingsNavApp(
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val records = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        viewModel.refreshAccountBilling()
+    }
     val confirmation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         viewModel.coreConfirmationReturned(result.resultCode == Activity.RESULT_OK)
     }
@@ -392,6 +395,12 @@ private fun AlphaSettingsNavApp(
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
                     serving = resident != null,
                     onStartResidentAgent = { viewModel.startResidentAgent(reviewed, accountCurrent) },
+                    onReviewRecords = {
+                        viewModel.reviewRecords(reviewed, accountCurrent) { ticket ->
+                            records.launch(Intent().setClassName(AlphaIpcContract.CORE_PACKAGE, AlphaIpcContract.CORE_RECORDS_ACTIVITY)
+                                .putExtra(AlphaIpcContract.EXTRA_RECORDS_TICKET, ticket))
+                        }
+                    },
                     onReconnectResidentAgent = viewModel::reconnectResidentAgent,
                     onUpgradeGoogleMailLease = { viewModel.upgradeGoogleMailLease(reviewed.signIn, accountCurrent) },
                 )

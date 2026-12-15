@@ -2339,6 +2339,60 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void queuedScreenDescriptionStillNeedsTheSameVisitWhenTheBubbleIsKept() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var controller = new AlphaFloatingOverlayController(app, null);
+        AlphaOverlayChatClient client = ReflectionHelpers.getField(controller, "chatClient");
+        java.util.concurrent.ExecutorService worker = ReflectionHelpers.getField(client, "worker");
+        try {
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainPlacementSettle();
+            View transcript = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_messages);
+            for (String stage : List.of("different view", "permission", "lost host", "current")) {
+                ReflectionHelpers.setField(controller, "seeScreenEnabled", true);
+                controller.beginAssistantTurnForTest();
+                android.widget.TextView bubble = ReflectionHelpers.getField(controller, "activeAssistantBubble");
+                assertNotNull(bubble);
+                var visible = new java.util.concurrent.atomic.AtomicBoolean(true);
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("Screen read dispatched an action"); }, () -> null);
+                String description = "Original screen " + stage;
+                client.sendPrompt("Scroll down — what else is on this screen?", null, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(), description, () -> {
+                        if (!visible.get() && stage.equals("lost host")) throw new IllegalStateException();
+                        return visible.get();
+                    })), access);
+                worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertTrue(controller.isTurnInFlight());
+                if (stage.equals("permission")) ReflectionHelpers.setField(controller, "seeScreenEnabled", false);
+                else if (!stage.equals("current")) visible.set(false);
+                drainPlacementSettle();
+                assertFalse(controller.isTurnInFlight());
+                String expected = "I haven’t scrolled. " + (stage.equals("current") ? description
+                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+                assertEquals(expected, bubble.getText().toString().trim());
+                assertEquals(stage.equals("current"), collectAllTextViews(transcript).stream()
+                    .anyMatch(view -> view.getText().toString().contains(description)));
+            }
+        } finally {
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            client.close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     @Test
     public void liveProgressPillsStaySeparateFromReplyTextAndCollapseOnFirstDelta() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);

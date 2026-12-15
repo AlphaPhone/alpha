@@ -3,16 +3,19 @@ const P = (window.AlphaProto = window.AlphaProto || {});
 const { ui, icon } = P;
 const { esc } = ui;
 
-const FOLDERS = [
+const PRIMARY_FOLDERS = [
   ["Incoming", "Inbox"],
-  ["Starred", "Starred"],
   ["Sent", "Sent"],
+  ["Archived", "Archive"],
+];
+const MORE_FOLDERS = [
+  ["Starred", "Starred"],
+  ["AllMail", "All mail"],
   ["DraftsFolder", "Drafts"],
-  ["AllMail", "All Mail"],
-  ["Archived", "Archived"],
   ["Spam", "Spam"],
   ["Trashed", "Trash"],
 ];
+const FOLDERS = [...PRIMARY_FOLDERS, ...MORE_FOLDERS];
 
 const OP_LABELS = {
   Archive: "Archive",
@@ -59,6 +62,7 @@ function createInboxState() {
       searchOpen: false,
       query: "",
       optionsOpen: false,
+      foldersOpen: false,
       selecting: false,
       chosenIds: [],
       asideIds: [],
@@ -550,8 +554,11 @@ function renderInbox(S) {
 
   const available = P.nativeSuite && !signedOut && !isLoading && !isOffline && Boolean(acc) && !I.selecting && I.selectedAccount !== 0;
   const native = (name) => ui.native(available && name);
+  const folderAction = { "data-story": 'spec/app/inbox/index.md, "Story: See my mail"', "data-quint": "chooseFolder" };
+  const selected = MORE_FOLDERS.find(([id]) => id === I.folder)?.[1];
+  const folders = P.nativeSuite ? FOLDERS : PRIMARY_FOLDERS;
   const unreadAction = I.unreadOnly ? "Show all mail" : "Unread only";
-  const q = (P.nativeSuite ? I.submittedQuery || "" : I.query).trim().toLowerCase();
+  const q = (I.submittedQuery || "").trim().toLowerCase();
   const visibleMails = (isEmpty || signedOut || !acc || spamOrTrashUnavailable) ? [] : I.mails.filter((m) => {
     if (m.account !== acc.id || I.asideIds.includes(m.id)) return false;
     const folderOk = I.folder === "AllMail" ? m.folder !== "Trashed" && m.folder !== "Spam"
@@ -575,7 +582,7 @@ function renderInbox(S) {
           <input class="search-input" type="search" aria-label="Search mail" placeholder="Search mail" value="${esc(I.query)}" data-input="inbox-query" data-enter="inbox-submit-query"${available ? ' data-native-control="Search mail"' : ""} data-proto-id="inbox-search-input" />
         </div>
         ${I.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "inbox-clear-query", id: "inbox-search-clear", attrs: native("Clear search") }) : ""}
-        ${(available || signedOut) && I.query.trim() ? ui.iconBtn({ icon: "search", ariaLabel: "Search", act: "inbox-submit-query", attrs: native("Search"), id: "inbox-submit-search" }) : ""}
+        ${I.query.trim() ? ui.iconBtn({ icon: "search", ariaLabel: "Search", act: "inbox-submit-query", attrs: available ? native("Search") : { "data-screen-withheld": "true" }, id: "inbox-submit-search" }) : ""}
       </header>`
     : ui.header({
         title: "Inbox",
@@ -706,7 +713,7 @@ function renderInbox(S) {
       const shelfHtml = shelfRows.map((d) => {
         const picked = I.shelfChosenIds.includes(d.id);
         const label = d.to.length ? `Draft to ${d.to.join(", ")}` : "Draft (no recipients)";
-        return `<div class="mail-row-wrap" data-proto-id="inbox-shelf-row-${esc(d.id)}">
+        return `<div class="mail-row-wrap" data-screen-withheld data-proto-id="inbox-shelf-row-${esc(d.id)}">
           <button type="button" class="mail-row${picked ? " selected" : ""}" data-act="${I.selecting ? "inbox-shelf-toggle-pick" : "inbox-resume-shelf"}" data-id="${esc(d.id)}" data-proto-id="inbox-shelf-open-${esc(d.id)}">
             <span>${I.selecting ? icon(picked ? "checkCircle" : "info", "ico-xs") : ""}</span>
             <span style="min-width:0;display:flex;flex-direction:column;gap:0.125rem">
@@ -719,13 +726,16 @@ function renderInbox(S) {
         </div>`;
       }).join("");
 
-      const mailsHtml = visibleMails.map((m) => {
+      const mailsHtml = visibleMails.map((m, index) => {
         const picked = I.chosenIds.includes(m.id);
+        const rowAction = I.selecting ? "data-screen-withheld" :
+          `data-story='spec/app/inbox/message.md, "Story: Read a message"' data-quint="open" ` +
+          (isLoading || isOffline || !acc?.grant.read ? "data-screen-withheld" : `data-screen-label="Open email in position ${index + 1}"`);
         const rowSender = I.folder === "Sent"
           ? `To: ${(m.to || []).join(", ") || "(no recipients)"}`
           : senderName(m.from);
         return `<div class="mail-row-wrap" data-proto-id="mail-row-${esc(m.id)}">
-          <button type="button" class="mail-row${m.unread ? " unread" : ""}${picked ? " selected" : ""}" data-act="${I.selecting ? "inbox-toggle-pick" : "inbox-open-msg"}" data-id="${esc(m.id)}" data-proto-id="mail-open-${esc(m.id)}">
+          <button type="button" class="mail-row${m.unread ? " unread" : ""}${picked ? " selected" : ""}" ${rowAction} data-act="${I.selecting ? "inbox-toggle-pick" : "inbox-open-msg"}" data-id="${esc(m.id)}" data-proto-id="mail-open-${esc(m.id)}">
             <span>${I.selecting ? icon(picked ? "checkCircle" : "info", "ico-xs") : m.unread ? `<span class="mail-unread-dot" aria-label="Unread"></span>` : ""}</span>
             <span style="min-width:0;display:flex;flex-direction:column;gap:0.125rem">
               <span class="mail-sender">${esc(rowSender)}</span>
@@ -740,7 +750,7 @@ function renderInbox(S) {
               </span>
             </span>
           </button>
-          ${!I.selecting && I.folder === "Incoming" ? ui.iconBtn({ icon: "archive", ariaLabel: `Archive ${m.subject}`, act: "inbox-review-change", attrs: { "data-kind": "Archive", "data-ids": m.id }, id: `mail-swipe-archive-${m.id}` }) : ""}
+          ${!I.selecting && I.folder === "Incoming" ? ui.iconBtn({ icon: "archive", ariaLabel: `Archive ${m.subject}`, act: "inbox-review-change", attrs: { "data-kind": "Archive", "data-ids": m.id, "data-screen-withheld": "true" }, id: `mail-swipe-archive-${m.id}` }) : ""}
         </div>`;
       }).join("");
 
@@ -820,7 +830,16 @@ function renderInbox(S) {
     ${available && I.unreadOnly ? ui.button({ label: "Clear unread filter", act: "inbox-unread", attrs: native("Clear unread filter"), variant: "ghost" }) : ""}
     ${selectBar}
     ${!I.searchOpen && !signedOut && I.selectedAccount !== 0 ? `<div class="chip-row" data-proto-id="inbox-folder-bar">
-      ${FOLDERS.map(([k, label]) => ui.chip({ label, active: I.folder === k, act: "inbox-folder", attrs: { "data-folder": k, ...native(k === "Archived" ? "Archive" : k !== "Spam" && label) }, id: `inbox-folder-${k.toLowerCase()}` })).join("")}
+      ${folders.map(([k, label]) => ui.chip({ label,
+        active: I.folder === k, act: "inbox-folder", attrs: { "data-folder": k, ...folderAction, ...native(k !== "Spam" && label) },
+        id: `inbox-folder-${k.toLowerCase()}` })).join("")}
+      ${P.nativeSuite ? "" : ui.chip({ label: selected || "More", act: "inbox-more-folders", active: Boolean(selected), icon: "chevronDown",
+        attrs: { "aria-label": selected ? selected + ", more folders" : "More folders", "aria-expanded": String(I.foldersOpen), "aria-haspopup": "menu" } })}
+    </div>` : ""}
+    ${I.foldersOpen ? `<div role="menu" aria-label="Mail folders" class="mail-options-menu" data-proto-id="inbox-folder-menu">
+      ${MORE_FOLDERS.map(([id, label]) => `<button type="button" role="menuitemradio" aria-checked="${id === I.folder}" class="mail-menu-item"
+        data-act="inbox-folder" data-folder="${id}" data-story='spec/app/inbox/index.md, "Story: See my mail"' data-quint="chooseFolder"
+        ${id === I.folder ? "data-screen-withheld" : ""} ${!I.searchableSpamTrash && ["Spam","Trashed"].includes(id) ? "disabled" : ""}>${label}</button>`).join("")}
     </div>` : ""}
     <div class="screen-scroll">${body}</div>
     ${changeReviewSheet}
@@ -870,7 +889,9 @@ P.registerDomain("inbox", {
 
   actions: {
     "inbox-open-account": openInboxAccount,
+    "inbox-more-folders": (S) => { S.inbox.optionsOpen = false; S.inbox.foldersOpen = !S.inbox.foldersOpen; },
     "inbox-folder": (S, el) => {
+      S.inbox.foldersOpen = false;
       S.inbox.folder = el.dataset.folder;
       if (S.inbox.folder !== "Incoming") S.inbox.unreadOnly = false;
       S.inbox.selecting = false;
@@ -878,7 +899,7 @@ P.registerDomain("inbox", {
       S.inbox.shelfChosenIds = [];
       S.inbox.optionsOpen = false;
     },
-    "inbox-open-search": (S) => { S.inbox.searchOpen = true; S.inbox.selecting = false; S.inbox.optionsOpen = false; },
+    "inbox-open-search": (S) => { S.inbox.searchOpen = true; S.inbox.selecting = false; S.inbox.optionsOpen = false; S.inbox.foldersOpen = false; },
     "inbox-close-search": (S) => { S.inbox.searchOpen = false; S.inbox.query = ""; S.inbox.submittedQuery = ""; },
     "inbox-submit-query": (S) => {
       if (!S.inbox.query.trim()) return;
@@ -886,8 +907,8 @@ P.registerDomain("inbox", {
       S.inbox.submittedQuery = S.inbox.query;
     },
     "inbox-unread": (S) => { S.inbox.unreadOnly = !S.inbox.unreadOnly; S.inbox.optionsOpen = false; },
-    "inbox-clear-query": (S) => { S.inbox.query = ""; },
-    "inbox-toggle-options": (S) => { S.inbox.optionsOpen = !S.inbox.optionsOpen; },
+    "inbox-clear-query": (S) => { S.inbox.query = ""; S.inbox.submittedQuery = ""; },
+    "inbox-toggle-options": (S) => { S.inbox.foldersOpen = false; S.inbox.optionsOpen = !S.inbox.optionsOpen; },
     "inbox-refresh": (S, el, ctx) => {
       S.inbox.optionsOpen = false;
       S.inbox.listNotice = null;
@@ -1217,7 +1238,7 @@ P.registerDomain("inbox", {
 
   scenarios: {
     "signed-out": (S) => { S.inbox = createInboxState().inbox; syncInboxBadge(S); },
-    "*": (S) => { S.inbox.optionsOpen = false; syncInboxBadge(S); },
+    "*": (S) => { S.inbox.optionsOpen = false; S.inbox.foldersOpen = false; syncInboxBadge(S); },
   },
 
   onBack: (S) => {
@@ -1234,7 +1255,8 @@ P.registerDomain("inbox", {
     if (I.composeOpen) { I.composeOpen = false; return true; }
     if (I.openId) { I.openId = null; return true; }
     if (I.optionsOpen) { I.optionsOpen = false; return true; }
-    if (I.searchOpen) { I.searchOpen = false; I.query = ""; return true; }
+    if (I.foldersOpen) { I.foldersOpen = false; return true; }
+    if (I.searchOpen) { I.searchOpen = false; I.query = ""; I.submittedQuery = ""; return true; }
     if (I.selecting) { I.selecting = false; I.chosenIds = []; I.shelfChosenIds = []; return true; }
     return false;
   },

@@ -159,7 +159,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerPlugin(RemotePasswordsPlugin.class);
         registerPlugin(RemoteActionJournalPlugin.class);
         registerPlugin(RemoteConnectionPlugin.class);
-        registerPlugin(RemoteHostedDigestPlugin.class);
+        if ("workflows".equals(alphaAppId())) registerPlugin(RemoteHostedDigestPlugin.class);
         registerPlugin(RemoteInboxNoticesPlugin.class);
         registerPlugin(RemoteResetPlugin.class);
         registerPlugin(RemoteLocalLlmPlugin.class);
@@ -499,6 +499,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.retriesMessagesThreads(profile, layer, role, label)
             || ThinNotesObservation.loadsMoreInbox(profile, layer, role, label)
             || ThinNotesObservation.readsInboxFolder(profile, layer, role, label)
+            || (reviewed && ThinNotesObservation.opensInboxEmail(profile, layer, role, label))
             || ThinNotesObservation.refreshesInbox(profile, layer, role, label)
             || ThinNotesObservation.retriesCalendarDay(profile, layer, role, label)
             || ThinNotesObservation.resumesCalendarEventDraft(profile, layer, role, label)

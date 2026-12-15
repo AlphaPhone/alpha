@@ -35,7 +35,7 @@ import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx"
 import { NewMessageDock } from "./NewMessageDock.tsx";
 import { useNewRecipientTitle } from "./new-recipient.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, useChatSheet } from "../assistant/thin-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
 
 export interface MessagesProps {
@@ -126,6 +126,11 @@ const settledTextReply = (reply: ComposerState, thread: number) =>
   reply.thread === thread && reply.slot.draft.sync === "Kept" && !reply.saveFailed
     && reply.pictures === 0 && reply.savedPictures === 0 && reply.pendingClear.id === 0 && !heldReply(reply);
 const settledEmptyReply = (reply: ComposerState, thread: number) => reply.slot.author === "Nobody" && settledTextReply(reply, thread);
+const ordinaryReply = (reply: ComposerState, thread: number) => settledTextReply(reply, thread)
+  && (reply.slot.author === "Nobody" || reply.slot.author === "OwnerWrote");
+const sameReply = (shown: ComposerState, live: ComposerState, thread: number) => ordinaryReply(live, thread)
+  && live.slot.author === shown.slot.author
+  && live.slot.draft.base === shown.slot.draft.base && live.slot.draft.edits === shown.slot.draft.edits;
 const conversationIsReady = (page: MessagesState, thread: number, ticket: number) =>
   page.front && page.pane === "Conversation" && page.thread === thread && page.page.ticket === ticket
     && page.page.status === "Loaded" && !page.people && !page.confirming && !removing(page) && page.returning === 0;
@@ -705,10 +710,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     && messageRecipients(addresses[0] ?? "").length === 1 && !shortCode(addresses[0] ?? "")
     && conversationIsReady(state, state.thread, state.page.ticket) && messagesThread === state.thread
     && rows.length > 0 && !privateConversation && selected === "";
-  const witnessedReply = (candidate: ComposerState) => reply !== undefined && settledTextReply(candidate, state.thread)
-    && (candidate.slot.author === "Nobody" || candidate.slot.author === "OwnerWrote") && candidate.slot.author === reply.slot.author
-    && candidate.slot.draft.base === reply.slot.draft.base && candidate.slot.draft.edits === reply.slot.draft.edits;
-  const thinBack = showsOrdinary && reply !== undefined && witnessedReply(reply) && can({ type: "back" });
+  const thinBack = showsOrdinary && reply !== undefined && ordinaryReply(reply, state.thread) && can({ type: "back" });
   const currentConversation = () => {
     const live = currentMessages(runtime);
     const inbox = runtime.runSync(Effect.flatMap(Inbox, (owner) => owner.get()));
@@ -725,7 +727,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
       const currentDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
       const draft = currentDraft();
       if (!root || !field || root.querySelector("[data-alpha-bar-recorder]") !== null
-        || !witnessedReply(draft) || !live) return undefined;
+        || !sameReply(reply, draft, state.thread) || !live) return undefined;
       const keepsText = draft.slot.author === "OwnerWrote";
       const matchesReply = keepsText ? runtime.runSync(Effect.flatMap(Drafts, (drafts) => Effect.map(drafts.text(state.thread), (body) => {
         const saved = drafts.conversations.reference(state.thread);
@@ -868,14 +870,27 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
         }}
         onCloseAutoFocus={focusAfterCancel} />
       <Compose runtime={runtime} title={title} labels={labels} addresses={addresses} thread={state.thread}
-        currentReply={showsOrdinary ? () => currentConversation() !== undefined : undefined} />
+        currentReply={showsOrdinary ? {
+          visit: JSON.stringify([conversationId, state.thread, state.page.ticket]),
+          current: () => currentConversation() !== undefined,
+        } : undefined} />
     </div>
   );
 }
 
+function ReplyAttachments({ media, visit, current }: {
+  media: NonNullable<Parameters<typeof MessageAttachmentsMenu>[0]["media"]>;
+  visit: string | undefined;
+  current: () => boolean;
+}) {
+  const thin = useChatSheet("messages-attachments", visit, current);
+  return <MessageAttachmentsMenu privateSheet media={media} thin={thin} />;
+}
+
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
 function Compose({ runtime, title, labels, addresses, thread, currentReply }: MessagesProps & {
-  title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number; currentReply?: (() => boolean) | undefined;
+  title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number;
+  currentReply?: { readonly visit: string; readonly current: () => boolean } | undefined;
 }) {
   const standalone = use(StandaloneView) === "Messages";
   const composer = useComposer(runtime, wholeComposer, besideTheEdits);
@@ -948,6 +963,10 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
   const recorder = voice.state?.recorder;
   const recording = recorder?.field === "MessagesBar" && recorder.stage !== "Closed";
   const thinReply = currentReply !== undefined && phone.clear && !phone.live && !dock.open && !recording && editable && text === "" && settledEmptyReply(state, thread);
+  const liveDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+  const body = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread)));
+  const currentEmptyReply = () => thinReply && currentReply.current() && sameReply(state, liveDraft(), thread)
+    && body() === "" && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
   const bindReply: RefCallback<HTMLTextAreaElement> = (element) => {
     fieldRef.current = element;
     if (!element) return;
@@ -957,23 +976,17 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
     const edits = state.slot.draft.edits;
     const detach = bindScreenFill(element, (value) => {
       const conversation = element.closest("[data-alpha-messages-conversation]");
-      const liveDraft = () => runtime.runSync(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
-      const body = () => runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread)));
       const here = () => conversation?.contains(element) === true && element.isConnected
-        && fieldRef.current === element && currentReply?.() === true;
-      const ready = () => {
-        if (!here() || !element.hasAttribute("data-alpha-thin-control") || element.readOnly || element.value !== "" || body() !== "") return false;
-        const live = liveDraft();
-        return settledEmptyReply(live, thread) && live.slot.draft.base === base && live.slot.draft.edits === edits
-          && runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get())).telecom === "NoCall";
-      };
+        && fieldRef.current === element;
+      const ready = () => here() && element.hasAttribute("data-alpha-thin-control")
+        && !element.readOnly && element.value === "" && currentEmptyReply();
       if (value.trim() === "" || value.length > element.maxLength || !ready()) return undefined;
       let staged = false;
       return {
         retainedField: true,
         apply: () => { void runtime.runPromise(writeMessageDraft(thread, value, Effect.sync(ready))).then((result) => { staged = result; }, () => undefined); },
         confirmed: () => {
-          if (!staged || !here() || element.value !== value || body() !== value) return false;
+          if (!staged || !here() || !currentReply.current() || element.value !== value || body() !== value) return false;
           const live = liveDraft();
           return live.thread === thread && live.slot.author === "OwnerWrote" && live.slot.draft.sync === "Kept" && !live.saveFailed
             && live.slot.draft.base === base + 1 && live.slot.draft.edits === edits + 1 && live.pictures === 0 && live.savedPictures === 0
@@ -993,7 +1006,10 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
     </div>
   ) : (
     <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
-      <MessageAttachmentsMenu privateSheet={standalone} media={canPicture ? media : undefined} />
+      {canPicture && (standalone ? <ReplyAttachments key={thread} media={media}
+        visit={thinReply ? JSON.stringify([currentReply.visit, state.slot.draft.base, state.slot.draft.edits]) : undefined}
+        current={() => currentEmptyReply() && runtime.runSync(supported(state.recipients, 1))} />
+        : <MessageAttachmentsMenu media={media} />)}
       <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
         data-screen-label={standalone ? "Message" : undefined} data-screen-value-withheld={standalone ? "" : undefined}
         data-alpha-thin-control={thinReply ? "" : undefined}

@@ -322,6 +322,14 @@ Messages. An answer without a proposal leaves the composer alone.
 sheet never requests a suggested reply or shares the conversation with
 the agent.
 
+In standalone Messages, when the ordinary **Message** field offers a
+reviewed reply and the phone supports pictures, Ask Alpha can press
+**Message attachments**. The untouched picker offers only **Close message
+attachments**. The same empty reply in the same conversation must return.
+The owner chooses pictures or uses the camera. The offer contains no
+names, numbers, messages or pictures. Starting a new conversation, editing
+the reply or opening a private conversation leaves this control with the owner.
+
 ### Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is
 
 A picture alone occupies the draft. If the owner attaches one while a

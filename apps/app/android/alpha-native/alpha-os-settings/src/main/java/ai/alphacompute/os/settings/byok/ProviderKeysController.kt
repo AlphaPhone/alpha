@@ -343,6 +343,7 @@ class ProviderKeysController(
 
     private var activeJob: Job? = null
     private var checkingInput = false
+    private var engineVisit = Any()
     private var savedLlmDigest: ByteArray? = null
     private var savedVoiceDigest: ByteArray? = null
 
@@ -382,9 +383,16 @@ class ProviderKeysController(
     }
 
     fun syncExternalMode(mode: LocalAiMode) {
-        _state.update { current ->
-            if (current.activeMode == mode) current else current.copy(activeMode = mode, coreBridgeSynced = false)
-        }
+        if (_state.value.activeMode == mode) return
+        engineVisit = Any()
+        _state.update { it.copy(activeMode = mode, coreBridgeSynced = false) }
+    }
+
+    // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
+    private fun currentEngine(visit: Any): Boolean {
+        if (engineVisit === visit) return true
+        unconfirmed("The AI engine changed. Review your settings before selecting an engine.")
+        return false
     }
 
     // spec/app/account/provider.md, "A key typed in the form is sent to the phone to be checked, and Back during the check withdraws it and keeps the saved key"
@@ -414,6 +422,7 @@ class ProviderKeysController(
 
     fun selectAiEngine(mode: LocalAiMode) {
         if (activeJob?.isActive == true) return
+        val visit = engineVisit
         val saved = _state.value.savedLlm
         val digest = savedLlmDigest
         if (mode == LocalAiMode.OWN_KEY && saved == null) {
@@ -430,9 +439,9 @@ class ProviderKeysController(
                     unconfirmed("The saved key changed or is unavailable. Reopen Settings and verify the key.")
                     return@launch
                 }
-                selectConfirmedMode(mode, credentials)
+                selectConfirmedMode(mode, visit, credentials)
             } else {
-                selectConfirmedMode(mode)
+                selectConfirmedMode(mode, visit)
             }
         }
     }
@@ -449,17 +458,20 @@ class ProviderKeysController(
     private fun stillStored(expected: ByokLlmCredentials) =
         runCatching { keyStore.load().llm == expected }.getOrDefault(false)
 
-    private suspend fun selectConfirmedMode(mode: LocalAiMode, expected: ByokLlmCredentials? = null) {
+    private suspend fun selectConfirmedMode(mode: LocalAiMode, visit: Any, expected: ByokLlmCredentials? = null) {
+        if (!currentEngine(visit)) return
         val prior = if (expected == null) runCatching { keyStore.load().confirmedTextKey() }.getOrNull() else null
         val revision = if (mode == LocalAiMode.OWN_KEY) {
             saveToCore(requireNotNull(expected)) ?: return
         } else null
+        if (!currentEngine(visit)) return
         val reply = bridge.corePluginCall(
             pluginName = "AlphaLocalLlm",
             method = "setMode",
             argsJson = SettingsJson.obj("mode" to SettingsJson.quote(mode.id), "directConfig" to revision?.json()),
         )
         currentCoroutineContext().ensureActive()
+        if (!currentEngine(visit)) return
         val result = reply.result
         if (!reply.ok || result?.bool("ok") != true || result.str("mode") != mode.id ||
             (expected != null && (CoreKeyRevision.read(result.obj("directConfig")) != revision || !stillStored(expected)))
@@ -612,8 +624,13 @@ class ProviderKeysController(
             return
         }
 
+        val visit = engineVisit
         checkingInput = verifyBeforeSave
         activeJob = scope.launch {
+            if (!currentEngine(visit)) {
+                checkingInput = false
+                return@launch
+            }
             _state.update {
                 it.copy(
                     busyAction = "save-llm",
@@ -644,6 +661,7 @@ class ProviderKeysController(
                 verifiedAt = clockMs()
             }
 
+            if (!currentEngine(visit)) return@launch
             val now = clockMs()
             val creds = ByokLlmCredentials(
                 providerId = current.llmProviderId,
@@ -669,7 +687,7 @@ class ProviderKeysController(
                     llmVerifiedMessage = if (verifiedAt != null) "Verified and saved in Android Keystore." else null,
                 )
             }
-            selectConfirmedMode(LocalAiMode.OWN_KEY, creds)
+            selectConfirmedMode(LocalAiMode.OWN_KEY, visit, creds)
         }
     }
 

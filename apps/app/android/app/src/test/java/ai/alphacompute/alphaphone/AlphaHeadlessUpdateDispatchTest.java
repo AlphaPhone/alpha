@@ -354,6 +354,34 @@ public final class AlphaHeadlessUpdateDispatchTest {
         manager.cancel(posted.getTag(), posted.getId());
     }
 
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    public void digestRowsLeasesAndNoticeTokensRequireAnUnlockedWorkflowsOrCoreCaller() throws Exception {
+        var policy = AlphaSuitePolicy.defaults();
+        String[] methods = {"read", "peekNotice", "settleNotice", "syncManual", "setBackground", "enableNotifications"};
+        configureInteractiveUnlockedDevice(app, true, false, false, true);
+        for (String caller : new String[] {null, "", "ai.alphacompute.native.notes", "ai.alphacompute.inbox",
+                "ai.alphacompute.settings", "ai.alphacompute.workflows.other"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("UNAUTHORIZED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+        configureInteractiveUnlockedDevice(app, true, true, true, true);
+        for (String caller : new String[] {AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.workflows", "ai.alphacompute.native.workflows"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("LOCKED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+    }
+
     @Test
     public void notificationPolicyAndHistoryRequireTheUnlockedSettingsCaller() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
@@ -475,6 +503,41 @@ public final class AlphaHeadlessUpdateDispatchTest {
             attempted = true;
             throw new ActivityNotFoundException("Installer unavailable");
         }
+    }
+
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    public void onlyCurrentSignedSettingsCanPresentTheProtectedRecordsReview() {
+        Shadows.shadowOf(app.getPackageManager()).installPackage(
+            variantPackage(app, LauncherApkVariant.CORE, BuildConfig.VERSION_CODE)
+        );
+        String caller = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        installSettingsIdentity(new Signature(new byte[] {0x56}));
+        try (var owner = recordsActivity(caller)) {
+            assertTrue(owner.get().isFinishing());
+        }
+        installSettingsIdentity(new Signature(new byte[] {0x12, 0x34}));
+        try (var owner = recordsActivity("ai.alphacompute.notes")) {
+            assertTrue(owner.get().isFinishing());
+        }
+        try (var owner = recordsActivity(caller)) {
+            assertFalse(owner.get().isFinishing());
+            assertTrue((owner.get().getWindow().getAttributes().flags &
+                android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            var confirm = owner.get().findViewById(R.id.alpha_records_confirm);
+            assertEquals(android.view.View.GONE, confirm.getVisibility());
+            assertTrue(confirm.getFilterTouchesWhenObscured());
+            owner.start().postCreate(null).resume().pause();
+            assertTrue(owner.get().isFinishing());
+        }
+    }
+
+    private ActivityController<AlphaRecordsActivity> recordsActivity(String caller) {
+        var intent = new Intent(app, AlphaRecordsActivity.class)
+            .putExtra(AlphaIpcContract.EXTRA_RECORDS_TICKET, "records-stale");
+        var owner = Robolectric.buildActivity(AlphaRecordsActivity.class, intent);
+        Shadows.shadowOf(owner.get()).setCallingPackage(caller);
+        return owner.create();
     }
 
     private void installSettingsIdentity(Signature signature) {

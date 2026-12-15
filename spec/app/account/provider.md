@@ -152,6 +152,11 @@ subscription does not hold up a change. While saving the change the phone
 admits no new inference request or second edit. If Core is busy,
 Settings keeps the key on the phone and asks the owner to retry after
 the request finishes.
+When split Settings observes an engine change during verification, the
+earlier check cannot save a new text key. If Settings already sent a key
+or engine change, a late answer cannot select an engine or confirm that
+earlier choice over the newer one. A repeated report of the same engine
+leaves the review in place.
 Saving on the phone alone cannot select a new key in Core. A repeated
 selection during startup keeps the same launch only when the owner,
 permissions, settings and credentials still match. An explicit restart
@@ -325,8 +330,13 @@ pure def withdrawKey(s: Provider): Moved =
 
 A missing or mismatched answer retires the check and asks the phone
 to discard any candidate before the status is read again. A text key
-can be used, or, while the owner's own key is not in use, saved beside
-Cloud without changing where requests go.
+can be used, or saved without switching away from Cloud or On-Device.
+
+On Classic Android, removing the active text key leaves Account undecided
+while the language model still expects the owner's key. Saving a replacement
+would resume requests. Alpha offers only the reviewed choice to use that
+key or to cancel. The phone refuses a request to save without switching
+while the language model expects the owner's key.
 
 ```quint
 type Verdict = Accepted | Refused | Unchecked
@@ -341,11 +351,17 @@ pure def keyChecked(s: Provider, ticket: int, verdict: Verdict): Moved =
   else reread(List(DropKey({ ticket: s.ticket + 1 })),
     { ...s, work: Resting, ticket: s.ticket + 1, trouble: KeyUnchecked })
 
-pure def canSaveOnly(s: Provider): bool =
+pure def canSaveOnly(s: Provider, directEngine: bool): bool =
   s.candidate and V::canConfirm(s.choice) and s.report.status == R::Loaded
-    and s.offer == UseText and s.mode != OwnKey and s.work == Resting
+    and s.offer == UseText and s.mode != OwnKey and not(directEngine) and s.work == Resting
 
-pure def saveOnly(s: Provider): Provider = { ...s, offer: SaveText, choice: V::present(V::revise(s.choice)) }
+pure def saveOnly(s: Provider, directEngine: bool): Provider = { ...s, offer: SaveText, choice: V::present(V::revise(s.choice)) }
+
+pure def lawSavingAloneCannotResumeAPausedEngine(directEngine: bool): bool =
+  val review = { ...initial, report: R::answer(R::ask(initial.report), true),
+    candidate: true, offer: UseText, choice: V::present(initial.choice) }
+  (canSaveOnly(review, directEngine) iff not(directEngine))
+    and not(canSaveOnly({ ...review, mode: OwnKey, text: true }, directEngine))
 
 pure def stepCheckingAKeyChangesNoKey(before: Provider, via: str, after: Provider): bool =
   (via == "keyChecked" or via == "withdrawKey" or via == "enterKey")
@@ -515,7 +531,8 @@ pure def canSelected(s: Provider, ticket: int): bool = s.work == Selecting and t
 
 pure def selected(s: Provider, ticket: int, ok: bool, revision: int): Moved =
   val done = { ...s, work: Resting, holding: false }
-  if (ok and (s.offer != UseText or s.text)) { state: { ...done, mode: if (s.offer == UseText) OwnKey else CloudAi, revision: revision }, out: letGo(s) }
+  if (ok and revision == s.revision + 1 and (s.offer != UseText or s.text))
+    { state: { ...done, mode: if (s.offer == UseText) OwnKey else CloudAi, revision: revision }, out: letGo(s) }
   else reread(letGo(s), { ...done, trouble: NotSelected })
 
 pure def stepTheAgentIsLetGoWhenTheChangeEnds(before: Provider, via: str, after: Provider, out: List[Effect]): bool =
@@ -568,9 +585,13 @@ pure def stepRemovingTheKeyNeverSwitchesToCloud(before: Provider, via: str, afte
 
 ### A change the agent or the phone never answers is given up after two minutes: the agent is let go and the status read again
 
-A clock that went back gives it up too. The agent records a hold as
-soon as it starts stopping. Even if it never confirms the stop, giving
-up releases that hold before asking for the current status.
+A clock that went back gives it up too. The phone checks on a change
+of visibility and at the deadline. It also measures elapsed time, so
+setting the clock back cannot extend the two minutes. A clock sample
+belongs to the same request and the same start of waiting. The agent
+records a hold as soon as it starts stopping. Even if it never confirms
+the stop, giving up releases that hold before asking for the current
+status.
 
 ```quint
 pure val holdLimit = 120000
@@ -581,6 +602,20 @@ pure def canGiveUp(s: Provider, now: int): bool =
 pure def giveUp(s: Provider, now: int): Moved =
   val done = abandon(letGo(s), s, { ...s, work: Resting, holding: false, removing: false, trouble: Unconfirmed })
   reread(done.out, done.state)
+
+pure val anchorValues = nowValues
+pure val elapsedValues = Set(-1, 119999, 120000)
+
+pure def canDeadlineElapsed(s: Provider, ticket: int, anchor: int, elapsed: int): bool =
+  ticket == s.ticket and anchor == s.since and canGiveUp(s, anchor + elapsed)
+
+pure def deadlineElapsed(s: Provider, ticket: int, anchor: int, elapsed: int): Moved =
+  giveUp(s, anchor + elapsed)
+
+pure def lawDeadlineNeedsTheSameWait(s: Provider, ticket: int, anchor: int, elapsed: int): bool =
+  canDeadlineElapsed(s, ticket, anchor, elapsed) implies
+    (ticket == s.ticket and anchor == s.since and (elapsed < 0 or elapsed >= holdLimit)
+      and deadlineElapsed(s, ticket, anchor, elapsed) == giveUp(s, s.since + elapsed))
 ```
 
 ### The agent is always let go in the end
@@ -612,7 +647,21 @@ pure def sometimesWaitingForTheAgent(s: Provider): bool = s.work == Waiting and 
 
 ### A choice can be refused for an older revision
 
+The phone can refuse a selection made against an old revision. Even a
+success reply must name exactly the revision after the one reviewed.
+A repeated or skipped revision leaves the provider and saved keys
+unchanged, releases the agent and requests a new status.
+
 ```quint
+pure def lawAChoiceNeedsTheNextRevision(s: Provider, ok: bool, revision: int): bool =
+  val answer = selected(s, s.ticket, ok, revision)
+  (canSelected(s, s.ticket) and s.holding and s.report.status == R::Loaded
+    and (not(ok) or revision != s.revision + 1)) implies
+    (answer.state.mode == s.mode and answer.state.text == s.text and answer.state.voice == s.voice
+      and answer.state.revision == s.revision and answer.state.work == Resting and not(answer.state.holding)
+      and answer.state.trouble == NotSelected and answer.state.report.status == R::Loading
+      and answer.out == List(ReleaseAgent, ReadProvider({ check: s.report.ticket + 1 })))
+
 pure def sometimesAChoiceIsRefused(s: Provider): bool = s.trouble == NotSelected and s.report.status == R::Loading
 ```
 

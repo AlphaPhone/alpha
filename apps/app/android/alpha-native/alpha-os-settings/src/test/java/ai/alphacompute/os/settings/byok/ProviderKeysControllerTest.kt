@@ -395,6 +395,62 @@ class ProviderKeysControllerTest {
         controller.close()
     }
 
+    // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
+    @Test
+    fun anObservedEngineChangeRetiresOlderChecksAndReceiptsEvenAfterReturningToCloud() = runTest {
+        for (change in listOf("verification", "saveConfig", "setMode", "unchanged")) {
+            val store = AlphaByokKeyStore(
+                File(tempFolder.root, "engine-$change.enc"),
+                AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+            )
+            val bridge = RecordingBridge()
+            val started = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val verifier = FakeVerifier().apply { beforeAnswer = { started.complete(Unit); answer.await() } }
+            val selected = mutableListOf<LocalAiMode>()
+            val controller = ProviderKeysController(
+                store, bridge, verifier, onSelectLocalAiMode = { selected += it },
+                dispatcher = StandardTestDispatcher(testScheduler),
+            )
+            try {
+                controller.start(LocalAiMode.CLOUD)
+                controller.updateLlmApiKeyInput("csk-proposed-9999")
+                bridge.beforeReply = { method ->
+                    if (change == method) controller.syncExternalMode(LocalAiMode.LOCAL)
+                }
+                controller.saveLlmKey()
+                started.await()
+                if (change == "verification") controller.syncExternalMode(LocalAiMode.LOCAL)
+                controller.syncExternalMode(LocalAiMode.CLOUD)
+                answer.complete(Unit)
+                advanceUntilIdle()
+                val state = controller.state.value
+                assertNull(state.busyAction)
+                assertEquals(change != "verification", store.hasStoredFile())
+                val expected = when (change) {
+                    "verification" -> emptyList()
+                    "saveConfig" -> listOf("saveConfig")
+                    else -> listOf("saveConfig", "setMode")
+                }
+                assertEquals(expected, bridge.coreCalls.map { it.second })
+                if (change == "unchanged") {
+                    assertEquals(listOf(LocalAiMode.OWN_KEY), selected)
+                    assertTrue(state.coreBridgeSynced)
+                    assertEquals(LocalAiMode.OWN_KEY, state.activeMode)
+                } else {
+                    assertTrue(selected.isEmpty())
+                    assertFalse(state.coreBridgeSynced)
+                    assertNull(store.load().confirmedTextKey())
+                    assertEquals(if (change == "verification") LocalAiMode.CLOUD else LocalAiMode.LOCAL, state.activeMode)
+                    assertTrue(state.errorMessage.orEmpty().contains("engine changed"))
+                }
+            } finally {
+                answer.complete(Unit)
+                controller.close()
+            }
+        }
+    }
+
     // spec/app/account/provider.md, "Story: Use my own key"
     @Test
     fun leavingTheEditorRetiresTypedKeysAndPendingChecksBeforeSaving() = runTest {

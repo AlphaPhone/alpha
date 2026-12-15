@@ -60,13 +60,13 @@ case "$1" in
     [[ "$PIXEL_RELEASE_IMAGE" = "$prefix$name" && "$name" =~ ^[a-z][a-z0-9-]{0,61}[a-z0-9]$ && "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
     test "$(gcloud compute images describe "$name" --project="$project" --format='value(id)')" = "$PIXEL_RELEASE_IMAGE_ID"
     if [[ "$PIXEL_ROLE" = build ]]; then
-      ip=10.209.0.2; flavor=n2-highmem-64; ttl=11h
+      ip=10.209.0.2; flavor=n2-highmem-80; ttl=11h
       (set -o noclobber; printf '%s\n' "$owner" > "$directory/claim")
       echo "Allocating Pixel compiler $machine for claim $owner"
     else
-      ip=10.209.0.3; flavor=n2-standard-32; ttl=6h
+      ip=10.209.0.3; flavor=n2-highmem-32; ttl=6h
     fi
-    gcloud compute instances create "$machine" "${place[@]}" --quiet --machine-type="$flavor" \
+    gcloud compute instances create "$machine" "${place[@]}" --quiet --machine-type="$flavor" --min-cpu-platform="Intel Ice Lake" \
       --image="$name" --image-project="$project" --boot-disk-size=1500GB --boot-disk-type=pd-ssd \
       --subnet=alpha-pixel-release --private-network-ip="$ip" --no-address --scopes=cloud-platform \
       --service-account="${account}@${project}.iam.gserviceaccount.com" \

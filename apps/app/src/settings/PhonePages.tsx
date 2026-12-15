@@ -97,6 +97,7 @@ export function Carrier({ runtime, common }: PhoneProps) {
   return (
     <SettingsCarrierPage
       {...common}
+      backRef={CarrierGen.guidanceOnly(state) ? common.generalBack : undefined}
       fields={fields}
       reading={state.read.read.status === "Loading" || state.eidRead.read.status === "Loading"}
       failed={state.read.read.status === "Failed"}

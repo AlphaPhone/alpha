@@ -1490,8 +1490,8 @@ function renderSettingsVoiceSlot(S) {
   const detail = mode === "device"
     ? "On this phone"
     : mode === "own-key"
-      ? "Recordings, replies → your own key"
-      : "Recordings, replies → Alpha Cloud";
+      ? "On this phone (direct speech unavailable)"
+      : "Talk uses Alpha Cloud. Dictation stays on this phone.";
 
   return ui.listRow({
     title: "Voice",
@@ -1527,9 +1527,10 @@ P.registerDomain("assistant", {
       if (P.COMMS_VIEWS.has(S.view)) S.assistant.commsReturnView = S.view;
       S.assistantDetent = "Sheet";
     },
-    "asst-open-typing": (S) => {
+    "asst-open-typing": (S, _el, ctx) => {
       if (P.COMMS_VIEWS.has(S.view)) S.assistant.commsReturnView = S.view;
       S.assistantDetent = "Typing";
+      return focusComposer(ctx);
     },
     "asst-toggle-full": (S) => {
       S.assistantDetent = S.assistantDetent === "Full" ? "Sheet" : "Full";
@@ -2014,13 +2015,24 @@ P.registerDomain("assistant", {
       V.interimUser = "What is next on my schedule today?";
     },
     "voice-cycle-privacy": (S, _el, ctx) => {
-      const order = ["device", "cloud", "own-key"];
-      const next = order[(order.indexOf(S.voice.cloudMode) + 1) % order.length];
+      if (S.voice.cloudMode === "own-key") {
+        ctx.openConfirm({
+          id: "voice-provider-unavailable",
+          title: "Use on-device speech?",
+          description: "Direct speech with your provider key is unavailable. This phone can transcribe your speech and read replies. Your chat provider stays the same.",
+          confirmLabel: "Use on-device speech",
+          cancelLabel: "Cancel Talk",
+          onConfirm: () => { S.voice.cloudMode = "device"; },
+          onCancel: () => { S.voice.active = false; },
+        });
+        return;
+      }
+      const next = S.voice.cloudMode === "cloud" ? "device" : "cloud";
       if (next === "cloud") {
         ctx.openConfirm({
           id: "voice-cloud-consent-dialog",
           title: "Use cloud speech?",
-          description: "Voice recordings and replies will be sent to Alpha Cloud instead of staying on this phone.",
+          description: "Alpha Cloud receives microphone audio and reply text during Talk. The phone transcribes dictation clips locally.",
           confirmLabel: "Use cloud speech",
           cancelLabel: "Use on-device speech",
           onConfirm: () => { S.voice.cloudMode = "cloud"; ctx.showToast("Voice: Alpha Cloud"); },
@@ -2029,7 +2041,7 @@ P.registerDomain("assistant", {
         return;
       }
       S.voice.cloudMode = next;
-      ctx.showToast(next === "device" ? "Voice: On this phone" : "Voice: Your own key");
+      ctx.showToast("Voice: On this phone");
     },
 
     /* DictationControls actions */

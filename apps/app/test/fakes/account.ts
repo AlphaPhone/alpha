@@ -91,7 +91,7 @@ export interface AccountScene {
   /** Explicit flag actually received on each resident start, excluding transport starts. */
   agentResidentStarts: (boolean | undefined)[];
   agentStopCalls: number;
-  pendingAgentStop?: "Cancelled" | "Erased" | "ForChange";
+  pendingAgentStop?: "Cancelled" | "Erased" | "ForChange" | "JoinedChange";
   lostStopReads?: number;
   maskStoppedAgent?: boolean;
   settlingStop?: boolean;
@@ -109,6 +109,8 @@ export interface AccountScene {
   emitSignInSettledOnVerify?: boolean;
   retainedRecords: number;
   archivedRecords: number;
+  recoveryReviews: number;
+  recoveryArchives: string[];
   emitSignInSettled?: (receipt: unknown) => void;
   emitAgentStatus?: (status: AgentStatus) => void;
   localLlm?: Faked;
@@ -255,6 +257,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     agentStopRefused: false,
     retainedRecords: 0,
     archivedRecords: 0,
+    recoveryReviews: 0,
+    recoveryArchives: [],
     ...overrides,
   };
 }
@@ -658,6 +662,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaAgentFake = plugin<ElizaAgentPlugin, AgentEvents>((emit) => {
     let reviewedStop: AccountScene["pendingAgentStop"];
+    let currentReview: string | undefined;
     scene.emitAgentStatus = (status) => emit("status", status);
     let epoch = scene.immediateAgentFailure === "config" || scene.immediateAgentFailure === "credential" ? 0 : 1;
     const currentStatus = (): AgentStatus => {
@@ -728,12 +733,16 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         if (!confirm) reviewedStop = scene.pendingAgentStop;
         return Promise.resolve({ purpose: scene.pendingAgentStop ?? "" });
       },
-      stop: (options?: { readonly temporary?: boolean; readonly resident?: boolean; readonly erasing?: boolean }) => {
+      stop: (options?: { readonly temporary?: boolean; readonly resident?: boolean; readonly erasing?: boolean; readonly cancelledJoin?: boolean }) => {
         scene.agentStopCalls += 1;
         const answered = currentStatus();
         if (options?.resident) {
           if (reviewedStop !== scene.pendingAgentStop) return Promise.resolve({ ...answered, state: "unavailable", available: false } as const);
-          scene.pendingAgentStop = options.temporary ? "ForChange" : options.erasing ? "Erased" : "Cancelled";
+          const purpose = options.temporary ? (options.cancelledJoin ? "JoinedChange" : "ForChange") : options.erasing ? "Erased" : "Cancelled";
+          if (reviewedStop && reviewedStop !== purpose && purpose !== "Erased") {
+            return Promise.resolve({ ...answered, state: "unavailable", available: false } as const);
+          }
+          scene.pendingAgentStop = purpose;
           reviewedStop = scene.pendingAgentStop;
         }
         if (scene.agentStopRefused) return Promise.resolve(answered);
@@ -765,16 +774,25 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       unsubscribeEvents: () => Promise.resolve({ aborted: false }),
       ...unavailableWalletKeys,
       ...unavailableMessagesReview,
-      reviewRecovery: () => Promise.resolve(scene.agentState === "failed" && scene.agentFailure === "storage" && scene.retainedRecords > 0
-        ? { kind: "reviewable", reviewToken: "rec-tok-1", retainedCount: scene.retainedRecords }
-        : { kind: "unavailable" }),
+      reviewRecovery: () => {
+        if (scene.agentState !== "failed" || scene.agentFailure !== "storage" || scene.retainedRecords <= 0) {
+          return Promise.resolve({ kind: "unavailable" });
+        }
+        scene.recoveryReviews += 1;
+        currentReview = `${epoch}.check-${scene.recoveryReviews}`;
+        return Promise.resolve({ kind: "reviewable", reviewToken: currentReview, retainedCount: scene.retainedRecords });
+      },
       archiveRecovery: ({ reviewToken }) => {
-        if (reviewToken !== "rec-tok-1" || scene.retainedRecords <= 0) return Promise.resolve({ kind: "unavailable" });
+        scene.recoveryArchives.push(reviewToken);
+        if (reviewToken !== currentReview || scene.agentState !== "failed" || scene.agentFailure !== "storage" || scene.retainedRecords <= 0) {
+          return Promise.resolve({ kind: "unavailable" });
+        }
+        currentReview = undefined;
         const count = scene.archivedRecords > 0 ? scene.archivedRecords : scene.retainedRecords;
-        if (count >= scene.retainedRecords) {
+        if (count <= scene.retainedRecords) scene.retainedRecords -= count;
+        if (scene.retainedRecords === 0) {
           scene.agentFailure = undefined;
           scene.agentState = "stopped";
-          scene.retainedRecords = 0;
         }
         return Promise.resolve({ kind: "archived", archivedCount: count });
       },

@@ -370,12 +370,11 @@ function createAccountState() {
     notice: null, // null | "Signed out" | "Sign-in ended" | "Earlier sign-in unconfirmed"
     trouble: null,
     records: {
-      agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline
+      agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline | Review
       agentReview: null,
       exhausting: false,
-      reviewOpen: false,
       archiveUnconfirmed: false,
-      count: 14,
+      count: 0,
     },
     billing: {
       standing: "Active", // Active | Credits | NoPlan | OfflineGrace | Expired | Unavailable | BillingNeeded
@@ -497,7 +496,62 @@ function activeChatModel(ai) {
   return ai.models.find(m => m.id === ai.activeModelId && m.status === "active" && !m.badges.includes("Embeddings"));
 }
 
-function reviewProvider(S, mode, ctx, justSaved = false) {
+const textKeyDisclosure = "Cerebras receives your key, message, conversation and the context you allow.";
+const keyReviewAttrs = { "data-story": 'spec/app/account/provider.md, "Story: Use my own key"', "data-screen-observe-only": "" };
+
+function activateProvider(ai, mode) {
+  const active = activeChatModel(ai);
+  if (active) active.status = "ready";
+  ai.activeModelId = null;
+  ai.modelMode = mode;
+}
+
+function reviewCheckedKey(S, kind, ctx) {
+  const ai = S.account.ai;
+  const slot = ai.keys[kind];
+  if (!slot?.editing || !slot.draft.trim()) return ctx.showToast("Enter a sample key");
+  const owner = reviewOwner(S);
+  const from = ai.modelMode;
+  const active = activeChatModel(ai);
+  const voice = kind === "voice";
+  const checkedAt = Date.now();
+  ai.keys[kind] = { saved: slot.saved, editing: false, draft: "" };
+  const { cerebras, voice: speech } = ai.keys;
+  const current = () => owner?.() && S.account.ai === ai && S.account.tab === "ai"
+    && (S.account.sheetOpen || S.view === "Settings" && S.sys.page === "Account")
+    && ai.modelMode === from && activeChatModel(ai) === active && ai.keys.cerebras === cerebras && ai.keys.voice === speech
+    && Date.now() >= checkedAt && Date.now() - checkedAt < 120_000;
+  const review = (saveOnly) => {
+    if (!current()) {
+      S.confirmDialog = null;
+      return ctx.showToast("Check the key again");
+    }
+    const alternative = !P.nativeSuite && !saveOnly && !voice && from !== "key";
+    ctx.openConfirm({
+      id: voice ? "ai-save-voice-dialog" : saveOnly ? "ai-save-key-dialog" : "ai-switch-key-dialog",
+      title: voice ? "Save voice key?" : saveOnly ? "Save Cerebras key?" : "Use your Cerebras key?",
+      description: voice ? "Saving the Cartesia key leaves Voice unchanged. Sending audio or reply text needs separate approval."
+        : saveOnly ? "Keep your current language model. If you select this key later, Cerebras receives your key, message, conversation and the context you allow."
+        : textKeyDisclosure,
+      confirmLabel: voice ? "Save voice key" : saveOnly ? "Save key" : "Use key",
+      confirmAttrs: { ...keyReviewAttrs, "data-quint": "choose" },
+      alternative: alternative ? {
+        label: "Save without switching", act: "acct-key-save-only", id: "ai-save-only-btn", variant: "secondary",
+        attrs: { ...keyReviewAttrs, "data-quint": "saveOnly" },
+      } : null,
+      onSaveOnly: alternative ? () => review(true) : null,
+      keyCurrent: current,
+      onConfirm: () => {
+        if (!current()) return ctx.showToast("Check the key again");
+        ai.keys[kind] = { saved: true, editing: false, draft: "" };
+        if (!voice && !saveOnly) activateProvider(ai, "key");
+      },
+    });
+  };
+  review(false);
+}
+
+function reviewProvider(S, mode, ctx) {
   const ai = S.account.ai;
   const from = ai.modelMode;
   if (mode === from || !["cloud", "key", "local"].includes(mode)) return;
@@ -515,19 +569,15 @@ function reviewProvider(S, mode, ctx, justSaved = false) {
   const apply = () => {
     if (ai !== S.account.ai || ai.modelMode !== from || activeChatModel(ai) !== active) return;
     if (!cloud && (ai.keys.cerebras !== key || !key.saved)) return;
-    if (active) active.status = "ready";
-    ai.activeModelId = null;
-    ai.modelMode = mode;
+    activateProvider(ai, mode);
   };
-  if (P.nativeSuite && !justSaved) return apply();
+  if (P.nativeSuite) return apply();
   ctx.openConfirm({
     id: cloud ? "ai-switch-cloud-dialog" : "ai-switch-key-dialog",
     title: cloud ? "Switch to Alpha Cloud?" : "Use your Cerebras key?",
     description: cloud
       ? "Alpha Cloud receives your message, conversation and the context you allow."
-      : "Cerebras receives your key, message, conversation and the context you allow.",
-    confirmLabel: justSaved ? "Use key" : "Confirm",
-    cancelLabel: justSaved ? "Save without switching" : "Cancel",
+      : textKeyDisclosure,
     confirmAttrs: { "data-story": 'spec/app/account/provider.md, "Story: Choose Cloud or my key"', "data-quint": "choose", "data-screen-observe-only": "" },
     onConfirm: apply,
   });
@@ -558,16 +608,26 @@ function openAgentAccount(S, ctx, stop, ownerStopped) {
   ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
 }
 
-function signedOut(S) {
-  const ai = S.account.ai;
+function discardKeyDrafts(ai) {
   for (const slot of Object.values(ai.keys)) {
     slot.editing = false;
     slot.draft = "";
   }
+}
+
+function signedOut(S) {
+  const ai = S.account.ai;
+  discardKeyDrafts(ai);
   S.account = { ...createAccountState(), ai, signedIn: false, notice: "Signed out" };
   S.account.records.count = 0;
   S.account.records.agentState = "Stopped";
   S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
+}
+
+function canReviewKept(S) {
+  const records = S.account.records;
+  return accountKnown(S) && !S.updateHolding && records.agentState === "Review"
+    && !records.agentReview && records.count > 0 && !records.archiveUnconfirmed;
 }
 
 function renderAccountOverview(S) {
@@ -577,7 +637,7 @@ function renderAccountOverview(S) {
     : A.ai.modelMode === "key" ? (A.ai.keys.cerebras.saved ? "Your key (Cerebras)" : "Save a key to finish setup")
     : signedIn ? "Alpha Cloud" : "Sign in needed";
   const rec = A.records;
-  const reviewable = accountKnown(S) && !rec.agentReview && rec.count > 0 && !rec.archiveUnconfirmed;
+  const reviewable = canReviewKept(S);
   const decision = agentAction(S);
   const running = P.nativeSuite && !signedIn && rec.agentState === "Ready";
   const agentStatus = running ? "Running" : S.scenario === "offline" ? "Offline"
@@ -626,7 +686,7 @@ function renderAccountOverview(S) {
         ${ui.statusDot({ status: agentDot, label: agentStatus })}
       </div>
       ${running ? "<div>Alpha is running on this device</div>" : ""}
-      <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Kept on-device records: ${rec.count} items</div>
+      ${reviewable ? "<div>Alpha kept records after a storage failure.</div>" : ""}
       ${rec.archiveUnconfirmed ? ui.banner({ id: "account-archive-unconfirmed", variant: "warn", text: "Archive unconfirmed. Restart your phone." }) : ""}
       <div class="sys-inline-actions">
         ${decision === "start" ? ui.button({
@@ -637,15 +697,9 @@ function renderAccountOverview(S) {
           label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn",
           attrs: { "data-story": 'spec/app/account/index.md, "Story: Reopen Alpha"', "data-quint": "retryStop", "data-screen-observe-only": "", "data-review": rec.agentReview.id },
         }) : ""}
-        ${reviewable ? ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" }) : ""}
-      </div>
-      ${reviewable && rec.reviewOpen ? `<div style="display:flex;flex-direction:column;gap:0.5rem;padding-top:0.25rem" data-proto-id="account-records-review">
-        <div class="sys-kv-list">
-          <div class="sys-kv-row"><span class="sys-kv-key">Conversations</span><span class="sys-kv-val">9 threads</span></div>
-          <div class="sys-kv-row"><span class="sys-kv-key">Memories & drafts</span><span class="sys-kv-val">5 entries</span></div>
-        </div>
-        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn" })}
-      </div>` : ""}`,
+        ${reviewable ? ui.button({ label: "Review kept records", size: "sm", variant: "secondary",
+          act: "acct-ask-archive-records", id: "acct-review-records-btn", attrs: { "data-screen-observe-only": "" } }) : ""}
+      </div>`,
     })}
   </div>`;
 }
@@ -885,12 +939,12 @@ function renderAccountAi(S) {
             <span class="list-row-body"><span class="list-row-title">${label}</span><span class="list-row-sub">${slot.saved ? "Saved on device" : "None"}</span></span>
             <span class="list-row-end">
               ${ui.button({ label: slot.saved ? "Replace" : "Add key", size: "sm", variant: "secondary", act: "acct-key-edit", attrs: { "data-key": k }, id: `ai-key-edit-${k}` })}
-              ${slot.saved ? ui.button({ label: "Remove", size: "sm", variant: "ghost", act: "acct-key-remove", attrs: { "data-key": k }, id: `ai-key-rm-${k}` }) : ""}
+              ${slot.saved ? ui.button({ label: "Remove", size: "sm", variant: "ghost", act: "acct-key-remove", attrs: { "data-key": k, "data-screen-observe-only": "" }, id: `ai-key-rm-${k}` }) : ""}
             </span>
           </div>
           ${slot.editing ? `<div style="display:flex;gap:0.5rem">
-            <input class="field mono" type="password" placeholder="Paste API key" value="${esc(slot.draft)}" data-input="acct-key-draft" data-key="${k}" data-proto-id="ai-key-input-${k}" />
-            ${ui.button({ label: "Check key", size: "sm", variant: "primary", act: "acct-key-save", attrs: { "data-key": k }, id: `ai-key-save-${k}` })}
+            <input class="field mono" type="password" placeholder="Paste API key" aria-label="Sample API key" autocomplete="off" data-screen-observe-only="" value="${esc(slot.draft)}" data-input="acct-key-draft" data-key="${k}" data-proto-id="ai-key-input-${k}" />
+            ${ui.button({ label: "Check key", size: "sm", variant: "primary", act: "acct-key-save", attrs: { ...keyReviewAttrs, "data-quint": "enterKey", "data-key": k }, id: `ai-key-save-${k}` })}
           </div>` : ""}
         </div>`;
       }),
@@ -1063,7 +1117,7 @@ function renderSettingsSubPage(S, ctx) {
       ${ui.listGroup({
         id: "general-core-group",
         rows: [
-          ui.listRow({ id: "gen-carrier-row", title: "Carrier & SIM setup", detail: esc(sys.carrier.carrier), leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Carrier" } }),
+          ui.listRow({ id: "gen-carrier-row", title: "Carrier & SIM setup", detail: "IMEI, SIM status and activation", leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Carrier", "data-story": 'spec/app/settings/index.md, "Story: Find a setting and come back"', "data-quint": "open" } }),
           ui.listRow({ id: "gen-display-row", title: "Display", detail: `${esc(S.themePack)} · Text ${esc(S.textSize)}`, leading: ui.icon("sun"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Display" } }),
           ui.listRow({ id: "gen-notif-row", title: "Notifications", detail: sys.notifications.dnd ? "Do Not Disturb on" : "Alpha notifications on", leading: ui.icon("bell"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Notifications" } }),
           ui.listRow({ id: "gen-sound-row", title: "Sound", detail: `Media ${Math.round((sys.sound.media.level / sys.sound.media.max) * 100)}%`, leading: ui.icon("volume"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Sound" } }),
@@ -1889,6 +1943,14 @@ P.registerDomain("settings-account", {
       ctx.navTo("Settings", { settingsPage: "General" });
     },
     "signed-out": signedOut,
+    "agent-kept": (S, ctx) => {
+      Object.assign(S.account.records, { agentState: "Review", count: 14 });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+    },
+    "agent-lost-archive": (S, ctx) => {
+      Object.assign(S.account.records, { agentState: "Review", archiveUnconfirmed: true });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+    },
     "agent-stopped": (S, ctx) => {
       S.account.ai = createAccountState().ai;
       openAgentAccount(S, ctx, null, true);
@@ -1923,6 +1985,7 @@ P.registerDomain("settings-account", {
         S.updateHolding = false;
         S.sys.update.status = "upToDate";
       }
+      discardKeyDrafts(S.account.ai);
       S.account.sheetOpen = false;
       S.account.signIn.step = "Closed";
       S.account.billing = createAccountState().billing;
@@ -1930,9 +1993,7 @@ P.registerDomain("settings-account", {
       S.sys.network.joinId = null;
       S.sys.passwords.adding = false;
       if (name !== "signed-out") {
-        S.account.records.agentState = "Ready";
-        S.account.records.agentReview = null;
-        S.account.records.exhausting = false;
+        S.account.records = createAccountState().records;
         S.account.signedIn = true;
         S.account.notice = null;
       }
@@ -1940,8 +2001,9 @@ P.registerDomain("settings-account", {
   },
 
   onNavigate: (S, view, opts) => {
-    if (["account-signout-dialog", "account-archive-records-dialog", "billing-switch-dialog", "billing-cancel-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
-    S.account.records.reviewOpen = false;
+    discardKeyDrafts(S.account.ai);
+    if (S.confirmDialog?.keyCurrent || ["account-signout-dialog", "account-archive-records-dialog", "billing-switch-dialog", "billing-cancel-dialog",
+      "ai-switch-key-dialog", "ai-switch-cloud-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
     if (S.account.records.agentReview) S.account.records.agentReview.id = String(++nextVisit);
     closeBillingReview(S.account.billing);
     if (view === "Settings" && opts && opts.settingsPage) {
@@ -1953,6 +2015,7 @@ P.registerDomain("settings-account", {
   },
 
   onBack: (S) => {
+    discardKeyDrafts(S.account.ai);
     closeBillingReview(S.account.billing);
     if (S.account.sheetOpen) { S.account.sheetOpen = false; return true; }
     if (S.view === "Settings") {
@@ -1986,6 +2049,11 @@ P.registerDomain("settings-account", {
         saved.pending = false;
         dirty = true;
       }
+    }
+    if (S.confirmDialog?.keyCurrent && !S.confirmDialog.keyCurrent()) {
+      S.confirmDialog = null;
+      ctx.showToast("Check the key again");
+      dirty = true;
     }
     if (S.confirmDialog?.id === "billing-switch-dialog" && Date.now() >= S.confirmDialog.expiresAt) {
       S.confirmDialog = null;
@@ -2089,7 +2157,7 @@ P.registerDomain("settings-account", {
     "acct-stepup-code": (S, el) => { S.account.billing.stepUpCode = el.value; return false; },
     "acct-gift-code": (S, el) => editCode(S, el, "gift"),
     "acct-friend-code": (S, el) => editCode(S, el, "friend"),
-    "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value; return false; },
+    "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value.trim() ? "••••••••" : ""; return false; },
     "sys-wifi-pass": (S, el) => { S.sys.network.joinPass = el.value; return false; },
     "sys-pw-query": (S, el) => { S.sys.passwords.query = el.value; },
     "sys-pw-draft": (S, el) => { const f = el.dataset.field; if (f) S.sys.passwords.draft[f] = el.value; return false; },
@@ -2099,7 +2167,11 @@ P.registerDomain("settings-account", {
   actions: {
     "nav-account": (S, _el, ctx) => { ctx.navTo("Settings", { settingsPage: "Account" }); },
     "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
-    "acct-sheet-close": (S) => { closeBillingReview(S.account.billing); S.account.sheetOpen = false; },
+    "acct-sheet-close": (S) => {
+      discardKeyDrafts(S.account.ai);
+      closeBillingReview(S.account.billing);
+      S.account.sheetOpen = false;
+    },
 
     "os-smooth": (S, _el, ctx) => {
       if (S.scenario === "display-60") return;
@@ -2323,7 +2395,10 @@ P.registerDomain("settings-account", {
     /* Account Tabs, Overview, Records */
     "acct-tab": (S, el) => {
       const tab = el.dataset.tab || "overview";
-      if (tab !== S.account.tab) closeBillingReview(S.account.billing);
+      if (tab !== S.account.tab) {
+        discardKeyDrafts(S.account.ai);
+        closeBillingReview(S.account.billing);
+      }
       S.account.tab = tab;
     },
     "acct-dismiss-notice": (S) => { S.account.notice = null; },
@@ -2363,27 +2438,27 @@ P.registerDomain("settings-account", {
       } else if (stop === "Cancelled" || ownerStopped) offerAgentDecision(S, null, true);
       else rec.agentState = "Starting";
     },
-    "acct-toggle-records": (S) => { S.account.records.reviewOpen = !S.account.records.reviewOpen; },
     "acct-ask-archive-records": (S, _el, ctx) => {
       const current = reviewOwner(S);
       const records = S.account.records;
       const count = records.count;
-      const available = () => current?.() && S.account.records === records && records.reviewOpen
-        && !records.archiveUnconfirmed && count > 0 && records.count === count;
+      const available = () => current?.() && canReviewKept(S) && S.account.records === records && records.count === count
+        && S.view === "Settings" && S.sys.page === "Account" && S.account.tab === "overview"
+        && S.assistantDetent === "Bar" && !S.shadeOpen && !S.confirmDialog && !S.sharePanel;
       if (!available()) return;
       ctx.openConfirm({
         id: "account-archive-records-dialog",
         title: "Archive kept records?",
-        description: `Archive the ${count} saved conversations, memories and drafts you reviewed?`,
+        description: `The agent kept ${count} records. Archiving moves them aside on this phone so the agent can start again.`,
         confirmId: "acct-archive-confirm",
-        confirmAttrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive" },
-        confirmLabel: "Archive",
-        cancelLabel: "Keep",
+        confirmAttrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive", "data-screen-observe-only": "" },
+        confirmLabel: "Archive and restart",
+        cancelLabel: "Close review",
         danger: true,
         onConfirm: () => {
           if (!available()) return;
           records.count = 0;
-          records.reviewOpen = false;
+          records.agentState = "Starting";
           ctx.showToast("Kept records archived");
         },
       });
@@ -2540,22 +2615,20 @@ P.registerDomain("settings-account", {
         },
       });
     },
-    "acct-key-edit": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].editing = !S.account.ai.keys[k].editing; },
-    "acct-key-remove": (S, el, ctx) => {
-      const k = el.dataset.key;
-      if (S.account.ai.keys[k]) { S.account.ai.keys[k].saved = false; S.account.ai.keys[k].draft = ""; ctx.showToast("Key removed"); }
-    },
-    "acct-key-save": (S, el, ctx) => {
+    "acct-key-edit": (S, el) => {
       const k = el.dataset.key;
       const slot = S.account.ai.keys[k];
-      if (!slot || !slot.draft.trim()) { ctx.showToast("Enter an API key"); return; }
-      S.account.ai.keys[k] = { saved: true, editing: false, draft: "" };
-      if (k === "cerebras" && S.account.ai.modelMode === "cloud") {
-        reviewProvider(S, "key", ctx, true);
-      } else {
-        ctx.showToast("Key verified and saved");
+      if (slot) S.account.ai.keys[k] = { saved: slot.saved, editing: !slot.editing, draft: "" };
+    },
+    "acct-key-remove": (S, el, ctx) => {
+      const k = el.dataset.key;
+      if (S.account.ai.keys[k]) {
+        S.account.ai.keys[k] = { saved: false, editing: false, draft: "" };
+        ctx.showToast("Key removed");
       }
     },
+    "acct-key-save": (S, el, ctx) => reviewCheckedKey(S, el.dataset.key, ctx),
+    "acct-key-save-only": (S) => S.confirmDialog?.onSaveOnly?.(),
 
     /* Account Google */
     "acct-google-connect": (S) => { S.account.google.waitingBrowser = true; },

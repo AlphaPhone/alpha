@@ -71,6 +71,11 @@ export interface AttachMediaSheetProps {
   staged?: AttachSheetStaged;
   /** The owner's private actions stay out of Ask Alpha's screen descriptions and controls. */
   screen?: "withheld" | undefined;
+  thinClose?: {
+    readonly layer: string;
+    readonly button: NonNullable<SheetContentProps["closeButtonProps"]>;
+    readonly takeOver: () => void;
+  } | undefined;
   /** Identifier stored on `data-alpha-attach-sheet` for styling and tests. */
   sheetDataAttr?: string;
   /** Escape key handler forwarded to `SheetContent`. */
@@ -101,6 +106,7 @@ export function AttachMediaSheet({
   footerHint,
   staged,
   screen,
+  thinClose,
   sheetDataAttr = "",
   onEscapeKeyDown,
   onCloseAutoFocus,
@@ -109,12 +115,14 @@ export function AttachMediaSheet({
 }: AttachMediaSheetProps) {
   const captionId = useId();
   const captionMaxLength = staged?.captionMaxLength ?? 1024;
+  const closing = !staged && !error && !context && screen !== "withheld" ? thinClose : undefined;
   const itemRole = menuRole ? "menuitem" : undefined;
   const { className: bodyClassName, ...restBodyProps } = bodyProps ?? {};
 
   const actionsContent = (
     <div
       role={menuRole ? "menu" : undefined}
+      data-alpha-menu-actions={menuRole && closing ? "" : undefined}
       aria-label={menuRole ? (menuLabel ?? title) : undefined}
       className="flex flex-col gap-2.5"
     >
@@ -145,6 +153,8 @@ export function AttachMediaSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         data-screen-withheld={screen === "withheld" ? "" : undefined}
+        data-alpha-thin-layer={closing?.layer}
+        closeButtonProps={closing?.button}
         title={title}
         description={description}
         closeLabel={closeLabel}
@@ -157,7 +167,9 @@ export function AttachMediaSheet({
           </Button>
         )}
       >
-        <div data-alpha-attach-sheet={sheetDataAttr} className={cn("flex flex-col gap-3 pb-1", bodyClassName)} {...restBodyProps}>
+        <div data-alpha-attach-sheet={sheetDataAttr} className={cn("flex flex-col gap-3 pb-1", bodyClassName)}
+          data-screen-withheld={closing ? "" : undefined}
+          onClickCapture={closing?.takeOver} onChangeCapture={closing?.takeOver} {...restBodyProps}>
           {children}
 
           {context ? (

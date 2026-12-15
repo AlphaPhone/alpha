@@ -572,7 +572,14 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "AlphaHostedDigestDelivery" -> {
-                handleHostedDigestDelivery(appContext, method, args, resolve, reject);
+                if (!AlphaIpcContract.CORE_PACKAGE.equals(callingPackage) && !"ai.alphacompute.workflows".equals(callingPackage)
+                    && !"ai.alphacompute.native.workflows".equals(callingPackage)) {
+                    reject.accept("UNAUTHORIZED", "Digest delivery requires Workflows");
+                } else if (!AlphaAssistActivity.unlocked(appContext)) {
+                    reject.accept("LOCKED", "Unlock the phone to review digests");
+                } else {
+                    handleHostedDigestDelivery(appContext, method, args, resolve, reject);
+                }
                 return true;
             }
             case "AlphaInboxNotices" -> {
@@ -1431,11 +1438,17 @@ public final class AlphaCorePluginDispatch {
         Context context,
         String method,
         JSONObject options,
-        Consumer<JSONObject> resolve,
+        Consumer<JSONObject> deliver,
         BiConsumer<String, String> reject
     ) {
         try {
             HostedDigestDelivery delivery = HostedDigestDelivery.get();
+            var visit = delivery.visit();
+            visit.check();
+            Consumer<JSONObject> resolve = result -> {
+                visit.check();
+                deliver.accept(result);
+            };
             switch (method) {
                 case "read" -> {
                     JSONObject snapshot = delivery.read();
@@ -1451,7 +1464,7 @@ public final class AlphaCorePluginDispatch {
                         reject.accept("INVALID", "Invalid digest view");
                         return;
                     }
-                    delivery.syncManual(lease);
+                    delivery.syncManual(lease, visit);
                     resolve.accept(new JSONObject());
                 }
                 case "setBackground" -> {
@@ -1464,14 +1477,10 @@ public final class AlphaCorePluginDispatch {
                         reject.accept("INVALID", "Invalid digest view");
                         return;
                     }
-                    delivery.setBackground(enabled, lease);
+                    delivery.setBackground(enabled, lease, visit);
                     resolve.accept(new JSONObject());
                 }
                 case "enableNotifications" -> {
-                    if (!AlphaAssistActivity.unlocked(context)) {
-                        reject.accept("LOCKED", "Unlock Alpha to open digest notification settings");
-                        return;
-                    }
                     String lease = options.optString("lease", "");
                     if (!lease.matches("[a-f0-9-]{36}")) {
                         reject.accept("INVALID", "Invalid digest view");
@@ -1484,23 +1493,18 @@ public final class AlphaCorePluginDispatch {
                         .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     if (granted) intent.putExtra(Settings.EXTRA_CHANNEL_ID, HostedDigestNotices.CHANNEL);
+                    visit.check();
                     context.startActivity(intent);
                     delivery.refreshNotices();
                     resolve.accept(new JSONObject());
                 }
                 case "settleNotice" -> {
-                    String token = options.optString("token", "");
-                    if (!token.matches("[a-f0-9-]{36}")) {
-                        reject.accept("INVALID", "Invalid digest notice");
+                    var receipt = HostedDigestDelivery.Settlement.parse(options);
+                    if (receipt == null) {
+                        reject.accept("INVALID", "Invalid digest notice or view");
                         return;
                     }
-                    String lease = options.has("questionLease") && !options.isNull("questionLease")
-                        ? options.optString("questionLease", null) : null;
-                    if (lease != null && !lease.matches("[a-f0-9-]{36}")) {
-                        reject.accept("INVALID", "Invalid digest question lease");
-                        return;
-                    }
-                    delivery.settleNotice(token, lease);
+                    delivery.settleNotice(receipt, visit);
                     resolve.accept(new JSONObject());
                 }
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported AlphaHostedDigestDelivery method: " + method);

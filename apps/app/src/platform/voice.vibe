@@ -36,7 +36,7 @@ export interface RecordedClip {
 
 /** Who the phone's sign-in says holds its Cloud key: an account, by the id of its key, no one, or unknown where it could not be read. */
 export type CloudSignIn =
-  | { readonly kind: "signedIn"; readonly credential: string }
+  | { readonly kind: "signedIn"; readonly credential: string; readonly native?: { readonly organizationId: string; readonly userId: string; readonly credentialId: string } }
   | { readonly kind: "signedOut" }
   | { readonly kind: "unknown" }
 
@@ -407,11 +407,13 @@ export service VoiceBridge {
   release(): boolean!!
   readonly events: Stream.Stream<VoiceEvent>
   account(): CloudSignIn!!
-  /** Each sign-in on the phone that settles on an account. */
+  /** Only a phone receipt for an actual sign-in can trigger work such as agent warm-up. */
   readonly signIns: Stream.Stream<void>
+  /** Voice must also reconcile the account once the listener covers the end of its first read. */
+  readonly accountChecks: Stream.Stream<void>
   startRecording(ticket: number): RecordedClip!VoiceBridgeFailed
   dictationForeground(): boolean!!
-  transcribe(ticket: number, network: boolean, automatic: boolean): DictationAnswer!!
+  transcribe(ticket: number, automatic: boolean): DictationAnswer!!
   /** Cancel the recording, optionally after rechecking which recorder still owns it, and report native confirmation. */
   abandon(ticket: number, isCurrent?: () => boolean!!): boolean!!
 }
@@ -752,21 +754,23 @@ function signedInAccount(localVoiceActive: boolean!!): CloudSignIn!! {
     if (!registered(SIGN_IN_PLUGIN)) return { kind: "unknown" }
     return try Effect.orElseSucceed(
       Effect.map(timeout(tryPromise(() => signInAccounts().status({ environment: CLOUD_ENVIRONMENT })), RELAY_WARMUP_BOUND), (status): CloudSignIn =>
-        status.account.kind === "signedIn" ? { kind: "signedIn", credential: status.account.credentialId } : { kind: "signedOut" }),
+        status.account.kind === "signedIn" ? { kind: "signedIn", credential: status.account.credentialId, native: status.account } : { kind: "signedOut" }),
       (): CloudSignIn => ({ kind: "unknown" }),
     )
   }
 }
 
-/** Each sign-in the phone settles on an account, as eliza's sign-in client hears it. */
-function settledSignIns(): Stream.Stream<void> {
+/** Listener attachment closes a read race for voice. It is never a sign-in receipt. */
+function signInEvents(when: "settled" | "attachAndSettled"): Stream.Stream<void> {
   return Stream.callback<void>((queue) => effect {
     if (!registered(SIGN_IN_PLUGIN)) return
     uninterruptible {
       const handle = try Effect.orElseSucceed(tryPromise(() => signInAccounts().addListener("signInSettled", (receipt) => {
         if (receipt.verdict.kind === "SignedInAs") Queue.offerUnsafe(queue, undefined)
       })), () => undefined)
-      try addFinalizer(() => handle === undefined ? Effect.void : ignore(tryPromise(() => handle.remove())))
+      if (handle === undefined) return
+      try addFinalizer(() => ignore(tryPromise(() => handle.remove())))
+      if (when === "attachAndSettled") Queue.offerUnsafe(queue, undefined)
     }
   })
 }
@@ -886,7 +890,7 @@ effect function phoneDictation(publish: (event: VoiceEvent) => void): PhoneDicta
     dictationForeground: () => registered(LOCAL_PLUGIN)
       ? Effect.orElseSucceed(Effect.map(tryPromise(() => localPlugin().dictationForeground({})), (result) => result.available === true), () => false)
       : succeed(false),
-    effect transcribe(ticket: number, _network: boolean, automatic: boolean): DictationAnswer!! {
+    effect transcribe(ticket: number, automatic: boolean): DictationAnswer!! {
       if (!registered(LOCAL_PLUGIN)) return { kind: "lost" }
       const clip = try recordingLock.withPermits(1)(Effect.uninterruptible(effect {
         const current = recording
@@ -2769,22 +2773,16 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     const flight = try Deferred.make<void>()
     prewarmFlight = flight
     try ensuring(effect {
-      if (registered(CLOUD_STREAM_PLUGIN)) {
+      if (network && registered(CLOUD_STREAM_PLUGIN)) {
         const localVoice = try localVoiceMode.active
         const relay = relayPlugin()
         const accounts = signInAccounts()
         const epoch = accountEpoch
-        if (network && !localVoice) {
+        if (!localVoice) {
           try Effect.forkIn(ignore(timeout(Effect.all([
             effect { const read = signedInKey(accounts) catch () => undefined; if (epoch === accountEpoch) cloudKey = read },
             ignore(tryPromise(() => relay.prewarmCloudSpeech({ environment: CLOUD_ENVIRONMENT }))),
           ], { concurrency: "unbounded" }), RELAY_WARMUP_BOUND)), lifetime)
-        } else if (hasPluginMethod(CLOUD_STREAM_PLUGIN, "streamUnifiedTextTurn")) {
-          try Effect.forkIn(ignore(timeout(effect {
-            const read = signedInKey(accounts) catch () => undefined
-            if (epoch === accountEpoch) cloudKey = read
-            if (read !== undefined) try ignore(tryPromise(() => relay.prewarmCloudSpeech({ environment: CLOUD_ENVIRONMENT })))
-          }, RELAY_WARMUP_BOUND)), lifetime)
         }
       }
       try warmDevice()
@@ -2988,7 +2986,9 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     shut,
     release: unconfirmed.release,
     events: makeNativeEvents(eventSubscribers, nativeCap.current, stoppedRecording, reference),
-    account: () => signedInAccount(localVoiceMode.active), signIns: settledSignIns(),
+    account: () => signedInAccount(localVoiceMode.active),
+    signIns: signInEvents("settled"),
+    accountChecks: signInEvents("attachAndSettled"),
     ...dictation,
   }
 })
@@ -3331,6 +3331,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     events: makeNativeEvents(eventSubscribers, () => undefined, () => undefined, reference),
     account: () => succeed<CloudSignIn>(relay === undefined ? { kind: "unknown" } : { kind: "signedIn", credential: PAGE_CREDENTIAL }),
     signIns: Stream.empty,
+    accountChecks: Stream.empty,
     startRecording: () => Effect.fail(new VoiceBridgeFailed({ method: "startRecording", cause: "browser-no-native-voice" })),
     dictationForeground: () => succeed(false),
     transcribe: () => succeed<DictationAnswer>({ kind: "lost" }),

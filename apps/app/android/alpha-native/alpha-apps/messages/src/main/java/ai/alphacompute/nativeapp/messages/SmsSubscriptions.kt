@@ -24,6 +24,17 @@ internal data class SmsLines(val active: List<SmsLine>, val default: Int?, val h
     }
 }
 
+internal inline fun confirmedReceivingNumber(
+    subscription: Int,
+    slot: (Int) -> Int?,
+    readNumber: (Int) -> String?,
+): String? {
+    if (!subscription.isConcreteSmsLine()) return null
+    val before = slot(subscription)?.takeIf { it >= 0 } ?: return null
+    val number = readNumber(subscription)?.let(SmsSendGate::destination) ?: return null
+    return number.takeIf { slot(subscription) == before }
+}
+
 internal object SmsSubscriptions {
     fun read(context: Context): SmsLines {
         val default = SubscriptionManager.getDefaultSmsSubscriptionId().takeIf { it.isConcreteSmsLine() }
@@ -38,12 +49,17 @@ internal object SmsSubscriptions {
 
     @Suppress("DEPRECATION")
     fun ownNumber(context: Context, subscription: Int): String? {
-        if (!subscription.isConcreteSmsLine() ||
-            context.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED
+        if (context.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED ||
+            context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED
         ) return null
         return runCatching {
-            context.getSystemService(TelephonyManager::class.java)?.createForSubscriptionId(subscription)?.line1Number
-        }.getOrNull()?.let(SmsSendGate::destination)
+            val subscriptions = context.getSystemService(SubscriptionManager::class.java) ?: return null
+            confirmedReceivingNumber(
+                subscription,
+                slot = { id -> subscriptions.getActiveSubscriptionInfo(id)?.takeIf { it.subscriptionId == id }?.simSlotIndex },
+                readNumber = { id -> context.getSystemService(TelephonyManager::class.java)?.createForSubscriptionId(id)?.line1Number },
+            )
+        }.getOrNull()
     }
 
     fun callClear(context: Context): Boolean = runCatching {
