@@ -29,8 +29,16 @@ describe('Suite version codes (spec/app/image/index.md, "The native Pixel build 
     expect(result.status, result.stdout + result.stderr).toBe(0);
     const release = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release.yml"), "utf8"));
     const queue = step("Admit the exact published launcher before the next channel change", release, "queue-pixel");
-    expect(queue.getIn(["env", "NATIVE_SUITE_RUN"])).toBe("${{ steps.native.outputs.suite_run }}");
-    expect(queue.getIn(["env", "NATIVE_SUITE_ATTEMPT"])).toBe("${{ steps.native.outputs.suite_attempt }}");
+    expect(queue.get("run")).toBe("python3 scripts/ci/app_update_producer.py launcher-queue-pixel");
+    expect(queue.getIn(["env", "NATIVE_SUITE_RUN"])).toBeUndefined();
+    expect(queue.getIn(["env", "NATIVE_SUITE_ATTEMPT"])).toBeUndefined();
+    const native = step("Publish the signed native suite and verify its separate Core channel", release, "queue-native");
+    expect(native.get("run")).toBe("python3 scripts/ci/native_update.py queue");
+    for (const job of ["queue-pixel", "queue-native"]) {
+      const dependencies = release.getIn(["jobs", job, "needs"]);
+      if (!isSeq(dependencies)) throw new Error("Missing release dependencies");
+      expect(dependencies.toJSON()).toEqual(["publish", "reconcile"]);
+    }
     const publish = step("Re-verify signed APKs and publish isolated suite prerelease", workflow, "publish");
     expect(publish.get("run")).not.toContain("--clobber");
   });

@@ -357,8 +357,11 @@ automatically. Follow the [launcher release runs](https://github.com/AlphaPhone/
 for its version. Before recording the release, the workflow checks the anonymous APK,
 the exact public manifest, GitHub’s retained digests and the release floor. It retries
 the APK download on HTTP 404, 429 and 5xx responses. Recording the publication
-starts [the Pixel workflow](../.github/workflows/release-pixel.yml).
-It checks that the public launcher channel still names that APK and records the build input. The next launcher can
+starts [the Pixel workflow](../.github/workflows/release-pixel.yml) after fleet enrollment.
+The automatic Pixel release sets `native_ui=false` and embeds the original all-in-one
+Alpha launcher as Home. The independent `queue-native` job maintains the separate Core
+channel for existing native installations. Its suite does not supply the Pixel release.
+Pixel admission checks that the public launcher channel still names that APK and records the build input. The next launcher can
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the production OS channel and opens the versioned downloads. The
