@@ -704,6 +704,7 @@ public final class ThinNotesObservation {
             if (filesMediaLayer(layer)) return filesMediaOffer(profile, revision.longValue(), layer, controls);
             String status = switch (layer) {
                 case "calendar-reminder-draft" -> "Calendar reminder draft";
+                case "calendar-event-changed" -> "Event changed";
                 case "browser-loading" -> "Loading page";
                 case "camera-recording" -> "Recording video";
                 case "inbox-copy-saving" -> "Saving to Gmail";
