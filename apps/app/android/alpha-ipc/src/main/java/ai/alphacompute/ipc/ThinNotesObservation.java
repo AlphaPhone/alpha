@@ -797,13 +797,14 @@ public final class ThinNotesObservation {
             boolean fileOptions = "files-options".equals(layer);
             boolean fileFilter = "files-filter".equals(layer);
             boolean fileTrash = "files-trash".equals(layer);
-            boolean fileTrashItem = "files-trash-item".equals(layer);
-            String trashReviewTitle = switch (layer) {
+            String fileCancelTitle = switch (layer) {
+                case "files-trash-item" -> "Trash item";
                 case "files-trash-empty-review" -> "Empty Trash";
                 case "files-trash-delete-review" -> "Delete permanently";
+                case "files-trash-move-review" -> "Move to Trash";
+                case "files-scan-discard-review" -> "Delete scan draft";
                 default -> null;
             };
-            boolean fileTrashCancel = fileTrashItem || trashReviewTitle != null;
             boolean singleFileSelection = "files-selection-single".equals(layer);
             boolean fileSelection = singleFileSelection || "files-selection".equals(layer) || "files-selection-empty".equals(layer);
             int filesControlLimit = singleFileSelection ? 4 : fileSelection ? 2 : 1;
@@ -966,7 +967,7 @@ public final class ThinNotesObservation {
                 || controls.length() < 1 || controls.length() > filesControlLimit)) return null;
             if (fileDestinationTitle != null && (!files || !APP_ACTION.equals(profile.carrier())
                 || controls.length() < 1 || controls.length() > 2)) return null;
-            if ((fileTrashCancel || fileShare) && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if ((fileCancelTitle != null || fileShare) && (!signedFilesApp(profile) || controls.length() != 1)) return null;
             if (fileDestinationFolderDraft && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 2)) return null;
             if ((scannerTitle != null || fileSearchableReview || fileScanCorrection) && (!files || !APP_ACTION.equals(profile.carrier())
                 || (fileSearchableReview ? controls.length() < 1 : fileScanCorrection ? controls.length() < 1 || controls.length() > 3
@@ -1041,7 +1042,8 @@ public final class ThinNotesObservation {
             };
             if (mediaInfoTitle != null && (!photos || controls.length() != 1)) return null;
             String closeMediaInfo = mediaInfoTitle == null ? null : "Close " + mediaInfoTitle.toLowerCase(Locale.ROOT);
-            String publicTitle = contactsTitle != null ? contactsTitle : alarmPicker != null ? alarmPicker.title() : switch (layer) {
+            String publicTitle = contactsTitle != null ? contactsTitle : alarmPicker != null ? alarmPicker.title()
+                : fileCancelTitle != null ? fileCancelTitle : switch (layer) {
                 case "notes-options" -> "Notes options";
                 case "notes-editor-actions", "notes-detail-actions" -> "Note actions";
                 case "notes-selection-empty", "notes-selection" -> "Select notes";
@@ -1065,8 +1067,6 @@ public final class ThinNotesObservation {
                 case "files-destination-folder-draft" -> "New folder";
                 case "files-filter" -> "Filter files";
                 case "files-trash" -> "Trash";
-                case "files-trash-item" -> "Trash item";
-                case "files-trash-empty-review", "files-trash-delete-review" -> trashReviewTitle;
                 case "files-selection", "files-selection-empty", "files-selection-single" -> "File selection";
                 case "files-copy-to", "files-move-to" -> fileDestinationTitle;
                 case "files-share" -> "Share";
@@ -1465,7 +1465,7 @@ public final class ThinNotesObservation {
                         && (!ACTION.equals(profile.carrier()) || !"notes-list".equals(layer) || !"button".equals(role)
                             || id == null || disabled || consequence != null))
                     || (fileTrash && (id == null || !"button".equals(role) || !"Files".equals(label)))
-                    || (fileTrashCancel && (id == null || disabled || consequence != null || !"button".equals(role) || !"Cancel".equals(label)))
+                    || (fileCancelTitle != null && (!namedButton || !"Cancel".equals(label)))
                     || (fileSelection && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !("Cancel selection".equals(label) || "Select all".equals(label) || (singleFileSelection && ("Rename".equals(label) || "Details".equals(label))))))
                     || (fileSelectedDetails && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close details".equals(label)))

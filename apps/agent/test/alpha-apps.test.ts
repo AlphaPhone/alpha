@@ -3165,6 +3165,21 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Trash", { view: "files", displayed: [{ role: "button", label: "Trash" }] })).toMatchObject(
           proposal({ type: "screen_press", label: "Trash" }),
         );
+        for (const [layer, text] of [
+          ["files-trash-move-review", "Move to Trash"],
+          ["files-scan-discard-review", "Delete scan draft"],
+        ] as const) {
+          const review = { view: "files", displayed: [{ role: "button", label: "Cancel" }], reading: { layer, text } } as const;
+          expect(await ask("What is on this screen", review)).toMatchObject({
+            text: `[answer] ${text} is open in Files. I can see Cancel.`, toolCalls: [], finishReason: "stop",
+          });
+          expect(await ask("What is on this screen", { ...review, reading: { layer, text: "Private draft" } }))
+            .toMatchObject({ text: "[answer] In Files, I can see Cancel.", toolCalls: [] });
+          expect(await ask("What is on this screen", { ...review, reading: { layer, text, revisionOffset: -1 } })).toMatchObject(unavailable);
+          expect(await ask("Press Cancel", review)).toMatchObject(proposal({ type: "screen_press", label: "Cancel" }));
+          await expectUnavailable("Press Delete", review);
+          await expectUnavailable("Press Move to Trash", review);
+        }
         const album = { view: "photos", displayed: [], signed: false, reading: {
           layer: "photos-album-grid", text: "Photo album",
         } } as const;

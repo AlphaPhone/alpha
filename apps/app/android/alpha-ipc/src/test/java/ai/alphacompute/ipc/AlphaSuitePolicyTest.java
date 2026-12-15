@@ -2224,6 +2224,27 @@ public final class AlphaSuitePolicyTest {
             "},{\"role\":\"button\",\"label\":\"Cancel\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]")));
         assertNull(ThinNotesObservation.offer(notes, deleteReview.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
 
+        for (var prompt : Map.of("files-trash-move-review", "Move to Trash", "files-scan-discard-review", "Delete scan draft").entrySet()) {
+            String review = trashItem.replace("files-trash-item", prompt.getKey());
+            var cancel = new ThinNotesObservation.Control(handle, "button", "Cancel", null, false);
+            assertEquals(new ThinNotesObservation.Offer(8, prompt.getKey(), List.of(cancel), prompt.getValue()),
+                ThinNotesObservation.offer(files, review));
+            assertNull(ThinNotesObservation.offer(files, offered.replace("files-preview-options", prompt.getKey())));
+            assertNull(ThinNotesObservation.offer(files, review.replace("Cancel", "Delete")));
+            assertNull(ThinNotesObservation.offer(files, review.replace("Cancel", "Move to Trash")));
+            assertNull(ThinNotesObservation.offer(files, review.replace("\"button\"", "\"field\"")));
+            assertNull(ThinNotesObservation.offer(files, review.replace(",\"id\":\"" + handle + "\"", "")));
+            assertNull(ThinNotesObservation.offer(files, review.replace(handle, "private.txt")));
+            assertNull(ThinNotesObservation.offer(wrongFilePackage, review));
+            assertNull(ThinNotesObservation.offer(files, review.replace("}]",
+                "},{\"role\":\"button\",\"label\":\"Delete\",\"id\":\"b6f02767-5af6-4c56-8c31-4c483cec5859\"}]")));
+            for (String extra : List.of("\"value\":\"private.txt\"", "\"disabled\":true", "\"consequence\":\"destructive\"")) {
+                assertNull(ThinNotesObservation.offer(files, review.replace("\"id\":", extra + ",\"id\":")));
+            }
+            assertNull(ThinNotesObservation.offer(notes, review.replace("\"view\":\"files\"", "\"view\":\"notes\"")));
+            assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), review));
+        }
+
         String document = offered.replace("files-preview-options", "files-scan-document");
         var scanner = ThinNotesObservation.offer(files, document);
         assertNotNull(scanner);
