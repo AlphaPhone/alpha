@@ -12,6 +12,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Base64;
@@ -587,6 +588,87 @@ public class SignalProfileAndDirectoryTest {
         assertEquals(List.of(selfUuid.toString()), upgraded.adminIds());
         assertNotNull(store.lookupContactDirectory(peerUuid.toString()));
         assertEquals(Base64.getEncoder().encodeToString(peerPkBytes), store.lookupContactDirectory(peerUuid.toString()).profileKeyBase64());
+    }
+
+    private static SignalStorageService.StorageContact storedContact(String peer, String nickname, String systemName) {
+        return new SignalStorageService.StorageContact(
+            peer, "+14155550177", fixedBytes(32, 12), "Public", "Profile", systemName, null, null,
+            nickname, null, null, null, null, false, false, false
+        );
+    }
+
+    @Test
+    public void ownerNicknameSurvivesReloadContactSyncKeyRotationAndPeerProfileChanges() throws Exception {
+        var file = temp.getRoot().toPath().resolve("nickname.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        var acct = testAccount(UUID.randomUUID().toString(), null, null);
+        store.saveAccount(acct);
+        String peer = UUID.randomUUID().toString();
+        store.recordMessage(peer, "direct", peer, null, peer, "m1", peer, peer, "inbound", "Hi", 1000L, false);
+        store.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, "Local nickname", "Address book")), List.of(), 1L);
+        assertEquals("Local nickname", store.findChat(peer).title());
+
+        var restored = new SignalEncryptedStore(file, cipher);
+        restored.recordPeerProfileKey(acct, peer, fixedBytes(32, 33), null);
+        restored.applyPeerProfile(acct, peer, "Peer changed their name", null, 2000L);
+        assertEquals("Local nickname", restored.lookupContactDirectory(peer).displayName());
+        assertEquals("Local nickname", restored.findChat(peer).title());
+        assertEquals(2000L, restored.lookupContactDirectory(peer).profileFetchedAt());
+        var synced = new SignalProtoWire.ContactDetails(peer, "+14155550177", "Address book", 0, false, 1, false, true, null, null);
+        restored.upsertSyncedContacts(acct, List.of(synced), 5);
+        assertEquals("Local nickname", restored.findChat(peer).title());
+        assertEquals("Local nickname", restored.toPublicMessageJson(restored.findMessage(peer, 1000L)).getString("senderName"));
+
+        restored.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, "New nickname", "Address book")), List.of(), 2L);
+        assertEquals("New nickname", restored.findChat(peer).title());
+        restored.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, null, "Address book")), List.of(), 3L);
+        restored.applyPeerProfile(acct, peer, "Another peer name", null, 3000L);
+        assertEquals("Address book", restored.findChat(peer).title());
+        restored.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, null, null)), List.of(), 4L);
+        assertEquals("Public Profile", restored.findChat(peer).title());
+        var profileOnly = new SignalEncryptedStore(file, cipher);
+        profileOnly.applyPeerProfile(acct, peer, "New profile", null, 4000L);
+        assertEquals("New profile", profileOnly.findChat(peer).title());
+        assertEquals("New profile", profileOnly.lookupContactDirectory(peer).displayName());
+    }
+
+    @Test
+    public void primaryContactNameOutranksStorageAndLiveProfileNames() throws Exception {
+        var file = temp.getRoot().toPath().resolve("primary-contact.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        var acct = testAccount(UUID.randomUUID().toString(), null, null);
+        store.saveAccount(acct);
+        String peer = UUID.randomUUID().toString();
+        var synced = new SignalProtoWire.ContactDetails(peer, "+14155550177", "Primary name", 0, false, 1, false, true, null, null);
+        store.upsertSyncedContacts(acct, List.of(synced), 5);
+        var restored = new SignalEncryptedStore(file, cipher);
+        restored.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, null, null)), List.of(), 1L);
+        restored.applyPeerProfile(acct, peer, "New profile", null, 3000L);
+        assertEquals("Primary name", restored.lookupContactDirectory(peer).displayName());
+        assertEquals("Primary name", restored.findChat(peer).title());
+    }
+
+    @Test
+    public void aLegacyDirectoryNameIsProtectedUntilStorageIdentifiesItsSource() throws Exception {
+        var file = temp.getRoot().toPath().resolve("legacy-name.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        var acct = testAccount(UUID.randomUUID().toString(), null, null);
+        store.saveAccount(acct);
+        String peer = UUID.randomUUID().toString();
+        store.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, "Saved name", null)), List.of(), 1L);
+        JSONObject legacy = new JSONObject(new String(cipher.decrypt(Files.readAllBytes(file)), StandardCharsets.UTF_8));
+        legacy.getJSONArray("contactDirectory").getJSONObject(0).remove("nameSource");
+        Files.write(file, cipher.encrypt(legacy.toString().getBytes(StandardCharsets.UTF_8)));
+
+        var restored = new SignalEncryptedStore(file, cipher);
+        restored.applyPeerProfile(acct, peer, "Peer update", null, 3000L);
+        assertEquals("Saved name", restored.resolveContactDisplayName(peer));
+        restored.upsertStorageContactsAndGroups(acct, List.of(storedContact(peer, null, null)), List.of(), 2L);
+        restored.applyPeerProfile(acct, peer, "Newer profile", null, 4000L);
+        assertEquals("Newer profile", restored.resolveContactDisplayName(peer));
     }
 
     @Test

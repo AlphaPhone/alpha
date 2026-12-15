@@ -252,14 +252,21 @@ final class SignalStorageService {
             return profileKey == null ? null : profileKey.clone();
         }
 
+        String nickname() {
+            return combineNameParts(nicknameGiven, nicknameFamily);
+        }
+
+        String systemName() {
+            String sys = combineNameParts(systemGivenName, systemFamilyName);
+            return sys != null ? sys : trimToNull(systemNickname);
+        }
+
         /** Preferred display name following Signal priority: nickname > system contact > profile > shared. */
         String bestDisplayName() {
-            String nick = combineNameParts(nicknameGiven, nicknameFamily);
+            String nick = nickname();
             if (nick != null) return nick;
-            String sys = combineNameParts(systemGivenName, systemFamilyName);
+            String sys = systemName();
             if (sys != null) return sys;
-            String sysNick = trimToNull(systemNickname);
-            if (sysNick != null) return sysNick;
             String prof = combineNameParts(givenName, familyName);
             if (prof != null) return prof;
             return combineNameParts(sharedGiven, sharedFamily);
