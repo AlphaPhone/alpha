@@ -1023,6 +1023,12 @@ The standalone WebView instead offers **Open list in position 2** for
 the second fully drawn row in My Lists, counting from the start of the
 list even when scrolled. Alpha confirms the same list opened and leaves
 its name and count out of the offer. Manage stays with the owner.
+In the standalone Reminders overview, a background refresh that returns
+the same data leaves Search reminders and Clear usable on the same draft
+and a list selectable in its original position. Clear must still belong
+to that search field. A different owner, view, list at that position,
+reminder version or edit, even one that restores the same words, retires
+the request. A pending or failed refresh cannot confirm an action.
 On the native overview, typing in Ask Alpha leaves an idle **Search
 reminders** field unfocused. Minimizing chat keeps the default list
 visible for **Press Reminders**. If the owner was searching, the field
