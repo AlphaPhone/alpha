@@ -1290,9 +1290,9 @@ test('live journeys distinguish missing Files access and focused or unlabelled M
   const readFilled = liveStep("maps-style", 2);
   expect(readFilled.reply.test("Maps\nVisible controls include Search, Clear search.")).toBe(true);
   expect(readFilled.after(map("Orchid", { clearable: true }))).toBe(true);
-  const cleared = liveStep("maps-style", 3);
-  expect(cleared.after(map())).toBe(true);
-  expect(cleared.after(map("", { clearable: true }))).toBe(false);
+  const clearedMap = liveStep("maps-style", 3);
+  expect(clearedMap.after(map())).toBe(true);
+  expect(clearedMap.after(map("", { clearable: true }))).toBe(false);
   const mapView = (body: string) => liveUi("ai.alphacompute.native.maps", body);
   const nameDialog = liveNode("Rename place") + liveNode("Cancel") + liveNode("Apply");
   const fillPin = liveStep("maps-name", 2);
