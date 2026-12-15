@@ -64,6 +64,13 @@ listing ends this local preview before any replacement can be read.
 Neither press opens another app or sends the name, path or contents
 to the agent.
 
+In native Android Files, this row requires a regular local `.txt` file
+identified as `text/plain`, from 1 byte through 256 KiB. Files reads
+the entire file as UTF-8 and refuses malformed, truncated or sensitive
+text. Only the card drawn from those same bytes confirms the press.
+**Close preview** returns to the folder. The document picker, media
+collections and Trash never offer these text rows.
+
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
 Viewers are numbered as they open; no viewer is showing when the number is

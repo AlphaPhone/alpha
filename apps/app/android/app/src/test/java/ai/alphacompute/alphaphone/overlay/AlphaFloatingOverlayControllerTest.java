@@ -3003,7 +3003,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var storage = nativeAction("files", layer, "button", "Internal storage");
             var crumb = nativeAction("files", layer, "button", "Open breadcrumb in position 2");
             assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb), 8));
-            for (String type : List.of("PDF", "image")) {
+            for (String type : List.of("PDF", "image", "text")) {
                 String prefix = "Open " + type + " in position ";
                 var file = nativeAction("files", layer, "button", prefix + "2");
                 var listing = AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb, file), 8);
@@ -3017,7 +3017,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 file.getExtras().putString("name", "private");
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(file), 8));
             }
-            for (String invalid : List.of("Open text in position 1", "Open PDF in position 0", "Open image in position 02",
+            for (String invalid : List.of("Open text in position 01", "Open text in position 1 private", "Open PDF in position 0", "Open image in position 02",
                 "Open PDF in position 1000000000", "Open image in position 2 private")) {
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", layer, "button", invalid)), 8));
             }

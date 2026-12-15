@@ -699,8 +699,21 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
   const inspect = async (kind: "PDF" | "image", name: string) => {
     const open = `Open ${kind} in position 2`;
     const listing = await ask("What controls are visible");
-    expect(listing.match(/Open [^,]+ in position \d+/g)).toEqual([open]);
+    const textRow = "Open text in position 3";
+    expect(listing.match(/Open [^,]+ in position \d+/g)).toEqual(kind === "PDF" ? [open, textRow] : [open]);
     expect(listing).not.toMatch(/\.pdf|\.txt|\.jpg|\.mp4|\.m4a/i);
+    if (kind === "PDF") {
+      await submit(`Press ${textRow}`);
+      await phone.getByRole("dialog").getByRole("button", { name: "release-checklist.txt", exact: true }).waitFor();
+      const firstCard = phone.getByRole("dialog").locator('[data-proto-id="files-pv-textcard-0"]');
+      await firstCard.waitFor();
+      const textControls = await ask("What controls are visible");
+      expect(textControls).toContain("Close preview");
+      expect(textControls).not.toMatch(/release-checklist|tokens\.css/);
+      await submit("Press Close preview");
+      await firstCard.waitFor({ state: "detached" });
+      expect(await ask("What controls are visible")).toBe(listing);
+    }
     await submit(`Press ${open}`);
     const previewTitle = phone.getByRole("dialog").getByRole("button", { name, exact: true });
     await previewTitle.waitFor();
