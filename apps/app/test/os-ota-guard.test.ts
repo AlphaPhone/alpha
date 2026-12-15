@@ -237,8 +237,8 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
         writeFileSync(join(work, "routes.json"), encodeJson({
           "actions/runs/42/attempts/2": JSON.stringify({ id: 42, run_attempt: 2, event: "workflow_dispatch", path: ".github/workflows/release-os-ota-signing.yml", head_branch: "main", head_sha: commit, status: "completed", conclusion: "success", repository: repo, head_repository: repo }),
           "git/ref/heads/main": JSON.stringify({ object: { sha: commit } }),
-          "actions/runs/42/attempts/2/jobs?per_page=100": JSON.stringify({ total_count: 1, jobs: [{ id: 43, name: "sign", conclusion: "success", steps: [{ number: 8, name: "Run actions/upload-artifact@v5", status: "completed", conclusion: "success" }] }] }),
-          "actions/jobs/43/steps/8/logs": `2026-12-01T00:00:00Z Artifact ${asset}.zip successfully finalized. Artifact ID 44\n2026-12-01T00:00:00Z SHA256 digest of uploaded artifact zip is ${archiveSha}`,
+          "actions/runs/42/attempts/2/jobs?per_page=100": JSON.stringify({ total_count: 1, jobs: [{ id: 43, name: "sign", conclusion: "success", steps: [{ number: 8, name: "Run actions/upload-artifact@v7", status: "completed", conclusion: "success" }] }] }),
+          "actions/jobs/43/steps/8/logs": `2026-12-15T00:00:00Z SHA256 digest of uploaded artifact is ${archiveSha}\n2026-12-15T00:00:00Z Artifact ${asset} successfully finalized. Artifact ID 44`,
           "actions/artifacts/44": JSON.stringify({ id: 44, name: asset, expired: false, size_in_bytes: archive.length, digest: `sha256:${archiveSha}`, workflow_run: { id: 42, repository_id: repo.id, head_repository_id: repo.id, head_branch: "main", head_sha: commit } }),
         }));
         return () => execFileSync("python3", [join(REPO_ROOT, "scripts/ci/app_update_producer.py"), "verify-pilot-delivery", "42/2", manifest, object, generation],

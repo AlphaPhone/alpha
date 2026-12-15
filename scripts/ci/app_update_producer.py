@@ -35,7 +35,16 @@ LEGACY_APK_MEMBER_BYTES = 400_000_000
 PRIVATE_APK_BUCKET = "alpha-aosp-lab-20261024-private-apks"
 RELEASE_DELIVERY_ARTIFACT = r"release-delivery-([1-9]\d*)-([1-9]\d*)"
 RELEASE_LEDGER_ARTIFACT = "release-ledger"
-UPLOAD_ARTIFACT_REF = "330a01c490aca151604b8cf639adc76d48f6c5d4"
+ARTIFACT_PINS = {
+    "upload": {
+        "330a01c490aca151604b8cf639adc76d48f6c5d4": "v5",
+        "cf430e030ddbb5b0abf93d22962f4752f3646cd9": "v7",
+    },
+    "download": {
+        "634f93cb2916e3fdff6788551b99b062d0335ce0": "v5",
+        "9000827ccba6bdab643e8b6fd33ac0654aef8333": "v8",
+    },
+}
 PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
 PIXEL_BRANDING = "apps/app/aosp/branding"
 PIXEL_PATCH_LIST = f"{PIXEL_BRANDING}/pixel-image-patches.json"
@@ -483,7 +492,7 @@ def published_launcher_attempt(release):
     job, = published
 
     def uploaded(job):
-        return published_artifact_record(job, "upload", r"pixel-launcher-([1-9]\d*)", ref=UPLOAD_ARTIFACT_REF, upload_digest=True)
+        return published_artifact_record(job, "upload", r"pixel-launcher-([1-9]\d*)", pinned=True, upload_digest=True)
 
     record = uploaded(job)
     attempt, artifact_id, digest = record
@@ -842,17 +851,23 @@ def release_job(run, name, conclusion):
     return found[0]
 
 
-def published_artifact_record(job, action, name, *, ref=r"[\w.-]+", upload_digest=False):
-    pattern = {
-        "download": rf"- {name} "
-                    r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)",
-        "upload": rf"Artifact {name}\.zip successfully finalized\. Artifact ID ([1-9]\d*)",
-    }[action]
+def published_artifact_record(job, action, name, *, pinned=False, upload_digest=False):
+    pins = ARTIFACT_PINS[action]
     records = []
     for step in job["steps"]:
-        if (step["status"] != "completed" or step["conclusion"] != "success" or
-                not re.fullmatch(rf"Run actions/{action}-artifact@{ref}", step["name"])):
+        if step["status"] != "completed" or step["conclusion"] != "success":
             continue
+        ref = re.fullmatch(rf"Run actions/{action}-artifact@([\w.-]+)", step["name"])
+        if not ref or (pinned and ref[1] not in pins):
+            continue
+        if action == "download":
+            pattern = rf"- {name} \(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{{64}})\)"
+            digest_label = "downloaded artifact"
+        else:
+            v7 = pins.get(ref[1], ref[1]) == "v7"
+            suffix = "" if v7 else r"\.zip"
+            pattern = rf"Artifact {name}{suffix} successfully finalized\. Artifact ID ([1-9]\d*)"
+            digest_label = "uploaded artifact" if v7 else "uploaded artifact zip"
         number = step["number"]
         require(type(number) is int and number > 0, "Invalid artifact step number")
         endpoint = f"repos/{REPOSITORY}/actions/jobs/{job['id']}/steps/{number}/logs"
@@ -860,7 +875,6 @@ def published_artifact_record(job, action, name, *, ref=r"[\w.-]+", upload_diges
                              check=True, capture_output=True, timeout=90).stdout
         step_records = []
         digests = []
-        digest_label = "uploaded artifact zip" if action == "upload" else "downloaded artifact"
         for line in log.decode("utf-8-sig").splitlines():
             match = re.fullmatch(r"[0-9T:.Z-]+ " + pattern, line)
             if match:
@@ -888,8 +902,7 @@ def pixel_receipt_artifact(directory, kind, attempt):
     if len(candidates) > 1:
         upload = kind == "sign"
         action = "upload" if upload else "download"
-        ref = UPLOAD_ARTIFACT_REF if upload else "634f93cb2916e3fdff6788551b99b062d0335ce0"
-        artifact_id, digest = published_artifact_record(job, action, re.escape(name), ref=ref, upload_digest=upload)
+        artifact_id, digest = published_artifact_record(job, action, re.escape(name), pinned=True, upload_digest=upload)
         candidates = [item for item in candidates if item["id"] == int(artifact_id) and item["digest"] == digest]
     require(len(candidates) == 1, f"Cannot identify the exact {name} from the successful signing job")
     item, = candidates
