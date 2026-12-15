@@ -232,6 +232,15 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
     const box = element.getBoundingClientRect();
     return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
   });
+  if (seen.layer === undefined && (layer === "workflows-run-history" || layer === "workflows-run-details")
+    && anchor.hasAttribute("data-alpha-workflows-run-pane")) {
+    const destination = layer === "workflows-run-details" ? "workflows-run-history" : "workflows-list";
+    const header = anchor.closest("main[data-screen-scrollport]")?.parentElement?.querySelector(":scope > header[data-host-chrome]");
+    const back = seen.controls.find(({ element, near, control }) => near && control.role === "button" && control.label === "Back"
+      && !control.disabled && element.parentElement === header && element.getAttribute(controlMarker) === destination
+      && destinations.has(element) && !isScreenTargetProtected(element) && screenFullyVisible(element));
+    if (back) visible.push(back);
+  }
   const close = layer === "maps-place" && anchor.matches("section[aria-label='Place details'][data-alpha-maps-place-visit]")
     && visible.find(({ control, element }) => control.role === "button" && control.label === "Close place" && !control.disabled
       && screenFullyVisible(element));

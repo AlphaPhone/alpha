@@ -1394,6 +1394,10 @@ step text, versions and identifiers. Only the owner can save the edit.
 On the details of an idle editable routine, Ask Alpha can open
 **Workflow actions** and choose **Change**. When run history is shown,
 only the owner can open that menu.
+On [settled run details](../workflows/sheet.md), the fixed **Back** button
+returns to the same loaded history, even when Done has scrolled out of view.
+From the history, **Back** returns to the previous workflow list and filters.
+Neither press shares the routine's name, run output or approval details.
 Ask Alpha can fill **Workflow name** in the local rename draft or press
 **Cancel**. Once the owner types in the draft, replacing the text or
 discarding it requires approval for the exact field and replacement

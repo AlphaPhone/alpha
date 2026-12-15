@@ -45,7 +45,7 @@ import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx"
 import { AppBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { Filters, kinds, statuses } from "./Filters.tsx";
-import { History, WorkflowPower } from "./History.tsx";
+import { History, type RunPane, WorkflowPower } from "./History.tsx";
 import { HistoryWordsPort } from "./history.vibe";
 import { DefinitionWords, toggleListRow } from "./lifecycle.vibe";
 import { Rows, type RefreshSource, type Snapshot, type WorkflowRow, listReadVisit, refresh, shownUnder } from "./list.vibe";
@@ -452,6 +452,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
   const [detailPane, setDetailPane] = useState<HTMLElement | null>(null);
+  const [runPane, setRunPane] = useState<RunPane | null>(null);
   const addRef = useRef<HTMLDivElement>(null);
   const proposedReadRef = useRef<PendingListRead | undefined>(undefined);
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
@@ -545,22 +546,39 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     && seen?.row === selected.number && seen.workflow.id === selected.id && seen.workflow.versionId === selected.record.versionId
     && !definitionSnapshot.toggling.has(selected.number) ? setDetailPane : undefined;
   const detail = detailRef !== undefined && detailPane !== null;
+  const mounted = detailRef && !detail ? runPane : null;
+  const returnsToHistory = mounted !== null && mounted.state.runId > 0;
   const bindDetailBack = (button: HTMLButtonElement | null) => {
-    if (!button || !state || !detailPane || !detail) return;
+    const pane = mounted?.pane ?? detailPane;
+    if (!button || !state || !pane || (!detail && !mounted)) return;
     return thinScreenDestination(button, () => {
       const frame = screenRef.current;
-      if (!frame?.contains(button) || !frame.contains(detailPane) || detailPane.querySelector("form")
+      if (!frame?.contains(button) || !frame.contains(pane) || pane.querySelector("form")
         || readListing() !== state || runtime.runSync(Rows).snapshot() !== rowsSnapshot
         || runtime.runSync(DefinitionWords).snapshot() !== definitionSnapshot) return undefined;
+      if (mounted) {
+        const readRun = () => runtime.runSync(Effect.flatMap(RunSheet, (machine) => machine.get()));
+        const history = runtime.runSync(HistoryWordsPort);
+        if (readRun() !== mounted.state || history.snapshot() !== mounted.history || mounted.history.row !== selected?.number
+          || mounted.state.owner !== state.owner || mounted.history.owner !== state.owner) return undefined;
+        if (returnsToHistory) return (anchor) => {
+          const after = readRun();
+          return anchor === pane && screenRef.current === frame && frame.contains(pane) && readListing() === state
+            && after.owner === state.owner && after.runId === 0 && after.output.ticket === mounted.state.output.ticket
+            && after.history.status === "Loaded" && after.history.ticket === mounted.state.history.ticket
+            && after.shown === mounted.state.shown && history.snapshot() === mounted.history;
+        };
+      }
       const expected = listReadVisit(closePlace(state));
-      return (anchor) => anchor === frame && screenRef.current === frame && !detailPane.isConnected
+      return (anchor) => anchor === frame && screenRef.current === frame && !pane.isConnected
         && frame.dataset.alphaWorkflowsRead === expected && listReadVisit(readListing()) === expected
         && runtime.runSync(Rows).snapshot() === rowsSnapshot;
-    }, seen);
+    }, mounted ?? seen);
   };
   const layer = listing ? "workflows-list" : detail ? "workflows-detail" : place?.tag === "ListingAdd" && !editingAutomation
     ? editingWorkflow ? "workflows-step-draft" : addLayer : digest.layer;
-  const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer || detail ? "workflows-list" : undefined;
+  const backLayer = returnsToHistory ? "workflows-run-history" : layer === "workflows-step-draft" || layer === digestListLayer
+    ? addLayer : layer === addLayer || detail || mounted ? "workflows-list" : undefined;
   const screen = (
     <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
       screenScrollport={selected?.kind === "Routine"}
@@ -569,7 +587,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       data-alpha-thin-ready={digest.ticket}
       data-alpha-thin-describe={digest.layer !== undefined || detail ? "" : undefined}
       leading={<AppBack alpha={alpha} firstPage={listing} label={detail ? "Back to workflows" : undefined} thinDestination={backLayer}
-        ref={detail ? bindDetailBack : digest.backRef} />}
+        ref={detail || mounted ? bindDetailBack : digest.backRef} />}
       className={listing ? launcherHeader.list : selected?.kind === "Routine" ? launcherHeader.routine : launcherHeader.page}
       actions={<>
       {place?.tag === "ListingRows" && <Button variant="ghost" size="icon" aria-label="Add to Workflows" data-alpha-thin-control={addLayer} disabled={!can(add)} className="in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11!" onClick={() => dispatch(add)}><Plus aria-hidden /></Button>}
@@ -652,6 +670,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         ? <EmptyState icon={<Workflow />} title="Not found" />
         : selected.kind === "Routine"
           ? <History runtime={runtime} row={selected} owner={state.owner} editing={editingWorkflow === true} detailRef={detailRef}
+              runRef={detailRef ? setRunPane : undefined}
               editSteps={(version, ready) => <Authoring runtime={runtime} owner={state.owner} standalone={standalone}
                 edit={{ row: selected.number, version, workflowId: selected.id, versionId: seen?.workflow.versionId,
                   readOnly: savedDraftOnly(selected.removed, seen?.workflow) }}

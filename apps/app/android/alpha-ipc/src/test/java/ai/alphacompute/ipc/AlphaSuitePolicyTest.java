@@ -3223,6 +3223,28 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(workflows, details.replace(done, "{\"role\":\"button\",\"label\":\"Done\"}")));
         assertNull(ThinNotesObservation.offer(workflows, details.replace("\"revision\":8", "\"revision\":8,\"output\":\"private result\"")));
         assertNull(ThinNotesObservation.offer(photos, details.replace("\"view\":\"workflows\"", "\"view\":\"photos\"")));
+        String headerBack = back.replace("Back to workflows", "Back");
+        for (String onlyBack : List.of(history.replace("[]", "[" + headerBack + "]"), details.replace(done, headerBack))) {
+            assertEquals(List.of(new ThinNotesObservation.Control(lastId, "button", "Back", null, false)),
+                ThinNotesObservation.offer(workflows, onlyBack).controls());
+            assertNull(ThinNotesObservation.offer(wrongCarrier, onlyBack));
+            assertNull(ThinNotesObservation.offer(workflows, onlyBack.replace(headerBack, back)));
+            assertNull(ThinNotesObservation.offer(workflows, onlyBack.replace("button", "field")));
+            assertNull(ThinNotesObservation.offer(workflows, onlyBack.replace(headerBack, headerBack + "," + headerBack.replace(lastId, firstId))));
+            for (String extra : List.of("\"disabled\":true", "\"disabled\":false", "\"consequence\":\"outward\"", "\"value\":\"private\"")) {
+                assertNull(ThinNotesObservation.offer(workflows, onlyBack.replace("\"id\":", extra + ",\"id\":")));
+            }
+        }
+        assertNull(ThinNotesObservation.offer(workflows, detail.replace("Edit steps", "Back")));
+        assertEquals(List.of("Back", "Open finished run in position 1", "More history"),
+            ThinNotesObservation.offer(workflows, extended.replace(historyButton, headerBack + "," + first + "," + historyButton))
+                .controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String both = details.replace(done, headerBack + "," + done);
+        assertEquals(List.of("Back", "Done"), ThinNotesObservation.offer(workflows, both).controls()
+            .stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(workflows, both.replace("Done", "Retry")));
+        assertNull(ThinNotesObservation.offer(workflows, both.replace("Back", "Retry")));
+        assertNull(ThinNotesObservation.offer(workflows, both.replace(lastId, "c54c40df-7eb4-4cfe-ad11-6095294b63c2")));
         String retry = details.replace("Done", "Retry");
         var retriable = ThinNotesObservation.offer(workflows, retry);
         assertNotNull(retriable);
@@ -3376,6 +3398,28 @@ public final class AlphaSuitePolicyTest {
         String withResize = choices.replace("]}", "," + resize + "]}");
         assertNotNull(ThinNotesObservation.offer(maps, withResize));
         assertNull(ThinNotesObservation.offer(otherCarrier, withResize));
+        String headerBack = steps.replace("Steps", "Back").replace(id, "10493082-3527-41bb-b2c8-441ee7b6ab92");
+        String withBack = withResize.replace("]}", "," + headerBack + "]}");
+        assertEquals(List.of("Starting point", "Steps", "Back to place", "Recommended", "Alternative 1", "Resize directions sheet", "Back"),
+            ThinNotesObservation.offer(maps, withBack).controls().stream().map(ThinNotesObservation.Control::label).toList());
+        String onlyBack = directions.replace("[]", "[" + headerBack + "]");
+        assertNotNull(ThinNotesObservation.offer(maps, onlyBack));
+        assertTrue(ThinNotesObservation.waitsForMapsSheet(maps, "maps-directions", "button", "Back"));
+        assertFalse(ThinNotesObservation.waitsForMapsSheet(maps, "maps-directions", "field", "Back"));
+        var app = maps.app();
+        var otherPackage = new ThinNotesObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            "com.example.maps", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
+            ThinNotesObservation.APP_ACTION);
+        for (var other : List.of(otherCarrier, otherPackage)) {
+            assertNull(ThinNotesObservation.offer(other, onlyBack));
+            assertFalse(ThinNotesObservation.waitsForMapsSheet(other, "maps-directions", "button", "Back"));
+        }
+        assertNull(ThinNotesObservation.offer(maps, withBack.replace("Back to place", "Back")));
+        assertNull(ThinNotesObservation.offer(maps, withBack.replace(headerBack, headerBack.replace("button", "toggle").replace("Back", "Alternative 2"))));
+        assertNull(ThinNotesObservation.offer(maps, onlyBack.replace("button", "field")));
+        for (String extra : List.of("\"disabled\":true", "\"disabled\":false", "\"consequence\":\"outward\"", "\"value\":\"private\"")) {
+            assertNull(ThinNotesObservation.offer(maps, onlyBack.replace("\"id\":", extra + ",\"id\":")));
+        }
         assertNull(ThinNotesObservation.offer(maps, withResize.replace("Resize directions sheet", "Resize place sheet")));
         assertNull(ThinNotesObservation.offer(maps, directions.replace("maps-directions", "maps-place").replace("[]", "[" + resize + "]")));
         String placeResize = directions.replace("maps-directions", "maps-place")

@@ -66,6 +66,9 @@ In a loaded standalone routine's Run history, Ask Alpha can press More
 history to reveal the next page the app already holds. The press confirms
 the added rows in the same history, and the offer shares only the fixed
 control label alongside the public heading.
+The fixed Back button on settled history returns to the same owner's
+workflow list with its filters intact. An editor, a review, a running
+workflow or an outstanding approval keeps that return with the owner.
 
 ```quint
 pure def canReadHistory(s: Sheet, removed: bool): bool = s.owner >= 1 and s.history.status != R::Loading
@@ -211,10 +214,11 @@ pure def askAbout(s: Sheet): Moved = { state: s, out: List(AskAlpha({ runId: s.r
 
 ### Closing the run stops its speech
 
-In standalone Workflows, Ask Alpha can press Done after the app reads
+In standalone Workflows, Ask Alpha can press Done or Back after the app reads
 the same routine run and shows a finished, failed, stopped or unknown
-outcome. Speech, approval and review must be closed. Done only returns
-to the same workflow's Run history. An unknown outcome stays unknown.
+outcome. Speech, approval and review must be closed. Either button returns
+to the same workflow's Run history with the same rows loaded. Back remains
+available when Done is below the visible screen. An unknown outcome stays unknown.
 The offer shares the fixed Run details and Run history labels and
 withholds run identities, errors and output.
 

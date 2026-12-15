@@ -2965,8 +2965,11 @@ describe("Browser hit-test", () => {
     execution.element().scrollIntoView({ block: "center" });
     const initialHistory = thinOffer();
     expect(initialHistory).toMatchObject({ view: "workflows", layer: "workflows-run-history" });
-    expect(initialHistory?.controls.map(({ role, label, id }) => [role, label, typeof id])).toEqual([["button", firstRunLabel, "string"]]);
+    expect(initialHistory?.controls.map(({ role, label, id }) => [role, label, typeof id])).toEqual([
+      ["button", firstRunLabel, "string"], ["button", "Back", "string"],
+    ]);
     const oldOpen = initialHistory?.controls[0]?.id ?? "";
+    const oldHistoryBack = initialHistory?.controls[1]?.id ?? "";
     await execution.click();
     const runDetails = page.getByRole("region", { name: "Run details", exact: true });
     const done = runDetails.getByRole("button", { name: "Done", exact: true });
@@ -3035,13 +3038,27 @@ describe("Browser hit-test", () => {
     const doneTop = Math.floor(done.element().getBoundingClientRect().top);
     await page.viewport(390, doneTop - 1);
     await expect.poll(() => done.element().getBoundingClientRect().top >= window.innerHeight).toBe(true);
-    expect(thinOffer()).toMatchObject({ view: "workflows", layer: "workflows-run-details", controls: [] });
+    const clipped = thinOffer();
+    expect(clipped).toMatchObject({ view: "workflows", layer: "workflows-run-details",
+      controls: [{ role: "button", label: "Back", id: expect.any(String) as unknown }] });
+    expect(thinBridge()?.perform(oldHistoryBack)).toBe("refused");
+    const clippedRun = runDetails.element();
+    await actThin("Back");
+    await expect.element(execution).toBeVisible();
+    expect(history.element().closest('[data-alpha-thin-layer="workflows-run-history"]')).toBe(clippedRun);
+    expect(runReads.slice(beforeNamedOpen)).toEqual([runPath]);
     await page.viewport(390, 844);
+    await execution.click();
+    await expect.element(runText).toBeVisible();
+    expect(thinBridge()?.perform(clipped?.controls[0]?.id ?? "")).toBe("refused");
     const mountedRun = runDetails.element();
     const countReads = workflows.workflows.receiptReads;
     const runOffer = thinOffer();
-    expect(runOffer).toMatchObject({ view: "workflows", layer: "workflows-run-details", controls: [{ role: "button", label: "Done", id: expect.any(String) as unknown }] });
-    expect(runOffer?.controls).toHaveLength(1);
+    expect(runOffer).toMatchObject({ view: "workflows", layer: "workflows-run-details", controls: [
+      { role: "button", label: "Done", id: expect.any(String) as unknown },
+      { role: "button", label: "Back", id: expect.any(String) as unknown },
+    ] });
+    expect(runOffer?.controls).toHaveLength(2);
     await actThin("Done");
     await expect.element(execution).toBeVisible();
     await expect.element(runDetails).not.toBeInTheDocument();
@@ -3049,7 +3066,7 @@ describe("Browser hit-test", () => {
     execution.element().scrollIntoView({ block: "center" });
     const retainedHistory = thinOffer();
     expect(retainedHistory).toMatchObject({ view: "workflows", layer: "workflows-run-history" });
-    expect(retainedHistory?.controls.map(({ label }) => label)).toEqual([firstRunLabel]);
+    expect(retainedHistory?.controls.map(({ label }) => label)).toEqual([firstRunLabel, "Back"]);
     expect(workflows.workflows.receiptReads).toBe(countReads);
     const wire = JSON.stringify([initialHistory, reopenedHistory, firstRun, runOffer, retainedHistory]);
     for (const value of [output, "Monthly statement", "monthly-statement-r1", "Finished execution", "2026-11-24"]) expect(wire).not.toContain(value);
@@ -3100,11 +3117,12 @@ describe("Browser hit-test", () => {
     expect(runWrites).toEqual(beforeWrites);
 
     workflows.workflows.stage = "Stopped";
-    await back.click();
+    await actThin("Back");
+    await expect.element(monthly).toBeVisible();
     await monthly.click();
     const stopped = history.getByRole("button", { name: "Stopped execution", exact: true });
     await stopped.click();
-    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Done"]);
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Done", "Back"]);
     expect(thinBridge()?.perform(oldDone)).toBe("refused");
     await actThin("Done");
     await expect.element(stopped).toBeVisible();
@@ -7449,6 +7467,7 @@ describe("Browser hit-test", () => {
     const directionsDraft = thinOffer();
     expect(directionsDraft).toMatchObject({ view: "maps", layer: "maps-directions", controls: expect.arrayContaining([
       { role: "field", label: "Starting point", id: expect.any(String) as unknown },
+      { role: "button", label: "Back", id: expect.any(String) as unknown },
       { role: "button", label: "Back to place", id: expect.any(String) as unknown },
     ]) as unknown });
     expect(thinBridge()?.perform(placeDirections)).toBe("refused");
@@ -7571,6 +7590,13 @@ describe("Browser hit-test", () => {
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(thinOffer()?.layer).toBe("maps-place");
     expect(JSON.stringify(thinOffer())).not.toContain(savedName);
+    expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
+    await actThin("Directions");
+    await expect.element(recommended).toHaveAttribute("aria-pressed", "true");
+    const fixedBack = await actThin("Back");
+    await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(fixedBack)).toBe("refused");
+    expect(thinOffer()?.layer).toBe("maps-place");
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-browse");

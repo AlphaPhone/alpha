@@ -1002,14 +1002,15 @@ A route kept from an earlier visit to this place shows again. A place whose
 details are still on their way, or could not be read, opens no directions.
 With no route yet and location already allowed, the phone's position is
 found and the route asked from it. A pending quiet fix now serves that
-request and reports a timeout like "Use my location". The standalone app offers Directions from
-the current place card and Back to place when it returns directly to that
-same card. The phone confirms either change when the chosen place's
-destination panel is drawn. On returning, the place sheet must have
-settled with its Close place control visible. The Directions panel can be described while
-routing is under way. A Back that first clears the starting-place choices
-stays with the owner. Only the ways of travelling the provider offers are
-listed, and a way it does not offer is refused by name.
+request and reports a timeout like "Use my location". In standalone Maps,
+Ask Alpha can open Directions from the current place card. The phone
+confirms the change when the chosen place's Directions panel is drawn.
+The fixed Back button and Back to place are offered only when they return
+directly to that same card. The phone confirms the return once the place
+sheet has settled with Close place visible. The Directions panel can be
+described while routing is under way. A Back that first clears the
+starting-place choices stays with the owner. Only the ways of travelling
+the provider offers are listed, and a way it does not offer is refused by name.
 
 ```quint
 pure def canOpenDirections(m: Maps): bool =

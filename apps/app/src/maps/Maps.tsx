@@ -480,7 +480,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       ? bindPlaceExit(button, runtime, state, typed) : bindClearSearch(button, runtime, state, typed) } : undefined;
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
-  const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
+  const backToPlace: PlaceReturn | undefined = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place"
+    ? { layer: "maps-place", ref: (button) => bindPlaceNavigation(button, "maps-directions", "maps-place", placeVisit) } : undefined;
+  const fixedBack = standalone ? backToPlace : undefined;
   const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, visible);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
   const showSaved = now === "Browse" && saved.length > 0;
@@ -573,7 +575,9 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         />
       )}
       {(now === "Directions" || now === "Navigating") && (
-        <div data-host-chrome="" className={cn("absolute top-[var(--alpha-safe-top)] left-3 z-10 in-data-[alpha-launcher]:hidden [&_button]:size-11", now === "Navigating" && "[&_button]:rounded-full [&_button]:bg-background")}><AppBack alpha={alpha} /></div>
+        <div data-host-chrome="" className={cn("absolute top-[var(--alpha-safe-top)] left-3 z-10 in-data-[alpha-launcher]:hidden [&_button]:size-11", now === "Navigating" && "[&_button]:rounded-full [&_button]:bg-background")}>
+          <AppBack alpha={alpha} thinDestination={fixedBack?.layer} ref={fixedBack?.ref} />
+        </div>
       )}
 
       {(backToEvent || showSaved) && (
@@ -594,7 +598,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         </div>
       )}
 
-      {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} back={back} locate={myLocation} onScreen={settledDirections} backVisit={backToPlace} />}
+      {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} back={back} locate={myLocation} onScreen={settledDirections} thinBack={backToPlace} />}
       {now === "Navigating" && spot !== undefined && (
         <>
           <GuidanceHeader state={state} seen={seen} spot={spot} kept={kept} way={way} />
@@ -1280,8 +1284,10 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   );
 }
 
+type PlaceReturn = { readonly layer: "maps-place"; readonly ref: RefCallback<HTMLButtonElement> };
+
 /** The card over the top of the map in directions: where from, where to, and how to travel. */
-function DirectionsCard({ screen, state, seen, store, spot, kept, saved, back, locate, onScreen, backVisit }: { screen: Screen; state: State; seen: Seen; store: AtlasStore; spot: Spot; kept: Kept | undefined; saved: Kept[]; back: (() => void) | undefined; locate: (() => void) | undefined; onScreen: boolean; backVisit: string | undefined }) {
+function DirectionsCard({ screen, state, seen, store, spot, kept, saved, back, locate, onScreen, thinBack }: { screen: Screen; state: State; seen: Seen; store: AtlasStore; spot: Spot; kept: Kept | undefined; saved: Kept[]; back: (() => void) | undefined; locate: (() => void) | undefined; onScreen: boolean; thinBack: PlaceReturn | undefined }) {
   const [draft, setDraft] = useState({ text: "", revision: 0 });
   const { text: start, revision } = draft;
   const setStart = (text: string) => setDraft((previous) => ({ text, revision: previous.revision + 1 }));
@@ -1310,8 +1316,7 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, back, l
     <div data-host-chrome="" className="absolute inset-x-3 top-[calc(var(--alpha-safe-top)+--spacing(13))] z-10 rounded-group bg-background pt-1.5 pr-3 pb-3 pl-1 shadow-float ring-1 ring-border motion-safe:animate-drop dark:shadow-float-dark in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(2))]">
       <div className="flex items-center gap-1">
         <MapsRoundButton tone="plain" size="sm" aria-label="Back to place" disabled={!back} onClick={back}
-          ref={(button) => bindPlaceNavigation(button, "maps-directions", "maps-place", backVisit)}
-          data-alpha-thin-control={backVisit === undefined ? undefined : "maps-place"}><ChevronLeft /></MapsRoundButton>
+          ref={thinBack?.ref} data-alpha-thin-control={thinBack?.layer}><ChevronLeft /></MapsRoundButton>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           {(canSearchOrigin || canPlanCoords || canLocate) && (
             <form className="flex items-center gap-1.5 rounded-lg px-1 focus-within:ring-2 focus-within:ring-ring" onSubmit={(event) => { event.preventDefault(); startFrom(); }}>

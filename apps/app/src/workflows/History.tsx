@@ -1,7 +1,7 @@
 // spec/app/workflows/sheet.md, "Story: See a workflow's history"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
 import type { RemoteWorkflow, WorkflowRun } from "@elizaos/plugin-workflow-client";
 import { Effect, Exit } from "effect";
-import { type ReactNode, type RefCallback, use, useMemo, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, type RefCallback, use, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Check, ChevronRight, CircleAlert, Clock, Minus, Play, Sparkles, Square, Volume2, VolumeX, X } from "lucide-react";
 import { type Event, type Sheet, canRefreshRun, maxPage, newerVersion, openRun, readMore, refreshRun } from "../../gen/app__workflows__sheet.ts";
@@ -116,10 +116,12 @@ interface HistoryProps extends Pick<Shown<Resident | HistoryWordsPort | Machine 
   readonly owner: number;
   readonly editing?: boolean;
   readonly detailRef?: RefCallback<HTMLElement>;
+  readonly runRef?: (mounted: RunPane | null) => void;
   readonly editSteps?: (version: number, ready: boolean) => ReactNode;
 }
 
 type OpenRun = Extract<Event, { type: "openRun" }>;
+export type RunPane = Pick<RunOpenSource, "history" | "state"> & { readonly pane: HTMLElement };
 
 function finishedRunDrawn(pane: Element, revision: string, selected: WorkflowRun, received: WorkflowRun): boolean {
   return received.id === selected.id && received.workflowId === selected.workflowId && received.versionId === selected.versionId
@@ -225,7 +227,7 @@ function WorkflowSteps({ items }: { readonly items: RemoteWorkflow["steps"] }) {
 }
 
 /** The run history and the sheet of an exact run, as the agent last read them. */
-export function History({ runtime, row, owner, editing, detailRef, editSteps }: HistoryProps) {
+export function History({ runtime, row, owner, editing, detailRef, runRef, editSteps }: HistoryProps) {
   const sheet = useMachine(runtime);
   const history = useHistorySnapshot(runtime, owner, row.number);
   const standalone = use(StandaloneView) === "Workflows";
@@ -235,6 +237,9 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
   const retryGuardRef = useRef<((latest: Sheet) => boolean) | undefined>(undefined);
   const openGuardsRef = useRef(new WeakMap<HTMLButtonElement, (latest: Sheet) => boolean>());
   const state = sheet.state;
+  const mountedRun = useCallback((pane: HTMLElement | null) => {
+    runRef?.(pane && state ? { pane, state, history } : null);
+  }, [runRef, state, history]);
   const openVisit = useMemo(() => ({ owner, row: row.number, all: history.all, runId: state?.runId, shown: state?.shown,
     historyTicket: state?.history.ticket, outputTicket: state?.output.ticket }),
   [owner, row.number, history.all, state?.runId, state?.shown, state?.history.ticket, state?.output.ticket]);
@@ -356,6 +361,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
   const moreReady = describesHistory && nextShown > visibleRuns.length && sheet.can(more)
     ? historyMark(readMore(state).state.history.ticket, nextShown) : undefined;
   const thin = {
+    ref: runRef && !editing && state.speech.outcome !== "Sent" && (offersDone || (describesHistory && sameDetail)) ? mountedRun : undefined,
     "data-screen-withheld-view": standalone && (definition?.review.showing || runs?.review.showing) ? "" : undefined,
     "data-alpha-thin-layer": visit === undefined ? undefined : state.runId > 0 ? "workflows-run-details"
       : describesHistory ? "workflows-run-history" : "workflows-detail",
