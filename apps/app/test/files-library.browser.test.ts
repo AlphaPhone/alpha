@@ -1084,13 +1084,16 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
       world.ask.nextActions = () => bindDirect(world, proposal);
       await dock.getByRole("button", { name: "Send", exact: true }).click();
     };
-    if (standalone) {
+    const openScanner = async () => {
       await press("Files tools");
       await expect.element(page.getByRole("menuitem", { name: "Scan document", exact: true })).toBeVisible();
       await expect.poll(offer).toMatchObject({ layer: "files-options", controls: expect.arrayContaining([
         expect.objectContaining({ label: "Scan document", role: "button" }),
       ]) as unknown });
       await press("Scan document");
+    };
+    if (standalone) {
+      await openScanner();
     } else {
       await tools.click();
       await ask(page.getByRole("dialog", { name: "Files tools", exact: true }), start, "Scan document");
@@ -1160,8 +1163,7 @@ it.each(["Launcher", "standalone Files", "standalone Files with a saved draft"] 
     if (withSavedDraft) {
       if (!draftBefore || draftBefore === "damaged") throw new Error("Expected the saved page");
       await expect.element(scanner).not.toBeInTheDocument();
-      await press("Files tools");
-      await press("Scan document");
+      await openScanner();
       await resume.click();
       await until(alpha, filesArea.runtime(alpha), Scan, (current) => current.pages.length === 1 && current.keeping.draft.sync === "Kept");
       const resumed = { ...draftBefore, revision: draftBefore.revision + 1 };
