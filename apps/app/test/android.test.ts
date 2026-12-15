@@ -655,7 +655,7 @@ describe("Native launcher OTA policy, staging, quarantine, barrier and durable p
       expect(config).toContain('cleartextTrafficPermitted="false"');
       expect(config).not.toContain('includeSubdomains="true"');
       expect([...config.matchAll(/<domain\b[^>]*>([^<]+)<\/domain>/g)].map(match => match[1]).sort())
-        .toEqual(["cdn.signal.org", "cdn2.signal.org", "cdn3.signal.org"]);
+        .toEqual(["cdn.signal.org", "cdn2.signal.org", "cdn3.signal.org", "storage.signal.org"]);
       expect(policy.replace(config, "")).not.toContain("@raw/signal_messenger");
     }
 

@@ -106,6 +106,22 @@ Omit site names to list the entire catalog. The command imports QA code from the
 
 In a disposable Android emulator with ADB enabled, forward the local port with `adb -s emulator-5554 reverse tcp:4319 tcp:4319` using its actual serial. Open a returned URL in the test browser, use demo sign-in, and keep approval prompts with the person. Remove that forwarding with `adb -s emulator-5554 reverse --remove tcp:4319` when done.
 
+### Shared weather API
+
+Start the local provider from the same trusted checkout or unpacked emulator bundle as the websites.
+
+```sh
+node "$VIBESTACK_EMULATORS_DIR/emulators/providers.ts" open-meteo --json
+```
+
+In another terminal at Alpha’s root, set `OPEN_METEO_BASE_URL` to the loopback origin printed in `environment`. Use its actual port in the command below.
+
+```sh
+OPEN_METEO_BASE_URL=http://127.0.0.1:4321 pnpm --filter @repo/agent test test/contacts-weather.test.ts
+```
+
+The same test uses Alpha’s local fixture by default. With the shared provider running, it maps this origin to Alpha’s existing `ALPHA_WEATHER_BASE_URL` for one agent instance and keeps both fallback endpoints on loopback. It checks a two-day forecast and an unknown location through `WEATHER_LOOKUP`. To use the same provider from a local Alpha agent, set `ALPHA_WEATHER_BASE_URL` to that loopback origin in the agent process. Stop the provider with Ctrl+C.
+
 ## Operating Alpha
 
 APK builds, emulator HOME-role tests, an AOSP image boot, real integrations

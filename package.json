@@ -6,6 +6,7 @@
     "node": ">=26"
   },
   "scripts": {
+    "android:twins": "node scripts/website-twins.ts",
     "dev": "turbo run dev //#studio --continue=always",
     "studio": "node vibestack/spec.ts studio --open",
     "cli": "node packages/cli/src/main.ts",

@@ -127,6 +127,47 @@ class SignalAppTest {
         client.disconnect()
     }
 
+    @Test
+    fun listChatsSupportsRaisedThumbnailBudgetAboveLegacy32KiB() = runTest {
+        val image = "/9j/" + "A".repeat(2396) // 2400 chars valid base64 JPEG prefix (< 5464 cap)
+        val count = 18 // 18 * 2400 = 43,200 chars (> 32 KiB legacy cap, well under 192 KiB cap)
+        val rows = (0 until count).joinToString(",") { idx ->
+            """{"chat":"11111111-1111-4111-8111-${idx.toString().padStart(12, '0')}","title":"Contact $idx","kind":"DirectChat","nativeContactThumbnail":"$image"}"""
+        }
+        val fake = FakeSignalProbe()
+        fake.intercept = { frame ->
+            if (frame.path.substringBefore('?') == "/api/signal/account/chats") {
+                BrokerResponseFrame(frame.callId, 200, """{"chats":[$rows]}""")
+            } else {
+                null
+            }
+        }
+        val client = BinderResidentAgentClient(fake, "signal-thumbs")
+        client.connect()
+        val result = SignalApiClient(client).listChats()
+        check(result is SignalApiResult.Ok)
+        assertEquals(count, result.value.chats.size)
+        assertEquals(count, result.value.chats.count { it.thumbnail != null })
+        client.disconnect()
+    }
+
+    @Test
+    fun groupSenderLabelShowsBackendResolvedDirectoryNameWithoutDirectChatRow() = runTest {
+        val id = "cccccccc-1111-4222-8333-dddddddddddd"
+        val group = """{"chat":"group:fixture","title":"Alpha Team","kind":"GroupV2"}"""
+        val fixture = ListedSignal(group)
+        fixture.history = """{"chat":"group:fixture","messages":[
+            {"id":11,"text":"Ship it","senderId":"$id","senderName":"Devon Brooks","timestamp":11},
+            {"id":12,"text":"Anonymous","senderId":"$id","senderName":"$id","timestamp":12}
+        ]}"""
+        val store = fixture.store
+        store.refreshStatusAndData()
+        store.openChat("group:fixture")
+        val shown = store.uiState.value
+        assertEquals("Devon Brooks", shown.groupSenderLabel(shown.messages[0]))
+        assertEquals("Signal contact", shown.groupSenderLabel(shown.messages[1]))
+    }
+
     private val digits60 = "272118869461206461925804777114775942157899894487988143090366"
     private val scannable = "CAISIgogdvBHyjr9sTpq6uGmCcW20y7xDJ4gpGvL1qMFTlq+R7IaIgogFKYOs2vlJVXEtpbLzd72ElJGPRDrq6bsn/AeQ0j6wQA="
 

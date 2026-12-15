@@ -803,7 +803,8 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                         agentFeedBlock = null
                         if (isActivityResumed && availability == null && store.uiState.value.draft == null &&
                             store.uiState.value.pendingDeletion == null &&
-                            (verified.uri == AlphaCalendarAvailability.URI || verified.uri == AlphaCalendarDelete.URI)
+                            (verified.uri == AlphaCalendarAvailability.URI || verified.uri == AlphaCalendarDelete.URI ||
+                                verified.uri == AlphaCalendarEdit.URI)
                         ) {
                             refreshRemote()
                         }

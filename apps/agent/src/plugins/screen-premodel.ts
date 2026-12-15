@@ -209,8 +209,140 @@ function filesViewFor(request: string): string | undefined {
   return place === "trash" ? "files-trash" : place === "all files" ? "all-files" : place;
 }
 
+interface SettingsViewTarget {
+  readonly id: string;
+  readonly label: string;
+  readonly acceptedNames: readonly string[];
+}
+
+const SETTINGS_VIEW_TARGETS: Readonly<Record<string, SettingsViewTarget>> = {
+  sound: { id: "sound", label: "Sound Settings", acceptedNames: ["sound", "sound settings", "do not disturb"] },
+  display: { id: "display", label: "Display Settings", acceptedNames: ["display", "display settings"] },
+  notifications: { id: "notifications", label: "Notifications Settings", acceptedNames: ["notifications", "notifications settings", "alerts"] },
+  battery: { id: "battery", label: "Battery Settings", acceptedNames: ["battery", "battery settings", "battery saver"] },
+  general: { id: "general", label: "General Settings", acceptedNames: ["general", "general settings", "wifi", "bluetooth"] },
+  privacy: { id: "privacy", label: "Privacy Settings", acceptedNames: ["privacy", "privacy settings"] },
+  permissions: { id: "permissions", label: "App Permissions", acceptedNames: ["permissions", "app permissions", "access", "permission settings"] },
+  account: { id: "account", label: "Account", acceptedNames: ["account", "account settings", "alpha account"] },
+  billing: { id: "billing", label: "Billing", acceptedNames: ["billing", "billing settings", "plan"] },
+  ai: { id: "ai", label: "AI settings", acceptedNames: ["ai", "ai settings", "ai provider", "language model", "ai voice"] },
+  google: { id: "google", label: "Google settings", acceptedNames: ["google", "google settings", "google account"] },
+  settings: { id: "settings", label: "Settings", acceptedNames: ["settings"] },
+};
+
+const SETTINGS_PHRASE_TO_ID: Readonly<Record<string, string>> = {
+  "sound settings": "sound",
+  "do not disturb": "sound",
+  "do not disturb settings": "sound",
+  "display settings": "display",
+  "notifications settings": "notifications",
+  "notification settings": "notifications",
+  "battery settings": "battery",
+  "battery saver": "battery",
+  "battery saver settings": "battery",
+  "general settings": "general",
+  "privacy settings": "privacy",
+  "permissions settings": "permissions",
+  "permission settings": "permissions",
+  "app permissions": "permissions",
+  "account settings": "account",
+  "billing settings": "billing",
+  "ai settings": "ai",
+  "ai voice settings": "ai",
+  "ai provider settings": "ai",
+  "google settings": "google",
+  "google account settings": "google",
+  settings: "settings",
+};
+
+const SETTINGS_VIEW_REQUEST = /^(?:(?:please|can you|could you|would you|will you) )?(open|show(?: me)?|go to|take me to|launch|pull up|bring up) (?:(?:my|the) )?(?:(android(?:['’]s)?|phone(?:['’]s)?|system|alpha(?:['’]s)?) )?(sound settings|do not disturb(?: settings)?|display settings|notifications? settings|battery(?: saver)? settings|battery saver|general settings|privacy settings|permissions? settings|app permissions|account settings|billing settings|ai(?: voice| provider)? settings|google(?: account)? settings|settings)(?: on (?:my |the )?phone)?[.!]?$/iu;
+
+function foldViewName(name: string): string {
+  return name.trim().toLocaleLowerCase("en-US");
+}
+
+function settingsViewFor(request: string): SettingsViewTarget | undefined {
+  if (request.length > 160 || /[\r\n\u2028\u2029]/u.test(request)) return undefined;
+  const normalized = request.trim().replace(/\s+/gu, " ");
+  const matched = SETTINGS_VIEW_REQUEST.exec(normalized);
+  if (!matched) return undefined;
+  const verb = matched[1].toLowerCase();
+  const qualifier = matched[2]?.toLowerCase() ?? "";
+  const phrase = matched[3].toLowerCase();
+  if (verb.startsWith("show") && (phrase === "do not disturb" || phrase === "battery saver")) return undefined;
+  if (phrase === "settings" && /^(?:android|system)/u.test(qualifier)) return undefined;
+  const id = SETTINGS_PHRASE_TO_ID[phrase];
+  return id === undefined ? undefined : SETTINGS_VIEW_TARGETS[id];
+}
+
 const filesRuntimes = new WeakSet<IAgentRuntime>();
 const guardedProposals = new WeakSet<AgentAction>();
+const settingsRuntimes = new WeakSet<IAgentRuntime>();
+const guardedViews = new WeakSet<AgentAction>();
+
+function settingsViewRequest(runtime: IAgentRuntime, message: Memory): SettingsViewTarget | undefined {
+  if (!settingsRuntimes.has(runtime)) return undefined;
+  const turn = deviceTurnFor(runtime, message);
+  if (!turn?.completedActionNavigation || turn.message.entityId !== message.entityId || turn.message.roomId !== message.roomId ||
+    turn.message.agentId !== runtime.agentId || message.agentId !== runtime.agentId || turn.message.content.source !== "device" ||
+    message.content.source !== "device" || typeof message.content.text !== "string" ||
+    message.content.text !== turn.message.content.text || turn.ownerText !== message.content.text.trim() ||
+    turn.message.content.task !== undefined ||
+    (turn.message.content.channelType !== undefined && turn.message.content.channelType !== "DM" && turn.message.content.channelType !== "VOICE_DM") ||
+    turn.message.content.inReplyTo || turn.message.content.attachments?.length || localTimeLeft(Date.now() - turn.startedAt) === 0) return undefined;
+  const target = settingsViewFor(turn.ownerText);
+  if (!target) return undefined;
+  const { observation, screen, voiceUi, reviewedEmail, useSelectedVoiceNoteTranscript } = readTurnContext(turn.message);
+  const metadata = asRecord(turn.message.content.metadata);
+  const current = readTurnContext(message).screen;
+  if (observation?.sensitive === true || asRecord(metadata.observation).sensitive === true ||
+    (screen !== undefined && (current?.view !== screen.view || current.revision !== screen.revision)) ||
+    reviewedEmail || useSelectedVoiceNoteTranscript ||
+    metadata.quote !== undefined || metadata.replyToMessageId !== undefined || metadata.pendingReviews !== undefined ||
+    voiceUi?.viewDelivery !== "completed-action" || !voiceUi.uiClientId || voiceUi.uiClientId !== metadata.viewClientId ||
+    !voiceUi.uiViews?.includes(target.id) || !serviceOf(runtime, viewHostServiceKey)?.declaredNames?.().includes(target.id)) return undefined;
+  return target;
+}
+
+/** Guides and guards explicit Settings view navigation so VIEWS never opens a different Settings destination. */
+export function guardSettingsViews(runtime: IAgentRuntime): void {
+  const action = runtime.actions?.find((candidate) => candidate.name === "VIEWS");
+  if (!action) return;
+  settingsRuntimes.add(runtime);
+  if (guardedViews.has(action)) return;
+  guardedViews.add(action);
+  const prior = turnNotes.get(action);
+  turnNotes.set(action, (agent, message) => {
+    const note = prior?.(agent, message);
+    const target = settingsViewRequest(agent, message);
+    const guidance = target === undefined ? undefined : `Open the requested Settings destination with VIEWS using view=${target.id}.`;
+    return guidance === undefined ? note : [note, guidance].filter(Boolean).join("\n");
+  });
+  const show = action.handler;
+  action.handler = async (agent, message, state, options, callback, responses) => {
+    const target = settingsViewRequest(agent, message);
+    if (target) {
+      const rawView = asRecord(options?.parameters).view;
+      const trimmed = typeof rawView === "string" ? rawView.trim() : "";
+      const folded = trimmed ? foldViewName(trimmed) : "";
+      if (!target.acceptedNames.includes(folded)) {
+        const requested = trimmed && trimmed.length <= 80 ? `, not ${JSON.stringify(trimmed)}` : "";
+        return {
+          success: false,
+          transcriptVisibility: "internal",
+          text: `No view was opened. The owner asked to open ${target.label}${requested}. Call VIEWS with view=${target.id}.`,
+          data: {
+            code: "SETTINGS_VIEW_MISMATCH",
+            coachingFailure: true,
+            executionStatus: "not_started",
+            retryable: true,
+          },
+        };
+      }
+    }
+    return show(agent, message, state, options, callback, responses);
+  };
+}
 
 function filesPlaceNote(runtime: IAgentRuntime, message: Memory): string | undefined {
   if (!filesRuntimes.has(runtime)) return undefined;
@@ -268,7 +400,8 @@ async function screenTarget(
     || /^(?:am i|is (?:my )?alpha) up[ -]to[ -]date[.!?]?$/iu.test(request);
   const systemCheck = /^(?:please )?check for (?:android(?: system)?|system|os) updates?[.!?]?$/iu.test(request);
   const filesView = filesViewFor(request);
-  const opening = openUpdates ? "updates" : filesView ?? blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
+  const settingsView = settingsViewFor(request);
+  const opening = openUpdates ? "updates" : filesView ?? settingsView?.id ?? blankNote ?? /^(?:open|show) (?:my )?([\p{L}\p{N} ]{1,80})[.!]?$/iu.exec(request)?.[1]
     ?? /^go (home)[.!]?$/iu.exec(request)?.[1];
   const recipient = /^(?:create|start|compose) (?:a )?new email to (__ELIZA_CONTACT_\S+__|[a-z\d_+.-]{1,64}@[a-z\d.-]{1,190}\.[a-z]{2,63})$/iu.exec(request)?.[1];
   const sms = /^send ([\p{L}][\p{L}'\u2019-]*(?: [\p{L}][\p{L}'\u2019-]*){0,3}) a text "([^"\r\n]{1,1600})"$/iu.exec(request);
@@ -316,18 +449,31 @@ async function screenTarget(
       if (!screen || screen.layer !== undefined || (screen.view !== "home" && screen.view !== (openUpdates ? "settings" : "files"))
         || stored?.view !== screen.view || stored.revision !== screen.revision) return undefined;
     }
-    if (!screen || blankNote || explicitDestination) {
+    if (settingsView !== undefined) {
+      if (message.content.source !== "device" || turn.message.agentId !== runtime.agentId
+        || turn.message.roomId !== message.roomId || turn.message.content.task !== undefined
+        || (turn.message.content.channelType !== undefined && turn.message.content.channelType !== "DM" && turn.message.content.channelType !== "VOICE_DM")
+        || reviewedEmail || useSelectedVoiceNoteTranscript) return undefined;
+      if (screen !== undefined) {
+        const stored = readTurnContext(message).screen;
+        if (screen.truncated || stored?.view !== screen.view || stored.revision !== screen.revision) return undefined;
+      }
+    }
+    if (!screen || blankNote || explicitDestination || settingsView !== undefined) {
       if (turn.message.content.source !== "device" || message.content.text !== request
         || message.agentId !== runtime.agentId || message.entityId !== turn.message.entityId
         || metadata.quote !== undefined || metadata.replyToMessageId !== undefined || metadata.pendingReviews !== undefined
         || voiceUi?.viewDelivery !== "completed-action" || !voiceUi.uiClientId || voiceUi.uiClientId !== metadata.viewClientId
         || !voiceUi.uiViews) return undefined;
     }
+    const controlLabels = settingsView === undefined
+      ? [opening, request]
+      : [opening, settingsView.label, ...settingsView.acceptedNames, request];
     if (!screen) {
       if (provider !== "local" || observation.view !== "home" || metadata.screen !== undefined
         || metadata.askBeforeActing === true || view === "home" || view === "back") return undefined;
     } else if (!explicitDestination && (screen.view !== "home" || screen.layer !== undefined) && (screen.truncated
-      || [opening, request].some((label) => chooseScreenControl(screen.controls, label, false).kind !== "none"))) return undefined;
+      || controlLabels.some((label) => chooseScreenControl(screen.controls, label, false).kind !== "none"))) return undefined;
     const allowed = asRecord(properties.view).enum;
     if (Array.isArray(allowed) && !allowed.includes(view)) return undefined;
     const names = serviceOf(runtime, viewHostServiceKey)?.declaredNames?.();

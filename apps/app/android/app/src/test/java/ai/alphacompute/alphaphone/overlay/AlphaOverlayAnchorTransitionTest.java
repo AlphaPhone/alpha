@@ -8,8 +8,24 @@ import static org.junit.Assert.assertTrue;
 import static org.robolectric.util.ReflectionHelpers.getField;
 
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaBrowserPageReply;
+import ai.alphacompute.ipc.IAlphaBrowserPageSource;
+import ai.alphacompute.ipc.IAlphaContextRegistry;
 import android.app.Application;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.content.res.Configuration;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
@@ -21,9 +37,12 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
@@ -898,6 +917,428 @@ public final class AlphaOverlayAnchorTransitionTest {
             dm.widthPixels = origW;
             dm.heightPixels = origH;
         }
+    }
+
+    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    @Test public void signedNativeForegroundVisitRestoresNormalFallbackPlacementAndReleasesOnPauseClearOrDeath() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.detachFallbackService(app);
+        advanceMs(32);
+        controller = null;
+
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        var shared = AlphaFloatingOverlayController.shared(app);
+        Signature coreSig = new Signature(new byte[] {0x41, 0x4C, 0x50, 0x48});
+        String signal = "ai.alphacompute.native.signal";
+        String telegram = "ai.alphacompute.native.telegram";
+        String browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
+        int signalUid = 23_101;
+        int telegramUid = 23_102;
+        int browserUid = 23_103;
+        installSignedCaller(app.getPackageName(), coreSig, -1);
+        installSignedCaller(signal, coreSig, signalUid);
+        installSignedCaller(telegram, coreSig, telegramUid);
+        installSignedCaller(browser, coreSig, browserUid);
+
+        try {
+            IAlphaContextRegistry registry = bindRegistry(registryHost.get());
+            AlphaContextRegistryService.clearResident();
+            shared.onAccessibilityDisconnected();
+            shared.resetCustomPosition();
+            shared.attachFallbackService(app);
+            advanceMs(64);
+            layoutDockView(shared);
+
+            float density = app.getResources().getDisplayMetrics().density;
+            int nav = getField(shared, "navBottomInsetPx");
+            int reservedY = nav + Math.round(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP * density);
+            int normalY = nav + Math.round(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP * density);
+            android.view.WindowManager.LayoutParams lp = getField(shared, "layoutParams");
+            assertEquals(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, lp.type);
+            assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(reservedY, lp.y);
+
+            // Multi-package UID or legacy unscoped publishContext cannot drop fallback bottom-row clearance.
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            packages.setPackagesForUid(signalUid, signal, "com.example.spoof");
+            ShadowBinder.setCallingUid(signalUid);
+            long t0 = SystemClock.elapsedRealtimeNanos();
+            assertFalse(registry.publishForegroundContext(new Binder(), t0, "signal", "/chat/1", "{}", false, 30_000L));
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+
+            packages.setPackagesForUid(signalUid, signal);
+            registry.publishContext("signal", "/chat/legacy", "{}", false, 30_000L);
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+
+            // Signed Signal foreground visit restores normal placement below Signal's composer.
+            var signalToken = new Binder();
+            long t1 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(signalUid);
+            assertTrue(registry.publishForegroundContext(signalToken, t1, "signal", "/chat/1", "{}", false, 30_000L));
+            advanceMs(48);
+            assertTrue(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, shared.currentPlacement().placement());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(normalY, lp.y);
+
+            // Switching directly to signed Telegram keeps normal placement and rejects Signal's stale clear.
+            var telegramToken = new Binder();
+            long t2 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(telegramUid);
+            assertTrue(registry.publishForegroundContext(telegramToken, t2, "telegram", "/chat/2", "{}", false, 30_000L));
+            ShadowBinder.setCallingUid(signalUid);
+            assertFalse(registry.clearForegroundContext(signalToken, t1, true));
+            advanceMs(48);
+            assertTrue(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(normalY, lp.y);
+
+            // Pausing/withdrawing context restores fallback clearance; republishing on the same visit drops back down.
+            ShadowBinder.setCallingUid(telegramUid);
+            assertTrue(registry.clearForegroundContext(telegramToken, t2, false));
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(reservedY, lp.y);
+
+            assertTrue(registry.publishForegroundContext(telegramToken, t2, "telegram", "/chat/2", "{}", false, 30_000L));
+            advanceMs(48);
+            assertTrue(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(normalY, lp.y);
+
+            // Releasing the visit restores fallback clearance for unknown third-party apps.
+            assertTrue(registry.clearForegroundContext(telegramToken, t2, true));
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(reservedY, lp.y);
+
+            // Process death releases the visit and restores fallback clearance immediately.
+            var dyingSignal = new Binder() {
+                boolean alive = true;
+
+                @Override public boolean isBinderAlive() {
+                    return alive;
+                }
+            };
+            long t3 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(signalUid);
+            assertTrue(registry.publishForegroundContext(dyingSignal, t3, "signal", "/chat/3", "{}", false, 30_000L));
+            advanceMs(48);
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            dyingSignal.alive = false;
+            Shadows.shadowOf(dyingSignal).getDeathRecipients().forEach(IBinder.DeathRecipient::binderDied);
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(reservedY, lp.y);
+
+            // Signed Browser visit confirms foreground even before page publication (Browser Home / private tab).
+            var browserSource = new StubBrowserPageSource();
+            long t4 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(browserUid);
+            assertTrue(registry.registerBrowserVisit(browserSource, t4));
+            advanceMs(48);
+            assertTrue(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(normalY, lp.y);
+
+            assertTrue(registry.clearBrowserContext(browserSource, false));
+            advanceMs(48);
+            assertTrue(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+
+            assertTrue(registry.clearBrowserContext(browserSource, true));
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(reservedY, lp.y);
+
+            // Disconnecting Accessibility while Signal holds a live signed visit keeps normal placement until Signal leaves.
+            var steadySignal = new Binder();
+            long t5 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(signalUid);
+            assertTrue(registry.publishForegroundContext(steadySignal, t5, "signal", "/chat/4", "{}", false, 30_000L));
+            shared.onForegroundWindowChanged(signal, "SignalActivity", false, false);
+            advanceMs(48);
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            shared.onAccessibilityDisconnected();
+            advanceMs(64);
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(normalY, lp.y);
+            ShadowBinder.setCallingUid(signalUid);
+            assertTrue(registry.clearForegroundContext(steadySignal, t5, true));
+            advanceMs(48);
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(reservedY, lp.y);
+        } finally {
+            ShadowBinder.reset();
+            AlphaContextRegistryService.clearResident();
+            registryHost.destroy();
+            shared.resetCustomPosition();
+            shared.detachFallbackService(app);
+            advanceMs(48);
+        }
+    }
+
+    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    @Test public void signedForegroundVisitPreservesManualStowEdgeCommsBarAndHeldDockTouch() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.detachFallbackService(app);
+        advanceMs(32);
+        controller = null;
+
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        var shared = AlphaFloatingOverlayController.shared(app);
+        Signature coreSig = new Signature(new byte[] {0x41, 0x4C, 0x50, 0x48});
+        String signal = "ai.alphacompute.native.signal";
+        String messages = "ai.alphacompute.native.messages";
+        int signalUid = 23_201;
+        int messagesUid = 23_202;
+        installSignedCaller(app.getPackageName(), coreSig, -1);
+        installSignedCaller(signal, coreSig, signalUid);
+        installSignedCaller(messages, coreSig, messagesUid);
+
+        try {
+            IAlphaContextRegistry registry = bindRegistry(registryHost.get());
+            AlphaContextRegistryService.clearResident();
+            shared.onAccessibilityDisconnected();
+            shared.resetCustomPosition();
+            shared.attachFallbackService(app);
+            advanceMs(64);
+            layoutDockView(shared);
+
+            float density = app.getResources().getDisplayMetrics().density;
+            int nav = getField(shared, "navBottomInsetPx");
+            int reservedY = nav + Math.round(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP * density);
+            int normalY = nav + Math.round(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP * density);
+            android.view.WindowManager.LayoutParams lp = getField(shared, "layoutParams");
+            assertEquals(reservedY, lp.y);
+
+            // Manual stow keeps STOWED_PILL at 8dp while Signal enters and leaves.
+            shared.stowDockForTest();
+            advanceMs(360);
+            assertTrue(shared.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            var s1 = new Binder();
+            long t1 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(signalUid);
+            assertTrue(registry.publishForegroundContext(s1, t1, "signal", "/chat/1", "{}", false, 30_000L));
+            advanceMs(48);
+            assertTrue(shared.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, shared.currentPlacement().placement());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            assertTrue(registry.clearForegroundContext(s1, t1, true));
+            advanceMs(48);
+            assertTrue(shared.isPillStowed());
+            shared.unstowDockForTest();
+            advanceMs(360);
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+
+            // Saved side edge keeps edge placement across signed foreground reports.
+            var savedEdge = new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.END, 160);
+            shared.saveCustomPosition(savedEdge);
+            advanceMs(360);
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, shared.currentPlacement().placement());
+            var s2 = new Binder();
+            long t2 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(signalUid);
+            assertTrue(registry.publishForegroundContext(s2, t2, "signal", "/chat/2", "{}", false, 30_000L));
+            advanceMs(48);
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, shared.currentPlacement().placement());
+            assertEquals(160, shared.currentPlacement().yMarginDp());
+            assertTrue(registry.clearForegroundContext(s2, t2, true));
+            advanceMs(48);
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, shared.currentPlacement().placement());
+            shared.resetCustomPosition();
+            advanceMs(360);
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+
+            // Signed communications app bar keeps stowed pill at 64dp and drops to 8dp when owner unstows.
+            var msgBar = new Binder();
+            var msgCtx = new Binder();
+            long t3 = SystemClock.elapsedRealtimeNanos();
+            ShadowBinder.setCallingUid(messagesUid);
+            registry.setForegroundAppBar(msgBar, t3, true);
+            assertTrue(registry.publishForegroundContext(msgCtx, t3, "messages", "/thread/1", "{}", false, 30_000L));
+            advanceMs(360);
+            assertTrue(shared.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, shared.currentPlacement().placement());
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            shared.unstowDockForTest();
+            advanceMs(360);
+            assertFalse(shared.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, shared.currentPlacement().placement());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(normalY, lp.y);
+            ShadowBinder.setCallingUid(messagesUid);
+            registry.setForegroundAppBar(msgBar, t3, false);
+            assertTrue(registry.clearForegroundContext(msgCtx, t3, true));
+            advanceMs(64);
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, shared.currentPlacement().yMarginDp());
+            assertEquals(reservedY, lp.y);
+
+            // Live finger touch holds dock Y steady while signed foreground arrives and settles on release.
+            android.widget.LinearLayout dock = getField(shared, "pillContainer");
+            var down = android.view.MotionEvent.obtain(10L, 10L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0);
+            var cancel = android.view.MotionEvent.obtain(10L, 80L, android.view.MotionEvent.ACTION_CANCEL, 20f, 20f, 0);
+            try {
+                dock.onInterceptTouchEvent(down);
+                var s3 = new Binder();
+                long t4 = SystemClock.elapsedRealtimeNanos();
+                ShadowBinder.setCallingUid(signalUid);
+                assertTrue(registry.publishForegroundContext(s3, t4, "signal", "/chat/held", "{}", false, 30_000L));
+                advanceMs(64);
+                assertEquals("signed foreground moved a held dock", reservedY, lp.y);
+                dock.onInterceptTouchEvent(cancel);
+                advanceMs(400);
+                assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+                assertEquals(normalY, lp.y);
+                ShadowBinder.setCallingUid(signalUid);
+                assertTrue(registry.clearForegroundContext(s3, t4, true));
+                advanceMs(64);
+                assertEquals(reservedY, lp.y);
+            } finally {
+                down.recycle();
+                cancel.recycle();
+            }
+        } finally {
+            ShadowBinder.reset();
+            AlphaContextRegistryService.clearResident();
+            registryHost.destroy();
+            shared.resetCustomPosition();
+            shared.detachFallbackService(app);
+            advanceMs(48);
+        }
+    }
+
+    @Test public void intentResolverSharesheetHidesDockWithoutFlickerAndRestoresCleanly() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("ai.alphacompute.native.messages", "MessagesActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        View root = controller.debugRootView();
+        assertNotNull(root);
+        assertEquals(View.VISIBLE, root.getVisibility());
+
+        // Android 14–17 Sharesheet hides synchronously on foreground change before environment polling finishes.
+        controller.onForegroundWindowChanged(
+            "com.android.intentresolver",
+            "com.android.intentresolver.ChooserActivityLauncher",
+            false,
+            false
+        );
+        advanceMs(16);
+        assertEquals(View.INVISIBLE, root.getVisibility());
+        assertTrue(controller.isSystemOverlayHidden());
+        assertFalse(controller.isSensitiveHidden());
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        assertNotNull(lp);
+        assertTrue((lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+
+        // Matching environment signal keeps it hidden with zero flicker; returning to Messages restores after env clears.
+        controller.onOverlayEnvironmentChanged(true, false, false);
+        advanceMs(64);
+        assertEquals(View.INVISIBLE, root.getVisibility());
+
+        controller.onForegroundWindowChanged("ai.alphacompute.native.messages", "MessagesActivity", false, false);
+        advanceMs(32);
+        assertEquals("must stay hidden until chooser window clears", View.INVISIBLE, root.getVisibility());
+
+        controller.onOverlayEnvironmentChanged(false, false, false);
+        advanceMs(32);
+        assertEquals(View.INVISIBLE, root.getVisibility());
+        advanceMs(280);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertFalse(controller.isSystemOverlayHidden());
+        assertEquals(0, lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+        // Translucent chooser dismissal via environment-only window change (no new foreground event) never sticks hidden.
+        controller.onForegroundWindowChanged(
+            "com.android.intentresolver",
+            "com.android.intentresolver.ChooserActivity",
+            false,
+            false
+        );
+        controller.onOverlayEnvironmentChanged(true, false, false);
+        advanceMs(64);
+        assertEquals(View.INVISIBLE, root.getVisibility());
+        controller.onOverlayEnvironmentChanged(false, false, false);
+        advanceMs(320);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertFalse(controller.isSystemOverlayHidden());
+
+        // Returning directly to Home (without envSystemOverlayHidden) restores cleanly, and Google IntentResolver hides too.
+        controller.onForegroundWindowChanged(
+            "com.google.android.intentresolver",
+            "com.android.intentresolver.ChooserActivityLauncher",
+            false,
+            false
+        );
+        advanceMs(16);
+        assertEquals(View.INVISIBLE, root.getVisibility());
+        assertTrue(controller.isSystemOverlayHidden());
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(240);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertFalse(controller.isSystemOverlayHidden());
+    }
+
+    private static final class StubBrowserPageSource extends IAlphaBrowserPageSource.Stub {
+        @Override public void readPage(String owner, long epoch, String tab, String revision, String url,
+            IAlphaBrowserPageReply reply) {}
+        @Override public void bindTabs(String owner, long epoch, long deadlineMs, String ticket, String tab,
+            String revision, IAlphaActionCallback reply) {}
+        @Override public void changeTab(long deadlineMs, String ticket, String operation, String target,
+            boolean privateTab, boolean commit, IAlphaActionCallback reply) {}
+    }
+
+    private static IAlphaContextRegistry bindRegistry(AlphaContextRegistryService registryService) {
+        IBinder service = registryService.onBind(new Intent(AlphaIpcContract.ACTION_CONTEXT_REGISTRY));
+        return IAlphaContextRegistry.Stub.asInterface(new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws RemoteException {
+                return service.transact(code, data, reply, flags);
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void installSignedCaller(String packageName, Signature signature, int uid) {
+        var packages = Shadows.shadowOf(app.getPackageManager());
+        PackageInfo info;
+        if (packageName.equals(app.getPackageName())) {
+            info = packages.getInternalMutablePackageInfo(packageName);
+        } else {
+            info = new PackageInfo();
+            info.packageName = packageName;
+            info.applicationInfo = new ApplicationInfo();
+            info.applicationInfo.packageName = packageName;
+            info.applicationInfo.uid = uid;
+        }
+        info.signatures = new Signature[] {signature};
+        info.signingInfo = new SigningInfo();
+        Shadows.shadowOf(info.signingInfo).setSignatures(info.signatures);
+        if (!packageName.equals(app.getPackageName())) {
+            packages.installPackage(info);
+            packages.setPackagesForUid(uid, packageName);
+        }
+    }
+
+    private static void layoutDockView(AlphaFloatingOverlayController target) {
+        View root = target.debugRootView();
+        assertNotNull(root);
+        int widthSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.AT_MOST);
+        int heightSpec = View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.AT_MOST);
+        root.measure(widthSpec, heightSpec);
+        root.layout(0, 0, Math.max(1, root.getMeasuredWidth()), Math.max(1, root.getMeasuredHeight()));
+        assertTrue(root.isLaidOut());
     }
 
     private void layoutDockRoot() {
