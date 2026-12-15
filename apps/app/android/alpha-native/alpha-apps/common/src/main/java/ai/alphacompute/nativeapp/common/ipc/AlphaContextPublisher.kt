@@ -568,7 +568,7 @@ class AlphaContextPublisher(
         flushPendingLocked()
     }
 
-    fun publish(snapshot: ForegroundContextSnapshot, topSinceNanos: Long = 0L) {
+    fun publish(snapshot: ForegroundContextSnapshot, topSinceNanos: Long = 0L, force: Boolean = false) {
         val targetView = snapshot.view.ifBlank { view }
         val encoded = EncodedSnapshot(
             topSinceNanos = topSinceNanos,
@@ -581,7 +581,8 @@ class AlphaContextPublisher(
         val shouldDispatch = synchronized(lock) {
             foreground = true
             pending = encoded
-            lastDelivered != encoded
+            if (force) lastDelivered = null
+            force || lastDelivered != encoded
         }
         if (shouldDispatch) {
             dispatch { flushPendingLocked() }

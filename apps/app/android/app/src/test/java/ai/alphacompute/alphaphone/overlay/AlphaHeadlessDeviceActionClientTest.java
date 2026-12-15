@@ -267,6 +267,24 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 "{\"view\":\"browser\",\"query\":" + JSONObject.quote(query)
                     + (site == null ? "" : ",\"site\":" + JSONObject.quote(site)) + "}", null);
         }
+
+        @Override public ActionOpenReceipt showBrowserTabs(long epoch) {
+            events.add("browser-tabs-show:" + epoch);
+            return browserReply != null ? browserReply : new ActionOpenReceipt(true,
+                "{\"view\":\"browser\",\"sheet\":\"tabs\"}", null);
+        }
+
+        @Override public ActionOpenReceipt findInBrowser(String text, long epoch) {
+            events.add("browser-find:" + text);
+            return browserReply != null ? browserReply : new ActionOpenReceipt(true,
+                "{\"view\":\"browser\",\"action\":\"find\",\"text\":" + JSONObject.quote(text) + "}", null);
+        }
+
+        @Override public ActionOpenReceipt browserHistory(String action, long epoch) {
+            events.add("browser-history:" + action);
+            return browserReply != null ? browserReply : new ActionOpenReceipt(true,
+                "{\"view\":\"browser\",\"action\":" + JSONObject.quote(action) + ",\"dispatched\":true}", null);
+        }
     }
 
     @Before public void setUp() {
@@ -4071,6 +4089,64 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 .put("installationId", TEST_AGENT_ID)
                 .put("enrollmentId", enrollmentId)
                 .put("operation", operation));
+    }
+
+    @Test public void browserHistoryTabsShowAndFindNegotiateParseAndExecute() throws Exception {
+        var exec = new FakeDeviceActionExecutor();
+        var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true);
+        Set<String> offered = Set.of("browser.history.v1", "browser.tabs.show.v1", "browser.find.v1");
+        List<String> negotiated = client.computeNegotiatedCapabilities(offered);
+        assertEquals(List.of("browser.tabs.show.v1", "browser.find.v1", "browser.history.v1"), negotiated);
+        exec.installedApps.remove("browser");
+        assertTrue(client.computeNegotiatedCapabilities(offered).isEmpty());
+        exec.installedApps.add("browser");
+
+        assertTrue(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_tabs_show")) instanceof AlphaHeadlessDeviceActionClient.BrowserTabsShowOperation);
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_tabs_show").put("extra", true)));
+
+        var find = (AlphaHeadlessDeviceActionClient.BrowserFindOperation) AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_find").put("text", "  Eaton  "));
+        assertNotNull(find);
+        assertEquals("Eaton", find.text());
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_find")));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_find").put("text", "   ")));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_find").put("text", "a".repeat(257))));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_find").put("text", "a\nb")));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_find").put("text", "ok").put("extra", 1)));
+
+        for (String action : List.of("back", "forward", "reload", "stop")) {
+            var hist = (AlphaHeadlessDeviceActionClient.BrowserHistoryOperation) AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+                new JSONObject().put("type", "browser_history").put("action", action));
+            assertNotNull(action, hist);
+            assertEquals(action, hist.action());
+            assertEquals("alpha://browser/" + action, AlphaHeadlessDeviceActionClient.buildBrowserHistoryUri(action));
+        }
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_history").put("action", "home")));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_history").put("action", "back").put("extra", 1)));
+        assertEquals("alpha://browser/tabs", AlphaHeadlessDeviceActionClient.buildBrowserTabsUri());
+        assertEquals("alpha://browser/find?q=felines%20page", AlphaHeadlessDeviceActionClient.buildBrowserFindUri("felines page"));
+
+        List<JSONObject> ops = List.of(
+            new JSONObject().put("type", "browser_history").put("action", "back"),
+            new JSONObject().put("type", "browser_tabs_show"),
+            new JSONObject().put("type", "browser_find").put("text", "Eaton")
+        );
+        List<String> expectedEvents = List.of("browser-history:back", "browser-tabs-show:1", "browser-find:Eaton");
+        for (int i = 0; i < ops.size(); i++) {
+            var runExec = new FakeDeviceActionExecutor();
+            var runClient = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, runExec, testExecutor, () -> true);
+            var trace = new ArrayList<RecordedRpc>();
+            var row = proposalJson("brw-" + i, TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T19:00:00Z", ops.get(i));
+            var rpc = approveRpcWithCaps(trace, row, new String[] { "browser.history.v1", "browser.tabs.show.v1", "browser.find.v1" });
+            var results = runClient.pollAndReviewPendingProposals(rpc, 1L,
+                (review, kind, title, detail, yes, no, choose) -> choose.accept(true));
+            assertEquals(1, results.size());
+            assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, results.get(0).get(5, TimeUnit.SECONDS));
+            assertEquals(List.of(expectedEvents.get(i)), runExec.events);
+            assertFalse(lastReceipt(trace).has("result"));
+        }
     }
 
     private static CompletableFuture<AgentChannel.Response> okJson(JSONObject obj) {

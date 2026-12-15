@@ -33,6 +33,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -75,6 +76,19 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final String PLACE_NEAR = "place-near";
     private static final String VIEW_FEED_OWNER = "alpha-headless-view-feed";
     private static final String CAPABILITY_BROWSER_COMMAND = "browser-command";
+    static final String NOTES_FOLDERS_AUTHORITY = "ai.alphacompute.native.notes.folders";
+    static final String NOTES_FOLDERS_METHOD = "list_folders";
+    static final String NOTES_FOLDERS_KEY = "folders";
+    private static final String NATIVE_NOTES_PACKAGE = "ai.alphacompute.native.notes";
+    private static final int MAX_NOTES_FOLDERS = 100;
+    private static final int MAX_NOTES_FOLDER_NAME_LENGTH = 40;
+    private static final Pattern NOTES_FOLDER_ID_PATTERN =
+        Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
+    private static final Pattern NOTES_FOLDER_UTTERANCE = Pattern.compile(
+        "\\b(?:notes?|folders?|notebooks?|save|write\\s+(?:that|this|it)\\s+down)\\b",
+        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    private static final Pattern WHITESPACE_RUN = Pattern.compile("\\s+");
     public static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     public static final String OS_SETTINGS_OPEN_ACTION = "ai.alphacompute.os.settings.OPEN";
     public static final String OS_SETTINGS_EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE";
@@ -848,6 +862,12 @@ public final class AlphaHeadlessViewOpenHandler {
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
+        String turnText = payload.opt("text") instanceof String t ? t : null;
+        JSONArray notesFolders = !sensitive
+            && (existingMetadata == null || !existingMetadata.has("notesFolders"))
+            && wantsNotesFolders(foregroundView, turnText)
+            ? readNotesFoldersJson(appContext)
+            : null;
         boolean enriched = enrichTurnPayload(
             payload,
             clientId,
@@ -858,7 +878,8 @@ public final class AlphaHeadlessViewOpenHandler {
             sensitive,
             foregroundView,
             askBeforeActing,
-            phoneStatus
+            phoneStatus,
+            notesFolders
         );
         if (clientId != null && CLIENT_ID_PATTERN.matcher(clientId).matches()) {
             bumpTurnEpoch(clientId);
@@ -940,6 +961,35 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean askBeforeActing,
         JSONObject phoneStatus
     ) {
+        return enrichTurnPayload(
+            payload,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            askBeforeActing,
+            phoneStatus,
+            null
+        );
+    }
+
+    /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, location, foreground view, askFirst, phoneStatus, and notesFolders. */
+    public static boolean enrichTurnPayload(
+        JSONObject payload,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing,
+        JSONObject phoneStatus,
+        JSONArray notesFolders
+    ) {
         if (payload == null) return false;
         boolean changed = false;
         try {
@@ -982,12 +1032,90 @@ public final class AlphaHeadlessViewOpenHandler {
             if (attachPhoneStatusMetadata(metadata, phoneStatus, sensitive)) {
                 changed = true;
             }
+            if (attachNotesFoldersMetadata(metadata, notesFolders, sensitive)) {
+                changed = true;
+            }
             if (askBeforeActing && !Boolean.TRUE.equals(metadata.opt("askBeforeActing"))) {
                 metadata.put("askBeforeActing", true);
                 changed = true;
             }
             return changed;
         } catch (JSONException invalid) {
+            return false;
+        }
+    }
+
+    /** Whether this turn should include the owner's device-created note folders in {@code metadata.notesFolders}. */
+    static boolean wantsNotesFolders(String foregroundView, String turnText) {
+        return "notes".equals(normalizeObservationView(foregroundView))
+            || turnText == null
+            || NOTES_FOLDER_UTTERANCE.matcher(turnText).find();
+    }
+
+    /** Validates and deduplicates raw note folders against the agent schema ({@code [{id, name}]}). */
+    static JSONArray sanitizeNotesFolders(JSONArray raw) {
+        if (raw == null) return null;
+        JSONArray out = new JSONArray();
+        LinkedHashSet<String> seenIds = new LinkedHashSet<>();
+        LinkedHashSet<String> seenNames = new LinkedHashSet<>();
+        for (int i = 0; i < raw.length() && out.length() < MAX_NOTES_FOLDERS; i++) {
+            JSONObject item = raw.optJSONObject(i);
+            if (item == null) continue;
+            Object rawId = item.opt("id");
+            Object rawName = item.opt("name");
+            if (!(rawId instanceof String idStr) || !(rawName instanceof String nameStr)) continue;
+            String id = idStr.trim();
+            if (!NOTES_FOLDER_ID_PATTERN.matcher(id).matches()) continue;
+            String name = WHITESPACE_RUN.matcher(nameStr).replaceAll(" ").trim();
+            if (name.isEmpty() || name.length() > MAX_NOTES_FOLDER_NAME_LENGTH) continue;
+            boolean hasControl = name.codePoints().anyMatch(cp -> Character.isISOControl(cp) || cp == 0);
+            if (hasControl) continue;
+            String nameKey = Normalizer.normalize(name, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+            if (!seenIds.add(id) || !seenNames.add(nameKey)) continue;
+            try {
+                out.put(new JSONObject().put("id", id).put("name", name));
+            } catch (JSONException ignored) {
+            }
+        }
+        return out;
+    }
+
+    /** Reads the signed-in owner's note folder list from native Notes via signature-protected IPC. */
+    static JSONArray readNotesFoldersJson(Context appContext) {
+        if (appContext == null || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) return null;
+        AlphaAgentService.Session owner = AlphaAgentService.servingSession(appContext);
+        if (owner == null || owner.ownerScope() == null || owner.ownerScope().isBlank()) return null;
+        try {
+            PackageManager pm = appContext.getPackageManager();
+            if (pm == null) return null;
+            var provider = pm.resolveContentProvider(NOTES_FOLDERS_AUTHORITY, 0);
+            if (provider == null || !NATIVE_NOTES_PACKAGE.equals(provider.packageName)
+                || !AlphaIpcContract.hasCoreSignature(appContext, NATIVE_NOTES_PACKAGE)) {
+                return null;
+            }
+            Uri uri = new Uri.Builder().scheme("content").authority(NOTES_FOLDERS_AUTHORITY).build();
+            Bundle reply = appContext.getContentResolver().call(uri, NOTES_FOLDERS_METHOD, owner.ownerScope(), null);
+            if (reply == null) return null;
+            String rawJson = reply.getString(NOTES_FOLDERS_KEY);
+            if (rawJson == null) return null;
+            return sanitizeNotesFolders(new JSONArray(rawJson));
+        } catch (JSONException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** Attaches {@code metadata.notesFolders} only when non-sensitive and not already supplied by caller. */
+    public static boolean attachNotesFoldersMetadata(JSONObject metadata, JSONArray notesFolders, boolean sensitive) {
+        if (metadata == null || notesFolders == null) return false;
+        JSONObject existingObs = metadata.optJSONObject("observation");
+        boolean effectiveSensitive = sensitive || (existingObs != null && existingObs.optBoolean("sensitive", false));
+        if (effectiveSensitive || metadata.has("notesFolders")) return false;
+        JSONArray clean = sanitizeNotesFolders(notesFolders);
+        if (clean == null) return false;
+        try {
+            metadata.put("notesFolders", clean);
+            return true;
+        } catch (JSONException ignored) {
             return false;
         }
     }
@@ -1103,6 +1231,12 @@ public final class AlphaHeadlessViewOpenHandler {
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
+        String turnText = extractTurnText(body);
+        JSONArray notesFolders = !sensitive
+            && (existingMetadata == null || !existingMetadata.has("notesFolders"))
+            && wantsNotesFolders(foregroundView, turnText)
+            ? readNotesFoldersJson(appContext)
+            : null;
         EnrichedTurnBody enriched = enrichTurnBodyBytes(
             method,
             path,
@@ -1115,7 +1249,8 @@ public final class AlphaHeadlessViewOpenHandler {
             sensitive,
             foregroundView,
             askBeforeActing,
-            phoneStatus
+            phoneStatus,
+            notesFolders
         );
         String boundClientId = enriched.clientId();
         if (boundClientId != null && CLIENT_ID_PATTERN.matcher(boundClientId).matches()) {
@@ -1216,6 +1351,39 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean askBeforeActing,
         JSONObject phoneStatus
     ) {
+        return enrichTurnBodyBytes(
+            method,
+            path,
+            body,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            askBeforeActing,
+            phoneStatus,
+            null
+        );
+    }
+
+    /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, location, foreground view, askFirst, phoneStatus, and notesFolders. */
+    public static EnrichedTurnBody enrichTurnBodyBytes(
+        String method,
+        String path,
+        byte[] body,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing,
+        JSONObject phoneStatus,
+        JSONArray notesFolders
+    ) {
         if (body == null || body.length == 0 || !isConversationTurnRequest(method, path)) {
             return new EnrichedTurnBody(body, null);
         }
@@ -1223,7 +1391,7 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject beforeMeta = payload.optJSONObject("metadata");
             boolean hadViewDelivery = beforeMeta != null && (beforeMeta.has("viewDelivery") || beforeMeta.has("voiceUi"));
-            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView, askBeforeActing, phoneStatus)) {
+            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView, askBeforeActing, phoneStatus, notesFolders)) {
                 return new EnrichedTurnBody(body, null);
             }
             JSONObject afterMeta = payload.optJSONObject("metadata");
@@ -1240,6 +1408,16 @@ public final class AlphaHeadlessViewOpenHandler {
         try {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             return payload.optJSONObject("metadata");
+        } catch (JSONException notJson) {
+            return null;
+        }
+    }
+
+    private static String extractTurnText(byte[] body) {
+        if (body == null || body.length == 0) return null;
+        try {
+            JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            return payload.opt("text") instanceof String text ? text : null;
         } catch (JSONException notJson) {
             return null;
         }

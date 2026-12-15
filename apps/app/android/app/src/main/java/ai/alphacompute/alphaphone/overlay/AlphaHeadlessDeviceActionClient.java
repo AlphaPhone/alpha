@@ -115,6 +115,9 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_DEVICE_NAMED_TARGET_V1 = "device.named-target.v1";
     static final String CAP_BROWSER_OPEN_NEW_TAB_V1 = "browser.open-new-tab.v1";
     static final String CAP_BROWSER_TABS_V1 = "browser.tabs.v1";
+    static final String CAP_BROWSER_TABS_SHOW_V1 = "browser.tabs.show.v1";
+    static final String CAP_BROWSER_FIND_V1 = "browser.find.v1";
+    static final String CAP_BROWSER_HISTORY_V1 = "browser.history.v1";
     static final String CAP_BROWSER_SEARCH_V1 = "browser.search.v1";
     static final String CAP_BROWSER_OPEN_DIRECT_V1 = "browser.open-direct.v1";
     static final String CAP_CAMERA_CAPTURE_PHOTO_V1 = "camera.capture-photo.v1";
@@ -262,6 +265,9 @@ public final class AlphaHeadlessDeviceActionClient {
         BrowserNavigateOperation,
         BrowserSearchOperation,
         BrowserTabOperation,
+        BrowserTabsShowOperation,
+        BrowserFindOperation,
+        BrowserHistoryOperation,
         CameraCapturePhotoOperation,
         FilesFilterOperation,
         FilesOpenOperation,
@@ -492,6 +498,18 @@ public final class AlphaHeadlessDeviceActionClient {
 
     public record BrowserCloseTab(String target) implements BrowserTabOperation {
         @Override public String type() { return "browser_tab_close"; }
+    }
+
+    public record BrowserTabsShowOperation() implements DeviceOperation {
+        @Override public String type() { return "browser_tabs_show"; }
+    }
+
+    public record BrowserFindOperation(String text) implements DeviceOperation {
+        @Override public String type() { return "browser_find"; }
+    }
+
+    public record BrowserHistoryOperation(String action) implements DeviceOperation {
+        @Override public String type() { return "browser_history"; }
     }
 
     public record CameraCapturePhotoOperation(String lens) implements DeviceOperation {
@@ -1007,6 +1025,18 @@ public final class AlphaHeadlessDeviceActionClient {
         }
 
         default AlphaHeadlessViewOpenHandler.ActionOpenReceipt searchBrowser(String query, String site, long epoch) {
+            return null;
+        }
+
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt showBrowserTabs(long epoch) {
+            return null;
+        }
+
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt findInBrowser(String text, long epoch) {
+            return null;
+        }
+
+        default AlphaHeadlessViewOpenHandler.ActionOpenReceipt browserHistory(String action, long epoch) {
             return null;
         }
 
@@ -1580,6 +1610,9 @@ public final class AlphaHeadlessDeviceActionClient {
             addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_NEW_TAB_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_SEARCH_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_TABS_V1);
+            addIfOffered(negotiated, offered, CAP_BROWSER_TABS_SHOW_V1);
+            addIfOffered(negotiated, offered, CAP_BROWSER_FIND_V1);
+            addIfOffered(negotiated, offered, CAP_BROWSER_HISTORY_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_DIRECT_V1);
         }
         if (actionExecutor.isAppInstalled("camera")) {
@@ -2046,7 +2079,9 @@ public final class AlphaHeadlessDeviceActionClient {
             if ((isFilesOperation(op) || calendarReadCapability(op) != null) && (!exactEnvelope || (payload.has("requestMessageId") && request.isBlank()))) continue;
             if (!exactEnvelope && isSystemControl(op)) request = "";
             if (op instanceof CalendarCreateLocalOperation && (!exactEnvelope || !plainCalendarDraft(operation))) request = "";
-            if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation)
+            if ((op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation
+                || op instanceof BrowserTabsShowOperation || op instanceof BrowserFindOperation
+                || op instanceof BrowserHistoryOperation)
                 && (!exactEnvelope || !plainBrowserOpen(operation))) request = "";
             CalendarOrigin origin = null;
             if (calendarReadCapability(op) != null
@@ -2095,6 +2130,10 @@ public final class AlphaHeadlessDeviceActionClient {
             case "browser_navigate" -> parseBrowserNavigateOperation(operation);
             case "browser_search" -> parseBrowserSearchOperation(operation);
             case "browser_tab_new", "browser_tab_close", "browser_tab_switch" -> parseBrowserTab(operation, type);
+            case "browser_tabs_show" -> operation.length() == 1 && type.equals(operation.opt("type"))
+                ? new BrowserTabsShowOperation() : null;
+            case "browser_find" -> parseBrowserFindOperation(operation);
+            case "browser_history" -> parseBrowserHistoryOperation(operation);
             case "camera_capture_photo" -> parseCameraCapturePhotoOperation(operation);
             case "files_filter" -> parseFilesFilterOperation(operation);
             case "files_open" -> parseFilesOpenOperation(operation);
@@ -2292,8 +2331,11 @@ public final class AlphaHeadlessDeviceActionClient {
 
     /** Unknown fields or a normalized type cannot grant permission to bypass Browser review. */
     private static boolean plainBrowserOpen(JSONObject operation) {
-        if ("browser_navigate".equals(operation.opt("type"))) return operation.length() == (operation.has("newTab") ? 3 : 2);
-        return "browser_search".equals(operation.opt("type")) && operation.length() == (operation.has("site") ? 3 : 2);
+        Object type = operation.opt("type");
+        if ("browser_navigate".equals(type)) return operation.length() == (operation.has("newTab") ? 3 : 2);
+        if ("browser_search".equals(type)) return operation.length() == (operation.has("site") ? 3 : 2);
+        if ("browser_tabs_show".equals(type)) return operation.length() == 1;
+        return ("browser_find".equals(type) || "browser_history".equals(type)) && operation.length() == 2;
     }
 
     private static BrowserNavigateOperation parseBrowserNavigateOperation(JSONObject operation) {
@@ -2329,6 +2371,24 @@ public final class AlphaHeadlessDeviceActionClient {
         if (operation.has("site") && (!(operation.opt("site") instanceof String) || site == null
             || site.length() > 512 || buildBrowserSearchUri(query, site) == null)) return null;
         return new BrowserSearchOperation(query, site);
+    }
+
+    private static BrowserFindOperation parseBrowserFindOperation(JSONObject operation) {
+        if (!"browser_find".equals(operation.opt("type")) || operation.length() != 2
+            || !(operation.opt("text") instanceof String raw)) return null;
+        String text = raw.strip();
+        if (text.isEmpty() || text.length() > 256 || hasDisallowedControlChars(raw, false)
+            || raw.codePoints().anyMatch(cp -> Character.getType(cp) == Character.FORMAT)) return null;
+        return new BrowserFindOperation(text);
+    }
+
+    private static BrowserHistoryOperation parseBrowserHistoryOperation(JSONObject operation) {
+        if (!"browser_history".equals(operation.opt("type")) || operation.length() != 2
+            || !(operation.opt("action") instanceof String action)) return null;
+        return switch (action) {
+            case "back", "forward", "reload", "stop" -> new BrowserHistoryOperation(action);
+            default -> null;
+        };
     }
 
     private static CameraCapturePhotoOperation parseCameraCapturePhotoOperation(JSONObject operation) {
@@ -2713,7 +2773,11 @@ public final class AlphaHeadlessDeviceActionClient {
                 source = turn.calendarRequest().sheetSource();
                 if (source == null) return false;
             }
-        } else if (proposal.operation() instanceof BrowserNavigateOperation || proposal.operation() instanceof BrowserSearchOperation) {
+        } else if (proposal.operation() instanceof BrowserNavigateOperation
+            || proposal.operation() instanceof BrowserSearchOperation
+            || proposal.operation() instanceof BrowserTabsShowOperation
+            || proposal.operation() instanceof BrowserFindOperation
+            || proposal.operation() instanceof BrowserHistoryOperation) {
             if (!state.capabilities().contains(CAP_BROWSER_OPEN_DIRECT_V1)) return false;
         } else {
             return false;
@@ -3139,6 +3203,27 @@ public final class AlphaHeadlessDeviceActionClient {
                 : "Search " + search.site() + " for: " + search.query();
             return new ReviewPrompt("Search in Browser?", detail, "Search", "Cancel");
         }
+        if (op instanceof BrowserTabsShowOperation) {
+            return new ReviewPrompt("Show open tabs?", "Browser", "Show tabs", "Cancel");
+        }
+        if (op instanceof BrowserFindOperation find) {
+            return new ReviewPrompt("Find on page?", find.text(), "Find", "Cancel");
+        }
+        if (op instanceof BrowserHistoryOperation hist) {
+            String title = switch (hist.action()) {
+                case "back" -> "Go back?";
+                case "forward" -> "Go forward?";
+                case "stop" -> "Stop loading?";
+                default -> "Reload page?";
+            };
+            String confirm = switch (hist.action()) {
+                case "back" -> "Go back";
+                case "forward" -> "Go forward";
+                case "stop" -> "Stop";
+                default -> "Reload";
+            };
+            return new ReviewPrompt(title, "The tab showing in Browser", confirm, "Cancel");
+        }
         if (op instanceof CameraCapturePhotoOperation cam) {
             String detail = cam.lens() == null
                 ? "Review the photo in the viewfinder before taking it."
@@ -3424,15 +3509,26 @@ public final class AlphaHeadlessDeviceActionClient {
             postResultReceipt(rpc, state, id, digest, attemptId, "applied", result);
             return ExecutionOutcome.APPLIED;
         }
-        if (op instanceof CalendarCreateLocalOperation || op instanceof BrowserNavigateOperation || op instanceof BrowserSearchOperation) {
+        if (op instanceof CalendarCreateLocalOperation
+            || op instanceof BrowserNavigateOperation
+            || op instanceof BrowserSearchOperation
+            || op instanceof BrowserTabsShowOperation
+            || op instanceof BrowserFindOperation
+            || op instanceof BrowserHistoryOperation) {
             AlphaHeadlessViewOpenHandler.ActionOpenReceipt acknowledgment;
             if (op instanceof CalendarCreateLocalOperation draft) {
                 acknowledgment = actionExecutor.openCalendarCreateDraft(draft, state.servingEpoch());
             } else if (op instanceof BrowserNavigateOperation nav) {
                 acknowledgment = actionExecutor.openBrowserUrl(nav.url(), nav.newTab(), state.servingEpoch());
-            } else {
-                var search = (BrowserSearchOperation) op;
+            } else if (op instanceof BrowserSearchOperation search) {
                 acknowledgment = actionExecutor.searchBrowser(search.query(), search.site(), state.servingEpoch());
+            } else if (op instanceof BrowserTabsShowOperation) {
+                acknowledgment = actionExecutor.showBrowserTabs(state.servingEpoch());
+            } else if (op instanceof BrowserFindOperation find) {
+                acknowledgment = actionExecutor.findInBrowser(find.text(), state.servingEpoch());
+            } else {
+                var hist = (BrowserHistoryOperation) op;
+                acknowledgment = actionExecutor.browserHistory(hist.action(), state.servingEpoch());
             }
             var outcome = acknowledgedOpen(op, acknowledgment);
             switch (outcome) {
@@ -4521,6 +4617,14 @@ public final class AlphaHeadlessDeviceActionClient {
             if (op instanceof BrowserSearchOperation search && search.query().equals(result.opt("query"))
                 && (search.site() == null ? result.length() == 2
                     : result.length() == 3 && search.site().equals(result.opt("site")))) return ExecutionOutcome.APPLIED;
+            if (op instanceof BrowserTabsShowOperation && result.length() == 2
+                && "tabs".equals(result.opt("sheet"))) return ExecutionOutcome.APPLIED;
+            if (op instanceof BrowserFindOperation find && result.length() == 3
+                && "find".equals(result.opt("action"))
+                && find.text().equals(result.opt("text"))) return ExecutionOutcome.APPLIED;
+            if (op instanceof BrowserHistoryOperation hist && result.length() == 3
+                && hist.action().equals(result.opt("action"))
+                && Boolean.TRUE.equals(result.opt("dispatched"))) return ExecutionOutcome.APPLIED;
         } catch (JSONException | java.net.URISyntaxException malformed) {
             return ExecutionOutcome.UNKNOWN;
         }
@@ -4574,6 +4678,26 @@ public final class AlphaHeadlessDeviceActionClient {
         String safe = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(site);
         if (safe == null || !safe.regionMatches(true, 0, "https://", 0, 8)) return null;
         return uri + "&site=" + urlEncode(safe);
+    }
+
+    /** Builds the {@code alpha://browser/tabs} URI targeting native Browser. */
+    static String buildBrowserTabsUri() {
+        return AlphaIpcContract.SCHEME_ALPHA + "://browser/tabs";
+    }
+
+    /** Builds the {@code alpha://browser/find} URI targeting native Browser. */
+    static String buildBrowserFindUri(String text) {
+        if (text == null || text.isBlank() || text.length() > 256) return null;
+        return AlphaIpcContract.SCHEME_ALPHA + "://browser/find?q=" + urlEncode(text.trim());
+    }
+
+    /** Builds the {@code alpha://browser/{back|forward|reload|stop}} URI targeting native Browser. */
+    static String buildBrowserHistoryUri(String action) {
+        if (action == null) return null;
+        return switch (action) {
+            case "back", "forward", "reload", "stop" -> AlphaIpcContract.SCHEME_ALPHA + "://browser/" + action;
+            default -> null;
+        };
     }
 
     /** Computes the exact Quint-valid 30-day civil window end instant for {@code calendar_read_next}. */
@@ -4961,6 +5085,37 @@ public final class AlphaHeadlessDeviceActionClient {
                 try {
                     return openBrowser(deepUri, new JSONObject().put("view", "Browser")
                         .put("query", query).put("site", site), epoch);
+                } catch (JSONException invalid) {
+                    return null;
+                }
+            }
+
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt showBrowserTabs(long epoch) {
+                try {
+                    return openBrowser(buildBrowserTabsUri(), new JSONObject().put("view", "Browser")
+                        .put("action", "tabs"), epoch);
+                } catch (JSONException invalid) {
+                    return null;
+                }
+            }
+
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt findInBrowser(String text, long epoch) {
+                String deepUri = buildBrowserFindUri(text);
+                if (deepUri == null) return null;
+                try {
+                    return openBrowser(deepUri, new JSONObject().put("view", "Browser")
+                        .put("action", "find").put("text", text), epoch);
+                } catch (JSONException invalid) {
+                    return null;
+                }
+            }
+
+            @Override public AlphaHeadlessViewOpenHandler.ActionOpenReceipt browserHistory(String action, long epoch) {
+                String deepUri = buildBrowserHistoryUri(action);
+                if (deepUri == null) return null;
+                try {
+                    return openBrowser(deepUri, new JSONObject().put("view", "Browser")
+                        .put("action", action), epoch);
                 } catch (JSONException invalid) {
                     return null;
                 }

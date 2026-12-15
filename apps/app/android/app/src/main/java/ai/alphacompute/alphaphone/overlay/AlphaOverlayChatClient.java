@@ -2557,7 +2557,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             boolean browser = screen != null && NATIVE_BROWSER_PACKAGE.equals(screen.packageName);
             boolean pageQuestion = browser && seeScreen && !readingScreen && !hasUserAttachments
                 && screen.browserPage != null && shouldAttachScreenVisual(prompt, screen) && namedPhoneUse(prompt) == null
-                && (coreScreen == null || (shown != null && "browser-page".equals(shown.optString("layer"))));
+                && (shown == null || "browser-page".equals(shown.optString("layer")));
             BooleanSupplier pageCurrent = () -> leaseSourceCurrent.getAsBoolean() && listener.isSeeScreenEnabled()
                 && sameBrowserPage(screen, AlphaContextRegistryService.currentActiveContextJson())
                 && (coreScreen == null || coreScreen.current().getAsBoolean())
@@ -3464,9 +3464,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return result;
     }
 
+    private static final Pattern BROWSER_FIND_ON_PAGE = Pattern.compile(
+        "(?i)^(?:please\\s+)?(?:(?:can|could|would)\\s+you\\s+)?find\\s+\\S.*\\s+on\\s+(?:this|the)\\s+(?:web)?page[.!?]?$"
+    );
+
     static boolean shouldAttachScreenVisual(String prompt, ScreenSnapshot screen) {
         if (screen == null || !screen.canShare() || prompt == null || prompt.isBlank()) return false;
         if (NATIVE_BROWSER_PACKAGE.equals(screen.packageName) && screen.browserPage == null) return false;
+        if (NATIVE_BROWSER_PACKAGE.equals(screen.packageName)
+            && BROWSER_FIND_ON_PAGE.matcher(prompt.trim()).matches()) {
+            return false;
+        }
         String lower = prompt.toLowerCase(Locale.ROOT).replace('\u2019', '\'');
         if (lower.contains("on screen")
             || lower.contains("on my screen")

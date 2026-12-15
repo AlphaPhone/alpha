@@ -249,6 +249,9 @@ public final class AlphaVoiceNoiseGateTest {
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("What's on screen?", enriched));
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("Whats on screen", enriched));
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("Summarize this page", enriched));
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Find Eaton on this page", enriched));
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Please find felines on the page.", enriched));
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Can you find cats on this webpage?", enriched));
             assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Set an alarm for 7am", enriched));
 
             JSONObject payload = client.existingTurnPayload("What's on screen?", enriched, true);

@@ -34,11 +34,12 @@ data class PersistedTabEntry(
     val position: Int,
     val updatedEpochMs: Long,
     val selected: Boolean = false,
+    val ownerScope: String? = null,
 )
 
 object BrowserDbSchema {
     const val DB_NAME = "alpha_browser.db"
-    const val DB_VERSION = 2
+    const val DB_VERSION = 3
     const val MAX_HISTORY_ENTRIES = 100
     const val MAX_BOOKMARKS = 100
 
@@ -55,6 +56,7 @@ object BrowserDbSchema {
     const val COL_POSITION = "position"
     const val COL_SELECTED = "is_selected"
     const val COL_UPDATED_MS = "updated_epoch_ms"
+    const val COL_OWNER_SCOPE = "owner_scope"
 
     val CREATE_BOOKMARKS_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS $TABLE_BOOKMARKS (
@@ -82,7 +84,8 @@ object BrowserDbSchema {
             $COL_IS_DESKTOP INTEGER NOT NULL DEFAULT 0,
             $COL_POSITION INTEGER NOT NULL DEFAULT 0,
             $COL_SELECTED INTEGER NOT NULL DEFAULT 0,
-            $COL_UPDATED_MS INTEGER NOT NULL
+            $COL_UPDATED_MS INTEGER NOT NULL,
+            $COL_OWNER_SCOPE TEXT
         )
     """.trimIndent()
 }
@@ -198,6 +201,9 @@ class AlphaBrowserDatabase(context: Context) : SQLiteOpenHelper(
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE ${BrowserDbSchema.TABLE_TABS} ADD COLUMN ${BrowserDbSchema.COL_SELECTED} INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE ${BrowserDbSchema.TABLE_TABS} ADD COLUMN ${BrowserDbSchema.COL_OWNER_SCOPE} TEXT")
         }
     }
 }
@@ -409,6 +415,7 @@ class SqliteBrowserPersistence(
                 BrowserDbSchema.COL_POSITION,
                 BrowserDbSchema.COL_UPDATED_MS,
                 BrowserDbSchema.COL_SELECTED,
+                BrowserDbSchema.COL_OWNER_SCOPE,
             ),
             null,
             null,
@@ -425,6 +432,7 @@ class SqliteBrowserPersistence(
                     position = cursor.getInt(4),
                     updatedEpochMs = cursor.getLong(5),
                     selected = cursor.getInt(6) == 1,
+                    ownerScope = if (cursor.isNull(7)) null else cursor.getString(7),
                 )
             }
         }
@@ -451,6 +459,7 @@ class SqliteBrowserPersistence(
                     put(BrowserDbSchema.COL_POSITION, tab.position)
                     put(BrowserDbSchema.COL_UPDATED_MS, tab.updatedEpochMs)
                     put(BrowserDbSchema.COL_SELECTED, if (tab.selected) 1 else 0)
+                    put(BrowserDbSchema.COL_OWNER_SCOPE, tab.ownerScope)
                 }
                 check(db.replaceOrThrow(BrowserDbSchema.TABLE_TABS, null, values) != -1L)
             }
