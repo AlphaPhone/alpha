@@ -196,13 +196,14 @@ public final class AlphaContextRegistryService extends Service {
             boolean stateChanged;
             ClientRegistration retired = null;
             synchronized (STATE_LOCK) {
+                boolean wasAssistant = assistantInFront();
+                boolean hadSignedForeground = hasSignedForegroundVisitLocked();
                 if (topSinceNanos > 0) {
                     ClientRegistration prior = contextVisit;
                     if (!claimVisitLocked(callingPkg, token, topSinceNanos)) return false;
                     if (contextVisit != prior) retired = prior;
                 } else if (!ownsRegistrationLocked(callingPkg, token)) return false;
                 ActiveContext previous = currentContext;
-                boolean wasAssistant = assistantInFront();
                 stateChanged = retired != null || previous == null || previous.expired(now)
                     || !previous.packageName().equals(next.packageName())
                     || !previous.view().equals(next.view())
@@ -217,7 +218,8 @@ public final class AlphaContextRegistryService extends Service {
                 foregroundRegisteredView = view;
                 foregroundRegisteredUpdatedAt = now;
                 boolean isAssistant = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(callingPkg);
-                notifyOverlay = wasAssistant != isAssistant;
+                notifyOverlay = wasAssistant != isAssistant
+                    || hadSignedForeground != hasSignedForegroundVisitLocked();
             }
             if (retired != null) retired.unlink();
             if (stateChanged) {
@@ -397,19 +399,27 @@ public final class AlphaContextRegistryService extends Service {
         if (!isBrowserPageSource(token)) return false;
         ClientRegistration retired;
         boolean changed;
+        boolean notifyOverlay;
         synchronized (STATE_LOCK) {
+            boolean wasAssistant = assistantInFront();
+            boolean hadSignedForeground = hasSignedForegroundVisitLocked();
             retired = contextVisit;
             if (!claimVisitLocked(AlphaIpcContract.NATIVE_BROWSER_PACKAGE, token, resumedAtNanos)) return false;
             if (retired == contextVisit) return true;
             legacyBrowserSource = null;
             changed = currentContext != null;
             currentContext = null;
-            clearForegroundRegistered();
+            clearForegroundRegisteredLocked();
+            notifyOverlay = wasAssistant != assistantInFront()
+                || hadSignedForeground != hasSignedForegroundVisitLocked();
         }
         if (retired != null) retired.unlink();
         if (changed) {
             notifyContextChangeWaiters();
             broadcastContext();
+        }
+        if (notifyOverlay) {
+            notifyForegroundAppBarChanged();
         }
         return true;
     }
@@ -424,6 +434,7 @@ public final class AlphaContextRegistryService extends Service {
 
     private boolean clearOwnedContext(String callingPkg, String view, IBinder token, long topSinceNanos, Release release) {
         boolean changed = false;
+        boolean notifyOverlay = false;
         ClientRegistration retired = null;
         synchronized (STATE_LOCK) {
             if (!ownsRegistrationLocked(callingPkg, token) || (topSinceNanos > 0 && topSinceNanos != newestVisitNanos)) return false;
@@ -432,6 +443,8 @@ public final class AlphaContextRegistryService extends Service {
                     if (callingPkg.equals(remaining.packageName())) return false;
                 }
             }
+            boolean wasAssistant = assistantInFront();
+            boolean hadSignedForeground = hasSignedForegroundVisitLocked();
             if (release == Release.VISIT && token != null) {
                 retired = contextVisit;
                 contextVisit = null;
@@ -445,13 +458,18 @@ public final class AlphaContextRegistryService extends Service {
             }
             if (callingPkg.equals(foregroundRegisteredPackage)
                 && (view == null || view.isEmpty() || view.equals(foregroundRegisteredView))) {
-                clearForegroundRegistered();
+                clearForegroundRegisteredLocked();
             }
+            notifyOverlay = wasAssistant != assistantInFront()
+                || hadSignedForeground != hasSignedForegroundVisitLocked();
         }
         if (retired != null) retired.unlink();
         if (changed) {
             notifyContextChangeWaiters();
             broadcastContext();
+        }
+        if (notifyOverlay) {
+            notifyForegroundAppBarChanged();
         }
         return true;
     }
@@ -504,41 +522,93 @@ public final class AlphaContextRegistryService extends Service {
 
     /** Returns the foreground native app view that last published context and has not cleared or exited. */
     public static String currentForegroundRegisteredView() {
+        AlphaContextRegistryService notifyService = null;
+        String result = "";
         synchronized (STATE_LOCK) {
-            if (foregroundRegisteredView == null || foregroundRegisteredView.isEmpty()) return "";
-            if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
-                clearForegroundRegistered();
-                return "";
+            if (foregroundRegisteredView != null && !foregroundRegisteredView.isEmpty()) {
+                if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
+                    AlphaContextRegistryService current = liveInstance;
+                    boolean wasAssistant = assistantInFront();
+                    boolean hadSignedForeground = current != null && current.hasSignedForegroundVisitLocked();
+                    clearForegroundRegisteredLocked();
+                    if (current != null && (wasAssistant != assistantInFront()
+                        || hadSignedForeground != current.hasSignedForegroundVisitLocked())) {
+                        notifyService = current;
+                    }
+                } else {
+                    result = foregroundRegisteredView;
+                }
             }
-            return foregroundRegisteredView;
         }
+        if (notifyService != null) notifyService.notifyForegroundAppBarChanged();
+        return result;
     }
 
     /** Returns the foreground native app package that last published context and has not cleared or exited. */
     public static String currentForegroundRegisteredPackage() {
+        AlphaContextRegistryService notifyService = null;
+        String result = "";
         synchronized (STATE_LOCK) {
-            if (foregroundRegisteredPackage == null || foregroundRegisteredPackage.isEmpty()) return "";
-            if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
-                clearForegroundRegistered();
-                return "";
+            if (foregroundRegisteredPackage != null && !foregroundRegisteredPackage.isEmpty()) {
+                if (!isPackageRegisteredOrUnbound(foregroundRegisteredPackage)) {
+                    AlphaContextRegistryService current = liveInstance;
+                    boolean wasAssistant = assistantInFront();
+                    boolean hadSignedForeground = current != null && current.hasSignedForegroundVisitLocked();
+                    clearForegroundRegisteredLocked();
+                    if (current != null && (wasAssistant != assistantInFront()
+                        || hadSignedForeground != current.hasSignedForegroundVisitLocked())) {
+                        notifyService = current;
+                    }
+                } else {
+                    result = foregroundRegisteredPackage;
+                }
             }
-            return foregroundRegisteredPackage;
         }
+        if (notifyService != null) notifyService.notifyForegroundAppBarChanged();
+        return result;
+    }
+
+    /** Whether a live, signed Alpha native foreground visit is currently confirmed on top. */
+    public static boolean hasSignedForegroundVisit() {
+        synchronized (STATE_LOCK) {
+            AlphaContextRegistryService instance = liveInstance;
+            return instance != null && instance.hasSignedForegroundVisitLocked();
+        }
+    }
+
+    private boolean hasSignedForegroundVisitLocked() {
+        if (liveInstance != this || contextVisit == null) return false;
+        String pkg = contextVisit.packageName();
+        IBinder token = contextVisit.token();
+        if (pkg == null || pkg.isEmpty() || token == null || !token.isBinderAlive()) return false;
+        return AlphaIpcContract.NATIVE_BROWSER_PACKAGE.equals(pkg)
+            || pkg.equals(foregroundRegisteredPackage);
     }
 
     private static boolean assistantInFront() {
         return AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(foregroundRegisteredPackage);
     }
 
+    private static void clearForegroundRegisteredLocked() {
+        foregroundRegisteredPackage = "";
+        foregroundRegisteredView = "";
+        foregroundRegisteredUpdatedAt = 0L;
+    }
+
     /** Clears the foreground visit even when its readable context has already expired. */
     public static void clearForegroundRegistered() {
+        AlphaContextRegistryService service = null;
         synchronized (STATE_LOCK) {
-            AlphaContextRegistryService service = assistantInFront() ? liveInstance : null;
-            foregroundRegisteredPackage = "";
-            foregroundRegisteredView = "";
-            foregroundRegisteredUpdatedAt = 0L;
-            if (service != null) service.notifyForegroundAppBarChanged();
+            AlphaContextRegistryService current = liveInstance;
+            boolean wasAssistant = assistantInFront();
+            boolean hadSignedForeground = current != null && current.hasSignedForegroundVisitLocked();
+            clearForegroundRegisteredLocked();
+            if (current != null && (wasAssistant != assistantInFront()
+                || hadSignedForeground != current.hasSignedForegroundVisitLocked())) {
+                service = current;
+            }
         }
+        if (service != null) service.notifyForegroundAppBarChanged();
     }
 
     /** Registers a one-shot latch released when the active native context state changes or clears. */
@@ -682,14 +752,22 @@ public final class AlphaContextRegistryService extends Service {
 
     private static void clearMatching(String packageName) {
         boolean changed = false;
+        AlphaContextRegistryService notifyService = null;
         synchronized (STATE_LOCK) {
+            AlphaContextRegistryService current = liveInstance;
+            boolean wasAssistant = assistantInFront();
+            boolean hadSignedForeground = current != null && current.hasSignedForegroundVisitLocked();
             ActiveContext existing = currentContext;
             if (existing != null && (packageName == null || packageName.equals(existing.packageName()))) {
                 currentContext = null;
                 changed = true;
             }
             if (packageName == null || packageName.equals(foregroundRegisteredPackage)) {
-                clearForegroundRegistered();
+                clearForegroundRegisteredLocked();
+            }
+            if (current != null && (wasAssistant != assistantInFront()
+                || hadSignedForeground != current.hasSignedForegroundVisitLocked())) {
+                notifyService = current;
             }
         }
         if (changed) {
@@ -697,6 +775,7 @@ public final class AlphaContextRegistryService extends Service {
             AlphaContextRegistryService instance = liveInstance;
             if (instance != null) instance.broadcastContext();
         }
+        if (notifyService != null) notifyService.notifyForegroundAppBarChanged();
     }
 
     @Override public void onCreate() {
@@ -711,17 +790,21 @@ public final class AlphaContextRegistryService extends Service {
 
     @Override public void onDestroy() {
         ClientRegistration visit;
+        boolean notifyVisitCleared;
         synchronized (STATE_LOCK) {
+            boolean wasAssistant = assistantInFront();
+            boolean hadSignedForeground = hasSignedForegroundVisitLocked();
             if (liveInstance == this) {
-                if (assistantInFront()) clearForegroundRegistered();
+                if (wasAssistant) clearForegroundRegisteredLocked();
                 liveInstance = null;
             }
             visit = contextVisit;
             contextVisit = null;
             if (visit != null) {
                 if (currentContext != null && visit.packageName().equals(currentContext.packageName())) currentContext = null;
-                if (visit.packageName().equals(foregroundRegisteredPackage)) clearForegroundRegistered();
+                if (visit.packageName().equals(foregroundRegisteredPackage)) clearForegroundRegisteredLocked();
             }
+            notifyVisitCleared = wasAssistant || hadSignedForeground;
         }
         if (visit != null) visit.unlink();
         ForegroundAppBarOwner retired;
@@ -731,6 +814,8 @@ public final class AlphaContextRegistryService extends Service {
         }
         if (retired != null) {
             retired.unlink();
+        }
+        if (retired != null || notifyVisitCleared) {
             notifyForegroundAppBarChanged();
         }
         for (ClientRegistration registration : clientRegistrations.values()) {
