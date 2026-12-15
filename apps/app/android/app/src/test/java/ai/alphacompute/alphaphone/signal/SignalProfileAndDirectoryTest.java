@@ -634,6 +634,32 @@ public class SignalProfileAndDirectoryTest {
     }
 
     @Test
+    public void removingTheOnlyNicknameAllowsTheNextProfileAfterReload() throws Exception {
+        var file = temp.getRoot().toPath().resolve("removed-nickname.enc");
+        var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);
+        var store = new SignalEncryptedStore(file, cipher);
+        var acct = testAccount(UUID.randomUUID().toString(), null, null);
+        store.saveAccount(acct);
+        String peer = UUID.randomUUID().toString();
+        store.recordMessage(peer, "direct", peer, null, peer, "m1", peer, peer, "inbound", "Hi", 1000L, false);
+        var nicknamed = new SignalStorageService.StorageContact(
+            peer, null, null, null, null, null, null, null, "Private name", null, null, null, null, false, false, false
+        );
+        store.upsertStorageContactsAndGroups(acct, List.of(nicknamed), List.of(), 1L);
+        assertEquals("Private name", store.findChat(peer).title());
+        var cleared = new SignalStorageService.StorageContact(
+            peer, null, null, null, null, null, null, null, null, null, null, null, null, false, false, false
+        );
+        store.upsertStorageContactsAndGroups(acct, List.of(cleared), List.of(), 2L);
+        var restored = new SignalEncryptedStore(file, cipher);
+        assertNull(restored.resolveContactDisplayName(peer));
+        assertNotEquals("Private name", restored.findChat(peer).title());
+        restored.applyPeerProfile(acct, peer, "Current profile", null, 3000L);
+        assertEquals("Current profile", restored.findChat(peer).title());
+        assertEquals("Current profile", restored.resolveContactDisplayName(peer));
+    }
+
+    @Test
     public void primaryContactNameOutranksStorageAndLiveProfileNames() throws Exception {
         var file = temp.getRoot().toPath().resolve("primary-contact.enc");
         var cipher = SignalEncryptedStore.aesGcmCipher(new byte[32]);

@@ -148,7 +148,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
 
         DirectoryName withStorage(SignalStorageService.StorageContact contact) {
-            String name = sanitizeDisplayName(contact.bestDisplayName());
+            String candidate = contact.bestDisplayName();
+            // The owner can delete a nickname even when the peer has no other name.
+            if (candidate == null && source == NameSource.NICKNAME) return EMPTY;
+            String name = sanitizeDisplayName(candidate);
             if (name == null) return this;
             if (contact.nickname() != null) return new DirectoryName(name, NameSource.NICKNAME);
             if (contact.systemName() != null) return new DirectoryName(name, NameSource.SYSTEM);
@@ -2062,7 +2065,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                             prior != null ? prior.thumbnailSource() : null,
                             keyChanged ? 0L : (prior != null ? prior.profileFetchedAt() : 0L)
                         );
-                        if (!nextEntry.equals(prior) && (nextNumber != null || nextName.text() != null || nextPk != null)) {
+                        if (!nextEntry.equals(prior)
+                            && (prior != null || nextNumber != null || nextName.text() != null || nextPk != null)) {
                             putDirectoryEntryLocked(nextEntry);
                             dirty = true;
                             enrichedCount += 1;
@@ -2076,13 +2080,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                             );
                             boolean matchesPriorDir = prior != null && prior.displayName() != null
                                 && prior.displayName().equals(chat.title());
+                            String nextChatNum = e164 != null ? e164 : chat.number();
                             String nextTitle = chat.title();
                             if (isSelf && rawTitle) {
                                 nextTitle = "Note to Self";
                             } else if (!isSelf && nextName.text() != null && (rawTitle || matchesPriorDir)) {
                                 nextTitle = nextName.text();
+                            } else if (!isSelf && matchesPriorDir && nextName.text() == null) {
+                                nextTitle = nextChatNum != null ? nextChatNum : chatKey;
                             }
-                            String nextChatNum = e164 != null ? e164 : chat.number();
                             String nextChatAci = chat.aci() != null ? chat.aci() : aci;
                             boolean nextBlocked = c.blocked() || chat.blocked();
                             boolean nextArchived = c.archived() || chat.archived();
