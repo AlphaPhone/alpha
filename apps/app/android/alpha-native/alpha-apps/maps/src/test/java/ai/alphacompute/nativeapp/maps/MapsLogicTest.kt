@@ -552,7 +552,7 @@ class MapsLogicTest {
         fun draw(): MapsScreenFrame? {
             val state = store.uiState.value
             val targets: Set<MapsPlacement.Target> = when (state.activeSheet) {
-                MapsSheet.NONE -> setOf(MapsPlacement.Button.ZOOM_IN, MapsPlacement.Button.ZOOM_OUT, MapsPlacement.Button.STYLE)
+                MapsSheet.NONE -> emptySet()
                 MapsSheet.SEARCH_RESULTS -> buildSet {
                     add(MapsPlacement.Button.CLOSE_RESULTS)
                     if (results.containsScreenRow(row, rowBottom)) add(MapsPlacement.Result(resultPosition, "p-$resultPosition"))
@@ -561,7 +561,7 @@ class MapsLogicTest {
                 MapsSheet.DIRECTIONS -> setOf(MapsPlacement.Button.CLOSE_DIRECTIONS)
                 MapsSheet.SAVED_PLACES -> setOf(MapsPlacement.Button.CLOSE_SAVED)
             }
-            return frames.capture(state, state.mapStyle ?: MapTileStyle.LIGHT, searchPills.capture(state), targets.associateWith { it })
+            return frames.capture(state, MapTileStyle.LIGHT, searchPills.capture(state), targets.associateWith { it })
         }
         var frame = draw()
         val actions = ScreenActions<Any, MapsScreenFrame> { before ->
@@ -584,15 +584,7 @@ class MapsLogicTest {
         frame = draw()
         assertEquals(true, fill.await())
         assertEquals("Golden Gate", store.uiState.value.searchQuery)
-
-        val initialZoom = store.uiState.value.zoom
-        assertEquals(true, press("Zoom in"))
-        assertEquals(initialZoom + 1, store.uiState.value.zoom, 0.001)
-        assertEquals(true, press("Zoom out"))
-        assertEquals(initialZoom, store.uiState.value.zoom, 0.001)
-        assertEquals(true, press("Dark map"))
-        assertEquals(MapTileStyle.DARK, frame?.style)
-        assertEquals(true, press("Light map"))
+        assertTrue(offer().targets.none { it.label in setOf("Zoom in", "Zoom out", "Dark map", "Light map") })
 
         store.submitSearch()
         frame = draw()

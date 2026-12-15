@@ -552,8 +552,7 @@ final class AlphaNativeScreen {
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
                 new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
-            "maps-main", withButtons(Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO),
-                "Zoom in", "Zoom out", "Light map", "Dark map"),
+            "maps-main", Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO),
             MAPS_PANE, mapsSearchControls(),
             MAPS_CREDITS, Set.of(MAPS_INFO),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),

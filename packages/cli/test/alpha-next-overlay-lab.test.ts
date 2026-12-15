@@ -1245,7 +1245,7 @@ test('Phone requires a successful read of empty Recents before testing the keypa
   expect(keypad?.initial(empty)).toBe(true);
 });
 
-test('live journeys distinguish missing Files access and the opposite map style from failed actions (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
+test('live journeys distinguish missing Files access and focused or unlabelled Maps search from failed actions (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', () => {
   const files = (nodes: string) => liveUi("ai.alphacompute.native.files", nodes);
   const access = liveNode("Choose what Files can open");
   const tools = liveJourneys.find((entry) => entry.id === "live-files-tools");
@@ -1266,19 +1266,33 @@ test('live journeys distinguish missing Files access and the opposite map style 
   const cleared = liveStep("files-tools", -2);
   expect(cleared.after(files(liveNode("Search files") + liveField("") + liveNode("Close filter")))).toBe(false);
   expect(cleared.after(files(liveField("Search files") + liveNode("Close filter")))).toBe(true);
-  const map = (next: string, search = "", { focused = false, named = true, clearable = false } = {}) =>
+  const map = (search = "", { focused = false, named = true, clearable = false, openable = search === "", locate = true, pill = false } = {}) =>
     liveUi("ai.alphacompute.native.maps", liveNode(search, `content-desc="${named ? "Search" : ""}" enabled="true" focused="${focused}"`, "EditText")
-      + liveNode("Search") + liveNode("Zoom in") + liveNode("Zoom out") + liveNode(next) + (clearable ? liveNode("Clear search") : ""));
-  expect(initialBlocker("Maps", map("Dark map"))).toContain("light style");
-  expect(initialBlocker("Maps", map("Dark map", "Paris"))).toBeUndefined();
-  expect(initialBlocker("Maps", map("Light map"))).toBeUndefined();
+      + liveNode("Search")
+      + (openable ? liveNode("Search Maps") : "")
+      + (locate ? liveNode("Center on my location") : "")
+      + (pill ? liveNode("Zoom in") + liveNode("Zoom out") + liveNode("Light map") : "")
+      + (clearable ? liveNode("Clear search") : ""));
   const readMap = liveStep("maps-style", 0);
-  expect(readMap.after(map("Light map"))).toBe(true);
-  expect(readMap.after(map("Light map", "", { focused: true }))).toBe(false);
-  expect(readMap.after(map("Light map", "", { named: false }))).toBe(false);
-  const query = liveStep("maps-style", -2);
-  expect(query.after(map("Light map", "Orchid"))).toBe(false);
-  expect(query.after(map("Light map", "Orchid", { clearable: true }))).toBe(true);
+  expect(readMap.after(map())).toBe(true);
+  expect(readMap.after(map("", { focused: true }))).toBe(false);
+  expect(readMap.after(map("", { named: false }))).toBe(false);
+  expect(readMap.after(map("", { openable: false }))).toBe(false);
+  expect(readMap.after(map("", { locate: false }))).toBe(false);
+  expect(readMap.after(map("", { pill: true }))).toBe(false);
+  expect(readMap.reply.test("Maps\nVisible controls include Search, Search Maps.")).toBe(true);
+  expect(readMap.reply.test("Maps\nVisible controls include Search, Map credits, Search Maps.")).toBe(true);
+  expect(readMap.reply.test("Maps\nVisible controls include Search Maps.")).toBe(false);
+  const query = liveStep("maps-style", 1);
+  expect(query.after(map("Orchid"))).toBe(false);
+  expect(query.after(map("Orchid", { clearable: true }))).toBe(true);
+  expect(query.after(map("Orchid", { clearable: true, openable: true }))).toBe(false);
+  const readFilled = liveStep("maps-style", 2);
+  expect(readFilled.reply.test("Maps\nVisible controls include Search, Clear search.")).toBe(true);
+  expect(readFilled.after(map("Orchid", { clearable: true }))).toBe(true);
+  const cleared = liveStep("maps-style", 3);
+  expect(cleared.after(map())).toBe(true);
+  expect(cleared.after(map("", { clearable: true }))).toBe(false);
   const mapView = (body: string) => liveUi("ai.alphacompute.native.maps", body);
   const nameDialog = liveNode("Rename place") + liveNode("Cancel") + liveNode("Apply");
   const fillPin = liveStep("maps-name", 2);

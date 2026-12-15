@@ -215,7 +215,10 @@ public final class NativeAppScreensTest {
         assertNull(parse("reminders", "reminders-list", button("Reminders")));
         assertNull(parse("reminders", "reminders-overview", field("Reminders")));
         assertNull(parse("reminders", "reminders-overview", button("Private errands")));
-        assertNotNull(parse("maps", "maps-main", button("Zoom in")));
+        assertNotNull(parse("maps", "maps-main", field("Search"), button("Search Maps")));
+        for (String removed : List.of("Zoom in", "Zoom out", "Light map", "Dark map")) {
+            assertNull(parse("maps", "maps-main", field("Search"), button(removed)));
+        }
         assertNotNull(parse("photos", "photos-album", button("Back to albums")));
         assertNull(parse("photos", "photos-albums", button("Back to albums")));
         assertNotNull(parse("files", "files-library", button("Parent folder")));

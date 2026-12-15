@@ -447,7 +447,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
-| `live-maps-style` | Dark map with empty, unfocused Search and no place selected | Switches to the light map and back, fills Search with Orchid and clears it without submitting or taking keyboard focus |
+| `live-maps-style` | Empty, unfocused Search on the main map with no place selected | Identifies Search and Search Maps, fills Search with Orchid, confirms Clear search, and clears it without submitting or taking keyboard focus |
 | `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on
@@ -469,7 +469,7 @@ previous reply must still be readable above the composer. The editor must focus 
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 
-For a demonstration, use the fifth typing capture from `live-maps-style`
+For a demonstration, use the fourth typing capture from `live-maps-style`
 or the sixth from `live-files-tools`. Both show the filled field in the
 app behind Ask Alpha, the next request and the software keyboard. The
 keyboard can show its own dismiss and language controls beside Android's
