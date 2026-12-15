@@ -1996,7 +1996,7 @@ final class AlphaNativeScreen {
         });
     }
 
-    void commit(String leaseId, String nonce, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+    void commit(String leaseId, String nonce, AlphaCoreScreenTurn turn, Consumer<Boolean> reply, Runnable unconfirmed) {
         Prepared pending = prepared;
         if (pending == null || !pending.nonce().equals(nonce) || pending.lease() != lease
             || !hasLease(leaseId) || cancelAction != null) {
@@ -2004,16 +2004,24 @@ final class AlphaNativeScreen {
             return;
         }
         clearLease();
-        Runnable restoreFocus = yieldFocus.get();
+        Runnable restoreFocus = turn.yieldFocus();
         if (restoreFocus == null) {
             reply.accept(false);
             return;
         }
         Bundle arguments = new Bundle();
         arguments.putString(ThinNotesObservation.COMMIT, nonce);
+        if (!turn.beginAction()) {
+            restoreFocus.run();
+            reply.accept(false);
+            return;
+        }
         dispatch(pending.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
-            completeAction(result, reply, unconfirmed);
+            completeAction(result, applied -> {
+                turn.settleAction(applied);
+                reply.accept(applied);
+            }, unconfirmed);
         }, () -> {
             restoreFocus.run();
             unconfirmed.run();
@@ -2040,7 +2048,7 @@ final class AlphaNativeScreen {
             ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
     }
 
-    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview, BooleanSupplier cameraTurnCurrent,
+    void perform(JSONObject input, AlphaCoreScreenTurn turn, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview, BooleanSupplier cameraTurnCurrent,
         Consumer<Boolean> reply, Runnable unconfirmed) {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
@@ -2073,19 +2081,28 @@ final class AlphaNativeScreen {
             reply.accept(false);
             return;
         }
+        if (turn != null && !turn.beginAction()) {
+            restoreFocus.run();
+            reply.accept(false);
+            return;
+        }
+        Consumer<Boolean> outcome = applied -> {
+            if (turn != null) turn.settleAction(applied);
+            reply.accept(applied);
+        };
         if (captureKind != null) {
-            prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            prepareCameraTransition(offered, action, captureKind, cameraTurnCurrent, restoreFocus, outcome, unconfirmed);
             return;
         }
         if (cameraReturn) {
-            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, reply, unconfirmed);
+            returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, outcome, unconfirmed);
             return;
         }
         long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
             ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
         dispatch(action.action(), action.arguments(operation.value(), thinReview), timeout, result -> {
             restoreFocus.run();
-            completeAction(result, reply, unconfirmed);
+            completeAction(result, outcome, unconfirmed);
         }, () -> {
             restoreFocus.run();
             unconfirmed.run();
