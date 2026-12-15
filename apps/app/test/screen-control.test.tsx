@@ -764,6 +764,22 @@ describe("screen-dom and screen-control security hardening", () => {
 });
 
 describe("what Ask Alpha sees and presses under its own chat", () => {
+  it('leaves General closed when the request is cancelled while Ask Alpha lowers (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const { alpha, runtime } = await askOver({ ...scene(), phone: true, image: true }, "Settings", "Full");
+    await until(alpha, runtime, Conversation.Machine, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Settings");
+    const { context } = await runtime.runPromise(Conversation.Machine.use((m) => m.get()));
+    const visit = screenVisit(screenShown("settings", context.revision, context.sensitive, true, false), "Press General");
+    const press = { type: "screen_press", label: "General" } as const;
+    const request = new AbortController();
+    const result = runtime.runPromise(screenAction(press, () => Promise.resolve(!request.signal.aborted), false, visit));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
+    request.abort();
+    expect(screenRunNow(press, false, visit)).toBe("ControlRunsNow");
+    await later(alpha, 300);
+    expect((await alpha.runtime.runPromise(Pages.Machine.use((m) => m.get()))).page).toBe("Top");
+    expect(await result).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+  });
+
   it('Let my agent see the screen in front and work its controls: with Ask Alpha at full height over Settings, the turn describes General as Settings\' own control and "Press General" lowers Ask Alpha to its sheet and opens General (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const world = { ...scene(), phone: true, image: true };
     const review = textReview(world.notes.owner, "press-general", { type: "screen_press", label: "General" });

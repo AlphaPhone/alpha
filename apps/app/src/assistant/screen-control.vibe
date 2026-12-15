@@ -559,10 +559,13 @@ function runs(found: Named, reviewed: string | boolean | undefined): boolean {
 }
 
 /** The control `operation` names, found again once Ask Alpha, standing at full height over the view, has lowered to its sheet as Back lowers it. */
-effect function uncovered(operation: ScreenOperation, visit: ScreenVisit) {
+effect function uncovered(operation: ScreenOperation, visit: ScreenVisit, current: () => Promise<boolean>) {
   const shell = try Shell
   if ((try shell.get()).assistant === "Full") try contained(shell.send({ type: "goBack" }, (live) => live.assistant === "Full"), "lowering Ask Alpha to its sheet")
   try sleep(Duration.millis(settleMillis))
+  const still = tryPromise(current) catch () => false
+  const { context } = try (try Conversation).get()
+  if (!still || context.sensitive || context.revision !== visit.revision || viewNamed(context.showing) !== visit.view) return undefined
   return named(operation, visit)
 }
 
@@ -633,7 +636,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   }
   const before = named(operation, visit)
   if (before === undefined || !runs(before, reviewed)) return refused
-  const found = screenCovered(before.target.element) ? try uncovered(operation, visit) : before
+  const found = screenCovered(before.target.element) ? try uncovered(operation, visit, current) : before
   if (found === undefined || isScreenTargetProtected(found.target.element) || !runs(found, reviewed)) return refused
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null

@@ -1692,9 +1692,9 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   };
   const first = shown[0];
   const canOpen = first !== undefined && can({ type: "openRow", id: first.id, covered });
+  const sameOwner = collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
   const offerRows = standalone && canOpen && exposeClear && !covered && available && !selecting
-    && !Notes.writing(state) && !state.review.showing && state.version === collection.version && state.shelf === collection.shelf
-    && collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
+    && !Notes.writing(state) && !state.review.showing && state.version === collection.version && state.shelf === collection.shelf && sameOwner;
   const row = (entry: Notes.Row, index: number) => {
     const note = collection.noteByNumber.get(entry.id);
     if (note === undefined) return null;
@@ -1743,11 +1743,12 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     </div>
   ) : undefined;
   return <NoteRows data-screen-withheld={selecting ? "" : undefined} screenScrollport={standalone}
-    state={state.read.status === "Failed" || state.read.status === "Idle" || state.owner === 0 ? "unavailable" : state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty ? "listed" : "loading"}
+    state={state.read.status === "Failed" || collection.ownerUnavailable ? "unavailable"
+      : sameOwner && (state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty) ? "listed" : "loading"}
     message="Notes unavailable"
     pinned={pinned.map(row)}
     others={shown.filter((item) => !item.pinned).map((item, index) => row(item, pinned.length + index))}
-    filter={state.folders.find((item) => item.id === state.filter)?.name}
+    filter={sameOwner ? state.folders.find((item) => item.id === state.filter)?.name : undefined}
     onClearFilter={canClear ? () => listEvent(clear) : undefined}
     clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-thin-control": "notes-list", "data-consequence": "none" } : undefined}
     onRetry={() => void runtime.runPromise(enter())}

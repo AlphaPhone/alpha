@@ -614,6 +614,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
 
+    fun observeOobeConnectivity(): () -> Unit = oobeController.observeConnectivity()
+
     fun refreshOobeSecurityStatus() = oobeController.refreshSecurityStatus()
 
     fun openOobeLanguageSettings() = oobeController.openLanguageSettings()

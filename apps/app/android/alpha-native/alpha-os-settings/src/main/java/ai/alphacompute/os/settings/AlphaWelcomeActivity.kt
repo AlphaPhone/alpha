@@ -129,6 +129,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
     private var autoLaunched by mutableStateOf(false)
     private var resumedFromBrowserReturn by mutableStateOf(false)
     private var provisionMode by mutableStateOf(false)
+    private var stopConnectivityObserver: (() -> Unit)? = null
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -334,12 +335,24 @@ class AlphaWelcomeActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        stopConnectivityObserver?.invoke()
+        stopConnectivityObserver = viewModel.observeOobeConnectivity()
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshOobePermissions()
         viewModel.refreshOobeDeviceBasics()
         viewModel.refreshOobeSecurityStatus()
         viewModel.onSettingsResumed()
+    }
+
+    override fun onStop() {
+        stopConnectivityObserver?.invoke()
+        stopConnectivityObserver = null
+        super.onStop()
     }
 
     companion object {

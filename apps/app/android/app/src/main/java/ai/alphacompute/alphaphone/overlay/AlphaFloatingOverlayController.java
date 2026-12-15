@@ -761,6 +761,8 @@ public final class AlphaFloatingOverlayController implements
     private TextView sheetHistoryStatus;
     private LinearLayout sheetHistoryList;
     private long sheetHistoryGeneration;
+    private long historyNoticeRevision;
+    private int pendingHistoryPosition = -1;
     private HorizontalScrollView pendingAttachmentsScroll;
     private LinearLayout pendingAttachmentsRow;
     private LinearLayout quoteEditBar;
@@ -4837,6 +4839,7 @@ public final class AlphaFloatingOverlayController implements
         sheetHistoryPanel = null;
         sheetHistoryStatus = null;
         sheetHistoryList = null;
+        pendingHistoryPosition = -1;
         sheetHistoryGeneration++;
         sheetSearchQuery = "";
         sheetSearchMatches.clear();
@@ -6473,6 +6476,14 @@ public final class AlphaFloatingOverlayController implements
         scroll.setNestedScrollingEnabled(true);
         LinearLayout list = new LinearLayout(ctx);
         list.setOrientation(LinearLayout.VERTICAL);
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            if (list == sheetHistoryList && pendingHistoryPosition >= 0
+                && !fullyVisibleHistoryRow(list.getChildAt(pendingHistoryPosition))) {
+                pendingHistoryPosition = -1;
+                sheetHistoryGeneration++;
+                chatSwitchNotice("Chat moved out of view. Choose again.");
+            }
+        });
         scroll.addView(list, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -6492,6 +6503,7 @@ public final class AlphaFloatingOverlayController implements
         if (sheetHistoryPanel == null) return;
         closeAttachMediaSheet();
         closeSheetSearchBar(false);
+        pendingHistoryPosition = -1;
         sheetHistoryPanel.setVisibility(View.VISIBLE);
         if (sheetHistoryList != null) sheetHistoryList.removeAllViews();
         if (sheetHistoryStatus != null) {
@@ -6524,6 +6536,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void closeSheetHistoryPanel() {
+        pendingHistoryPosition = -1;
         sheetHistoryGeneration++;
         if (sheetHistoryList != null) sheetHistoryList.removeAllViews();
         if (sheetHistoryPanel != null) {
@@ -6774,6 +6787,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void chatSwitchNotice(String message) {
+        historyNoticeRevision++;
         if (sheetHistoryPanel != null && sheetHistoryPanel.getVisibility() == View.VISIBLE && sheetHistoryStatus != null) {
             sheetHistoryStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             sheetHistoryStatus.setText(message);
@@ -6794,10 +6808,11 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary) {
-        selectHistoryConversation(summary, () -> true);
+        selectHistoryConversation(summary, -1, () -> true);
     }
 
-    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary, BooleanSupplier current) {
+    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary,
+        int position, BooleanSupplier current) {
         if (summary == null || !canChangeChat()) return;
         ChatOrigin origin = chatOrigin();
         if (origin.binding() == null) {
@@ -6811,10 +6826,14 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         long gen = ++sheetHistoryGeneration;
+        pendingHistoryPosition = position;
         chatSwitchNotice("Opening chat…");
+        long openingNotice = historyNoticeRevision;
         chatClient.fetchConversationMessages(summary, origin.binding().owner().epoch(),
             messages -> mainHandler.post(() -> {
                 if (gen != sheetHistoryGeneration) return;
+                pendingHistoryPosition = -1;
+                if (openingNotice != historyNoticeRevision) return;
                 if (!current.getAsBoolean() || !origin.equals(chatOrigin())) {
                     chatSwitchNotice("The current chat changed. Choose a chat again.");
                     return;
@@ -6822,7 +6841,15 @@ public final class AlphaFloatingOverlayController implements
                 prepareChatSwitch(summary, messages, origin);
             }),
             error -> mainHandler.post(() -> {
-                if (gen == sheetHistoryGeneration && current.getAsBoolean()) chatSwitchNotice(error);
+                if (gen != sheetHistoryGeneration) return;
+                pendingHistoryPosition = -1;
+                if (openingNotice != historyNoticeRevision) return;
+                if (current.getAsBoolean() && origin.equals(chatOrigin())) {
+                    chatSwitchNotice(error);
+                } else if (sheetHistoryStatus != null) {
+                    sheetHistoryStatus.setText(null);
+                    sheetHistoryStatus.setVisibility(View.GONE);
+                }
             })
         );
     }
@@ -9196,9 +9223,12 @@ public final class AlphaFloatingOverlayController implements
         View row = sheetHistoryList.getChildAt(index);
         if (!currentComposerControl(visit, row) || !row.isClickable() || !(row.getTag() instanceof HistoryRow entry)
             || entry.index() != index || !entry.binding().equals(currentDraftBinding()) || entry.chat().roomId().isBlank()) return null;
+        return fullyVisibleHistoryRow(row) ? entry : null;
+    }
+
+    private static boolean fullyVisibleHistoryRow(View row) {
         Rect visible = new Rect();
-        return row.getGlobalVisibleRect(visible) && visible.width() == row.getWidth() && visible.height() == row.getHeight()
-            ? entry : null;
+        return row != null && row.getGlobalVisibleRect(visible) && visible.width() == row.getWidth() && visible.height() == row.getHeight();
     }
 
     private void pressHistoryRow(ComposerVisit visit, String name, String request) {
@@ -9211,7 +9241,7 @@ public final class AlphaFloatingOverlayController implements
             BooleanSupplier consent = ambientScreenConsent();
             BooleanSupplier current = () -> consent.getAsBoolean() && !composerBusy() && visibleHistoryRow(visit, row.index()) == row;
             if (clearSheetCommand(visit, request) && generation == sheetHistoryGeneration && current.getAsBoolean()) {
-                selectHistoryConversation(row.chat(), current);
+                selectHistoryConversation(row.chat(), index, current);
             }
             return;
         }

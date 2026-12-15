@@ -251,8 +251,6 @@ export {
 } from "./control.ts";
 export { AlphaLocalLlmController } from "./local-llm.ts";
 export {
-  ALPHA_PASSWORDS_BRIDGE_TOKEN_ENV,
-  ALPHA_PASSWORDS_BRIDGE_URL_ENV,
   createAlphaKnownSecretRedactorService,
   createLoopbackPasswordsRedactorBackend,
   KNOWN_SECRET_REDACTOR_SERVICE_NAME,
