@@ -596,7 +596,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
       && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer));
   const overlay = floating.findLast((layer) => !page.contains(layer))
     ?? floating.findLast((layer) => layer.matches(`[data-state],[aria-modal='true'],[data-screen-asks],${driveCover}`));
-  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-image-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
+  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-local-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
   const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
   if (front !== undefined && secret(front)) return { controls: [], text: "" };
   const drive = page.querySelector("[data-alpha-drive]");

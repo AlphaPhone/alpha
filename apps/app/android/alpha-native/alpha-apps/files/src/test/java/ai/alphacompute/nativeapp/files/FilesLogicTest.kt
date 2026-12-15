@@ -555,6 +555,7 @@ class FilesLogicTest {
 
     private fun FilesStore.screenHandlers(
         read: (FileEntry) -> FileEntry? = { it },
+        readText: (FileEntry) -> TextPreviewLoaded? = { null },
         render: (FileEntry) -> QuickPreviewState = { QuickPreviewState.Pdf(it, pageIndex = 0, pageCount = 5) },
         scan: () -> Boolean = { false },
     ) = FilesScreenHandlers(
@@ -567,6 +568,7 @@ class FilesLogicTest {
         readPreviewSource = { frame, path ->
             if (uiState.value !== frame.state) null else frame.state.entries.singleOrNull { it.path == path }?.let(read)
         },
+        readListedText = { frame, entry -> readText(entry)?.takeIf { uiState.value === frame.state } },
         openPreview = { setPreviewState(render(it)) },
         closePreview = ::closePreview,
         stepPage = { delta ->
@@ -849,6 +851,7 @@ class FilesLogicTest {
         var damaged = false
         val handlers = store.screenHandlers(
             read = { replacement ?: it },
+            readText = { if (damaged) null else TextPreviewLoaded("First card", false) },
             render = {
                 when {
                     damaged -> QuickPreviewState.Error(it, "Unable to decode")
@@ -860,10 +863,11 @@ class FilesLogicTest {
         val firstFolder = "Open folder in position 1"
         val pdfRow = "Open PDF in position 2"
         val imageRow = "Open image in position 3"
+        val textRow = "Open text in position 1"
         val filtered = "Open image in position 1"
         val ancestor = "Open breadcrumb in position 2"
         val labels = setOf(
-            ancestor, FILES_INTERNAL_LABEL, pdfRow, imageRow, filtered,
+            ancestor, FILES_INTERNAL_LABEL, pdfRow, imageRow, filtered, textRow,
             firstFolder, FILES_NEW_FOLDER_LABEL, FILES_FOLDER_NAME_LABEL, FILES_CANCEL_LABEL,
             FILES_RENAME_LABEL, FILES_NAME_LABEL,
             FILES_SEARCH_LABEL, FILES_CLOSE_FILTER_LABEL, FILES_CLEAR_FILTER_LABEL, FILES_OPTIONS_LABEL,
@@ -1039,6 +1043,47 @@ class FilesLogicTest {
         assertEquals("$documents/Day 61", store.uiState.value.currentDirectoryPath)
         assertEquals(true, act(FILES_UP_FOLDER_LABEL))
         val pdfId = FilesEntryIdentity(1, 7, sampleEntries[1].sizeBytes, 5, 2, 5, 2)
+        val text = FileEntry("file:$documents/private.txt", "private.txt", "$documents/private.txt", null,
+            false, 10L, 5000L, "text/plain", previewIdentity = pdfId.copy(inode = 9, size = 10L))
+        store.replaceEntries(listOf(text))
+        val textOffer = requireNotNull(actions.offer(caller, frame(setOf(textRow))))
+        assertEquals(listOf(textRow), textOffer.targets.map { it.label })
+        damaged = true
+        assertEquals(false, act(textRow))
+        assertNull(store.uiState.value.previewState)
+        store.openInfo(text)
+        assertEquals(false, act(FILES_PREVIEW_LABEL))
+        assertNull(store.uiState.value.previewState)
+        assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+        damaged = false
+        replacement = text.copy(previewIdentity = pdfId)
+        assertEquals(false, act(textRow))
+        assertNull(store.uiState.value.previewState)
+        replacement = null
+        beforeDraw = { replacement = text.copy(previewIdentity = pdfId) }
+        assertNull(act(textRow))
+        assertNull(store.uiState.value.previewState)
+        replacement = null
+        beforeDraw = {}
+        ready = false
+        assertNull(withTimeoutOrNull(100) { act(textRow) })
+        assertNull(store.uiState.value.previewState)
+        ready = true
+        assertEquals(true, act(textRow))
+        assertEquals("First card", (store.uiState.value.previewState as QuickPreviewState.Text).text)
+        assertTrue(FilesContextBuilder.fromState(store.uiState.value).metadata.isEmpty())
+        assertEquals(true, act(FILES_CLOSE_PREVIEW_LABEL))
+        assertEquals(documents, store.uiState.value.currentDirectoryPath)
+        assertEquals(listOf(text), store.uiState.value.entries)
+        store.openInfo(text)
+        assertEquals(true, act(FILES_PREVIEW_LABEL))
+        assertEquals(true, act(FILES_PREVIEW_MENU_LABEL))
+        assertNull(actions.offer(caller, frame(setOf(FILES_RENAME_LABEL))))
+        assertEquals(true, act(FILES_DETAILS_LABEL))
+        assertNull(actions.offer(caller, frame(setOf(FILES_RENAME_LABEL))))
+        assertEquals(true, act(FILES_CLOSE_INFO_LABEL))
+        store.setLoading(true)
+        assertNull(store.uiState.value.previewState)
         val pdf = sampleEntries[1].copy(previewIdentity = pdfId)
         val image = sampleEntries[3].copy(previewIdentity = pdfId.copy(inode = 8, size = sampleEntries[3].sizeBytes))
         val listed = listOf(sampleEntries.first(), pdf, image, sampleEntries[2])

@@ -551,7 +551,7 @@ function renderEventDetail(cal, ev) {
   const when = ev.allDay ? `${dayMeta(ev.day).label} · All day` : `${dayMeta(ev.day).label} · ${fmtMin(ev.startMin)} – ${fmtMin(ev.endMin)}`;
   const isRecurring = ev.repeat && ev.repeat !== "Once";
 
-  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-event"${P.nativeSuite ? ' data-native-title="Event details"' : ""}>
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-event" data-native-title="Event details">
     ${ui.header({
       title: ev.title,
       detail: true,
@@ -592,7 +592,7 @@ function renderEventDetail(cal, ev) {
               leading: ui.icon("maps", "ico-sm"),
               trailing: ui.icon("chevronRight", "ico-sm"),
               act: "cal-open-maps",
-              attrs: { "data-place": ev.location },
+              attrs: { "data-place": ev.location, "data-screen-label": "Open location in Maps" },
               id: "cal-ev-location",
             }) : "",
             ev.videoLink ? ui.listRow({
@@ -615,7 +615,7 @@ function renderEventDetail(cal, ev) {
           ].filter(Boolean),
         })}
 
-        ${ev.attendees.length > 0 ? `<div class="prod-inline-panel" data-proto-id="cal-ev-rsvp">
+        ${ev.attendees.length > 0 ? `<div class="prod-inline-panel" data-proto-id="cal-ev-rsvp" data-screen-withheld>
           <div class="prod-row-between">
             <strong style="font-size:var(--text-sm)">Your reply</strong>
             <span class="prod-meta">${esc(ev.rsvp)}</span>
@@ -1248,6 +1248,13 @@ function renderSearchOverlay(cal) {
   </div>`;
 }
 
+function canOpenInvitation(S, inv) {
+  const cal = S.cal;
+  return S.account.signedIn && P.reviewOwner(S) && inv.origin === "Google" && inv.awaitingAnswer
+    && cal.layout !== "Agenda" && cal.googleLink.status === "Connected" && !cal.monthDialogOpen
+    && !cal.loadFailed && !cal.partialPhone && !cal.rereading;
+}
+
 function renderCalendarView(S) {
   const owner = draftOwner(S);
   const savedDraft = S.cal.drafts.get(owner);
@@ -1264,7 +1271,7 @@ function renderCalendarView(S) {
     if (rem) return renderReminderDetail(cal, rem);
   }
 
-  const invites = visibleEvents(cal).filter((e) => e.awaitingAnswer);
+  const invites = cal.layout === "Agenda" ? [] : visibleEvents(cal).filter((e) => e.awaitingAnswer);
   const evDays = new Set([...visibleEvents(cal), ...(P.nativeSuite ? cal.calReminders : [])].map(e => e.day));
   const weekday = new Date(cal.anchorDay + "T00:00:00Z").getUTCDay() || 7;
   const week = P.nativeSuite ? calendarStrip(calendarDay(cal.anchorDay, 1 - weekday), 7) : WEEK_DAYS;
@@ -1322,15 +1329,17 @@ function renderCalendarView(S) {
         ${S.scenario === "loading" ? ui.loadingSkeleton({ rows: 4, id: "cal-loading" }) : ""}
 
         ${S.scenario !== "loading" && invites.length > 0 ? `<div class="prod-stack" style="padding:0" data-proto-id="cal-invites-strip">
-          ${invites.map((inv) => `<div class="cal-invite-card" data-proto-id="cal-inv-${esc(inv.id)}">
-            <div class="prod-row-between">
-              <div>
-                <div style="font-weight:var(--weight-semibold);font-size:var(--text-sm)">${esc(inv.title)}</div>
-                <div class="prod-meta">Invitation · ${esc(fmtMin(inv.startMin))} – ${esc(fmtMin(inv.endMin))}</div>
-              </div>
+          ${invites.map((inv, index) => `<div class="cal-invite-card" data-proto-id="cal-inv-${esc(inv.id)}">
+            <button type="button" class="prod-row-between" data-act="cal-open-invitation" data-id="${esc(inv.id)}"
+              data-story='spec/app/calendar/index.md, "Story: Look at an event"' data-quint="openInvitation"
+              data-screen-label="Open invitation in position ${index + 1}"${canOpenInvitation(S, inv) ? "" : " disabled data-screen-withheld"}>
+              <span>
+                <span style="font-weight:var(--weight-semibold);font-size:var(--text-sm)">${esc(inv.title)}</span>
+                <span class="prod-meta">Invitation · ${esc(fmtMin(inv.startMin))} – ${esc(fmtMin(inv.endMin))}</span>
+              </span>
               <span class="prod-pill warn">Awaiting reply</span>
-            </div>
-            <div class="prod-row">
+            </button>
+            <div class="prod-row" data-screen-withheld>
               ${ui.button({ label: "Accept", size: "sm", act: "cal-rsvp", attrs: { "data-id": inv.id, "data-rsvp": "Going" }, id: `cal-inv-accept-${inv.id}` })}
               ${ui.button({ label: "Decline", size: "sm", variant: "secondary", act: "cal-rsvp", attrs: { "data-id": inv.id, "data-rsvp": "No" }, id: `cal-inv-decline-${inv.id}` })}
             </div>
@@ -1727,6 +1736,10 @@ P.registerDomain("calendar", {
       S.cal.googleLink.status = "Connected";
       S.cal.googleLink.notice = `Syncing ${S.cal.googleLink.syncedCalendar}`;
       ctx.showToast(`Synced ${S.cal.googleLink.syncedCalendar}`);
+    },
+    "cal-open-invitation": (S, el) => {
+      const cal = S.cal;
+      if (visibleEvents(cal).some(e => e.id === el.dataset.id && canOpenInvitation(S, e))) cal.selectedEventId = el.dataset.id;
     },
     "cal-open-event": (S, el) => {
       S.cal.selectedEventId = el.dataset.id;

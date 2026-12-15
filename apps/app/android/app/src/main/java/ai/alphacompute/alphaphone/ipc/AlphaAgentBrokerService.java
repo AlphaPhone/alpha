@@ -339,6 +339,7 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public String lifecycleCommand(String command) {
             String callingPkg = requireAuthorizedPackage();
+            requireLive();
             if ("evictLocalLlm".equals(command)) {
                 if (!isLocalLlmEvictAllowed(policy, callingPkg)) {
                     throw new SecurityException("Local LLM eviction not permitted for " + callingPkg);
@@ -393,7 +394,9 @@ public final class AlphaAgentBrokerService extends Service {
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "stop" -> {
-                    AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this);
+                    if (!AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this)) {
+                        throw new IllegalStateException("Could not save the agent stop");
+                    }
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "restart" -> {
@@ -486,6 +489,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public void retireChatTurn(String callId, boolean leavePage) {
+            if (destroyed) return;
             String pkg = verifyPackageOrNull();
             var bridge = turnBridge;
             if (pkg != null && bridge != null) bridge.retireChatTurn(ownerKey(pkg, Binder.getCallingPid()), callId, leavePage);
@@ -493,6 +497,10 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public void pullCalendarCompletion(String callId, String requestJson, IAlphaRequestCallback cb) {
             if (cb == null) return;
+            if (destroyed) {
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, null);
+                return;
+            }
             String pkg = verifyPackageOrNull();
             int pid = Binder.getCallingPid();
             String[] packages = getPackageManager().getPackagesForUid(Binder.getCallingUid());
@@ -519,6 +527,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public boolean abort(String callId) {
+            if (destroyed) return false;
             String callingPkg = requireAuthorizedPackage();
             if (callId == null || callId.isEmpty()) return false;
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
@@ -605,6 +614,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public void unsubscribeEvents(String subId) {
+            if (destroyed) return;
             String callingPkg = requireAuthorizedPackage();
             if (subId == null || subId.isEmpty()) return;
             cancel(ownerKey(callingPkg, Binder.getCallingPid()), subId, false);
@@ -625,6 +635,11 @@ public final class AlphaAgentBrokerService extends Service {
     @Override public IBinder onBind(Intent intent) {
         Log.i(TAG, "onBind action=" + (intent == null ? "" : intent.getAction()));
         return binder;
+    }
+
+    /** Admission is per service instance. A retained Binder cannot act for its successor. */
+    public void requireLive() {
+        if (destroyed) throw new SecurityException("Agent broker retired");
     }
 
     @Override public void onDestroy() {
@@ -724,9 +739,14 @@ public final class AlphaAgentBrokerService extends Service {
         return statusAndEnsureStarted(null);
     }
 
+    private static final String RETIRED_STATUS =
+        "{\"available\":false,\"state\":\"unavailable\",\"epoch\":0,\"requestBodyLimit\":0}";
+
     private String statusAndEnsureStarted(String verifiedPackage) {
+        if (destroyed) return RETIRED_STATUS;
         triggerAgentStartIfStopped(ioWorkers);
-        return AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
+        String status = AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
+        return destroyed ? RETIRED_STATUS : status;
     }
 
     void subscribeStatusForTest(String owner, String subId, IAlphaEventCallback cb) {

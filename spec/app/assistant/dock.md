@@ -683,7 +683,9 @@ foreground reports described in [Shell](../shell/).
 In Classic, the compact pill and whole bar share one height in the
 model. Back, gestures and every guard treat both as the bar. Home
 and the Browser rest on the whole bar. Alpha's mark opens the sheet, Type
-focuses the composer, and Talk starts a spoken turn. A swipe up that starts
+focuses the composer, and Talk starts a spoken turn. Tapping the Ask Alpha
+prompt in the whole bar or Type in the pill puts the cursor in the field
+on that tap, so the phone can show its keyboard immediately. A swipe up that starts
 on one of the pill's buttons opens the sheet, which follows the finger as it
 does from the bar, as the pill in Alpha before VibeStack did; a press there
 that does not move stays that button's tap, and a swipe down stows it.

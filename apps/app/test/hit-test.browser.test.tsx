@@ -42,6 +42,7 @@ import { elizaSystem } from "./fakes/settings.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, proposeDirect, setAskFirst } from "./review-support.tsx";
+import { chooseFile } from "./browser-download.ts";
 import "../src/main.css";
 
 afterEach(closeAll);
@@ -3119,6 +3120,13 @@ describe("Browser hit-test", () => {
     } finally {
       draftsReady.resolve();
     }
+    await actThin("Drafts, more folders");
+    await actThin("Trash");
+    const trashMenu = await actThin("Trash, more folders");
+    await expect.element(draft).toBeVisible();
+    await actThin("Starred");
+    await expect.element(page.getByRole("button", { name: "Starred, more folders", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(trashMenu)).toBe("refused");
     expect(inbox.inbox.changes).toEqual([]);
     expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
   });
@@ -3241,7 +3249,7 @@ describe("Browser hit-test", () => {
   it('Reads further back in standalone Inbox (spec/app/inbox/index.md, "Story: Read further back")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Private Inbox newsletter ${at}`, ["INBOX"]));
+    for (let at = 10; at <= 30; at += 1) world.inbox.mail.push(letter(at, `Private Inbox newsletter ${at}`, at === 30 ? ["INBOX", "UNREAD"] : ["INBOX"]));
     const { cloud } = services(world);
     const heldPage = Promise.withResolvers<void>();
     await openOver(fakeWorld(world, { cloud: async (request) => {
@@ -3289,6 +3297,24 @@ describe("Browser hit-test", () => {
       await expect.element(more).not.toBeInTheDocument();
       expect(thinBridge()?.perform(current)).toBe("refused");
       expect([world.inbox.changes, world.inbox.attachmentReads, world.inbox.attached]).toEqual([[], [], []]);
+      // spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"; spec/app/inbox/marking.md, "Opening an unread message marks it read once in a session, silently, and never again, even when it is not known to have worked"
+      lastMessage.element().scrollIntoView({ block: "center" });
+      const target = "Open email in position 28";
+      const captured = thinOffer();
+      const held = captured?.controls.find(({ label }) => label === target);
+      expect(held).toEqual({ role: "button", label: target, id: expect.any(String) as unknown, consequence: "destructive" });
+      expect(JSON.stringify(captured)).not.toMatch(/Private Inbox newsletter|g30|@mail.test/u);
+      expect(thinBridge()?.perform(held?.id ?? "")).toBe("refused");
+      messages.element().firstElementChild?.scrollIntoView();
+      expect(thinBridge()?.perform(held?.id ?? "", undefined, true)).toBe("refused");
+      expect(world.inbox.changes).toEqual([]);
+      lastMessage.element().scrollIntoView({ block: "center" });
+      await actThin(target, undefined, true);
+      await expect.element(page.getByRole("main", { name: "Private Inbox newsletter 30", exact: true })).toBeVisible();
+      await expect.poll(() => world.inbox.changes).toEqual(["mark-read g30"]);
+      await actThin("Back to the list");
+      expect(messages.element()).toBe(mounted);
+      expect(world.inbox.changes).toEqual(["mark-read g30"]);
     } finally {
       heldPage.resolve();
     }
@@ -3526,13 +3552,23 @@ describe("Browser hit-test", () => {
     await actThin("Search email");
     await expect.element(search).toHaveValue("");
     const openedSearch = thinOffer();
+    const emailInPosition = (position: number) => ({ role: "button", label: `Open email in position ${position}`, consequence: "destructive", id: expect.any(String) as unknown });
+    const emailRows = () => [...list.element().children].flatMap((item, at) => {
+      const box = item.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight ? [emailInPosition(at + 1)] : [];
+    });
     expect(openedSearch).toMatchObject({ view: "inbox", layer: "inbox-search", controls: [
       { role: "button", label: "Back to inbox", id: expect.any(String) as unknown },
       { role: "field", label: "Search mail", id: expect.any(String) as unknown },
+      ...emailRows(),
     ] });
+    const beforeEditing = openedSearch?.controls[2]?.id ?? "";
+    expect(beforeEditing).not.toBe("");
+    expect(thinBridge()?.perform(beforeEditing)).toBe("refused");
     const beforeTyping = openedSearch?.controls.find(({ label }) => label === "Search mail")?.id ?? "";
     await search.fill("Something the owner typed");
     await search.fill("");
+    expect(thinBridge()?.perform(beforeEditing, undefined, true)).toBe("refused");
     expect(thinBridge()?.perform(beforeTyping, query)).toBe("refused");
     await actThin("Search mail", query);
     await expect.element(search).toHaveValue(query);
@@ -3599,6 +3635,15 @@ describe("Browser hit-test", () => {
     await expect.element(standup).toBeEnabled();
     expect(thinBridge()?.perform(staleBack)).toBe("refused");
     await expect.element(closeSearch).toBeEnabled();
+    const found = thinOffer();
+    expect(found?.controls.slice(3)).toEqual([emailInPosition(1)]);
+    expect(JSON.stringify(found)).not.toMatch(/Standup|Sam Okafor|okafor.example|Quick notes/u);
+    await actThin("Open email in position 1", undefined, true);
+    await expect.element(standupMessage.getByText(/Quick notes from standup/)).toBeVisible();
+    await actThin("Back to the list");
+    await expect.element(search).toHaveValue("Standup");
+    await expect.element(standup).toBeEnabled();
+    expect(thinOffer()?.layer).toBe("inbox-search");
     const returnFromResults = async (action: "Clear search" | "Back to inbox") => {
       const matchingResults = thinOffer();
       expect(JSON.stringify(matchingResults)).not.toContain("Standup");
@@ -3632,7 +3677,7 @@ describe("Browser hit-test", () => {
     expect(world.inbox.changes).toEqual(changesBeforeClear);
     await expect.element(revisedMessage).not.toBeInTheDocument();
     await expect.element(standupMessage).not.toBeInTheDocument();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail"]);
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to inbox", "Search mail", ...emailRows().map(({ label }) => label)]);
     await search.fill("Standup");
     await userEvent.keyboard("{Enter}");
     await expect.element(revised).not.toBeInTheDocument();
@@ -3647,6 +3692,17 @@ describe("Browser hit-test", () => {
     await page.getByRole("group", { name: "Folder", exact: true }).getByRole("button", { name: "Inbox", exact: true }).click();
     await expect.element(standup).toBeEnabled();
     const retained = list.element();
+    await page.viewport(1280, 800);
+    const openedPosition = [...retained.children].findIndex((item) => item.contains(standup.element())) + 1;
+    expect(openedPosition).toBeGreaterThan(1);
+    await actThin(emailInPosition(openedPosition).label, undefined, true);
+    await expect.element(standupMessage.getByText(/Quick notes from standup/)).toBeVisible();
+    await expect.element(standup).toHaveAttribute("aria-current", "true");
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to the list"]);
+    await actThin("Back to the list");
+    await expect.element(standup).toBeEnabled();
+    expect(list.element()).toBe(retained);
+    await page.viewport(390, 844);
     await standup.click();
     await expect.element(standupMessage.getByText(/Quick notes from standup/)).toBeVisible();
     await expect.element(back).toBeEnabled();
@@ -6041,8 +6097,31 @@ describe("Browser hit-test", () => {
     const reply = page.getByRole("textbox", { name: "Text Maya", exact: true });
     await expect.element(reply).toHaveValue("");
     expect(legacyDraftProbes.at(-1)).toEqual({ threadId: `thread:${sourceText.thread}` });
-    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "Message"]);
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back", "Message attachments", "Message"]);
     expect(thinOffer()?.layer).toBe("messages-conversation");
+    // spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
+    const originalReply = reply.element();
+    const beforePicker = JSON.stringify(messages.telephony.texts);
+    const attachReply = page.getByRole("button", { name: "Message attachments", exact: true });
+    const closeReplyPicker = page.getByRole("button", { name: "Close message attachments", exact: true });
+    await actThin("Message attachments");
+    await expect.element(page.getByRole("menuitem", { name: "Camera", exact: true })).toBeVisible();
+    const replyPicker = thinBridge()?.read();
+    expect(replyPicker?.offer).toMatchObject({ layer: "messages-attachments", controls: [
+      { role: "button", label: "Close message attachments", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(replyPicker)).not.toMatch(/Maya|See you at five|Camera|Add media|Send|4155550100/u);
+    const previousPicker = replyPicker?.offer?.controls[0]?.id ?? "";
+    await closeReplyPicker.click();
+    await expect.element(closeReplyPicker).not.toBeInTheDocument();
+    await attachReply.click();
+    await expect.element(closeReplyPicker).toBeEnabled();
+    expect(thinBridge()?.perform(previousPicker)).toBe("refused");
+    await actThin("Close message attachments");
+    await expect.element(closeReplyPicker).not.toBeInTheDocument();
+    expect(reply.element()).toBe(originalReply);
+    await expect.element(reply).toHaveValue("");
+    expect(JSON.stringify(messages.telephony.texts)).toBe(beforePicker);
     const replyId = () => thinOffer()?.controls.find(({ label, role }) => label === "Message" && role === "field")?.id ?? "";
     expect(thinOffer()?.controls.find(({ label }) => label === "Message")).toMatchObject({ consequence: "destructive" });
     const fromEmpty = thinOffer()?.controls[0]?.id ?? "";
@@ -6059,6 +6138,12 @@ describe("Browser hit-test", () => {
     const conversationBack = () => thinOffer()?.controls.find(({ label, role }) => label === "Back" && role === "button")?.id ?? "";
     await expect.poll(conversationBack).not.toBe("");
     expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    await attachReply.click();
+    await expect.element(closeReplyPicker).toBeEnabled();
+    expect(thinOffer()).toBeUndefined();
+    await closeReplyPicker.click();
+    await expect.element(closeReplyPicker).not.toBeInTheDocument();
+    await expect.element(reply).toHaveValue("Synthetic reply draft");
     await reply.fill("");
     await expect.element(reply).toHaveValue("");
     await expect.poll(replyId).not.toBe("");
@@ -6903,6 +6988,17 @@ describe("Browser hit-test", () => {
 
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
   // spec/app/calendar/index.md, "Schedule and Search open an event in the loaded window without changing the selected day"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  function calendarInvitation(title: string, begin: number) {
+    return agentEvent(title, begin, begin + 3_600_000, {
+      provider: "google", organizer: { email: "host@alpha.test" }, location: "Private venue",
+      attendees: [
+        { email: "host@alpha.test", displayName: "Private host", responseStatus: "accepted", self: false, organizer: true, optional: false },
+        { email: "owner@alpha.test", displayName: "You", responseStatus: "needsAction", self: true, organizer: false, optional: false },
+      ],
+    });
+  }
+
+  // spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
   it('Resets Calendar search (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 800);
     const calendar = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -6912,10 +7008,49 @@ describe("Browser hit-test", () => {
     const title = "Afternoon design review";
     calendar.calendar.phoneEvents.push({ id: "preview", calendarId: "local", title, begin: starts, end: starts + hour, allDay: false, recurring: false });
     calendar.calendar.events.push(agentEvent("Private remote planning", starts - hour, starts),
-      ...Array.from({ length: 12 }, (_, at) => agentEvent(`Private remote slot ${at}`, starts + (at + 1) * hour, starts + (at + 2) * hour)));
+      ...Array.from({ length: 12 }, (_, at) => agentEvent(`Private remote slot ${at}`, starts + (at + 1) * hour, starts + (at + 2) * hour)),
+      calendarInvitation("Private breakfast", starts + 24 * hour), calendarInvitation("Private lunch", starts + 27 * hour));
     const launch = () => openOver(fakeWorld(calendar), only("view:Calendar", "notice"), { world: calendar, surface: { mode: "app", view: "Calendar" } });
     const calendarView = await launch();
     await expect.element(page.getByRole("button", { name: "Search events", exact: true })).toBeVisible();
+    const invitation = "Open invitation in position 2";
+    const invitations = () => thinOffer()?.controls.filter(({ label }) => label.startsWith("Open invitation in position "));
+    const lunch = page.getByRole("button", { name: /^Invite: .*Private lunch/ });
+    await expect.element(lunch).toBeVisible();
+    await expect.poll(() => invitations()?.map(({ label }) => label)).toEqual(["Open invitation in position 1", invitation]);
+    const cards = seeScreen(document);
+    expect(JSON.stringify([thinOffer(), cards?.text, cards?.controls.map(({ control }) => control)]))
+      .not.toMatch(/Private (breakfast|lunch|host|venue)|host@alpha|Accept invite|Decline invite/u);
+    const hidden = invitations()?.[0]?.id ?? "";
+    expect(hidden).not.toBe("");
+    const breakfast = page.getByRole("button", { name: /^Invite: .*Private breakfast/ }).element();
+    if (!(breakfast instanceof HTMLButtonElement)) throw new Error("Missing first invitation");
+    breakfast.style.translate = `0 -${breakfast.getBoundingClientRect().top + 5}px`;
+    try {
+      expect(thinBridge()?.perform(hidden)).toBe("refused");
+      expect(invitations()?.map(({ label }) => label)).toEqual([invitation]);
+    } finally {
+      breakfast.style.removeProperty("translate");
+    }
+    await expect.poll(() => invitations()?.length).toBe(2);
+    const earlierDay = invitations()?.[1]?.id ?? "";
+    expect(earlierDay).not.toBe("");
+    const week = page.getByRole("navigation", { name: "Week", exact: true });
+    await week.getByRole("button", { name: "T 24", exact: true }).click();
+    await expect.element(week.getByRole("button", { name: "T 24", exact: true })).toHaveAttribute("aria-current", "date");
+    await week.getByRole("button", { name: "W 25", exact: true }).click();
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    await expect.element(lunch).toBeVisible();
+    expect(thinBridge()?.perform(earlierDay)).toBe("refused");
+    const opened = await actThin(invitation);
+    await expect.element(page.getByRole("heading", { name: "Private lunch", exact: true })).toBeVisible();
+    expect(thinOffer()?.layer).toBe("calendar-event-detail");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Private (lunch|host|venue)|host@alpha|Going|Maybe|"No"/u);
+    await actThin("Back to calendar");
+    await expect.element(week.getByRole("button", { name: "W 25", exact: true })).toHaveAttribute("aria-current", "date");
+    await expect.element(lunch).toBeVisible();
+    expect(thinBridge()?.perform(opened)).toBe("refused");
+    expect([calendar.calendar.writes, calendar.calendar.approvals, calendar.calendar.handedOff]).toEqual([[], [], 0]);
     await actThin("Search events");
     await fillThin({ label: "Search events", value: "zzzz", layer: "calendar-search", role: "searchbox" });
     await expect.element(page.getByText("No matching events", { exact: true })).toBeVisible();
@@ -7005,6 +7140,9 @@ describe("Browser hit-test", () => {
     await calendarView.close();
     calendar.calendar.truncated = true;
     await launch();
+    await expect.element(lunch).toBeVisible();
+    await expect.element(page.getByText("Partial phone events", { exact: true })).toBeVisible();
+    expect(invitations()).toEqual([]);
     await actThin("Search events");
     await expect.element(local).toBeVisible();
     await expect.element(page.getByText("Partial phone events", { exact: true })).toBeVisible();
@@ -7527,11 +7665,25 @@ describe("Browser hit-test", () => {
     await expect.element(place.getByRole("button", { name: "Rename place", exact: true })).toBeVisible();
     const details = thinOffer();
     expect(details).toMatchObject({ view: "maps", layer: "maps-place" });
-    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Close place", "Rename place", "Resize place sheet"]);
+    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Back", "Close place", "Rename place", "Resize place sheet", "Share"]);
     const staleRename = details?.controls.find(({ label }) => label === "Rename place")?.id ?? "";
+    const staleBack = details?.controls.find(({ label }) => label === "Back")?.id ?? "";
+    expect(staleBack).not.toBe("");
+    const card = place.element();
+    const openShare = await actThin("Share");
+    await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
+    const share = thinBridge()?.read();
+    expect(share?.offer?.layer).toBe("maps-share");
+    expect(share?.offer?.controls).toEqual([{ role: "button", label: "Close share", id: expect.any(String) as unknown }]);
+    expect(share?.reviewOffer).toBeUndefined();
+    expect(JSON.stringify(share)).not.toMatch(/Dropped pin|43\.73|7\.42|Copy link|Email/);
+    expect(thinBridge()?.perform(staleBack)).toBe("refused");
+    const closeShare = await actThin("Close share");
+    expect(place.element()).toBe(card);
+    expect(thinBridge()?.perform(openShare)).toBe("refused");
     await place.getByRole("button", { name: "Share", exact: true }).click();
     await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
+    expect(thinBridge()?.perform(closeShare)).toBe("refused");
     await page.getByRole("button", { name: "Close share", exact: true }).click();
     expect(thinBridge()?.perform(staleRename)).toBe("refused");
 
@@ -7932,7 +8084,7 @@ describe("Browser hit-test", () => {
       expect(returned?.layer).toBe("maps-place");
       const staleCredits = returned?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
       expect(staleCredits).not.toBe("");
-      await place.getByRole("button", { name: "Close place", exact: true }).click();
+      await actThin("Back");
       await expect.element(result).toBeVisible();
       expect(thinBridge()?.perform(staleCredits)).toBe("refused");
       await expect.element(panel).not.toBeInTheDocument();
@@ -8487,6 +8639,43 @@ describe("Browser hit-test", () => {
     const generalRow = page.getByRole("button", { name: "General", exact: true });
     await expect.element(generalRow).toBeVisible();
     await generalRow.click();
+    // spec/app/settings/index.md, "Story: Find a setting and come back"; spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"
+    const setupRow = page.getByRole("button", { name: /^Carrier & SIM setup/ });
+    const setupRead = Promise.withResolvers<void>();
+    let identifierReads = 0;
+    settings.settings.carrier.beforeRead = () => { identifierReads += 1; return setupRead.promise; };
+    const setupOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-carrier", revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Back to General", id: expect.any(String) as unknown }],
+    };
+    await actThin("Carrier & SIM setup");
+    await expect.poll(thinOffer).toEqual(setupOffer);
+    const oldSetupBack = thinOffer()?.controls[0]?.id ?? "";
+    await hardware("back");
+    await expect.element(setupRow).toHaveFocus();
+    await setupRow.click();
+    await expect.element(page.getByRole("button", { name: "Show identifiers", exact: true })).toBeEnabled();
+    expect(thinBridge()?.perform(oldSetupBack)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(setupOffer);
+    expect(identifierReads).toBe(0);
+    const beforeReading = thinOffer()?.controls[0]?.id ?? "";
+    try {
+      await page.getByRole("button", { name: "Show identifiers", exact: true }).click();
+      await expect.poll(() => identifierReads).toBe(1);
+      expect(thinBridge()?.perform(beforeReading)).toBe("refused");
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      setupRead.resolve();
+    }
+    await expect.element(page.getByRole("button", { name: "Refresh identifiers", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await hardware("back");
+    await expect.element(setupRow).toHaveFocus();
+    await actThin("Carrier & SIM setup");
+    await expect.poll(thinOffer).toEqual(setupOffer);
+    await actThin("Back to General");
+    await expect.element(setupRow).toHaveFocus();
+    expect([identifierReads, settings.settings.copied, settings.settings.opened]).toEqual([1, [], []]);
     const phoneRow = page.getByRole("button", { name: "Phone", exact: true });
     await phoneRow.click();
     await expect.element(page.getByRole("heading", { name: "Phone", exact: true })).toBeVisible();
@@ -9212,13 +9401,53 @@ describe("Browser hit-test", () => {
     await expect.element(telegramField).toBeVisible();
     await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Back to chats", exact: true })).toBeEnabled();
+    const inspectAttachments = async (view: "telegram" | "slack", field: typeof telegramField) => {
+      const original = field.element();
+      const open = page.getByRole("button", { name: "Attach media", exact: true });
+      const close = page.getByRole("button", { name: "Close attachments", exact: true });
+      await actThin("Attach media");
+      await expect.element(close).toBeEnabled();
+      const picker = thinBridge()?.read();
+      expect(picker?.offer).toMatchObject({ view, layer: view + "-attachments", controls: [
+        { role: "button", label: "Close attachments", id: expect.any(String) as unknown },
+      ] });
+      expect(JSON.stringify(picker)).not.toMatch(/Fixture confidential|fixture-confidential|Send to|Photo|File|Voice note|Caption|history stays private/u);
+      const stale = picker?.offer?.controls[0]?.id ?? "";
+      await close.click();
+      await expect.element(close).not.toBeInTheDocument();
+      await open.click();
+      await expect.element(close).toBeEnabled();
+      expect(thinBridge()?.perform(stale)).toBe("refused");
+      await actThin("Close attachments");
+      await expect.element(close).not.toBeInTheDocument();
+      expect(field.element()).toBe(original);
+      await expect.element(field).toHaveValue("");
+      await actThin("Attach media");
+      const beforeChoice = thinOffer()?.controls[0]?.id;
+      expect(beforeChoice).toBeDefined();
+      const input = document.querySelector<HTMLInputElement>('[data-alpha-attach-sheet] input[aria-label="Choose file"]');
+      if (!input) throw new Error("Missing file chooser");
+      chooseFile(input, new File(["Owner file"], "private-picker-file.txt", { type: "text/plain" }));
+      await expect.element(page.getByText("private-picker-file.txt", { exact: true })).toBeVisible();
+      expect(thinBridge()?.perform(beforeChoice ?? "")).toBe("refused");
+      const caption = page.getByRole("textbox", { name: "Caption", exact: true });
+      await caption.fill("Owner caption");
+      expect(thinBridge()?.read()).toBeNull();
+      await expect.element(caption).toHaveValue("Owner caption");
+      await close.click();
+      await expect.element(close).not.toBeInTheDocument();
+      await expect.element(field).toHaveValue("");
+      expect(field.element()).toBe(original);
+    };
+    await inspectAttachments("telegram", telegramField);
     const conversation = thinBridge()?.read();
     expect(conversation?.offer).toMatchObject({ view: "telegram", layer: "telegram-composer", controls: [
       { role: "button", label: "Back to chats", id: expect.any(String) as unknown },
       { role: "button", label: "Chat options", id: expect.any(String) as unknown },
+      { role: "button", label: "Attach media", id: expect.any(String) as unknown },
       { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown },
     ] });
-    expect(JSON.stringify(conversation)).not.toMatch(/Telegram history stays private|Fixture confidential contact|Attach media/u);
+    expect(JSON.stringify(conversation)).not.toMatch(/Telegram history stays private|Fixture confidential contact|private-picker-file|Owner caption|Send file/u);
     const priorBack = conversation?.offer?.controls.find(({ label }) => label === "Back to chats")?.id ?? "";
     await telegramField.fill("Owner is still writing");
     expect(thinBridge()?.perform(priorBack)).toBe("refused");
@@ -9630,16 +9859,42 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText("Slack history stays private", { exact: true })).toBeVisible();
     expect(thinBridge()?.perform(workspaceOptions ?? "")).toBe("refused");
     await inspectSlackMenu("Conversation options", "slack-conversation-options", "Mute conversation");
+    await inspectAttachments("slack", slackField);
+    const originalSlack = slackField.element();
+    const originalTimeline = document.querySelector("[data-alpha-slack-conversation] [data-alpha-chat-scroller]");
+    await actThin("Conversation info");
+    const infoClose = page.getByRole("button", { name: "Close channel info", exact: true });
+    await expect.element(infoClose).toBeVisible();
+    const infoSheet = thinBridge()?.read();
+    expect(infoSheet?.offer).toMatchObject({ view: "slack", layer: "slack-info", controls: [
+      { role: "button", label: "Close channel info", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(infoSheet)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Mute|T724311|U724392/u);
+    const staleCloseInfo = infoSheet?.offer?.controls[0]?.id ?? "";
+    await infoClose.click();
+    await expect.element(infoClose).not.toBeInTheDocument();
+    await actThin("Conversation info");
+    expect(thinBridge()?.perform(staleCloseInfo)).toBe("refused");
+    await actThin("Close channel info");
+    await expect.element(infoClose).not.toBeInTheDocument();
+    expect(slackField.element()).toBe(originalSlack);
+    await expect.element(slackField).toHaveValue("");
+    expect(originalTimeline).not.toBeNull();
+    expect(document.querySelector("[data-alpha-slack-conversation] [data-alpha-chat-scroller]")).toBe(originalTimeline);
     const slackConversation = thinBridge()?.read();
     expect(slackConversation?.offer).toMatchObject({ view: "slack", layer: "slack-composer", controls: [
       { role: "button", label: "Back to conversations", id: expect.any(String) as unknown },
+      { role: "button", label: "Conversation info", id: expect.any(String) as unknown },
       { role: "button", label: "Conversation options", id: expect.any(String) as unknown },
+      { role: "button", label: "Attach media", id: expect.any(String) as unknown },
       { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown },
     ] });
-    expect(JSON.stringify(slackConversation)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Attach media|T724311|U724392/u);
+    expect(JSON.stringify(slackConversation)).not.toMatch(/fixture-confidential-channel|Slack history stays private|private-picker-file|Owner caption|Send file|T724311|U724392/u);
     const slackBackId = slackConversation?.offer?.controls[0]?.id ?? "";
-    const conversationOptions = slackConversation?.offer?.controls[1]?.id ?? "";
+    const conversationOptions = slackConversation?.offer?.controls.find(({ label }) => label === "Conversation options")?.id ?? "";
+    const infoTrigger = slackConversation?.offer?.controls.find(({ label }) => label === "Conversation info")?.id ?? "";
     await slackField.fill(" ");
+    expect(thinBridge()?.perform(infoTrigger)).toBe("refused");
     expect(thinBridge()?.perform(conversationOptions)).toBe("refused");
     expect(thinBridge()?.perform(slackBackId)).toBe("refused");
     await expect.element(slackField).toHaveValue(" ");
@@ -10144,6 +10399,7 @@ describe("Browser hit-test", () => {
 
   // spec/app/calendar/editor.md, "The owner restores the draft offered, read against the event as it now is, or discards it"
   // spec/app/calendar/index.md, "Story: Look at an event"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
   it('Works Calendars from the Launcher date chooser (spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see")', async () => {
     await page.viewport(1280, 900);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
@@ -10154,7 +10410,8 @@ describe("Browser hit-test", () => {
     const calendarId = "private-launcher-calendar-fixture";
     const eventTitle = "Private Calendar Event";
     world.calendar.phoneEvents.push({ id: "launcher-sources-event", calendarId, title: eventTitle, begin, end: begin + 3_600_000, allDay: false, recurring: false });
-    world.calendar.events.push(agentEvent("Earlier private appointment", begin - 3_600_000, begin));
+    world.calendar.events.push(agentEvent("Earlier private appointment", begin - 3_600_000, begin),
+      calendarInvitation("Private lunch", begin + 3 * 3_600_000));
     const review = textReview(world.notes.owner, "calendars-open", { type: "screen_press", label: "Calendars" });
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar"));
@@ -10190,6 +10447,14 @@ describe("Browser hit-test", () => {
       expect(JSON.stringify(metadata)).not.toContain(calendarId);
     };
     await visit("launcher");
+    const invitation = "Open invitation in position 1";
+    await ask("launcher-calendar-invite", invitation);
+    expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", expect.arrayContaining([{ role: "button", label: invitation }]) as unknown);
+    await expect.element(page.getByRole("heading", { name: "Private lunch", exact: true })).toBeVisible();
+    await ask("launcher-calendar-invite-back", "Back to calendar");
+    expect(JSON.stringify(world.ask.metadata?.slice(-2))).not.toMatch(/Private (lunch|host|venue)|host@alpha|Accept invite|Decline invite|Going|Maybe/u);
+    await expect.element(page.getByRole("navigation", { name: "Week", exact: true }).getByRole("button", { name: "W 25", exact: true }))
+      .toHaveAttribute("aria-current", "date");
     const openEvent = async (source: "search" | "schedule", position: number) => {
       const label = `Open event in position ${position}`;
       await ask(`launcher-calendar-${source}-event`, label);

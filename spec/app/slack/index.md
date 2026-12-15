@@ -156,6 +156,16 @@ workspace and conversation. Changing the visit, searching, typing or
 opening another layer retires the offer. Only the fixed menu title is
 shared. Choosing an item stays with the owner.
 
+In that conversation, **Attach media** opens the usual picker. Ask Alpha
+can press **Close attachments** only while the picker is untouched. The
+same empty composer in the same workspace and conversation must return.
+Choosing a file or photo ends the offer immediately. Only fixed control
+labels and the title Attachments leave the phone. The recipient, file,
+preview, caption and upload stay with the owner.
+Only the current choice can supply a preview. Closing the picker or
+leaving the conversation retires that choice. A late file or upload
+result cannot change or close a picker opened again.
+
 On the same loaded, unfiltered list, Ask Alpha can press **New message**
 to open the empty person search. In the launcher, the sheet keeps Ask
 Alpha in reach above the keyboard. It can fill **Find a person** and press

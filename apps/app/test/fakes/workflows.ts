@@ -181,6 +181,9 @@ export interface NativeDigestScene {
   settings?: "Saves" | "Unanswered";
   /** The result notification the owner tapped, until Alpha settles it. */
   notice?: Record<string, unknown>;
+  /** The resident restarts once between opening the result and settling its notification. */
+  restartBeforeSettlement?: string;
+  readonly settlementLeases?: (string | undefined)[];
 }
 
 // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
@@ -196,7 +199,18 @@ const keepsDigestSetting = (native: NativeDigestScene, lease: string, change: Pa
 export const alphaHostedDigests = (native: NativeDigestScene): Faked => (emit) => ({
   read: () => Promise.resolve({ snapshot: native.snapshot }),
   peekNotice: () => Promise.resolve({ notice: native.notice ?? null }),
-  settleNotice: () => {
+  settleNotice: ({ token, lease, questionLease }: { token: string; lease?: string; questionLease?: string }) => {
+    const ask = native.notice?.mode === "ask";
+    const offered = ask ? questionLease : lease;
+    native.settlementLeases?.push(offered);
+    if (native.restartBeforeSettlement !== undefined) {
+      native.snapshot = { ...native.snapshot, lease: native.restartBeforeSettlement };
+      delete native.restartBeforeSettlement;
+      emit("changed", {});
+    }
+    if (native.notice?.token !== token || offered !== native.snapshot.lease || (ask ? lease : questionLease) !== undefined) {
+      return Promise.reject(rejection("Digest notice or view changed"));
+    }
     delete native.notice;
     return Promise.resolve();
   },

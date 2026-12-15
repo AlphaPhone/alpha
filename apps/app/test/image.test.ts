@@ -19,7 +19,7 @@ import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningRequest, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningRequest, pixelSigningSecrets, prepareRetainedPackager, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -733,6 +733,26 @@ describe("Update an Alpha Pixel by cable, and get back (spec/app/image/index.md,
       .toEqual([[true, false], [true, false], [false, false], [false, false], [true, true], [false, true], [true, false]]);
     expect(otaArguments(["check", "--channel", "other.json"])).toEqual(["check", "--channel", "other.json"]);
   });
+
+  it('hashes the last byte of a stock archive larger than 2 GiB before refusing the wrong image (spec/release/os.md, "Story: Recover an image")', async () => {
+    // spec/release/os.md, "A phone falls back, when steady or interrupted, to the pinned stock factory image or to the known-good release"
+    const directory = scratch();
+    const file = join(directory, "os.json");
+    const archive = join(directory, "factory.zip");
+    const os = (...argv: string[]) => run("os", "--ledger", file, ...argv);
+    expect(await os("stage")).toMatchObject({ ok: true });
+    const before = readFileSync(file, "utf8");
+    const fallback = () => os("fallback", "--to", "stock", "--image", archive);
+    expect(await fallback()).toMatchObject({ ok: false, tag: "InputUnreadable" });
+
+    writeFileSync(archive, "");
+    truncateSync(archive, 2 ** 31);
+    writeFileSync(archive, "x", { flag: "a" });
+    const refused = await fallback();
+    expect(refused).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+    expect(refused.ok ? "" : refused.said).toContain("4ec7c05249cde176c7277af25f400dc66e87fabf7158179a191562d4338c42d3");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  }, 120_000);
 
   it("keeps the image's updater off until every gate passed, and records a drill only once it was run (spec/release/os.md, \"Story: Enrol the image's updater\"; spec/release/os.md, \"Story: Run the drills\")", async () => {
     const directory = scratch();
@@ -2694,6 +2714,56 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     execFileSync("zip", ["-qrX", join(directory, `${name}.zip`), "."], { cwd: root });
     return join(directory, `${name}.zip`);
   };
+
+  it("requests device FEC once for a retained Pixel pair and refuses other invocations", () => {
+    // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
+    const work = join(realpathSync(scratch()), "space $(exit 1)");
+    const root = join(work, "tools");
+    const binary = join(root, "bin/ota_from_target_files");
+    const record = join(work, "calls");
+    mkdirSync(work, { mode: 0o700 });
+    mkdirSync(root, { mode: 0o700 });
+    mkdirSync(dirname(binary), { mode: 0o755 });
+    const recorder = '#!/bin/sh\nset -eu\ntest -z "${INHERITED_HINT-}"\nprintf "%s\\n" "$@" >>../calls\nexit 17\n';
+    writeFileSync(binary, recorder, { mode: 0o755 });
+    const enrolled = JSON.parse(readFileSync(place("../../infra/pixel-release/image/inputs.json"), "utf8")) as { tools: string };
+    const from = digest("retained");
+    const to = digest("target");
+    const source = join(work, `previous-${from}.zip`);
+    const destination = zipped(work, `previous-${to}`, { "SYSTEM/build.prop": "ro.build.version.sdk=37\nro.build.version.release=17\n" });
+    const older = zipped(work, "older", { "SYSTEM/build.prop": "ro.build.version.sdk=36\nro.build.version.release=16\n" });
+    const install = () => prepareRetainedPackager(root, enrolled.tools, [destination]);
+    expect(() => prepareRetainedPackager(root, digest("other"), [destination])).toThrow("protected signer image");
+    expect(() => prepareRetainedPackager(root, enrolled.tools, [destination, older])).toThrow("Android 17");
+    rmSync(binary);
+    symlinkSync(destination, binary);
+    expect(install).toThrow("executable");
+    rmSync(binary);
+    writeFileSync(binary, recorder, { mode: 0o600 });
+    expect(install).toThrow("executable");
+    rmSync(binary);
+    writeFileSync(binary, recorder, { mode: 0o755 });
+    const tool = join(install(), "ota_from_target_files");
+    expect(install).toThrow("EEXIST");
+    expect(statSync(tool).mode & 0o777).toBe(0o500);
+    const cwd = mkdtempSync(join(work, ".retained-ota-"));
+    const output = join(cwd, "package", `incremental-${from}-${to}.zip`);
+    const key = "/dev/shm/alpha-os-ota-0123456789abcdef/releasekey";
+    const args = ["-p", root, "-k", key, "-i", source, destination, output];
+    const invoke = (argv: string[]) => spawnSync(tool, argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      env: { INHERITED_HINT: "must not reach the signer" } });
+    for (const other of [args.slice(0, 4).concat([destination, output]), [...args, "--enable_fec_computation"],
+      args.with(1, work), args.with(3, key + ".pk8"), args.with(4, "--downgrade"), args.with(5, destination),
+      args.with(6, join(work, "other.zip")), args.with(7, output + ".tmp")]) {
+      const refused = invoke(other);
+      expect(refused.status, refused.stderr).toBe(64);
+    }
+    expect(existsSync(record)).toBe(false);
+    const result = invoke(args);
+    expect(result.status, result.stderr).toBe(17);
+    expect(readFileSync(record, "utf8").trimEnd().split("\n")).toEqual(["-p", root, "-k", key, "--enable_fec_computation", "-i", source, destination, output]);
+    expect(readFileSync(binary, "utf8")).toBe(recorder);
+  }, 30_000);
 
   it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing", async () => {
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"

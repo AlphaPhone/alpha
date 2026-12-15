@@ -2112,11 +2112,11 @@ private fun CalendarFormPage(
     onViewportPlaced: (LayoutCoordinates) -> Unit,
 ) {
     val destination = draft.destination(writableCalendars)
-    val canSave = draft.canSave && destination != null
-    val quickDates = remember(today, draft.startDate) { draft.quickDates(today) }
+    val range = CalendarDateMath.computeDraftEpochRange(draft, zone)
+    val canSave = draft.canSave && destination != null && range != null
+    val quickDates = remember(today, draft.startDate, draft.timingLocked) { draft.quickDates(today) }
     val dates = rememberLazyListState()
-    val (startMs, endMs) = CalendarDateMath.computeDraftEpochRange(draft, zone)
-    val durationLabel = CalendarDateMath.durationLabel(startMs, endMs)
+    val durationLabel = range?.let { CalendarDateMath.durationLabel(it.first, it.second) }
 
     Scaffold(
         containerColor = palette.canvas,
@@ -2316,6 +2316,11 @@ private fun CalendarFormPage(
                 }
 
                 if (!draft.isAllDay) {
+                    if (range == null) {
+                        Text("Choose times that occur once and end after the start.", color = palette.danger)
+                    } else if (draft.timingLocked) {
+                        Text("The clock times overlap. Calendar keeps the original start and end.", color = palette.secondary)
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2343,7 +2348,7 @@ private fun CalendarFormPage(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = CalendarDateMath.formatTime(startMs, zone),
+                                    text = CalendarDateMath.formatWallTime(draft.startHour, draft.startMinute),
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -2376,13 +2381,13 @@ private fun CalendarFormPage(
                             Spacer(Modifier.width(34.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "End - $durationLabel",
+                                    text = if (durationLabel == null) "End" else "End - $durationLabel",
                                     fontSize = 13.sp,
                                     color = palette.muted,
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = CalendarDateMath.formatTime(endMs, zone),
+                                    text = CalendarDateMath.formatWallTime(draft.endHour, draft.endMinute),
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.foreground,
@@ -2426,7 +2431,7 @@ private fun CalendarFormPage(
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                             ) {
                                 Text(
-                                    text = CalendarDateMath.numericDate(Instant.ofEpochMilli(endMs).atZone(zone).toLocalDate()),
+                                    text = CalendarDateMath.numericDate(draft.endDate),
                                     fontSize = 15.sp,
                                     color = palette.foreground,
                                 )
@@ -2468,6 +2473,7 @@ private fun CalendarFormPage(
                     )
                     Switch(
                         checked = draft.isAllDay,
+                        enabled = !draft.timingLocked,
                         onCheckedChange = onAllDayChange,
                         modifier = Modifier.draftControl(CalendarDraftControl.AllDay, onControlPlaced),
                         colors = SwitchDefaults.colors(

@@ -115,7 +115,7 @@ public final class AlphaLocalAgentRunner {
   private Process childProcess;
   private ScheduledFuture<?> watchdogTask;
   private ScheduledFuture<?> restartTask;
-  enum LaunchReason { START, RESTART, PREFERENCES }
+  enum LaunchReason { START, RESTART, PREFERENCES, HANDOFF }
 
   // A queued replacement must be identifiable before the serial worker picks it up.
   // spec/app/account/provider.md, "A key is secret, and what the page asks of the phone names the revision it was made on"
@@ -292,8 +292,14 @@ public final class AlphaLocalAgentRunner {
     AlphaDirectConfigStore.LlmConfig activeDirect = directLlm != null && directLlm.isUsable() ? directLlm : null;
     var inputs = new LaunchInputs(envCopy, consent, activeDirect);
     synchronized (lifecycleLock) {
-      if (reason == LaunchReason.START && (status.phase() == Phase.STARTING || status.phase() == Phase.RUNNING)
-        && Objects.equals(activeOwner, owner)) return;
+      if (reason == LaunchReason.HANDOFF || reason == LaunchReason.PREFERENCES) {
+        if (owner == null) return;
+        if (matchesOwner(owner) && exhausted()
+            && (reason == LaunchReason.HANDOFF || Objects.equals(activeDirect, requested.directLlm()))) return;
+      }
+      if ((reason == LaunchReason.START || reason == LaunchReason.HANDOFF)
+          && (status.phase() == Phase.STARTING || status.phase() == Phase.RUNNING)
+          && Objects.equals(activeOwner, owner)) return;
       if (reason == LaunchReason.PREFERENCES && status.phase() == Phase.STARTING && matchesOwner(owner)
           && inputs.equals(requested)) return;
       activeOwner = owner;

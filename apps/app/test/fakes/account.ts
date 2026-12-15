@@ -91,7 +91,7 @@ export interface AccountScene {
   /** Explicit flag actually received on each resident start, excluding transport starts. */
   agentResidentStarts: (boolean | undefined)[];
   agentStopCalls: number;
-  pendingAgentStop?: "Cancelled" | "Erased" | "ForChange";
+  pendingAgentStop?: "Cancelled" | "Erased" | "ForChange" | "JoinedChange";
   lostStopReads?: number;
   maskStoppedAgent?: boolean;
   settlingStop?: boolean;
@@ -733,12 +733,16 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         if (!confirm) reviewedStop = scene.pendingAgentStop;
         return Promise.resolve({ purpose: scene.pendingAgentStop ?? "" });
       },
-      stop: (options?: { readonly temporary?: boolean; readonly resident?: boolean; readonly erasing?: boolean }) => {
+      stop: (options?: { readonly temporary?: boolean; readonly resident?: boolean; readonly erasing?: boolean; readonly cancelledJoin?: boolean }) => {
         scene.agentStopCalls += 1;
         const answered = currentStatus();
         if (options?.resident) {
           if (reviewedStop !== scene.pendingAgentStop) return Promise.resolve({ ...answered, state: "unavailable", available: false } as const);
-          scene.pendingAgentStop = options.temporary ? "ForChange" : options.erasing ? "Erased" : "Cancelled";
+          const purpose = options.temporary ? (options.cancelledJoin ? "JoinedChange" : "ForChange") : options.erasing ? "Erased" : "Cancelled";
+          if (reviewedStop && reviewedStop !== purpose && purpose !== "Erased") {
+            return Promise.resolve({ ...answered, state: "unavailable", available: false } as const);
+          }
+          scene.pendingAgentStop = purpose;
           reviewedStop = scene.pendingAgentStop;
         }
         if (scene.agentStopRefused) return Promise.resolve(answered);

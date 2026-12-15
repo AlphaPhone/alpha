@@ -56,7 +56,7 @@ pure val atValues = Set(0, 4000, 20000)
 pure val nowValues = Set(0, 4000, 20000, 40000)
 
 pure def forgotten(showing: bool, s: Carrier): Carrier =
-  { ...initial, showing: showing, read: T::retire(s.read), eidRead: T::retire(s.eidRead), copying: T::retire(s.copying) }
+  { ...initial, showing: showing, read: { read: R::drop(s.read.read), due: 0 }, eidRead: T::retire(s.eidRead), copying: T::retire(s.copying) }
 ```
 
 ### The owner asks for the identifiers, the EID and a copy; the phone shows and hides the page and answers each read and copy
@@ -73,12 +73,17 @@ pure def answers(by: Sender): bool = by == Phone
 
 ### Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused
 
-While the page is hidden, no identifier read is in flight.
+While the page is hidden, no identifier read is in flight. Each visit starts
+with the identifier read idle under its last ticket. Only while the phone
+shows that untouched guidance can standalone Settings offer Back to General
+to Ask Alpha. Asking for identifiers ends the offer even if the read fails.
 
 ```quint
 pure def canShow(s: Carrier, by: Sender): bool = answers(by) and not(s.showing)
 
 pure def show(s: Carrier, by: Sender): Carrier = forgotten(true, s)
+
+pure def guidanceOnly(s: Carrier): bool = s.showing and s.read.read.status == R::Idle
 
 pure def canHideCarrier(s: Carrier, by: Sender): bool = answers(by) and s.showing
 

@@ -469,6 +469,59 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   expect(await offer()).toContain("can’t use this screen");
 });
 
+it.each(accountBuilds)('Keeps login details out of the %s Browser and gives filling to Android (spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site")', async build => {
+  const { page, phone } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const offer = control("browser-autofill-bar");
+  const menu = async (id: string) => {
+    await control("br-menu-btn").click();
+    expect(await offer.count()).toBe(0);
+    await control(id).click();
+  };
+  const open = async (url: string) => {
+    await control("br-url-pill").click();
+    const address = control("browser-address-input");
+    await address.fill(url);
+    await address.press("Enter");
+    await control("browser-article").waitFor();
+  };
+  const site = "https://bank.example.com/signin";
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Browser");
+  await open(site);
+  expect(await offer.count()).toBe(0);
+  await menu("br-menu-passwords");
+  await control("pw-unlock-btn").click();
+  await control("passwords-sheet-close").click();
+  expect(await phone.innerText()).not.toContain("alex@example.com");
+  expect(await offer.count()).toBe(build === "native" ? 0 : 1);
+  await menu("br-menu-passwords");
+  await control("pw-autofill-btn").click();
+  expect(await control("pw-autofill-btn").innerText()).toContain("Use for autofill");
+  await control("passwords-sheet-close").click();
+  expect(await offer.count()).toBe(build === "native" ? 0 : 1);
+  if (build === "launcher") {
+    await offer.getByRole("button", { name: "Dismiss login autofill" }).click();
+    expect(await offer.count()).toBe(0);
+    await menu("br-menu-reload");
+    await offer.getByRole("button", { name: "Fill bank.example.com login" }).click();
+    expect(await control("passwords-sheet").count()).toBe(1);
+    await control("passwords-sheet-close").click();
+    expect(await phone.getByLabel("Site username").inputValue()).toBe("");
+    expect(await phone.getByLabel("Site password").inputValue()).toBe("");
+  }
+  for (const url of ["http://bank.example.com/signin", "https://other.bank.example.com/signin", "https://bank.example.com:8443/signin"]) {
+    await open(url);
+    expect(await offer.count()).toBe(0);
+  }
+  await menu("br-menu-private-tab");
+  const search = control("browser-newtab-search");
+  await search.fill(site);
+  await search.press("Enter");
+  await control("browser-login-form").waitFor();
+  expect(await offer.count()).toBe(0);
+});
+
 it.each(accountBuilds)('Keeps Back with the front Browser layer and selected tab in %s (spec/app/browser/index.md, "One layer at a time covers the page, and Back uncovers it"; spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page")', async build => {
   const { page, phone, ask, scenario } = await preview("index");
   if (build === "native") await selectNativeBuild(page);
@@ -699,8 +752,21 @@ it('Lets Ask Alpha inspect local PDFs and images and return from a nested native
   const inspect = async (kind: "PDF" | "image", name: string) => {
     const open = `Open ${kind} in position 2`;
     const listing = await ask("What controls are visible");
-    expect(listing.match(/Open [^,]+ in position \d+/g)).toEqual([open]);
+    const textRow = "Open text in position 3";
+    expect(listing.match(/Open [^,]+ in position \d+/g)).toEqual(kind === "PDF" ? [open, textRow] : [open]);
     expect(listing).not.toMatch(/\.pdf|\.txt|\.jpg|\.mp4|\.m4a/i);
+    if (kind === "PDF") {
+      await submit(`Press ${textRow}`);
+      await phone.getByRole("dialog").getByRole("button", { name: "release-checklist.txt", exact: true }).waitFor();
+      const firstCard = phone.getByRole("dialog").locator('[data-proto-id="files-pv-textcard-0"]');
+      await firstCard.waitFor();
+      const textControls = await ask("What controls are visible");
+      expect(textControls).toContain("Close preview");
+      expect(textControls).not.toMatch(/release-checklist|tokens\.css/);
+      await submit("Press Close preview");
+      await firstCard.waitFor({ state: "detached" });
+      expect(await ask("What controls are visible")).toBe(listing);
+    }
     await submit(`Press ${open}`);
     const previewTitle = phone.getByRole("dialog").getByRole("button", { name, exact: true });
     await previewTitle.waitFor();
@@ -1050,10 +1116,18 @@ it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews nati
   expect(await button("Resume event draft").count()).toBe(0);
 });
 
+// spec/app/calendar/index.md, "Story: Look at an event"
 it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
-  const { phone, page } = await preview("index");
+  const { phone, page, ask, submit } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const invitation = await ask("What controls are visible");
+  expect(invitation).toContain("Open invitation in position 1");
+  expect(invitation).not.toMatch(/Accept|Decline|Firmware Demo/);
+  await submit("Press Open invitation in position 1");
+  expect(await control("cal-ev-rsvp").innerText()).toContain("Invited");
+  expect(await ask("What controls are visible")).not.toMatch(/Going|Maybe|Firmware Demo|Main Auditorium/);
+  await phone.locator('[data-act="cal-close-detail"]').click();
   await control("cal-block-cal-rem-1").click();
   await control("cal-rem-done").click();
   await control("cal-rem-reopen").click();
@@ -2003,6 +2077,26 @@ it.each([
   expect(await review.count()).toBe(0);
   expect(await confirm.count()).toBe(0);
   expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
+});
+
+// spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/message.md, "Story: Read a message")', async () => {
+  const { ask, phone, page } = await preview("inbox");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
+  const summary = await ask("What controls are visible");
+  expect(summary).toContain("Open email in position 1");
+  expect(summary).not.toMatch(/Maya Chen|Hardware demo timing/);
+  await phone.locator('[data-act="asst-open-typing"]').click();
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  expect(await prompt.evaluate(field => field === document.activeElement)).toBe(true);
+  await page.keyboard.type("Press Open email in position 1");
+  await page.keyboard.press("Enter");
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  await review.getByRole("button", { name: "Approve" }).click();
+  expect(await phone.locator('[data-proto-id="inbox-msg-header"]').innerText()).toContain("Hardware demo timing");
+  const reader = await ask("What controls are visible");
+  expect(reader).toContain("Back to Inbox");
+  expect(reader).not.toMatch(/Maya Chen|Can we move Thursday|Open email in position/);
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {

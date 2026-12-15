@@ -861,6 +861,15 @@ offers Email, the phone's share sheet (which, where the phone has none,
 copies the text) and Copy link, as v119's did (maps/share.ts:6), and closes
 once one is chosen.
 
+In an ordinary standalone place card, **Back** and **Close place**
+return to the same map or the search that opened the card. Ask Alpha
+checks that the original card left the screen and that the expected
+view appeared. **Share** opens only the local share panel. The only
+control offered there is **Close share**, which restores the same
+place card. The owner alone chooses a destination. No address, place
+name, link or destination accompanies the offer. A change of account,
+place or visit retires the controls.
+
 ```quint
 pure def canHandOn(m: Maps, kind: HandOff): bool =
   m.place > 0 and onScreen(m) and (kind == EtaShare implies (m.trip.route != 0 and (mode(m) == Directions or mode(m) == Navigating)))

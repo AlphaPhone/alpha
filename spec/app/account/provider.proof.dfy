@@ -168,3 +168,23 @@ lemma giveUp_ensures(s: Provider, now: int)
   var after := giveUp(s, now);
   if s.holding || s.work.Waiting? { assert after.out[0] == Effect.ReleaseAgent; assert after.out[0] in after.out; }
 }
+
+lemma deadlineElapsed_ensures(s: Provider, ticket: int, anchor: int, elapsed: int)
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> alwaysOwnKeyNeedsASavedKey(deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> alwaysAnOfferFitsWhatWasChecked(deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> alwaysTheRequestFitsItsForm(deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> alwaysAKeyIsUsedOnlyAsOffered(deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepTheProviderChangesOnlyOnThePhonesWord(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepEveryRequestTakesTheNextNumber(s, deadlineElapsed(s, ticket, anchor, elapsed).state, deadlineElapsed(s, ticket, anchor, elapsed).out))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepCheckingAKeyChangesNoKey(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepOwnKeyIsSelectedOnlyAfterItsDisclosure(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepSavingAKeyNotInUseNeverHoldsTheAgent(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state, deadlineElapsed(s, ticket, anchor, elapsed).out))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepEveryChangeFollowsAConfirmedChoice(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state, deadlineElapsed(s, ticket, anchor, elapsed).out))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepAChangeToWhatTheAgentRunsOnWaitsForIt(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state, deadlineElapsed(s, ticket, anchor, elapsed).out))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepTheAgentIsLetGoWhenTheChangeEnds(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state, deadlineElapsed(s, ticket, anchor, elapsed).out))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepTheAgentIsHeldOnlyOnItsWord(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepRemovingTheKeyNeverSwitchesToCloud(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state))
+  ensures (inv(s) ==> canDeadlineElapsed(s, ticket, anchor, elapsed) ==> stepErasingLeavesNoKey(s, "deadlineElapsed", deadlineElapsed(s, ticket, anchor, elapsed).state))
+{
+  giveUp_ensures(s, anchor + elapsed);
+}

@@ -354,6 +354,34 @@ public final class AlphaHeadlessUpdateDispatchTest {
         manager.cancel(posted.getTag(), posted.getId());
     }
 
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    public void digestRowsLeasesAndNoticeTokensRequireAnUnlockedWorkflowsOrCoreCaller() throws Exception {
+        var policy = AlphaSuitePolicy.defaults();
+        String[] methods = {"read", "peekNotice", "settleNotice", "syncManual", "setBackground", "enableNotifications"};
+        configureInteractiveUnlockedDevice(app, true, false, false, true);
+        for (String caller : new String[] {null, "", "ai.alphacompute.native.notes", "ai.alphacompute.inbox",
+                "ai.alphacompute.settings", "ai.alphacompute.workflows.other"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("UNAUTHORIZED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+        configureInteractiveUnlockedDevice(app, true, true, true, true);
+        for (String caller : new String[] {AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.workflows", "ai.alphacompute.native.workflows"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("LOCKED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+    }
+
     @Test
     public void notificationPolicyAndHistoryRequireTheUnlockedSettingsCaller() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();

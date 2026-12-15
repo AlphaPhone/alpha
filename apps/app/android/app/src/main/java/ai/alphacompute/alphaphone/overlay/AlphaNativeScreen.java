@@ -231,7 +231,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh", "Internal storage");
-    private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image) in position (" + ROW_ORDINAL + ")");
+    private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image|text) in position (" + ROW_ORDINAL + ")");
     private static final Pattern FILES_BREADCRUMB_POSITION = Pattern.compile("Open breadcrumb in position (?!1$)" + ROW_ORDINAL);
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
@@ -1494,6 +1494,9 @@ final class AlphaNativeScreen {
                 }
                 if ("photos".equals(app) && layer.startsWith("photos-")) {
                     return "Photos\n\nThis can play the selected video with sound.";
+                }
+                if ("inbox".equals(app) && ThinNotesObservation.isInboxEmailPosition(layer, control.role(), control.label())) {
+                    return "Inbox\n\nThis opens the email shown in that position on this phone. Gmail may mark it as read. Remote images may load if you allow them.";
                 }
                 if ("inbox".equals(app) && "Restore to Inbox".equals(control.label())) {
                     return "Inbox\n\nThis moves the open email back to the inbox in this account.";
