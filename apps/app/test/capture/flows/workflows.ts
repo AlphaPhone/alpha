@@ -13,10 +13,11 @@ const actions = (page: Page, label = "Workflow actions") => page.getByRole("butt
 const review = (page: Page) => page.getByRole("group", { name: "Review workflow change" });
 
 /** Opens Workflows from Home and waits for its list. */
-async function workflowsList({ page, open }: Capture) {
+async function workflowsList({ page, open, world }: Capture) {
   await open("Workflows");
   await page.getByRole("button", { name: "Filter workflows" }).waitFor();
-  await listed(page).or(page.getByText(/No workflows|couldn’t be read|Connect your remote agent/)).first().waitFor();
+  const status = world.signedIn ? /^(No workflows|Couldn’t load)$/ : /^Agent disconnected$/;
+  await listed(page).or(page.getByText(status)).first().waitFor();
 }
 
 /** Restarts the page, then comes back to the Workflows list from wherever Alpha reopens. */
@@ -510,7 +511,8 @@ export const workflows: AreaFlows = {
         await filter(page, "All types", "All");
         await page.getByRole("button", { name: "Filter workflows" }).click();
         await page.getByRole("button", { name: "Refresh list" }).click();
-        await page.getByText("Automations could not refresh").waitFor();
+        await page.getByRole("alert").filter({ hasText: "Automations unavailable" }).waitFor();
+        await row(page, "Monthly statement").waitFor();
         await shot("automations could not refresh, the rest still listed");
         world.workflows.failingPrompts = false;
         await page.getByRole("button", { name: "Filter workflows" }).click();
@@ -539,11 +541,11 @@ export const workflows: AreaFlows = {
           await page.getByRole("button", { name: "Refresh list" }).click();
         };
         await workflowsList(capture);
-        await page.getByText("No workflows yet").waitFor();
+        await page.getByText("No workflows", { exact: true }).waitFor();
         await shot("no workflows yet");
         failing.add("/api/workflow/removed-workflows");
         await refreshList();
-        await page.getByText("No workflows could be listed").waitFor();
+        await page.getByText("Couldn’t load", { exact: true }).waitFor();
         await shot("removed workflows unread: no workflows could be listed");
         for (const path of ["/api/workflow/workflows", "/api/triggers", "/api/scheduled-tasks"]) failing.add(path);
         await refreshList();
@@ -1938,7 +1940,7 @@ export const workflows: AreaFlows = {
         const { page, shot } = capture;
         await agent(page, "GET", /^\/api\/workflow\/(workflows|removed-workflows)$/, () => ({ json: { workflows: [] } }));
         await workflowsList(capture);
-        await page.getByText("No workflows yet").waitFor();
+        await page.getByText("No workflows", { exact: true }).waitFor();
         await shot("no automations and no workflows: the list is empty");
         await filter(page, "Prompts", "All");
         await page.getByText("No matches").waitFor();
@@ -3681,7 +3683,7 @@ export const workflows: AreaFlows = {
         const { page, shot } = capture;
         await page.waitForTimeout(45_000);
         await capture.open("Workflows");
-        await page.getByText("Connect your remote agent").first().waitFor({ timeout: 120_000 });
+        await page.getByText("Agent disconnected", { exact: true }).waitFor({ timeout: 120_000 });
         await page.getByRole("button", { name: "Add to Workflows" }).click();
         await page.getByLabel("Clock alarms").waitFor({ timeout: 60_000 });
         await page.waitForTimeout(800);
