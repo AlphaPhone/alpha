@@ -201,7 +201,8 @@ function libraryPlaceKey(state: FilesState): string {
 }
 
 function libraryVisit(state: FilesState): string {
-  return JSON.stringify([libraryPlaceKey(state), state.listing.ticket]);
+  const place = libraryPlaceKey(state);
+  return JSON.stringify([place, state.listing.ticket, place === "" ? state.storage.ticket : undefined]);
 }
 
 function refreshReadVisit(state: FilesState): string {
@@ -209,7 +210,7 @@ function refreshReadVisit(state: FilesState): string {
 }
 
 function libraryReadAllowed(state: FilesState): boolean {
-  return freeForDirectRead(state) && !state.missing && finding(state.search) === "NoFilter";
+  return freeForDirectRead(state) && finding(state.search) === "NoFilter";
 }
 
 function settledLibrary(state: FilesState): boolean {

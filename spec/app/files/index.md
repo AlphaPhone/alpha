@@ -387,6 +387,11 @@ position in the same storage read when the press is accepted. Ask Alpha
 confirms only when that volume's root and its own listing are ready.
 Volume names, identifiers and space measurements stay private.
 
+When a folder disappears, the warning on the start page belongs to
+the old folder. Its controls expire. Once storage is loaded, Ask Alpha
+can use the current start page again. A new storage read retires the
+previous All files and category buttons even if their labels stay the same.
+
 In an ordinary loaded standalone folder, Go to folder in path position N
 presses a fully visible ancestor in the breadcrumb path. Positions count
 from the storage root, including ancestors outside the visible part of the

@@ -320,7 +320,7 @@ export const files: AreaFlows = {
         await page.getByText("Android could not open this file").waitFor({ state: "detached", timeout: 15_000 });
         await onPhone((world) => { world.files.listMost = 1; });
         await options(page, "Refresh");
-        await page.getByText("Only part of this place could be read").waitFor();
+        await page.getByText("Partial listing", { exact: true }).waitFor();
         await shot("only part of the folder could be read");
         await onPhone((world) => { world.files.listMost = 5_000; });
         await options(page, "Browse storage");
@@ -332,8 +332,11 @@ export const files: AreaFlows = {
           world.files.stored.splice(world.files.stored.findIndex((one) => one.path === "Documents/Old"), 1);
           world.files.changed();
         });
-        await page.getByText("That folder is no longer there").waitFor();
+        await page.getByText("Folder removed", { exact: true }).waitFor();
         await shot("the folder showing was removed");
+        await tap(page, "All files");
+        await row(page, "Documents").waitFor();
+        await shot("back in the current storage after the folder disappeared");
       },
     },
     {
