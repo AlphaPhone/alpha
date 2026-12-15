@@ -168,6 +168,15 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
     const box = element.getBoundingClientRect();
     return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
   });
+  if (layer === "maps-place" && anchor.matches("section[aria-label='Place details'][data-alpha-maps-place-visit]")
+    && visible.some(({ control, element }) => control.role === "button" && control.label === "Close place" && !control.disabled
+      && screenFullyVisible(element))) {
+    const credits = seen.controls.find(({ element, near, control }) => near && control.role === "button" && control.label === "Map credits"
+      && element.matches("button[data-alpha-thin-control='maps-credits'][aria-expanded='false']")
+      && element.closest("section[aria-label='Maps']") === anchor.parentElement && destinations.has(element)
+      && !isScreenTargetProtected(element) && screenFullyVisible(element));
+    if (credits) visible.push(credits);
+  }
   const controls = layer !== "clock-alarm-draft" || seen.partial ? visible : visible.flatMap((field): ThinControl[] => {
     const { control, element } = field;
     if (control.role !== "field" || control.disabled || control.consequence !== undefined || field.sharedLabel !== undefined

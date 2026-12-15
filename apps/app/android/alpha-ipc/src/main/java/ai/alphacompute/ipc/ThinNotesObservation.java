@@ -891,6 +891,7 @@ public final class ThinNotesObservation {
             boolean slackThread = "slack-thread".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
             boolean mapsCredits = "maps-credits".equals(layer);
+            boolean mapsPlace = "maps-place".equals(layer);
             boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
                 case "telegram-composer" -> "Back to chats";
@@ -1440,8 +1441,8 @@ public final class ThinNotesObservation {
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || ("Recenter".equals(label) && (!canRecenter(profile, layer) || !namedButton))
-                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsCredits)
-                        || (mapsSearch && control.length() != 3)
+                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsPlace || mapsCredits)
+                        || ((mapsSearch || mapsPlace) && control.length() != 3)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (hasFilesLibraryPositionPrefix(label)
@@ -1603,6 +1604,8 @@ public final class ThinNotesObservation {
             if (mapsSearch && (lastMapResult > 0 || labels.contains("press Clear search"))
                 && (labels.contains("press Recenter") || allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label())))) return null;
             if (labels.contains("press Recenter") && labels.contains("press Retry map")) return null;
+            if (mapsPlace && labels.contains("press Map credits")
+                && allowed.stream().noneMatch(control -> "Close place".equals(control.label()) && control.id() != null)) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
@@ -1752,7 +1755,8 @@ public final class ThinNotesObservation {
                     || "Map credits".equals(label) || MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
                     || MAPS_RESULT.matcher(label).matches())));
             case "maps-place" -> maps(profile) && "button".equals(role)
-                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label) || "Resize place sheet".equals(label));
+                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label)
+                    || "Resize place sheet".equals(label) || "Map credits".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))

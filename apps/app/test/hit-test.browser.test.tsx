@@ -7643,6 +7643,23 @@ describe("Browser hit-test", () => {
       expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
       await expect.element(place.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
       await expect.element(searchSheet).not.toBeInTheDocument();
+      const card = place.element();
+      await expect.element(credits).toBeEnabled();
+      await request("launcher-place-credits-open");
+      await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-open" }));
+      await expect.element(panel).toBeVisible();
+      await request("launcher-place-credits-close");
+      await deviceReceipts(alpha, review).toEqual([
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-close" }),
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-credits-open" }),
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-map-current-result" }),
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-open" }),
+        expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-close" }),
+      ]);
+      await expect.element(panel).not.toBeInTheDocument();
+      expect(place.element()).toBe(card);
+      expect(drawn.querySelector("canvas.maplibregl-canvas")).toBe(canvas);
+      expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
     } finally {
       window.fetch = fetchFromPage;
     }
@@ -7839,6 +7856,36 @@ describe("Browser hit-test", () => {
       await actThin("Clear search");
       await expect.element(searchSheet.getByRole("button", { name: "Search harbour", exact: true })).toBeVisible();
       expect(before()).toEqual(searchActivity);
+      await searchSheet.getByRole("button", { name: "Search harbour", exact: true }).click();
+      await expect.element(result).toBeVisible();
+      await actThin("Open result in position 1");
+      const place = page.getByRole("region", { name: "Place details", exact: true });
+      await expect.element(place.getByRole("heading", { name: "Harbour Cafe", exact: true })).toBeVisible();
+      const card = place.element();
+      await expect.poll(() => Math.abs(card.getBoundingClientRect().bottom - section.getBoundingClientRect().bottom)).toBeLessThanOrEqual(1);
+      const placeActivity = before();
+      const placeOffer = thinOffer();
+      expect(placeOffer?.layer).toBe("maps-place");
+      expect(placeOffer?.controls.map(({ label }) => label)).toEqual(expect.arrayContaining(["Close place", "Map credits"]));
+      expect(JSON.stringify(placeOffer)).not.toMatch(privateMapDetails);
+      await actThin("Map credits");
+      await expect.element(panel).toBeVisible();
+      expect(thinOffer()).toMatchObject({ layer: "maps-credits", controls: [{ role: "button", label: "Map credits" }] });
+      const closeCredits = await actThin("Map credits");
+      await expect.element(panel).not.toBeInTheDocument();
+      expect(place.element()).toBe(card);
+      expect(mounted.querySelector("canvas.maplibregl-canvas")).toBe(replacement);
+      expect(before()).toEqual(placeActivity);
+      expect(thinBridge()?.perform(closeCredits)).toBe("refused");
+      const returned = thinOffer();
+      expect(returned?.layer).toBe("maps-place");
+      const staleCredits = returned?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
+      expect(staleCredits).not.toBe("");
+      await place.getByRole("button", { name: "Close place", exact: true }).click();
+      await expect.element(result).toBeVisible();
+      expect(thinBridge()?.perform(staleCredits)).toBe("refused");
+      await expect.element(panel).not.toBeInTheDocument();
+      await actThin("Clear search");
       // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"
       await actThin("Back");
       const maps = mapsArea.runtime(alpha);

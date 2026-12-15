@@ -4106,6 +4106,13 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(wrongCarrier, close));
         assertNull(ThinNotesObservation.offer(maps, close.replace("Map credits", "Provider attribution")));
         assertNull(ThinNotesObservation.offer(maps, close.replace("maps-credits", "maps-place")));
+        String place = open.replace("maps-browse", "maps-place").replace("]}", ",{\"role\":\"button\",\"label\":\"Close place\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"}]}");
+        assertEquals("Place details", ThinNotesObservation.offer(maps, place).publicTitle());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, place));
+        assertNull(ThinNotesObservation.offer(maps, place.replace("maps-place", "maps-place-name")));
+        assertNull(ThinNotesObservation.offer(maps, place.replace("Close place", "Directions")));
+        assertNull(ThinNotesObservation.offer(maps, place.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, place.replace("\"Map credits\"", "\"Map credits\",\"value\":\"private place\"")));
     }
 
     @Test public void admitsOnlyTheExactSignedVoicemailPlaybackButton() {

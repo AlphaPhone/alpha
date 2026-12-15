@@ -443,7 +443,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
     || state.question !== "NoQuestion" || state.explaining || state.fromEvent !== 0
     ? undefined : state.searching ? "maps-search" : "maps-browse";
-  const placeVisit = spot === undefined || placeReturnLayer === undefined ? undefined : mapPlaceVisit(state);
+  const placeVisit = spot === undefined || (placeReturnLayer === undefined && !(now === "Place" && info.infoOpen)) ? undefined : mapPlaceVisit(state);
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
   const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
@@ -619,15 +619,17 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
   const creditsLayer = source !== undefined && info.infoOpen ? mapsCreditsLayer : undefined;
   const thinCredits = standalone ? source : undefined;
   const launcherCredits = !standalone && source !== undefined;
+  const visit = useMemo(() => ({ source: source?.visit, open: info.infoOpen }), [source?.visit, info.infoOpen]);
   const toggleCredits = (button: HTMLButtonElement) => {
     const open = info.infoOpen;
     const destination = launcherCredits ? mapCreditsDestination(button, runtime, source, open) : undefined;
+    if (launcherCredits && !destination && claimScreenPress(button, () => Promise.resolve(false))) return;
     const moved = credits.send({ type: open ? "closeInfo" : "openInfo" });
     if (!launcherCredits) { void moved; return; }
     reportScreenPress(button, moved.then((result) => destination !== undefined && Exit.isSuccess(result) && (() => {
       const screen = seeScreen(button.ownerDocument);
       if (screen?.root === undefined) return false;
-      const anchor = open ? screen.root.querySelector('[data-alpha-thin-layer="maps-browse"]') : screen.root;
+      const anchor = open ? screen.root.querySelector(`[data-alpha-thin-layer="${source.layer}"]`) : screen.root;
       return anchor !== null && destination(anchor);
     })));
   };
@@ -646,10 +648,13 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
         <div data-alpha-thin-layer={creditsLayer} data-alpha-thin-describe={creditsLayer === undefined ? undefined : ""}
           className="pointer-events-auto relative -order-1 shrink-0">
           <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
+            data-screen-withheld={mode(state) === "Place" && source === undefined ? "" : undefined}
+            data-screen-fully-visible={source?.layer === "maps-place" ? "" : undefined}
             aria-controls={info.infoOpen ? creditsPanelId : undefined}
             data-alpha-thin-control={thinCredits ? info.infoOpen ? thinCredits.layer : mapsCreditsLayer : undefined}
             data-screen-press-receipt={launcherCredits ? "" : undefined}
-            ref={thinCredits ? (button) => bindMapCredits(button, runtime, thinCredits, info.infoOpen) : undefined}
+            ref={thinCredits ? (button) => bindMapCredits(button, runtime, thinCredits, info.infoOpen)
+              : launcherCredits ? (button) => button ? bindScreenControlVisit(button, visit) : undefined : undefined}
             onClick={(event) => toggleCredits(event.currentTarget)}><Info className="size-5" /></MapsRoundButton>
           {info.infoOpen && (
             <div id={creditsPanelId} role="dialog" aria-label="Map credits" data-screen-withheld={creditsLayer === undefined ? undefined : ""}
@@ -748,10 +753,12 @@ function bindOpenSearch(button: HTMLButtonElement | null, runtime: MapsRuntime, 
   }, source, "layout");
 }
 
-type MapCreditsSource = { readonly layer: "maps-browse" | "maps-search"; readonly visit: string };
+type MapSurfaceSource = { readonly layer: "maps-browse" | "maps-search"; readonly visit: string };
+type MapCreditsSource = MapSurfaceSource | { readonly layer: "maps-place"; readonly visit: string };
 
 function mapCreditsSource(state: State, standalone: boolean): MapCreditsSource | undefined {
   if (ordinaryBrowse(state)) return { layer: "maps-browse", visit: mapSurfaceVisit(state) };
+  if (ordinaryPlaceResize(state) && !state.restricted) return { layer: "maps-place", visit: placeResizeVisit(state) };
   if (!standalone || !ordinarySearch(state)) return undefined;
   return { layer: "maps-search", visit: mapSearchVisit(state) };
 }
@@ -763,10 +770,12 @@ function bindMapCredits(button: HTMLButtonElement | null, runtime: MapsRuntime, 
 }
 
 function mapCreditsDestination(button: HTMLButtonElement, runtime: MapsRuntime, source: MapCreditsSource, open: boolean) {
-  const root = button.closest(`[data-alpha-thin-layer='${source.layer}']`);
+  const place = source.layer === "maps-place";
+  const root = button.closest<HTMLElement>(place ? "section[aria-label='Maps']" : `[data-alpha-thin-layer='${source.layer}']`);
   const holder = button.parentElement;
   const canvas = root?.querySelector("canvas.maplibregl-canvas");
   if (!root || !holder || !canvas) return undefined;
+  const card = place ? root.querySelector<HTMLElement>(":scope > section[aria-label='Place details']") : null;
   const search = source.layer === "maps-search";
   const field = search ? root.querySelector<HTMLInputElement>("input[type='search']") : null;
   const sheet = search ? root.querySelector("[aria-label='Search results']") : null;
@@ -778,6 +787,8 @@ function mapCreditsDestination(button: HTMLButtonElement, runtime: MapsRuntime, 
     const body = panel();
     const currentSource = mapCreditsSource(map, search);
     return currentSource?.layer === source.layer && currentSource.visit === source.visit && map.link.surface === "Drawn"
+      && (!place || (card !== null && card.dataset.alphaMapsPlaceVisit === mapPlaceVisit(map) && sheetAtRest(root, card)
+        && (shown || (card.dataset.alphaThinLayer === "maps-place" && visiblePlaceClose(card)))))
       && (!search || (field !== null && sheet !== null && root.contains(field) && root.contains(sheet) && field.value === query))
       && credits.drawn && credits.plane === map.link.plane && credits.infoOpen === shown
       && button.getAttribute("aria-expanded") === String(shown) && (shown
@@ -786,7 +797,12 @@ function mapCreditsDestination(button: HTMLButtonElement, runtime: MapsRuntime, 
   };
   if (!current(open)) return undefined;
   return (anchor: Element) => root.contains(canvas) && holder.contains(button) && current(!open)
-    && (open ? anchor === root && !before?.isConnected : anchor === holder && (panel()?.getClientRects().length ?? 0) > 0);
+    && (open ? anchor === (card ?? root) && !before?.isConnected : anchor === holder && (panel()?.getClientRects().length ?? 0) > 0);
+}
+
+function visiblePlaceClose(card: Element): boolean {
+  const close = card.querySelector<HTMLButtonElement>("button[aria-label='Close place'][data-alpha-thin-control]");
+  return close !== null && !close.disabled && !isScreenTargetProtected(close) && screenFullyVisible(close);
 }
 
 function bindClearSearch(button: HTMLButtonElement | null, runtime: Shown<ScreenMachine | CreditsMachine | Atlas | Resident>["runtime"], state: State, typed: string) {
@@ -819,7 +835,7 @@ function placeKindVisit(state: State) {
   return settledSearch(state) && state.query === "" && state.search.status === "Idle" ? mapSearchVisit(state) : undefined;
 }
 
-type RecenterSource = MapCreditsSource & Pick<Seen, "view" | "showings" | "here"> & { readonly session: number };
+type RecenterSource = MapSurfaceSource & Pick<Seen, "view" | "showings" | "here"> & { readonly session: number };
 
 function recenterVisit(state: State) {
   if (!canUseMyLocation(state) || !allows(state.link.location) || state.link.surface !== "Drawn"
@@ -1121,7 +1137,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   return (
     <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
       data-alpha-thin-layer={placeLayer} data-alpha-thin-ready={placeLayer === undefined ? undefined : placeReady}
-      data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={directionsVisit}>
+      data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={sharingPlace || state.renaming ? undefined : visit}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" resizeFrame={resizeFrame} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div className="flex items-start gap-2">
