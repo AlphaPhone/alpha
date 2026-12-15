@@ -689,8 +689,11 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["slack-thread", "Thread"],
     ["slack-options", "Slack options"],
     ["slack-conversation-options", "Conversation options"],
+    ["slack-info", "Conversation info"],
+    ["slack-attachments", "Attachments"],
   ])],
   ["telegram", new Map([
+    ["telegram-attachments", "Attachments"],
     ["telegram-chat", "Chat"],
     ["telegram-options", "Telegram options"],
     ["telegram-chat-options", "Chat options"],

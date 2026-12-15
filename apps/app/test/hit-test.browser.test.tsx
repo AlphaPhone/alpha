@@ -9860,17 +9860,41 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(workspaceOptions ?? "")).toBe("refused");
     await inspectSlackMenu("Conversation options", "slack-conversation-options", "Mute conversation");
     await inspectAttachments("slack", slackField);
+    const originalSlack = slackField.element();
+    const originalTimeline = document.querySelector("[data-alpha-slack-conversation] [data-alpha-chat-scroller]");
+    await actThin("Conversation info");
+    const infoClose = page.getByRole("button", { name: "Close channel info", exact: true });
+    await expect.element(infoClose).toBeVisible();
+    const infoSheet = thinBridge()?.read();
+    expect(infoSheet?.offer).toMatchObject({ view: "slack", layer: "slack-info", controls: [
+      { role: "button", label: "Close channel info", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(infoSheet)).not.toMatch(/fixture-confidential-channel|Slack history stays private|Mute|T724311|U724392/u);
+    const staleCloseInfo = infoSheet?.offer?.controls[0]?.id ?? "";
+    await infoClose.click();
+    await expect.element(infoClose).not.toBeInTheDocument();
+    await actThin("Conversation info");
+    expect(thinBridge()?.perform(staleCloseInfo)).toBe("refused");
+    await actThin("Close channel info");
+    await expect.element(infoClose).not.toBeInTheDocument();
+    expect(slackField.element()).toBe(originalSlack);
+    await expect.element(slackField).toHaveValue("");
+    expect(originalTimeline).not.toBeNull();
+    expect(document.querySelector("[data-alpha-slack-conversation] [data-alpha-chat-scroller]")).toBe(originalTimeline);
     const slackConversation = thinBridge()?.read();
     expect(slackConversation?.offer).toMatchObject({ view: "slack", layer: "slack-composer", controls: [
       { role: "button", label: "Back to conversations", id: expect.any(String) as unknown },
+      { role: "button", label: "Conversation info", id: expect.any(String) as unknown },
       { role: "button", label: "Conversation options", id: expect.any(String) as unknown },
       { role: "button", label: "Attach media", id: expect.any(String) as unknown },
       { role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown },
     ] });
     expect(JSON.stringify(slackConversation)).not.toMatch(/fixture-confidential-channel|Slack history stays private|private-picker-file|Owner caption|Send file|T724311|U724392/u);
     const slackBackId = slackConversation?.offer?.controls[0]?.id ?? "";
-    const conversationOptions = slackConversation?.offer?.controls[1]?.id ?? "";
+    const conversationOptions = slackConversation?.offer?.controls.find(({ label }) => label === "Conversation options")?.id ?? "";
+    const infoTrigger = slackConversation?.offer?.controls.find(({ label }) => label === "Conversation info")?.id ?? "";
     await slackField.fill(" ");
+    expect(thinBridge()?.perform(infoTrigger)).toBe("refused");
     expect(thinBridge()?.perform(conversationOptions)).toBe("refused");
     expect(thinBridge()?.perform(slackBackId)).toBe("refused");
     await expect.element(slackField).toHaveValue(" ");

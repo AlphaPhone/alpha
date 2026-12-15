@@ -913,6 +913,7 @@ public final class ThinNotesObservation {
             boolean slackSections = "slack-sections".equals(layer);
             boolean slackNewDm = SLACK_NEW_DM.equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
+            boolean slackInfo = "slack-info".equals(layer);
             boolean chatAttachments = "slack-attachments".equals(layer) || "telegram-attachments".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
             boolean mapsCredits = "maps-credits".equals(layer);
@@ -999,9 +1000,9 @@ public final class ThinNotesObservation {
             if (inboxSearch && (!inbox || controls.length() < 2)) return null;
             if (slackSections && (!slack || controls.length() > SLACK_LIST_FILTERS.size() + 3)) return null;
             if (slackNewDm && (!slack || controls.length() != SLACK_NEW_DM_ROLES.size())) return null;
-            if (slackThread && (!slack || controls.length() != 1)) return null;
+            if ((slackThread || slackInfo) && (!slack || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
-            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 4)) return null;
+            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (slack ? 5 : 4))) return null;
             if (chatAttachments && (!(slack || telegram) || !layer.equals(profile.app().id() + "-attachments")
                 || controls.length() != 1)) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
@@ -1117,6 +1118,7 @@ public final class ThinNotesObservation {
                 case "messages-attachments" -> "Add to message";
                 case "slack-thread" -> "Thread";
                 case "slack-attachments", "telegram-attachments" -> "Attachments";
+                case "slack-info" -> "Conversation info";
                 case "telegram-chat" -> "Chat";
                 case "telegram-chat-options" -> "Chat options";
                 case "telegram-chat-search" -> "Search in chat";
@@ -1185,7 +1187,9 @@ public final class ThinNotesObservation {
                     if (id == null || control.length() != 3 || !role.equals(SLACK_NEW_DM_ROLES.get(label))) return null;
                 } else if (slackApp && SLACK_NEW_DM_ROLES.containsKey(label)) return null;
                 if ("Telegram options".equals(label) && !(telegramList && namedButton)) return null;
-                if ("Conversation options".equals(label) && !(slackApp && "slack-composer".equals(layer) && namedButton)) return null;
+                boolean slackTool = "Conversation options".equals(label) || "Conversation info".equals(label);
+                if (slackTool && !(slack && "slack-composer".equals(layer) && namedButton)) return null;
+                if (slackInfo != "Close channel info".equals(label) || (slackInfo && !namedButton)) return null;
                 if ("Attach media".equals(label) && !(composerBack != null && namedButton)) return null;
                 if (chatAttachments != "Close attachments".equals(label) || (chatAttachments && !namedButton)) return null;
                 if ("Message attachments".equals(label) && !(messageConversation && namedButton)) return null;
@@ -1397,7 +1401,7 @@ public final class ThinNotesObservation {
                 String wireValue = repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = (telegram && id != null && "button".equals(role) && telegramChatTools(layer, label))
-                    || (slackApp && "Conversation options".equals(label)) || "Attach media".equals(label);
+                    || slackTool || "Attach media".equals(label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 boolean notesDone = finishesNotesEditor(profile, layer, role, label);

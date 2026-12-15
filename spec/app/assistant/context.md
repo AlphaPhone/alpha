@@ -805,6 +805,12 @@ options in a loaded conversation with an empty draft. The button must still
 belong to that workspace and visit, and the open menu must belong to that
 button. The offer reports only the menu title. Workspace and conversation
 names, menu items and controls behind the menu stay private.
+In a loaded standalone Slack conversation with an empty draft, the
+header offers **Conversation info**. It opens the local details panel.
+Only **Close channel info** is offered there. Closing returns to the
+same conversation and empty composer. The title, topic, members and
+workspace stay out of the offer. Opening the panel from the owner's
+menu gives the agent no control of it.
 From the unfiltered, loaded Slack list in the launcher or app, Ask Alpha can
 open New message, fill Find a person and close the same sheet. The
 field searches the workspace directory. A fill confirms the local

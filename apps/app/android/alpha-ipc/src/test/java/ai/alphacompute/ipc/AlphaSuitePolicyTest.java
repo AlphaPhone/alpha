@@ -5259,6 +5259,22 @@ public final class AlphaSuitePolicyTest {
             {"role":"button","label":"Attach media","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}
             """;
         String full = composer.formatted(String.join(",", field, back.replace("Back to chats", "Back to conversations"), options, attach));
+        String info = options.replace("Conversation options", "Conversation info").replace("644ec0a6", "644ec0a7");
+        String withInfo = full.replace(options, options + "," + info);
+        var infoOffer = ThinNotesObservation.offer(slack, withInfo);
+        assertNotNull(infoOffer);
+        assertEquals(5, infoOffer.controls().size());
+        assertNull(ThinNotesObservation.offer(telegram, withInfo.replace("slack", "telegram")));
+        String closeInfo = composer.replace("slack-composer", "slack-info").formatted(info.replace("Conversation info", "Close channel info"));
+        var details = ThinNotesObservation.offer(slack, closeInfo);
+        assertNotNull(details);
+        assertEquals("Conversation info", details.publicTitle());
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("Close channel info", "View profile")));
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("\"controls\":[", "\"controls\":[" + field + ",")));
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("\"controls\":", "\"title\":\"Private channel\",\"controls\":")));
+        assertNull(ThinNotesObservation.offer(telegram, closeInfo.replace("\"view\":\"slack\"", "\"view\":\"telegram\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION), closeInfo));
         String chooser = composer.replace("slack-composer", "slack-attachments").formatted(attach.replace("Attach media", "Close attachments"));
         for (var profile : List.of(slack, telegram)) {
             String view = profile.app().id();

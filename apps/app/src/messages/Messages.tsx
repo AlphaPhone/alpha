@@ -35,7 +35,7 @@ import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx"
 import { NewMessageDock } from "./NewMessageDock.tsx";
 import { useNewRecipientTitle } from "./new-recipient.ts";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, useChatAttachments } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, useChatSheet } from "../assistant/thin-web-screen.ts";
 import { StandaloneView } from "../surface.ts";
 
 export interface MessagesProps {
@@ -883,7 +883,7 @@ function ReplyAttachments({ media, visit, current }: {
   visit: string | undefined;
   current: () => boolean;
 }) {
-  const thin = useChatAttachments("messages", visit, current);
+  const thin = useChatSheet("messages-attachments", visit, current);
   return <MessageAttachmentsMenu privateSheet media={media} thin={thin} />;
 }
 
