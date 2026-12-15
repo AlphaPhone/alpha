@@ -18,6 +18,7 @@
         <package android:name="ai.alphacompute.native.assistant" />
         <package android:name="ai.alphacompute.os.overlay" />
         <package android:name="ai.alphacompute.os.settings" />
+        <package android:name="ai.alphacompute.native.files" />
         <intent>
             <action android:name="ai.alphacompute.ipc.ACTION_PLATFORM_BROKER" />
         </intent>

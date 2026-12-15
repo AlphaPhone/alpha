@@ -1634,12 +1634,18 @@ final class AlphaNativeScreen {
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             visibilityEpoch++;
+            retireInitialCaptureTarget();
             cancelCameraTransition();
             forgetForeground();
         }
     };
 
-    private Visibility visibility;
+    private volatile Visibility visibility;
+    private final Object captureTargetLock = new Object();
+    private ActivityId captureTarget;
+    private boolean captureTargetSeenVisible;
+    private boolean captureTargetSoleVisible;
+    private boolean captureTargetRetired;
     private Target foreground;
     private volatile boolean unsupportedAospHomeVisible;
     private volatile long foregroundGeneration;
@@ -1726,7 +1732,68 @@ final class AlphaNativeScreen {
         }
         visibilityEpoch++;
         visibleActivities.clear();
+        resetInitialCaptureTarget();
         forgetForeground();
+    }
+
+    /**
+     * Binds live visibility monitoring to the single clear, unblocked activity observed by
+     * initial AssistStructure. Any subsequent invisibility of that activity or appearance of any
+     * other activity retires the target permanently for this visit.
+     */
+    void watchInitialCaptureTarget(ActivityId target) {
+        synchronized (captureTargetLock) {
+            if (visibility == null || target == null || !visibleActivities.stream().allMatch(target::equals)) {
+                captureTarget = null;
+                captureTargetSeenVisible = false;
+                captureTargetSoleVisible = false;
+                captureTargetRetired = true;
+                return;
+            }
+            captureTarget = target;
+            boolean seen = visibleActivities.contains(target);
+            captureTargetSeenVisible = seen;
+            captureTargetSoleVisible = seen && visibleActivities.size() == 1;
+            captureTargetRetired = false;
+        }
+    }
+
+    void retireInitialCaptureTarget() {
+        synchronized (captureTargetLock) {
+            captureTarget = null;
+            captureTargetSeenVisible = false;
+            captureTargetSoleVisible = false;
+            captureTargetRetired = true;
+        }
+    }
+
+    private void resetInitialCaptureTarget() {
+        synchronized (captureTargetLock) {
+            captureTarget = null;
+            captureTargetSeenVisible = false;
+            captureTargetSoleVisible = false;
+            captureTargetRetired = false;
+        }
+    }
+
+    boolean isInitialCaptureTargetClear(ActivityId expected) {
+        if (expected == null || visibility == null || !unlockedOwner() || PasswordSurfaces.visible()
+            || !allowsAssistScreenshotContext()) {
+            return false;
+        }
+        synchronized (captureTargetLock) {
+            return visibility != null && !captureTargetRetired && expected.equals(captureTarget)
+                && captureTargetSeenVisible && captureTargetSoleVisible;
+        }
+    }
+
+    private boolean allowsAssistScreenshotContext() {
+        try {
+            return (session.getUserDisabledShowContext()
+                & (VoiceInteractionSession.SHOW_WITH_ASSIST | VoiceInteractionSession.SHOW_WITH_SCREENSHOT)) == 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     String seeForeground(ActivityId activity, ComponentName component, int visibleCount) {
@@ -2525,6 +2592,17 @@ final class AlphaNativeScreen {
             if (visibility != this) return;
             ActivityId visible = info.getActivityId();
             if (visibleActivities.add(visible)) visibilityEpoch++;
+            synchronized (captureTargetLock) {
+                if (captureTarget != null && !captureTargetRetired) {
+                    if (visible.equals(captureTarget) && visibleActivities.size() == 1) {
+                        captureTargetSeenVisible = true;
+                        captureTargetSoleVisible = true;
+                    } else {
+                        captureTargetSoleVisible = false;
+                        captureTargetRetired = true;
+                    }
+                }
+            }
             if (unsupportedAospHome != null) {
                 if (visible.equals(unsupportedAospHome) && visibleActivities.size() == 1) unsupportedAospHomeVisible = true;
                 else retireUnsupportedAospHome();
@@ -2544,6 +2622,12 @@ final class AlphaNativeScreen {
             if (visibleActivities.remove(invisible)) {
                 visibilityEpoch++;
                 retireHud();
+            }
+            synchronized (captureTargetLock) {
+                if (captureTarget != null && invisible.equals(captureTarget)) {
+                    captureTargetSoleVisible = false;
+                    captureTargetRetired = true;
+                }
             }
             if (foreground != null && invisible.equals(foreground.activity())) forgetForeground();
             if (waiting != null && invisible.equals(waiting.destination())) cancelRefresh();

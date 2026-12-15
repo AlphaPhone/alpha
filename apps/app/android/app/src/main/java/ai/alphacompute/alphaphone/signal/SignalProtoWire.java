@@ -37,6 +37,17 @@ public final class SignalProtoWire {
     public static final int ENVELOPE_TYPE_UNIDENTIFIED_SENDER = 6;
     public static final int ENVELOPE_TYPE_PLAINTEXT_CONTENT = 8;
 
+    /** Fixed byte length of a Signal zkgroup ProfileKey. */
+    public static final int PROFILE_KEY_BYTES = 32;
+    /** Fixed byte length of a Signal Storage Service master key or storage key. */
+    public static final int STORAGE_KEY_BYTES = 32;
+
+    /** Signal SyncMessage.FetchLatest types from SignalService.proto. */
+    public static final int FETCH_LATEST_UNKNOWN = 0;
+    public static final int FETCH_LATEST_LOCAL_PROFILE = 1;
+    public static final int FETCH_LATEST_STORAGE_MANIFEST = 2;
+    public static final int FETCH_LATEST_SUBSCRIPTION_STATUS = 3;
+
     private static final byte PROVISION_CIPHER_VERSION = 0x01;
     private static final int PROVISION_IV_BYTES = 16;
     private static final int PROVISION_MAC_BYTES = 32;
@@ -65,8 +76,36 @@ public final class SignalProtoWire {
         String userAgent,
         byte[] profileKey,
         boolean readReceipts,
-        int provisioningVersion
-    ) {}
+        int provisioningVersion,
+        String accountEntropyPool,
+        byte[] masterKey
+    ) {
+        public ProvisionMessage {
+            profileKey = profileKey == null ? null : Arrays.copyOf(profileKey, profileKey.length);
+            masterKey = masterKey == null ? null : Arrays.copyOf(masterKey, masterKey.length);
+        }
+
+        public ProvisionMessage(
+            byte[] aciIdentityKeyPublic,
+            byte[] aciIdentityKeyPrivate,
+            byte[] pniIdentityKeyPublic,
+            byte[] pniIdentityKeyPrivate,
+            String aci,
+            String pni,
+            String number,
+            String provisioningCode,
+            String userAgent,
+            byte[] profileKey,
+            boolean readReceipts,
+            int provisioningVersion
+        ) {
+            this(
+                aciIdentityKeyPublic, aciIdentityKeyPrivate, pniIdentityKeyPublic, pniIdentityKeyPrivate,
+                aci, pni, number, provisioningCode, userAgent, profileKey, readReceipts, provisioningVersion,
+                null, null
+            );
+        }
+    }
 
     /** Parsed Signal WebSocket {@code Envelope} protobuf. */
     public record Envelope(
@@ -132,7 +171,7 @@ public final class SignalProtoWire {
     /** Parsed Signal {@code DataMessage.Delete} protobuf. */
     public record Delete(long targetSentTimestamp) {}
 
-    /** Parsed Signal {@code DataMessage} text, attachments, quote, reaction, delete, timer, and group payload. */
+    /** Parsed Signal {@code DataMessage} text, attachments, quote, reaction, delete, timer, profileKey, and group payload. */
     public record DataMessage(
         String body,
         long timestamp,
@@ -143,23 +182,68 @@ public final class SignalProtoWire {
         Quote quote,
         Reaction reaction,
         Delete delete,
-        int groupRevision
+        int groupRevision,
+        byte[] profileKey
     ) {
         public DataMessage {
+            groupMasterKey = groupMasterKey == null ? null : Arrays.copyOf(groupMasterKey, groupMasterKey.length);
             attachments = attachments == null ? List.of() : List.copyOf(attachments);
+            profileKey = (profileKey != null && profileKey.length == PROFILE_KEY_BYTES)
+                ? Arrays.copyOf(profileKey, PROFILE_KEY_BYTES)
+                : null;
+        }
+
+        public DataMessage(
+            String body,
+            long timestamp,
+            byte[] groupMasterKey,
+            List<AttachmentPointer> attachments,
+            int flags,
+            int expireTimer,
+            Quote quote,
+            Reaction reaction,
+            Delete delete,
+            int groupRevision
+        ) {
+            this(body, timestamp, groupMasterKey, attachments, flags, expireTimer, quote, reaction, delete, groupRevision, null);
         }
 
         public DataMessage(String body, long timestamp, byte[] groupMasterKey, List<AttachmentPointer> attachments) {
-            this(body, timestamp, groupMasterKey, attachments, 0, 0, null, null, null, 0);
+            this(body, timestamp, groupMasterKey, attachments, 0, 0, null, null, null, 0, null);
         }
 
         public DataMessage(String body, long timestamp, byte[] groupMasterKey) {
-            this(body, timestamp, groupMasterKey, List.of(), 0, 0, null, null, null, 0);
+            this(body, timestamp, groupMasterKey, List.of(), 0, 0, null, null, null, 0, null);
         }
     }
 
     /** Parsed Signal {@code SyncMessage.Sent} payload mirrored from a linked primary device. */
-    public record SyncSentMessage(String destinationServiceId, String destinationE164, long timestamp, DataMessage message) {}
+    public record SyncSentMessage(
+        String destinationServiceId,
+        String destinationE164,
+        long timestamp,
+        DataMessage message,
+        EditMessage editMessage
+    ) {
+        public SyncSentMessage(String destinationServiceId, String destinationE164, long timestamp, DataMessage message) {
+            this(destinationServiceId, destinationE164, timestamp, message, null);
+        }
+    }
+
+    /** Parsed Signal {@code SyncMessage.Keys} payload carrying Storage Service entropy or keys. */
+    public record SyncKeys(byte[] storageServiceKey, byte[] masterKey, String accountEntropyPool) {
+        public SyncKeys {
+            storageServiceKey = (storageServiceKey != null && storageServiceKey.length == STORAGE_KEY_BYTES)
+                ? Arrays.copyOf(storageServiceKey, STORAGE_KEY_BYTES)
+                : null;
+            masterKey = (masterKey != null && masterKey.length == STORAGE_KEY_BYTES)
+                ? Arrays.copyOf(masterKey, STORAGE_KEY_BYTES)
+                : null;
+            accountEntropyPool = (accountEntropyPool == null || accountEntropyPool.isBlank())
+                ? null
+                : accountEntropyPool.trim();
+        }
+    }
 
     /** Parsed Signal {@code SyncMessage.Read} receipt mirrored from another linked device. */
     public record SyncReadReceipt(String senderAci, long timestamp) {}
@@ -183,19 +267,40 @@ public final class SignalProtoWire {
         int inboxPosition,
         boolean archived,
         boolean hasInboxPosition,
-        SignalThumbnail thumbnail
+        SignalThumbnail thumbnail,
+        byte[] profileKey
     ) {
+        public ContactDetails {
+            profileKey = (profileKey != null && profileKey.length == PROFILE_KEY_BYTES)
+                ? Arrays.copyOf(profileKey, PROFILE_KEY_BYTES)
+                : null;
+        }
+
+        public ContactDetails(
+            String aci,
+            String number,
+            String name,
+            int expireTimer,
+            boolean blocked,
+            int inboxPosition,
+            boolean archived,
+            boolean hasInboxPosition,
+            SignalThumbnail thumbnail
+        ) {
+            this(aci, number, name, expireTimer, blocked, inboxPosition, archived, hasInboxPosition, thumbnail, null);
+        }
+
         public ContactDetails(String aci, String number, String name, int expireTimer, boolean blocked) {
-            this(aci, number, name, expireTimer, blocked, 0, false, false, null);
+            this(aci, number, name, expireTimer, blocked, 0, false, false, null, null);
         }
 
         public ContactDetails(String aci, String number, String name, int expireTimer, boolean blocked,
                               int inboxPosition, boolean archived) {
-            this(aci, number, name, expireTimer, blocked, inboxPosition, archived, inboxPosition >= 0, null);
+            this(aci, number, name, expireTimer, blocked, inboxPosition, archived, inboxPosition >= 0, null, null);
         }
 
         private ContactDetails withThumbnail(SignalThumbnail value) {
-            return new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived, hasInboxPosition, value);
+            return new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived, hasInboxPosition, value, profileKey);
         }
     }
 
@@ -251,10 +356,31 @@ public final class SignalProtoWire {
         boolean hasGroupsSync,
         SyncRequest syncRequest,
         SyncContacts syncContacts,
-        SyncGroups syncGroups
+        SyncGroups syncGroups,
+        SyncKeys syncKeys,
+        int fetchLatestType
     ) {
         public DecodedContent {
             syncReadReceipts = syncReadReceipts == null ? List.of() : List.copyOf(syncReadReceipts);
+        }
+
+        public DecodedContent(
+            DataMessage dataMessage,
+            SyncSentMessage syncSentMessage,
+            List<SyncReadReceipt> syncReadReceipts,
+            ReceiptMessage receiptMessage,
+            TypingMessage typingMessage,
+            EditMessage editMessage,
+            boolean hasContactsSync,
+            boolean hasGroupsSync,
+            SyncRequest syncRequest,
+            SyncContacts syncContacts,
+            SyncGroups syncGroups
+        ) {
+            this(
+                dataMessage, syncSentMessage, syncReadReceipts, receiptMessage, typingMessage, editMessage,
+                hasContactsSync, hasGroupsSync, syncRequest, syncContacts, syncGroups, null, FETCH_LATEST_UNKNOWN
+            );
         }
 
         public DecodedContent(
@@ -499,6 +625,12 @@ public final class SignalProtoWire {
         if (msg.pni() != null) writeStringField(out, 10, msg.pni());
         if (msg.pniIdentityKeyPublic() != null) writeBytesField(out, 11, msg.pniIdentityKeyPublic());
         if (msg.pniIdentityKeyPrivate() != null) writeBytesField(out, 12, msg.pniIdentityKeyPrivate());
+        if (msg.masterKey() != null && msg.masterKey().length == STORAGE_KEY_BYTES) {
+            writeBytesField(out, 13, msg.masterKey());
+        }
+        if (msg.accountEntropyPool() != null && !msg.accountEntropyPool().isBlank()) {
+            writeStringField(out, 15, msg.accountEntropyPool().trim());
+        }
         return out.toByteArray();
     }
 
@@ -516,6 +648,8 @@ public final class SignalProtoWire {
         byte[] profileKey = null;
         boolean readReceipts = false;
         int version = 0;
+        byte[] masterKey = null;
+        String accountEntropyPool = null;
 
         byte[] aciBinary = null;
         byte[] pniBinary = null;
@@ -538,6 +672,18 @@ public final class SignalProtoWire {
                 case 10 -> pni = readStringOrSkip(reader, wire);
                 case 11 -> pniPub = readBytesOrSkip(reader, wire);
                 case 12 -> pniPriv = readBytesOrSkip(reader, wire);
+                case 13 -> {
+                    byte[] rawMaster = readBytesOrSkip(reader, wire);
+                    if (rawMaster != null && rawMaster.length == STORAGE_KEY_BYTES) {
+                        masterKey = rawMaster;
+                    }
+                }
+                case 15 -> {
+                    String aep = readStringOrSkip(reader, wire);
+                    if (aep != null && !aep.isBlank()) {
+                        accountEntropyPool = aep.trim();
+                    }
+                }
                 case 17 -> aciBinary = readBytesOrSkip(reader, wire);
                 case 18 -> pniBinary = readBytesOrSkip(reader, wire);
                 default -> reader.skip(wire);
@@ -553,7 +699,8 @@ public final class SignalProtoWire {
             pni = decodeServiceIdBinary(pniBinary, true);
         }
         return new ProvisionMessage(
-            aciPub, aciPriv, pniPub, pniPriv, aci, pni, number, provisioningCode, userAgent, profileKey, readReceipts, version
+            aciPub, aciPriv, pniPub, pniPriv, aci, pni, number, provisioningCode, userAgent, profileKey, readReceipts, version,
+            accountEntropyPool, masterKey
         );
     }
 
@@ -772,6 +919,8 @@ public final class SignalProtoWire {
         SyncRequest syncRequest = null;
         SyncContacts syncContacts = null;
         SyncGroups syncGroups = null;
+        SyncKeys syncKeys = null;
+        int fetchLatestType = FETCH_LATEST_UNKNOWN;
 
         ProtoReader reader = new ProtoReader(contentBytes);
         while (reader.hasNext()) {
@@ -789,6 +938,8 @@ public final class SignalProtoWire {
                 if (sync.request != null) syncRequest = sync.request;
                 if (sync.contacts != null) syncContacts = sync.contacts;
                 if (sync.groups != null) syncGroups = sync.groups;
+                if (sync.keys != null) syncKeys = sync.keys;
+                if (sync.fetchLatestType != FETCH_LATEST_UNKNOWN) fetchLatestType = sync.fetchLatestType;
             } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
                 receiptMessage = decodeReceiptMessage(reader.readBytes());
             } else if (field == 6 && wire == WIRE_LENGTH_DELIMITED) {
@@ -810,7 +961,9 @@ public final class SignalProtoWire {
             hasGroupsSync,
             syncRequest,
             syncContacts,
-            syncGroups
+            syncGroups,
+            syncKeys,
+            fetchLatestType
         );
     }
 
@@ -832,6 +985,9 @@ public final class SignalProtoWire {
         }
         if (msg.expireTimer() > 0) {
             writeVarintField(out, 5, msg.expireTimer());
+        }
+        if (msg.profileKey() != null && msg.profileKey().length == PROFILE_KEY_BYTES) {
+            writeBytesField(out, 6, msg.profileKey());
         }
         if (msg.timestamp() > 0L) {
             writeVarintField(out, 7, msg.timestamp());
@@ -999,6 +1155,7 @@ public final class SignalProtoWire {
         int groupRevision = 0;
         int flags = 0;
         int expireTimer = 0;
+        byte[] profileKey = null;
         Quote quote = null;
         Reaction reaction = null;
         Delete delete = null;
@@ -1019,6 +1176,7 @@ public final class SignalProtoWire {
                 }
                 case 4 -> flags = (int) readVarintOrSkip(reader, wire);
                 case 5 -> expireTimer = (int) readVarintOrSkip(reader, wire);
+                case 6 -> profileKey = readProfileKeyOrSkip(reader, wire);
                 case 7 -> timestamp = readVarintOrSkip(reader, wire);
                 case 8 -> {
                     if (wire == WIRE_LENGTH_DELIMITED) {
@@ -1054,7 +1212,7 @@ public final class SignalProtoWire {
             }
         }
         return new DataMessage(
-            body, timestamp, groupMasterKey, attachments, flags, expireTimer, quote, reaction, delete, groupRevision
+            body, timestamp, groupMasterKey, attachments, flags, expireTimer, quote, reaction, delete, groupRevision, profileKey
         );
     }
 
@@ -1157,6 +1315,8 @@ public final class SignalProtoWire {
         SyncRequest request;
         SyncContacts contacts;
         SyncGroups groups;
+        SyncKeys keys;
+        int fetchLatestType = FETCH_LATEST_UNKNOWN;
     }
 
     private static SyncPayload decodeSyncMessage(byte[] syncBytes) throws IOException {
@@ -1179,11 +1339,59 @@ public final class SignalProtoWire {
             } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
                 SyncReadReceipt rr = decodeSyncReadReceipt(reader.readBytes());
                 if (rr != null) payload.reads.add(rr);
+            } else if (field == 12 && wire == WIRE_LENGTH_DELIMITED) {
+                payload.fetchLatestType = decodeSyncFetchLatest(reader.readBytes());
+            } else if (field == 13 && wire == WIRE_LENGTH_DELIMITED) {
+                payload.keys = decodeSyncKeys(reader.readBytes());
             } else {
                 reader.skip(wire);
             }
         }
         return payload;
+    }
+
+    private static int decodeSyncFetchLatest(byte[] bytes) throws IOException {
+        int type = FETCH_LATEST_UNKNOWN;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            if (field == 1 && wire == WIRE_VARINT) {
+                type = (int) reader.readVarint();
+            } else {
+                reader.skip(wire);
+            }
+        }
+        return type;
+    }
+
+    private static SyncKeys decodeSyncKeys(byte[] bytes) throws IOException {
+        byte[] storageService = null;
+        byte[] master = null;
+        String accountEntropyPool = null;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            switch (field) {
+                case 1 -> {
+                    byte[] raw = readBytesOrSkip(reader, wire);
+                    if (raw != null && raw.length == STORAGE_KEY_BYTES) storageService = raw;
+                }
+                case 2 -> {
+                    byte[] raw = readBytesOrSkip(reader, wire);
+                    if (raw != null && raw.length == STORAGE_KEY_BYTES) master = raw;
+                }
+                case 3 -> accountEntropyPool = readStringOrSkip(reader, wire);
+                default -> reader.skip(wire);
+            }
+        }
+        if (storageService == null && master == null && (accountEntropyPool == null || accountEntropyPool.isBlank())) {
+            return null;
+        }
+        return new SyncKeys(storageService, master, accountEntropyPool);
     }
 
     private static SyncGroups decodeSyncGroups(byte[] bytes) throws IOException {
@@ -1278,6 +1486,7 @@ public final class SignalProtoWire {
         String name = null;
         String aci = null;
         byte[] aciBinary = null;
+        byte[] profileKey = null;
         int expireTimer = 0;
         boolean blocked = false;
         int inboxPosition = 0;
@@ -1300,6 +1509,7 @@ public final class SignalProtoWire {
                         reader.skip(wire);
                     }
                 }
+                case 6 -> profileKey = readProfileKeyOrSkip(reader, wire);
                 case 7 -> blocked = readVarintOrSkip(reader, wire) != 0L;
                 case 8 -> expireTimer = Math.max(0, (int) readVarintOrSkip(reader, wire));
                 case 9 -> aci = readStringOrSkip(reader, wire);
@@ -1327,7 +1537,7 @@ public final class SignalProtoWire {
             }
         }
         return new DecodedContactDetails(
-            new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived, hasInboxPosition, null),
+            new ContactDetails(aci, number, name, expireTimer, blocked, inboxPosition, archived, hasInboxPosition, null, profileKey),
             avatarLength
         );
     }
@@ -1577,6 +1787,8 @@ public final class SignalProtoWire {
         byte[] destinationServiceIdBinary = null;
         long timestamp = 0L;
         DataMessage message = null;
+        EditMessage editMessage = null;
+        List<String> udDestinations = new ArrayList<>();
         ProtoReader reader = new ProtoReader(sentBytes);
         while (reader.hasNext()) {
             int tag = (int) reader.readVarint();
@@ -1588,8 +1800,15 @@ public final class SignalProtoWire {
                 timestamp = reader.readVarint();
             } else if (field == 3 && wire == WIRE_LENGTH_DELIMITED) {
                 message = decodeDataMessage(reader.readBytes());
+            } else if (field == 5 && wire == WIRE_LENGTH_DELIMITED) {
+                String udDest = decodeUnidentifiedDeliveryStatusDestination(reader.readBytes());
+                if (udDest != null && !udDest.isBlank()) {
+                    udDestinations.add(udDest);
+                }
             } else if (field == 7 && wire == WIRE_LENGTH_DELIMITED) {
                 destinationServiceId = reader.readString();
+            } else if (field == 10 && wire == WIRE_LENGTH_DELIMITED) {
+                editMessage = decodeEditMessage(reader.readBytes());
             } else if (field == 12 && wire == WIRE_LENGTH_DELIMITED) {
                 destinationServiceIdBinary = reader.readBytes();
             } else {
@@ -1599,7 +1818,40 @@ public final class SignalProtoWire {
         if ((destinationServiceId == null || destinationServiceId.isBlank()) && destinationServiceIdBinary != null) {
             destinationServiceId = decodeServiceIdBinary(destinationServiceIdBinary, false);
         }
-        return new SyncSentMessage(destinationServiceId, destinationE164, timestamp, message);
+        DataMessage effectiveDm = message != null ? message : (editMessage != null ? editMessage.dataMessage() : null);
+        boolean isGroup = effectiveDm != null && effectiveDm.groupMasterKey() != null && effectiveDm.groupMasterKey().length > 0;
+        if (!isGroup && (destinationServiceId == null || destinationServiceId.isBlank())
+            && (destinationE164 == null || destinationE164.isBlank()) && udDestinations.size() == 1) {
+            destinationServiceId = udDestinations.get(0);
+        }
+        return new SyncSentMessage(destinationServiceId, destinationE164, timestamp, message, editMessage);
+    }
+
+    private static String decodeUnidentifiedDeliveryStatusDestination(byte[] bytes) throws IOException {
+        String destinationServiceId = null;
+        byte[] destinationServiceIdBinary = null;
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            if (field == 3 && wire == WIRE_LENGTH_DELIMITED) {
+                destinationServiceId = reader.readString();
+            } else if (field == 6 && wire == WIRE_LENGTH_DELIMITED) {
+                destinationServiceIdBinary = reader.readBytes();
+            } else {
+                reader.skip(wire);
+            }
+        }
+        if ((destinationServiceId == null || destinationServiceId.isBlank()) && destinationServiceIdBinary != null) {
+            destinationServiceId = decodeServiceIdBinary(destinationServiceIdBinary, false);
+        }
+        return destinationServiceId;
+    }
+
+    private static byte[] readProfileKeyOrSkip(ProtoReader reader, int wire) throws IOException {
+        byte[] raw = readBytesOrSkip(reader, wire);
+        return raw != null && raw.length == PROFILE_KEY_BYTES ? raw : null;
     }
 
     /** Decodes Signal's 16-byte raw UUID or 17-byte ServiceId binary into canonical string form. */
