@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
@@ -27,7 +28,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 /**
@@ -37,9 +40,29 @@ import org.junit.Test;
  */
 public final class AlphaUnifiedVoiceEmulatorTest {
  private static final String TAG = "AlphaVoiceEmulatorTest";
+ private static MainActivity launcher;
  private AlphaUnifiedVoiceBridge bridge;
  private ServerSocket server;
  private Thread serverThread;
+
+ // With no foreground service, Android 15 grants audio focus only to the app on top.
+ @BeforeClass public static void openLauncher() {
+  assertTrue("Expected test to run on an Android emulator", AlphaVoiceEmulator.isEmulator());
+  var instrumentation = InstrumentationRegistry.getInstrumentation();
+  var home = new ComponentName(instrumentation.getTargetContext(), MainActivity.class);
+  launcher = (MainActivity) instrumentation.startActivitySync(
+   Intent.makeMainActivity(home).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  instrumentation.waitForIdleSync();
+  assertTrue("Expected the launcher to resume before starting voice", launcher.isResumedActive());
+ }
+
+ @AfterClass public static void closeLauncher() {
+  if (launcher == null) return;
+  var instrumentation = InstrumentationRegistry.getInstrumentation();
+  instrumentation.runOnMainSync(launcher::finish);
+  instrumentation.waitForIdleSync();
+  launcher = null;
+ }
 
  @Before public void setUp() {
   AlphaDebugAudioFeed.shared().clear();
@@ -64,10 +87,8 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   }
  }
 
+ // spec/app/voice/index.md, "Story: Hold a spoken conversation"
  @Test public void emulatorStartsCaptureImmediatelyBeforeCloudReadyAndStreamsTurnInOrder() throws Exception {
-  Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-  assertTrue("Expected test to run on an Android emulator", AlphaVoiceEmulator.isEmulator());
-
   AtomicReference<JSONObject> receivedBody = new AtomicReference<>();
   CountDownLatch requestSeen = new CountDownLatch(1);
   String origin = startLoopbackServer((path, body, out) -> {
@@ -91,7 +112,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   List<JSONObject> events = new CopyOnWriteArrayList<>();
   CountDownLatch turnDoneLatch = new CountDownLatch(1);
   CountDownLatch speechCapturedLatch = new CountDownLatch(1);
-  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(context, origin, events, turnDoneLatch, null, null, speechCapturedLatch));
+  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(launcher, origin, events, turnDoneLatch, null, null, speechCapturedLatch));
 
   long startBeginMs = SystemClock.elapsedRealtime();
   AlphaUnifiedVoiceBridge.StartResult started = bridge.start(
@@ -105,11 +126,11 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   assertEquals(16_000, started.sampleRate);
 
   Intent inject = new Intent(AlphaDebugVoiceReceiver.ACTION_DEBUG_INJECT_VOICE_PCM)
-   .setPackage(context.getPackageName())
+   .setPackage(launcher.getPackageName())
    .putExtra("mode", "speech")
    .putExtra("durationMs", 256)
    .putExtra("amplitude", 0.35f);
-  context.sendBroadcast(inject);
+  launcher.sendBroadcast(inject);
 
   assertTrue("Expected capture loop to ingest injected broadcast audio", speechCapturedLatch.await(8, TimeUnit.SECONDS));
   bridge.setMuted("emu-sess-1", true);
@@ -136,10 +157,8 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   assertTrue(turnDoneIndex > audioEndIndex);
  }
 
+ // spec/app/voice/index.md, "Story: Mute, interrupt and stop"
  @Test public void liveBroadcastTriggersFullDuplexBargeInDuringRealAudioTrackPlayback() throws Exception {
-  Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-  assertTrue("Expected test to run on an Android emulator", AlphaVoiceEmulator.isEmulator());
-
   CountDownLatch playbackStarted = new CountDownLatch(1);
   CountDownLatch bargeInSeen = new CountDownLatch(1);
   CountDownLatch followUpTurnSeen = new CountDownLatch(1);
@@ -177,7 +196,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   });
 
   List<JSONObject> events = new CopyOnWriteArrayList<>();
-  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(context, origin, events, null, playbackStarted, bargeInSeen, null));
+  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(launcher, origin, events, null, playbackStarted, bargeInSeen, null));
 
   AlphaUnifiedVoiceBridge.StartResult started = bridge.start(
    new AlphaUnifiedVoiceBridge.StartConfig("emu-sess-barge", "staging", "cred-1", "voice-a", false, true, false)
@@ -189,12 +208,12 @@ public final class AlphaUnifiedVoiceEmulatorTest {
 
   long injectAtMs = SystemClock.elapsedRealtime();
   Intent inject = new Intent(AlphaDebugVoiceReceiver.ACTION_DEBUG_INJECT_VOICE_PCM)
-   .setPackage(context.getPackageName())
+   .setPackage(launcher.getPackageName())
    .putExtra("mode", "speech")
    .putExtra("durationMs", 450)
    .putExtra("amplitude", 0.65f)
    .putExtra("transcript", "wait what time is it");
-  context.sendBroadcast(inject);
+  launcher.sendBroadcast(inject);
 
   assertTrue("Expected live voice-onset barge-in during AudioTrack playback", bargeInSeen.await(8, TimeUnit.SECONDS));
   long bargeLatencyMs = SystemClock.elapsedRealtime() - injectAtMs;
@@ -298,7 +317,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
  }
 
  private static final class EmulatorHost implements AlphaUnifiedVoiceBridge.Host {
-  private final Context context;
+  private final MainActivity activity;
   private final String origin;
   private final List<JSONObject> events;
   private final CountDownLatch turnDoneLatch;
@@ -308,7 +327,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   private final AtomicLong epoch = new AtomicLong(1L);
 
   EmulatorHost(
-   Context context,
+   MainActivity activity,
    String origin,
    List<JSONObject> events,
    CountDownLatch turnDoneLatch,
@@ -316,7 +335,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
    CountDownLatch bargeInLatch,
    CountDownLatch speechCapturedLatch
   ) {
-   this.context = context;
+   this.activity = activity;
    this.origin = origin;
    this.events = events;
    this.turnDoneLatch = turnDoneLatch;
@@ -325,7 +344,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
    this.speechCapturedLatch = speechCapturedLatch;
   }
 
-  @Override public Context context() { return context; }
+  @Override public Context context() { return activity.getApplicationContext(); }
 
   @Override public String cloudOrigin(String environment) { return origin; }
 
@@ -340,7 +359,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
 
   @Override public boolean sensitiveSurfaceActive() { return false; }
 
-  @Override public boolean foreground() { return true; }
+  @Override public boolean foreground() { return activity.isResumedActive(); }
 
   @Override public void emit(String eventName, JSONObject payload) {
    events.add(payload);
