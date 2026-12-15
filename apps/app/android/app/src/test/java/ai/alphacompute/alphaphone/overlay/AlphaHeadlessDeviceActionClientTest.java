@@ -112,6 +112,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         AlphaHeadlessDeviceActionClient.CalendarNextReadResult calendarNextResult =
             AlphaHeadlessDeviceActionClient.CalendarNextReadResult.unavailable();
         ActionOpenReceipt reviewedAvailability;
+        ActionOpenReceipt calendarDeleteReply;
         ActionOpenReceipt browserReply;
 
         @Override public boolean isAppInstalled(String appKey) {
@@ -247,6 +248,11 @@ public final class AlphaHeadlessDeviceActionClientTest {
         @Override public ActionOpenReceipt reviewAvailability(ai.alphacompute.ipc.AlphaCalendarAvailability window, long epoch) {
             events.add("calendar-availability:" + window.start() + ":" + window.end() + ":" + window.timeZone() + ":" + epoch);
             return reviewedAvailability;
+        }
+
+        @Override public ActionOpenReceipt deleteLocalCalendarEvent(ai.alphacompute.ipc.AlphaCalendarDelete request, long epoch) {
+            events.add("calendar-delete:" + request.name() + ":" + request.date() + ":" + request.time() + ":" + epoch);
+            return calendarDeleteReply;
         }
 
         @Override public ActionOpenReceipt openBrowserUrl(String url, boolean newTab, long epoch) {
@@ -3756,6 +3762,272 @@ public final class AlphaHeadlessDeviceActionClientTest {
                 throw new RuntimeException(failed);
             }
         };
+    }
+
+    @Test public void ensureEnrolledNegotiatesCalendarLocalDeleteCapabilitiesWhenOffered() throws Exception {
+        FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        List<RecordedRpc> calls = new ArrayList<>();
+        String[] serverCaps = new String[] {
+            "calendar.draft.v1", "calendar.edit-draft.v1", "calendar.day-read.v1",
+            "calendar.next-read.v1", "calendar.availability-read.v1",
+            "calendar.local-event.v1", "device.named-target.v1"
+        };
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+            String text = body == null ? "" : new String(body, StandardCharsets.UTF_8);
+            calls.add(new RecordedRpc(method, path, text, new LinkedHashMap<>(headers)));
+            try {
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    return okJson(capabilitiesJson(serverCaps));
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    return statusJson(401, new JSONObject().put("error", "device_unauthorized"));
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_REGISTER.equals(path)) {
+                    return okJson(new JSONObject()
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID));
+                }
+                return statusJson(404, new JSONObject());
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        };
+
+        AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY, query -> null, exec, testExecutor
+        );
+        AlphaHeadlessDeviceActionClient.EnrollmentState state = client.ensureEnrolled(rpc, 9L);
+        assertNotNull(state);
+        assertTrue(state.capabilities().contains("calendar.local-event.v1"));
+        assertTrue(state.capabilities().contains("device.named-target.v1"));
+    }
+
+    @Test public void calendarNamedDeleteRequiresReviewCardAndPostsOwnerChosenNoMatchOrNotDispatched() throws Exception {
+        var req = ai.alphacompute.ipc.AlphaCalendarDelete.parse(
+            "{\"type\":\"calendar_named\",\"action\":\"delete\",\"name\":\"Dentist\",\"date\":\"2026-12-15\",\"time\":\"18:00\"}"
+        );
+        assertNotNull(req);
+        String chosenJson = req.ownerChosenResult(
+            "dev-cal-1",
+            ai.alphacompute.ipc.AlphaCalendarDelete.sha256Hex("src"),
+            "dev-101",
+            ai.alphacompute.ipc.AlphaCalendarDelete.sha256Hex("ev")
+        );
+        assertNotNull(chosenJson);
+
+        for (String scenario : List.of("owner-chosen", "no-match", "cancelled")) {
+            FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+            exec.calendarDeleteReply = switch (scenario) {
+                case "owner-chosen" -> new ActionOpenReceipt(true, chosenJson, null);
+                case "no-match" -> new ActionOpenReceipt(true, req.noMatchResult(), null);
+                default -> new ActionOpenReceipt(false, null, "RouteRefused");
+            };
+            List<RecordedRpc> calls = new ArrayList<>();
+            JSONObject op = new JSONObject(req.payload());
+            JSONObject proposalObj = proposalJson("prop-del-" + scenario, TEST_DIGEST, TEST_ENROLLMENT_ID,
+                "pending", "2099-01-01T00:00:00Z", op);
+            var rpc = approveRpcWithCaps(calls, proposalObj, new String[] {
+                "calendar.local-event.v1", "device.named-target.v1"
+            });
+
+            // Ask-before-acting OFF must STILL show a review card for delete!
+            AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+                slot -> TEST_KEY, query -> null, exec, testExecutor, () -> false
+            );
+            List<String> reviewedTitles = new ArrayList<>();
+            List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> outcomes =
+                client.pollAndReviewPendingProposals(rpc, 1L, (title, detail, approveLabel, cancelLabel, choose) -> {
+                    reviewedTitles.add(title);
+                    assertTrue(detail.contains("Dentist"));
+                    assertTrue(detail.contains("2026-12-15"));
+                    assertTrue(detail.contains("18:00"));
+                    assertEquals("Open Calendar", approveLabel);
+                    choose.accept(true);
+                });
+            assertEquals(1, outcomes.size());
+            var outcome = outcomes.get(0).get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("Delete calendar event?"), reviewedTitles);
+            JSONObject receipt = lastReceipt(calls);
+            if ("cancelled".equals(scenario)) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, outcome);
+                assertEquals("failed", receipt.getString("outcome"));
+                assertEquals("DEVICE_NOT_DISPATCHED", receipt.getString("code"));
+            } else {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcome);
+                assertEquals("applied", receipt.getString("outcome"));
+                assertEquals(scenario, receipt.getJSONObject("result").getString("basis"));
+            }
+        }
+    }
+
+    @Test public void calendarReadDayCompletionFollowUpOffersFreshNamedDeleteCardAndSkipsStaleOnes() throws Exception {
+        FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        exec.calendarSession = new ai.alphacompute.alphaphone.AlphaAgentService.Session(7L, "a".repeat(64));
+        exec.calendarDayResult = new AlphaHeadlessDeviceActionClient.CalendarDayReadResult(
+            "read",
+            "America/Los_Angeles",
+            true,
+            List.of(new AlphaHeadlessDeviceActionClient.CalendarDayEvent(
+                "Dentist", "2026-12-15T18:00:00.000Z", "2026-12-15T19:00:00.000Z", false
+            ))
+        );
+        var deleteReq = ai.alphacompute.ipc.AlphaCalendarDelete.parse(
+            "{\"type\":\"calendar_named\",\"action\":\"delete\",\"name\":\"Dentist\",\"date\":\"2026-12-15\",\"time\":\"18:00\"}"
+        );
+        assertNotNull(deleteReq);
+        exec.calendarDeleteReply = new ActionOpenReceipt(true, deleteReq.ownerChosenResult(
+            "dev-cal-1",
+            ai.alphacompute.ipc.AlphaCalendarDelete.sha256Hex("src"),
+            "dev-101",
+            ai.alphacompute.ipc.AlphaCalendarDelete.sha256Hex("ev")
+        ), null);
+
+        String reqId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        JSONObject dayProposal = new JSONObject()
+            .put("id", "prop-day-read")
+            .put("action", "device_action")
+            .put("agentId", TEST_AGENT_ID)
+            .put("requestedBy", TEST_AGENT_ID)
+            .put("subjectUserId", TEST_IDENTITY_ID)
+            .put("digest", TEST_DIGEST)
+            .put("state", "pending")
+            .put("expiresAt", "2099-01-01T00:00:00Z")
+            .put("readReplyOrigin", new JSONObject()
+                .put("version", 1)
+                .put("requestId", reqId)
+                .put("conversationId", "11111111-2222-4333-8444-555555555555")
+                .put("inReplyTo", "user-msg-1"))
+            .put("payload", new JSONObject()
+                .put("action", "device_action")
+                .put("version", 1)
+                .put("installationId", TEST_AGENT_ID)
+                .put("enrollmentId", TEST_ENROLLMENT_ID)
+                .put("requestMessageId", "user-msg-1")
+                .put("operation", new JSONObject()
+                    .put("type", "calendar_read_day")
+                    .put("date", "2026-12-15")));
+        JSONObject staleDelete = proposalJson("prop-stale-del", TEST_DIGEST, TEST_ENROLLMENT_ID,
+            "pending", "2099-01-01T00:00:00Z", new JSONObject()
+                .put("type", "calendar_named").put("action", "delete").put("name", "Old Event"));
+        JSONObject otherThreadDelete = proposalJson("prop-other-thread-del", TEST_DIGEST, TEST_ENROLLMENT_ID,
+            "pending", "2099-01-01T00:00:00Z", new JSONObject()
+                .put("type", "calendar_named").put("action", "delete").put("name", "Other Thread Event"))
+            .put("readReplyOrigin", new JSONObject()
+                .put("version", 1)
+                .put("requestId", "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+                .put("conversationId", "99999999-2222-4333-8444-555555555555")
+                .put("inReplyTo", "other-user-msg"));
+        otherThreadDelete.getJSONObject("payload").put("requestMessageId", "other-user-msg");
+        JSONObject freshDelete = proposalJson("prop-fresh-del", TEST_DIGEST, TEST_ENROLLMENT_ID,
+            "pending", "2099-01-01T00:00:00Z", new JSONObject(deleteReq.payload()));
+
+        java.util.concurrent.atomic.AtomicBoolean followUpCreated = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.CountDownLatch deleteApplied = new java.util.concurrent.CountDownLatch(1);
+        List<String> reviewedProposalIds = java.util.Collections.synchronizedList(new ArrayList<>());
+
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+            String text = body == null ? "" : new String(body, StandardCharsets.UTF_8);
+            try {
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    return okJson(capabilitiesJson("calendar.day-read.v1", "calendar.local-event.v1", "device.named-target.v1"));
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    return okJson(contextJson());
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                    JSONArray list = new JSONArray().put(staleDelete);
+                    if (!followUpCreated.get()) {
+                        list.put(dayProposal);
+                    } else {
+                        list.put(otherThreadDelete);
+                        list.put(freshDelete);
+                    }
+                    return okJson(new JSONObject().put("proposals", list));
+                }
+                if (path.endsWith("/decision")) {
+                    return okJson(new JSONObject().put("digest", TEST_DIGEST));
+                }
+                if (path.endsWith("/claim")) {
+                    if (path.contains("prop-day-read")) {
+                        var claimed = new JSONObject(dayProposal.toString());
+                        claimed.remove("readReplyOrigin");
+                        claimed.remove("digest");
+                        claimed.put("state", "executing").put("execution", new JSONObject()
+                            .put("attemptId", "attempt-day")
+                            .put("providerIdempotencyKey", "prop-day-read")
+                            .put("dispatchStartedAt", "2026-12-15T17:00:00Z"));
+                        return okJson(new JSONObject().put("digest", TEST_DIGEST).put("proposal", claimed));
+                    }
+                    return okJson(new JSONObject().put("digest", TEST_DIGEST).put("proposal",
+                        new JSONObject().put("execution", new JSONObject().put("attemptId", "attempt-del"))));
+                }
+                if (path.endsWith("/receipt")) {
+                    if (path.contains("prop-day-read")) {
+                        var done = new JSONObject(dayProposal.toString());
+                        done.remove("readReplyOrigin");
+                        done.remove("digest");
+                        var receipt = new JSONObject(text).getJSONObject("receipt");
+                        done.put("state", "done").put("execution", new JSONObject()
+                            .put("attemptId", "attempt-day")
+                            .put("providerIdempotencyKey", "prop-day-read")
+                            .put("dispatchStartedAt", "2026-12-15T17:00:00Z")
+                            .put("providerReceipt", receipt));
+                        return okJson(new JSONObject().put("digest", TEST_DIGEST).put("proposal", done));
+                    }
+                    if (path.contains("prop-fresh-del")) {
+                        deleteApplied.countDown();
+                    }
+                    return okJson(new JSONObject().put("digest", TEST_DIGEST));
+                }
+                if (path.endsWith("/read-completion")) {
+                    followUpCreated.set(true);
+                    return okJson(new JSONObject().put("reply", new JSONObject()
+                        .put("version", 1)
+                        .put("messageId", "reply-msg-1")
+                        .put("requestId", reqId)
+                        .put("conversationId", "11111111-2222-4333-8444-555555555555")
+                        .put("inReplyTo", "user-msg-1")
+                        .put("text", "Review deleting Dentist on your phone.")));
+                }
+                return statusJson(404, new JSONObject());
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        };
+
+        AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY, query -> null, exec, testExecutor, () -> false, (dest, origin, resp) -> {}
+        );
+        var enrolled = client.ensureEnrolled(rpc, 7L);
+        assertNotNull(enrolled);
+        var calReq = client.calendarRequest(reqId, "11111111-2222-4333-8444-555555555555", 7L, enrolled.headers())
+            .addressedTo(exec.calendarSession, "ai.alphacompute.native.assistant", true, () -> true);
+        var reply = AlphaFilesReply.from(new JSONObject()
+            .put("userMessageId", "user-msg-1")
+            .put("actionResults", new JSONArray().put(new JSONObject()
+                .put("action", "PROPOSE_DEVICE_ACTION")
+                .put("data", new JSONObject()
+                    .put("proposalId", "prop-day-read")
+                    .put("state", "pending")
+                    .put("executed", false)
+                    .put("approvalRequired", false)
+                    .put("directRequest", true)
+                    .put("awaitingDeviceExecution", true)
+                    .put("awaitingUserInput", false)))));
+        var turn = new AlphaHeadlessDeviceActionClient.FilesTurn(
+            reply, AlphaFilesReply.Mode.TYPED, () -> true, () -> true, null, ignored -> {}, true,
+            calReq, new AlphaHeadlessDeviceActionClient.CalendarReadSource(() -> true, () -> true),
+            null, null, "11111111-2222-4333-8444-555555555555", "user-msg-1"
+        );
+        var outcomes = client.pollAndReviewPendingProposals(rpc, 7L,
+            (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
+                reviewedProposalIds.add(reviewId);
+                choose.accept(true);
+            }, turn);
+        assertEquals(1, outcomes.size());
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcomes.get(0).get(5, TimeUnit.SECONDS));
+        assertTrue(deleteApplied.await(5, TimeUnit.SECONDS));
+        assertEquals(List.of("device-proposal:prop-day-read", "device-proposal:prop-fresh-del"), reviewedProposalIds);
     }
 
     private static JSONObject capabilitiesJson(String... caps) throws Exception {

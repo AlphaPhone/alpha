@@ -133,6 +133,12 @@ public final class AlphaBrokerTurnBridge {
             retiredCalls.clear();
             activeSession = null;
         }
+        pruneInactiveReviews();
+    }
+
+    private void pruneInactiveReviews() {
+        if (reviewCoordinator != null) reviewCoordinator.pruneInactiveReviews();
+        if (reviewPresenter != null) reviewPresenter.pruneInactiveReviews();
     }
 
     /** Caches conversation-to-room mappings from {@code GET}/{@code POST /api/conversations} replies bound to owner and session. */
@@ -201,14 +207,17 @@ public final class AlphaBrokerTurnBridge {
             || !AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) return ChatTurn.NONE;
         String id = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
         if (id == null || id.isBlank()) return ChatTurn.NONE;
+        ChatTurn turn;
+        boolean replaced;
         synchronized (roomLock) {
             if (retiredCalls.containsKey(new RetiredCall(scope.callerOwner(), callId))) return ChatTurn.NONE;
             syncSessionLocked(scope.session());
             var previous = activeConversations.get(scope);
+            replaced = previous != null;
             Object page = previous != null && id.equals(previous.id()) ? previous.page() : new Object();
             var visit = new ConversationVisit(id, callId, page);
             activeConversations.put(scope, visit);
-            return new ChatTurn(
+            turn = new ChatTurn(
                 () -> {
                     synchronized (roomLock) {
                         return activeConversations.get(scope) == visit;
@@ -221,20 +230,25 @@ public final class AlphaBrokerTurnBridge {
                     }
                 });
         }
+        if (replaced) pruneInactiveReviews();
+        return turn;
     }
 
     public void retireChatTurn(String owner, String callId, boolean leavePage) {
         if (owner == null || callId == null || callId.isBlank() || callId.length() > 128) return;
+        boolean retired = false;
         synchronized (roomLock) {
             retiredCalls.put(new RetiredCall(owner, callId), true);
             for (var iterator = activeConversations.entrySet().iterator(); iterator.hasNext();) {
                 var entry = iterator.next();
                 var visit = entry.getValue();
                 if (!owner.equals(entry.getKey().callerOwner()) || !callId.equals(visit.callId())) continue;
+                retired = true;
                 if (leavePage) iterator.remove();
                 else entry.setValue(new ConversationVisit(visit.id(), callId, visit.page()));
             }
         }
+        if (retired) pruneInactiveReviews();
     }
 
     /** Returns a reviewer delegating gated {@code BROWSER_OPEN} cards to the shared owner review presenter. */
@@ -363,6 +377,7 @@ public final class AlphaBrokerTurnBridge {
         return new PreparedTurn(
             this,
             visit,
+            convId,
             outgoingBody,
             finalHeaders,
             turnPrompt,
@@ -482,6 +497,7 @@ public final class AlphaBrokerTurnBridge {
     public static final class PreparedTurn implements AutoCloseable {
         private final AlphaBrokerTurnBridge owner;
         private final ChatTurn visit;
+        private final String conversationId;
         private final byte[] body;
         private final Map<String, Object> headers;
         private final String turnPrompt;
@@ -509,6 +525,7 @@ public final class AlphaBrokerTurnBridge {
         private PreparedTurn(
             AlphaBrokerTurnBridge owner,
             ChatTurn visit,
+            String conversationId,
             byte[] body,
             Map<String, Object> headers,
             String turnPrompt,
@@ -525,6 +542,7 @@ public final class AlphaBrokerTurnBridge {
         ) {
             this.owner = owner;
             this.visit = visit;
+            this.conversationId = conversationId == null ? "" : conversationId;
             this.body = body;
             this.headers = headers;
             this.turnPrompt = turnPrompt;
@@ -550,6 +568,7 @@ public final class AlphaBrokerTurnBridge {
             return new PreparedTurn(
                 null,
                 ChatTurn.NONE,
+                "",
                 body,
                 headers,
                 null,
@@ -667,6 +686,7 @@ public final class AlphaBrokerTurnBridge {
 
             if (hasDeviceHeaders && owner.deviceActionClient != null) {
                 AlphaFilesReply terminal = AlphaFilesReply.from(root);
+                String userMessageId = root.opt("userMessageId") instanceof String u ? u.trim() : "";
                 var bound = read;
                 var reads = bound == null ? null : new AlphaHeadlessDeviceActionClient.ReadTurn(bound.epoch(),
                     new AlphaHeadlessDeviceActionClient.ReadOrigin(bound.request(), bound.chat(), terminal.messageId()),
@@ -681,7 +701,7 @@ public final class AlphaBrokerTurnBridge {
                     owner.reviewPresenter != null ? owner.reviewPresenter::dismissReview : ignored -> {},
                     !sensitiveTurn && AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt),
                     calendarRequest == null ? null : calendarRequest.confirmedBy(status, root),
-                    calendarSource, reads
+                    calendarSource, reads, null, conversationId, userMessageId
                 );
                 owner.deviceActionClient.pollAndReviewPendingProposalsAsync(
                     channel,

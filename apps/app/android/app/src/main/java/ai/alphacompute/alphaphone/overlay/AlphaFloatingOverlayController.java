@@ -1694,6 +1694,10 @@ public final class AlphaFloatingOverlayController implements
                 dismissTrackedProposalReview(reviewId);
                 dismissStandaloneReviewCard(reviewId);
             }
+
+            @Override public void pruneInactiveReviews() {
+                mainHandler.post(AlphaFloatingOverlayController.this::pruneInactiveExternalReviews);
+            }
         };
     }
 
@@ -1738,11 +1742,13 @@ public final class AlphaFloatingOverlayController implements
         if (presentation == null || mode != Mode.SHEET) return null;
         var service = AlphaAccessibilityService.live();
         String underlay = service == null ? null : service.currentForegroundPackage();
-        var calendar = residentCalendarSurface(foregroundPackage, foregroundActivity);
-        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay, calendar);
+        var surface = residentAvailabilitySurface(appContext, foregroundPackage, foregroundActivity);
+        var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay, surface);
         if (visit == null || service == null) return visit;
-        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(underlay,
-            calendar == null ? underlay : calendar.packageName(), calendar == null ? service.currentForegroundActivity() : calendar.activity()));
+        var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(
+            surface == null ? underlay : service.currentForegroundPackage(),
+            surface == null ? underlay : surface.packageName(),
+            surface == null ? service.currentForegroundActivity() : surface.activity()));
         BooleanSupplier available = () -> visit.availability().getAsBoolean() && window.getAsBoolean();
         try {
             if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
@@ -1777,23 +1783,38 @@ public final class AlphaFloatingOverlayController implements
         return "ai.alphacompute.native.calendar".equals(packageName) ? new CalendarSurface(packageName, activity) : null;
     }
 
+    static CalendarSurface residentAvailabilitySurface(Context context, String packageName, String activity) {
+        CalendarSurface calendar = residentCalendarSurface(packageName, activity == null ? "" : activity);
+        if (calendar != null) return calendar;
+        if (packageName != null && !packageName.isBlank() && activity != null && !activity.isBlank()
+            && !AlphaAccessibilityService.isRecentsOrSystemUiActivity(packageName, activity)
+            && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(context, packageName, activity)) {
+            return new CalendarSurface(packageName, activity);
+        }
+        return null;
+    }
+
     private AlphaHeadlessDeviceActionClient.CalendarReadSource calendarReadVisit(
-        BooleanSupplier visible, AlphaAccessibilityService service, String underlay, CalendarSurface calendar
+        BooleanSupplier visible, AlphaAccessibilityService service, String underlay, CalendarSurface surface
     ) {
         long visit = brokerForegroundVisit.get();
         String activity = service == null ? null : service.currentForegroundActivity();
         BooleanSupplier current = () -> brokerForegroundVisit.get() == visit && !keyguardHidden && !protectedForeground &&
             !isSensitiveHidden() && AlphaIpcContract.isInteractiveAndUnlocked(appContext) &&
             !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, null) && AlphaAccessibilityService.live() == service &&
-            (service == null || (underlay != null && underlay.equals(service.currentForegroundPackage())));
+            (service == null || (surface != null
+                ? surface.packageName().equals(foregroundPackage) && surface.activity().equals(foregroundActivity)
+                : (underlay != null && underlay.equals(service.currentForegroundPackage()))));
         if (!current.getAsBoolean()) return null;
         return new AlphaHeadlessDeviceActionClient.CalendarReadSource(
             () -> current.getAsBoolean() && visible.getAsBoolean() && current.getAsBoolean(),
-            () -> service != null && foregroundConfirmed && underlay.equals(service.currentForegroundPackage()) &&
-                java.util.Objects.equals(activity, service.currentForegroundActivity()) &&
-                !AlphaAccessibilityService.isRecentsOrSystemUiActivity(underlay, activity) &&
-                (calendar == null ? AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, underlay, activity)
-                    : calendar.signedAndCurrent(appContext, foregroundPackage, foregroundActivity)));
+            () -> service != null && foregroundConfirmed && (surface != null
+                ? surface.signedAndCurrent(appContext, foregroundPackage, foregroundActivity)
+                    && !AlphaAccessibilityService.isRecentsOrSystemUiActivity(foregroundPackage, foregroundActivity)
+                : underlay.equals(service.currentForegroundPackage()) &&
+                    java.util.Objects.equals(activity, service.currentForegroundActivity()) &&
+                    !AlphaAccessibilityService.isRecentsOrSystemUiActivity(underlay, activity) &&
+                    AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, underlay, activity)));
     }
 
     // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
@@ -2489,7 +2510,7 @@ public final class AlphaFloatingOverlayController implements
             boolean changed = !previousPkg.equals(effectivePkg)
                 || (!previousActivity.isEmpty() && !previousActivity.equals(effectiveAct));
             if (changed || protectedWindow || shouldHide || keyguardHidden) clearVoiceInterimBubble();
-            if (changed || protectedWindow || shouldHide || keyguardHidden || blockedTarget) {
+            if (changed || protectedWindow || shouldHide || keyguardHidden || (blockedTarget && !assistantHidden)) {
                 brokerForegroundVisit.incrementAndGet();
             }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
@@ -4028,10 +4049,11 @@ public final class AlphaFloatingOverlayController implements
         String cancelLabel,
         Consumer<Boolean> choose
     ) {
-        if (isDeviceLocked() || isSensitiveHidden()) {
+        if (isDeviceLocked() || isSensitiveHidden() || !AlphaBrokerTurnBridge.reviewCurrent(choose)) {
             if (choose != null) choose.accept(null);
             return;
         }
+        pruneInactiveStandaloneReviews(false);
         String safeApprove = AlphaHeadlessDeviceActionClient.FILES_NOTICE.equals(kind)
             ? null
             : (approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim());
@@ -4166,7 +4188,8 @@ public final class AlphaFloatingOverlayController implements
         choicesLp.topMargin = dp(14);
 
         BooleanSupplier current = () -> standaloneReviewWindow == container && presentedStandaloneReview == request
-            && !keyguardHidden && !isSensitiveHidden() && !isDeviceLocked();
+            && !keyguardHidden && !isSensitiveHidden() && !isDeviceLocked()
+            && AlphaBrokerTurnBridge.reviewCurrent(request.choose());
         Button decline = decisionButton(hostContext, request.cancelLabel(), false);
         decline.setOnClickListener(view -> {
             if (current.getAsBoolean()) finishStandaloneReview(container, false);
@@ -4280,6 +4303,36 @@ public final class AlphaFloatingOverlayController implements
         Consumer<Boolean> choose = clearStandaloneReviewWindow();
         if (choose != null) choose.accept(null);
         for (ReviewRequest request : dropped) request.choose().accept(null);
+    }
+
+    private void pruneInactiveStandaloneReviews(boolean presentNext) {
+        List<ReviewRequest> dropped = new ArrayList<>();
+        queuedStandaloneReviews.removeIf(request ->
+            !AlphaBrokerTurnBridge.reviewCurrent(request.choose()) && dropped.add(request));
+        if (pendingStandaloneReview != null && !AlphaBrokerTurnBridge.reviewCurrent(pendingStandaloneReview)) {
+            Consumer<Boolean> choose = clearStandaloneReviewWindow();
+            if (choose != null) choose.accept(null);
+            if (presentNext) presentNextStandaloneReview();
+        } else {
+            updateStandaloneReviewQueueBadge();
+        }
+        for (ReviewRequest request : dropped) request.choose().accept(null);
+    }
+
+    private void pruneInactiveExternalReviews() {
+        pruneInactiveStandaloneReviews(true);
+        List<ReviewRequest> droppedSheet = new ArrayList<>();
+        queuedReviews.removeIf(request ->
+            !AlphaBrokerTurnBridge.reviewCurrent(request.choose()) && droppedSheet.add(request));
+        if (pendingScreenReview != null && !AlphaBrokerTurnBridge.reviewCurrent(pendingScreenReview)) {
+            Consumer<Boolean> choose = clearReviewCard();
+            pendingScreenReviewRequiresCoreVisit = false;
+            if (choose != null) choose.accept(null);
+            presentNextQueuedReview();
+        } else {
+            updateReviewQueueBadge();
+        }
+        for (ReviewRequest request : droppedSheet) request.choose().accept(null);
     }
 
     boolean hasStandaloneReviewWindowForTest() {

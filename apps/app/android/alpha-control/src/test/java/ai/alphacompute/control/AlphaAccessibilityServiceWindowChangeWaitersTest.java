@@ -44,6 +44,14 @@ public final class AlphaAccessibilityServiceWindowChangeWaitersTest {
         Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(ime, "", false, () -> true));
         Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(live.packageName, live.activityName, true, () -> true));
         Assert.assertFalse(AlphaAccessibilityService.visibleOwnerCalendar(live.packageName, live.activityName, false, () -> false));
+
+        String home = "com.android.launcher3";
+        Assert.assertTrue(AlphaAccessibilityService.surfaceEventCompatible(home, home, "com.android.launcher3.uioverrides.QuickstepLauncher", null));
+        Assert.assertTrue(AlphaAccessibilityService.surfaceEventCompatible(home, ime, "android.inputmethodservice.SoftInputWindow", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.surfaceEventCompatible(home, ime, "", null));
+        Assert.assertFalse(AlphaAccessibilityService.surfaceEventCompatible(home, "other.app", "", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.surfaceEventCompatible(home, "com.android.systemui", "", ime + "/.Service"));
+        Assert.assertFalse(AlphaAccessibilityService.surfaceEventCompatible(home, home, "com.android.launcher3.RecentsActivity", ime + "/.Service"));
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

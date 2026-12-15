@@ -147,6 +147,8 @@ public final class AlphaHeadlessReviewCoordinator {
         default boolean mayOffer() { return isCurrent(); }
 
         default void dismissReview(String reviewId) {}
+
+        default void pruneInactiveReviews() {}
     }
 
     /** Contact email lookup result for {@code INBOX_COMPOSE_EMAIL} contact names. */
@@ -378,6 +380,24 @@ public final class AlphaHeadlessReviewCoordinator {
             Collections.unmodifiableList(summaries),
             Collections.unmodifiableMap(bindings)
         );
+    }
+
+    /** Dismisses and removes active review entries whose presenter is no longer current. */
+    public void pruneInactiveReviews() {
+        List<ActiveReviewEntry> candidates;
+        synchronized (activeReviews) {
+            candidates = List.copyOf(activeReviews.values());
+        }
+        for (ActiveReviewEntry entry : candidates) {
+            if (entry.settled.get() || entry.presenter == null || entry.presenter.isCurrent()) continue;
+            boolean removed;
+            synchronized (activeReviews) {
+                removed = activeReviews.remove(entry.reviewId, entry);
+            }
+            if (removed && entry.dismissWithoutDecision()) {
+                entry.presenter.dismissReview(entry.reviewId);
+            }
+        }
     }
 
     /** Attaches {@code metadata.pendingReviews} to an outgoing turn payload when active cards exist. */
