@@ -141,6 +141,8 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
   };
   const remove = request("Remove");
   const restore = request("Restore");
+  const mayResend = model.can({ type: "reviewResend" }) && (state.changing !== "Rename"
+    || (snapshot.edit?.row === row && snapshot.edit.name !== "" && snapshot.edit.record?.legacy === false));
   return (
     <section aria-label="Workflow controls">
       {state.detail.status === "Failed" && (
@@ -187,9 +189,9 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
           <Button variant="secondary" size="sm" onClick={() => send({ type: "checkChange" })}>Check change</Button>
         </Alert>
       )}
-      {(model.can({ type: "reviewResend" }) || model.can({ type: "letGo" })) && (
+      {(mayResend || model.can({ type: "letGo" })) && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {model.can({ type: "reviewResend" }) && (
+          {mayResend && (
             <Button variant="secondary" onClick={() => send({ type: "reviewResend" })}>Review the same change</Button>
           )}
           {model.can({ type: "letGo" }) && (
