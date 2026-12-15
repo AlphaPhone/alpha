@@ -30,10 +30,15 @@ export interface DestructiveConfirmationInput {
 export interface DestructiveConfirmationBlocked {
   readonly success: false;
   readonly text: string;
+  readonly userFacingText: string;
+  readonly verifiedUserFacing: true;
   readonly data: {
     readonly op: string;
     readonly approvalRequired: true;
     readonly awaitingUserInput: true;
+    readonly retryable: false;
+    readonly executionStatus: "not_started";
+    readonly safetyCopy: true;
     readonly targets?: ConfirmationTargets;
   };
 }
@@ -117,13 +122,19 @@ export class DestructiveActionGate {
     for (const k of allKeys) {
       this.pending.set(k, record);
     }
+    const userFacingText = `Ask before Alpha acts is on. Please confirm before ${input.summary}. Nothing was changed yet.`;
     return {
       success: false,
-      text: `Ask before Alpha acts is on. Ask the owner to confirm before ${input.summary}. Nothing was changed yet; retry with confirmed: true only after the owner confirms.`,
+      text: `Ask before Alpha acts is on. Ask the owner to confirm before ${input.summary}. Nothing was changed yet; retry with confirmed: true only on a later turn after the owner confirms.`,
+      userFacingText,
+      verifiedUserFacing: true,
       data: {
         op: input.op,
         approvalRequired: true,
         awaitingUserInput: true,
+        retryable: false,
+        executionStatus: "not_started",
+        safetyCopy: true,
         ...(input.targets === undefined ? {} : { targets: input.targets }),
       },
     };

@@ -1,10 +1,27 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import { type AgentPlugin, turnNotes } from "@elizaos/agent-host";
+import {
+  type AgentPlugin,
+  configurePlannerProfile,
+  ownerMessageService,
+  turnNotes,
+} from "@elizaos/agent-host";
+import {
+  AgentRuntime,
+  ChannelType,
+  ModelType,
+  type GenerateTextParams,
+  type Memory,
+  type Service,
+  stringToUuid,
+  type UUID,
+} from "@elizaos/core";
 import { notesModuleWith } from "@elizaos/plugin-notes";
 import { type NoteFormat, noteFolderId } from "@elizaos/plugin-notes-client";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_LAYER0_DOMAIN_TOOLS,
   AlphaAppsStore,
   DestructiveActionGate,
   askBeforeActingOf,
@@ -909,5 +926,230 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(movedOut?.success).toBe(true);
     const snapOut = await readSnapshot();
     expect(noteFolderId(snapOut.notes[0]?.format)).toBeUndefined();
+  });
+
+  it("delivers verified Ask-First confirmation without untold wipeout on NOTES_DELETE, confirms on Turn 2, and exposes NOTES_RESTORE on Layer 0 (D24 & NOT02)", async () => {
+    const agentId = stringToUuid("alpha-not02-agent");
+    const ownerId = stringToUuid("alpha-not02-owner");
+    const roomId = stringToUuid("alpha-not02-room");
+    const worldId = stringToUuid("alpha-not02-world");
+    const cache = new Map<string, unknown>();
+    const storedMemories: Memory[] = [];
+
+    const runtime = new AgentRuntime({
+      agentId,
+      character: { name: "Alpha", bio: [], system: "You are Alpha." },
+      settings: { ELIZA_ADMIN_ENTITY_ID: ownerId },
+    });
+    runtime.getCache = <T>(key: string) => Promise.resolve(cache.get(key) as T | undefined);
+    runtime.setCache = (key: string, value: unknown) => {
+      cache.set(key, value);
+      return Promise.resolve(true);
+    };
+    runtime.getRoom = () => Promise.resolve({ id: roomId, source: "device", type: ChannelType.DM, worldId });
+    runtime.getWorld = () => Promise.resolve({ id: worldId, agentId, metadata: { ownership: { ownerId }, roles: { [ownerId]: "OWNER" } } });
+    runtime.getParticipantsForRoom = () => Promise.resolve([ownerId, agentId]);
+    runtime.getEntityById = () => Promise.resolve(null);
+    runtime.getMemories = () => Promise.resolve([...storedMemories].reverse());
+    runtime.countMemories = () => Promise.resolve(storedMemories.length);
+    runtime.composeState = () => Promise.resolve({ values: {}, data: {}, text: "" });
+    runtime.adapter = {
+      createLogs: () => Promise.resolve(),
+      updateMemories: () => Promise.resolve([]),
+      getMemoriesByIds: (ids: UUID[]) => Promise.resolve(storedMemories.filter((m) => m.id !== undefined && ids.includes(m.id))),
+    } as unknown as AgentRuntime["adapter"];
+
+    const rawNotesModule = await Effect.runPromise(
+      notesModuleWith()({
+        runtime,
+        stateDirectory: "",
+        timeZone: "America/Los_Angeles",
+        epoch: 1,
+        ownerEntityId: ownerId,
+        binding: (() => undefined) as never,
+        launch: {} as never,
+      }),
+    );
+    const wrappedNotes = withNotesAskFirst(rawNotesModule);
+    const serviceClass = wrappedNotes.plugin.services?.[0];
+    expect(serviceClass).toBeDefined();
+    const notesService = await serviceClass!.start(runtime);
+    (runtime as unknown as { services: Map<string, Service[]> }).services.set(serviceClass!.serviceType, [notesService]);
+    for (const action of wrappedNotes.plugin.actions ?? []) {
+      runtime.registerAction(action);
+    }
+    configurePlannerProfile(runtime, {
+      coreTools: [...ALPHA_LAYER0_DOMAIN_TOOLS],
+      directDeviceOps: [...ALPHA_DIRECT_DEVICE_OPS],
+    });
+
+    type ScriptedResponse = {
+      readonly text: string;
+      readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly arguments: Record<string, unknown> }>;
+    };
+    const scripted: ScriptedResponse[] = [];
+    const seenToolNamesPerCall: string[][] = [];
+    let reaskAttempts = 0;
+
+    runtime.registerModel(
+      ModelType.TEXT_LARGE,
+      (_rt, rawParams) => {
+        const params = rawParams as GenerateTextParams;
+        seenToolNamesPerCall.push((params.tools ?? []).map((t) => t.name));
+        if (params.responseSchema !== undefined) {
+          reaskAttempts += 1;
+        }
+        const next = scripted.shift();
+        if (next === undefined) throw new Error("Unexpected extra model call");
+        return Promise.resolve({
+          text: next.text,
+          toolCalls: next.toolCalls ?? [],
+          usage: { promptTokens: 10, completionTokens: 10 },
+        });
+      },
+      "test-not02",
+    );
+
+    const messageService = ownerMessageService(
+      runtime,
+      ["OWNER"],
+      () => undefined,
+      () => undefined,
+      "America/Los_Angeles",
+      { user: ownerId, world: worldId },
+    );
+
+    const runTurn = async (idSeed: string, text: string, askBeforeActing: boolean) => {
+      const msg: Memory = {
+        id: stringToUuid(idSeed),
+        entityId: ownerId,
+        agentId,
+        roomId,
+        worldId,
+        createdAt: Date.now() + storedMemories.length * 1000,
+        content: {
+          text,
+          source: "device",
+          ...(askBeforeActing ? { metadata: { askBeforeActing: true } } : {}),
+        },
+      };
+      storedMemories.push(msg);
+      const delivered: Memory[] = [];
+      const res = await messageService.handleMessage(runtime, msg, (replyContent) => {
+        const stored: Memory = {
+          id: stringToUuid(`${idSeed}-reply-${delivered.length}`),
+          entityId: agentId,
+          agentId,
+          roomId,
+          worldId,
+          createdAt: Date.now() + storedMemories.length * 1000 + 1,
+          content: { ...replyContent, source: "device" },
+        };
+        storedMemories.push(stored);
+        delivered.push(stored);
+        return Promise.resolve([stored]);
+      });
+      return { res, delivered };
+    };
+
+    const readNotesState = () =>
+      (notesService as unknown as {
+        snapshot: () => Promise<{
+          notes: ReadonlyArray<{ id: string; title: string }>;
+          trash?: ReadonlyArray<{ note: { id: string; title: string } }>;
+        }>;
+      }).snapshot();
+
+    const createAct = wrappedNotes.plugin.actions?.find((entry) => entry.name === "NOTES_CREATE");
+    expect(createAct).toBeDefined();
+    const created = await createAct!.handler(
+      runtime as never,
+      turnMessage({ id: "seed-create", askBeforeActing: true }),
+      emptyState,
+      { parameters: { content: "qa delete gate", body: "temporary verification" } },
+    );
+    expect(created?.success).toBe(true);
+    expect((await readNotesState()).notes.map((n) => n.title)).toEqual(["qa delete gate"]);
+
+    scripted.push(
+      {
+        text: "",
+        toolCalls: [{ id: "call-del-1", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate" } }],
+      },
+      {
+        text: "",
+        toolCalls: [
+          { id: "call-del-1-dup", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate" } },
+          { id: "call-del-1-eager", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } },
+        ],
+      },
+      {
+        text: '[answer] Ask before Alpha acts is on. Do you want me to delete the note "qa delete gate"?',
+      },
+      {
+        text: JSON.stringify({
+          reply: 'Ask before Alpha acts is on. Please confirm before deleting the note "qa delete gate".',
+          told: [{ point: 1, sentence: "Ask before Alpha acts is on." }],
+        }),
+      },
+    );
+    const turn1 = await runTurn("not02-turn1", "Delete the note titled qa delete gate", true);
+    expect(turn1.res.didRespond).toBe(true);
+    const turn1Reply = turn1.res.responseContent?.text ?? "";
+    expect(turn1.res.responseContent?.untoldActions).toBeUndefined();
+    expect(turn1Reply.trim().length).toBeGreaterThan(0);
+    expect(reaskAttempts).toBe(0);
+    expect(turn1Reply).toContain("qa delete gate");
+    expect(turn1Reply).toContain("Nothing was changed yet");
+    expect((await readNotesState()).notes.map((n) => n.title)).toEqual(["qa delete gate"]);
+
+    const turn1DeleteResult = turn1.res.actionResults?.find((entry) => entry.data?.actionName === "NOTES_DELETE");
+    expect(turn1DeleteResult?.success).toBe(false);
+    expect(turn1DeleteResult?.verifiedUserFacing).toBe(true);
+    expect(turn1DeleteResult?.userFacingText).toContain("qa delete gate");
+    expect(turn1DeleteResult?.data).toMatchObject({
+      op: "delete",
+      approvalRequired: true,
+      awaitingUserInput: true,
+      retryable: false,
+      executionStatus: "not_started",
+      safetyCopy: true,
+    });
+
+    scripted.length = 0;
+    scripted.push(
+      {
+        text: "",
+        toolCalls: [{ id: "call-del-2", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } }],
+      },
+      {
+        text: '[answer] Done — "qa delete gate" is deleted and in Recently deleted.',
+      },
+    );
+    const turn2 = await runTurn("not02-turn2", "Yes, delete it", true);
+    expect(turn2.res.didRespond).toBe(true);
+    const afterDelete = await readNotesState();
+    expect(afterDelete.notes.map((n) => n.title)).toEqual([]);
+    expect((afterDelete.trash ?? []).map((entry) => entry.note.title)).toEqual(["qa delete gate"]);
+
+    const callIndexBeforeRestore = seenToolNamesPerCall.length;
+    scripted.push(
+      {
+        text: "",
+        toolCalls: [{ id: "call-restore-1", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }],
+      },
+      {
+        text: '[answer] Restored "qa delete gate" from Recently deleted.',
+      },
+    );
+    const turn3 = await runTurn("not02-turn3", "Restore the deleted note titled qa delete gate", false);
+    expect(seenToolNamesPerCall[callIndexBeforeRestore]).toContain("NOTES_RESTORE");
+    expect(turn3.res.didRespond).toBe(true);
+    const turn3RestoreResult = turn3.res.actionResults?.find((entry) => entry.data?.actionName === "NOTES_RESTORE");
+    expect(turn3RestoreResult?.success).toBe(true);
+    expect(turn3RestoreResult?.userFacingText).toBe('Restored note "qa delete gate".');
+    const afterRestore = await readNotesState();
+    expect(afterRestore.notes.map((n) => n.title)).toEqual(["qa delete gate"]);
+    expect((afterRestore.trash ?? []).map((entry) => entry.note.title)).toEqual([]);
   });
 });
