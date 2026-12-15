@@ -4930,6 +4930,16 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(notes, selection.replace("\"label\":\"Done\"", "\"label\":\"Done\",\"value\":\"Private note\"")));
         }
 
+        String selectionReview = emptySelection.replace("notes-selection-empty", "notes-selection-review").replace("Done", "Cancel");
+        var cancelling = ThinNotesObservation.offer(notes, selectionReview);
+        assertNotNull(cancelling);
+        assertEquals("Review selection", cancelling.publicTitle());
+        assertEquals(List.of("Cancel"), cancelling.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, selectionReview));
+        assertNull(ThinNotesObservation.offer(notes, selectionReview.replace("Cancel", "Delete")));
+        assertNull(ThinNotesObservation.offer(notes, selectionReview.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(notes, selectionReview.replace("\"label\":\"Cancel\"", "\"label\":\"Cancel\",\"value\":\"Private note\"")));
+
         String draft = """
             {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-folder-rename","revision":9,
              "controls":[{"role":"field","label":"Folder name","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},

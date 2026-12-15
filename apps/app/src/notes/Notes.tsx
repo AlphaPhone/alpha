@@ -61,6 +61,7 @@ type RenameFolder = { readonly op: "RenameFolder"; readonly folder: Notes.Folder
 type Form = { readonly op: "AddFolder"; readonly owner: number } | RenameFolder;
 const renameFolderLayer = "notes-folder-rename";
 const emptySelectionLayer = "notes-selection-empty";
+const selectionReviewLayer = "notes-selection-review";
 const editorActionsLayer = "notes-editor-actions";
 const detailActionsLayer = "notes-detail-actions";
 const linkRemoveReviewLayer = "notes-link-remove-review";
@@ -2037,6 +2038,7 @@ function createNotesListScreenBindings({
 }
 
 function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime: Runtime }) {
+  const standalone = use(StandaloneView) === "Notes";
   const list = useNotes(runtime);
   const editor = useEditor(runtime, editorState, sameButCount);
   const links = useLink(runtime);
@@ -2066,6 +2068,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const renameRevision = current?.revision ?? 0;
   const optionsRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLElement>(null);
+  const selectionReviewRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const proposedTrashRef = useRef<PendingTrashCapture | undefined>(undefined);
   const proposedPreviousRef = useRef<PendingPreviousCapture | undefined>(undefined);
@@ -2151,6 +2154,23 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const selectionLayer = state.selection === "Picking" && selectionVisit !== undefined
     ? selected === 0 ? emptySelectionLayer : "notes-selection"
     : undefined;
+  const reviewingSelection = over === undefined && state.selection === "Reviewing";
+  const offerSelectionCancel = standalone && reviewingSelection && selectionVisit !== undefined && knownOwner
+    && state.shelf === collection.shelf && state.version === collection.version && selected > 0 && Notes.canBack(state);
+  const bindSelectionCancel = (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const dialog = selectionReviewRef.current;
+      const sameShelf = captureNotesReturn(state.owner, "Loaded");
+      if (!dialog || !dialog.contains(button) || seeScreen(button.ownerDocument)?.root !== dialog
+        || !sameShelf || read() !== state || collectionNow() !== collection) return undefined;
+      return (anchor) => {
+        const after = read();
+        return !dialog.isConnected && sameShelf(anchor) && collectionNow() === collection
+          && after.selection === "Picking" && after.selected === state.selected && after.rows === state.rows;
+      };
+    }, state, "local-draft");
+  };
   const importing = { type: "importText", available } as const;
   const canImport = hasDocuments && knownOwner && transfer.state?.owner === state.owner && !draftWaiting && !form && !over
     && transfer.can(importing, "Owner");
@@ -2269,7 +2289,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         selecting={selecting}
         exposeClear={over === undefined && form === undefined}
       />
-      <ConfirmDialog screen="asks" open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
+      <ConfirmDialog {...(offerSelectionCancel ? { screenReview: { layer: selectionReviewLayer, title: "Review selection",
+        ref: selectionReviewRef, cancel: { layer: "notes-selection", ref: bindSelectionCancel } } } : { screen: "asks" as const })}
+        open={reviewingSelection} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
         destructive confirmLabel="Delete" onCancel={() => void closeSelection()} onConfirm={() => void runtime.runPromise(deleteSelection())} />
     </section>
     </Under>

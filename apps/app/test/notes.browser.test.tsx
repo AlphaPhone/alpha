@@ -799,6 +799,28 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   await expect.element(page.getByRole("heading", { name: "1 selected", exact: true })).toBeVisible();
   expect(done.element()).toBe(doneButton);
   expect(host.alphaThinScreen?.perform(heldDone)).toBe("refused");
+  await selectingRow.click();
+  const deleteSelected = page.getByRole("button", { name: "Delete selected notes", exact: true });
+  const selectionReview = page.getByRole("alertdialog");
+  await deleteSelected.click();
+  await expect.element(selectionReview).toBeVisible();
+  const oldCancel = read()?.offer?.controls[0]?.id ?? "";
+  expect(oldCancel).not.toBe("");
+  await selectionReview.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(selectionReview).not.toBeInTheDocument();
+  await deleteSelected.click();
+  await expect.element(selectionReview).toBeVisible();
+  expect(host.alphaThinScreen?.perform(oldCancel)).toBe("refused");
+  const cancellation = read();
+  expect(cancellation).toEqual({ offer: expect.objectContaining({ layer: "notes-selection-review", controls: [
+    { id: expect.any(String) as unknown, role: "button", label: "Cancel" },
+  ] }) as unknown });
+  expect(JSON.stringify(cancellation)).not.toMatch(/Delete|selected|Private note|Another private note/iu);
+  await pressNamed("Cancel");
+  await expect.element(selectionReview).not.toBeInTheDocument();
+  expect(read()?.offer?.layer).toBe("notes-selection");
+  await expect.element(selectingRow).toHaveAttribute("aria-pressed", "true");
+  await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
   await pressNamed("Done");
   await expect.element(ordinaryRow).toBeVisible();
   expect(ordinaryRow.element()).toBe(row);

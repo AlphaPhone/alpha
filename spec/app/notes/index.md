@@ -758,6 +758,10 @@ current selection is offered again, even when the number selected is the
 same. Ask Alpha sees the Select notes title or visible count and the Done
 control in Launcher, and the fixed Select notes title and Done control in
 standalone Notes. Note names, previews, and deletion controls stay private.
+When the owner reviews a selection in standalone Notes, Ask Alpha sees
+only **Review selection** and **Cancel**. Cancel returns to the same shelf
+with the same notes selected. A closed or replaced review cannot be used
+again. Only the owner can confirm deletion.
 
 ### The owner selects from the visible list and reviews the selection before deleting
 

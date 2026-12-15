@@ -773,7 +773,7 @@ public final class ThinNotesObservation {
             boolean notesActiveRecorder = "notes-recording-active".equals(layer);
             boolean notesRecorderReview = "notes-recording-discard-review".equals(layer);
             boolean notesCancelReview = "notes-voice-transcript-review".equals(layer) || "notes-trash-empty-review".equals(layer)
-                || "notes-link-remove-review".equals(layer);
+                || "notes-link-remove-review".equals(layer) || "notes-selection-review".equals(layer);
             boolean notesSelection = "notes-selection-empty".equals(layer) || "notes-selection".equals(layer);
             boolean notesVoice = "notes-voice-note".equals(layer);
             boolean notesDetail = "notes-linked-note".equals(layer) || notesVoice;
@@ -1047,6 +1047,7 @@ public final class ThinNotesObservation {
                 case "notes-options" -> "Notes options";
                 case "notes-editor-actions", "notes-detail-actions" -> "Note actions";
                 case "notes-selection-empty", "notes-selection" -> "Select notes";
+                case "notes-selection-review" -> "Review selection";
                 case "notes-folder-rename" -> "Rename folder";
                 case "notes-checklist-draft" -> "Checklist";
                 case "notes-share" -> "Share";
