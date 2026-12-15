@@ -819,7 +819,10 @@ pure val slackSendGuidance: str = "To send a direct message to a named person, s
 
 ### Inbox reads today's incoming mail or important reply candidates through the connected account
 
-Today's incoming search uses the start and end of the owner's civil day.
+Today's incoming search uses the start and exclusive end of the owner's
+civil day when the question arrived. A delayed tool call across midnight
+keeps that day, including a 23- or 25-hour day. Without a turn timestamp
+the agent uses the time of the lookup.
 An important-mail search returns bounded candidates, and an importance
 label alone cannot show that a reply is needed or that the owner already
 replied. When reporting a candidate, say the assessment comes from
