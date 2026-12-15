@@ -542,6 +542,12 @@ from an explicit request. Read-only fields and controls available only to
 the owner keep their labels and public states and are marked unavailable
 to the agent.
 
+When a control or sheet must be fully visible, a difference of one
+single-precision rounding step at the visual viewport edge counts as
+flush with that edge. The entire control must still fit its scrollport.
+Clipping by a fraction of a CSS pixel beyond that step prevents the offer
+or confirmation.
+
 On a split Android install the Ask Alpha tile opens the elected Core
 assistant before any other activity opens. The signed OS overlay may ask
 Core to start a fresh, single-use Assist session. Android identifies the

@@ -1200,7 +1200,16 @@ describe("Browser hit-test", () => {
     expect(bridge.status(pendingAdd)).not.toBe("applied");
     await close.click();
     await expect.element(sheet).not.toBeInTheDocument();
-    await actThin("Add city");
+    const viewport = window.visualViewport;
+    if (!viewport) throw new Error("Expected a visual viewport around the Clock sheet");
+    const height = viewport.height;
+    const visualHeight = vi.spyOn(viewport, "height", "get").mockReturnValue(height - 2 ** -14);
+    try {
+      await actThin("Add city");
+      await expect.poll(() => sheet.element().getBoundingClientRect().bottom - viewport.height).toBe(2 ** -14);
+    } finally {
+      visualHeight.mockRestore();
+    }
     await expect.element(search).toHaveValue("");
     await expect.element(firstCity).toBeEnabled();
     await actThin("Close add city");
@@ -6705,6 +6714,8 @@ describe("Browser hit-test", () => {
       expect(edge).toBeGreaterThan(Math.floor(edge));
       Object.defineProperty(window, "innerWidth", { configurable: true, value: Math.floor(edge) });
       visualWidth.mockReturnValue(edge);
+      expect(positions(thinOffer())).toEqual(expectedPositions);
+      visualWidth.mockReturnValue(edge - 2 ** -15);
       expect(positions(thinOffer())).toEqual(expectedPositions);
       visualWidth.mockReturnValue(edge - 0.25);
       expect(positions(thinOffer())).toEqual([]);
