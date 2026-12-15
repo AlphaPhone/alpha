@@ -112,6 +112,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.Consumer;
 
@@ -1754,7 +1755,26 @@ public final class AlphaFloatingOverlayController implements
         String underlay = service == null ? null : service.currentForegroundPackage();
         var surface = residentAvailabilitySurface(appContext, foregroundPackage, foregroundActivity);
         var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay, surface);
-        if (visit == null || service == null) return visit;
+        if (visit == null) return null;
+        if (service == null) {
+            // Without Accessibility, only a live signed Calendar foreground visit from AlphaContextRegistryService
+            // can prove Calendar is in front and non-sensitive for availability checks.
+            final String calendarPkg = "ai.alphacompute.native.calendar";
+            if (AlphaContextRegistryService.currentSignedCalendarVisit() <= 0L
+                || !AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")) {
+                return visit;
+            }
+            var sameVisit = sameSignedCalendarVisit(AlphaContextRegistryService::currentSignedCalendarVisit);
+            BooleanSupplier available = () -> sameVisit.getAsBoolean()
+                && visit.current().getAsBoolean()
+                && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")
+                && sameVisit.getAsBoolean();
+            try {
+                if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
+            } catch (RuntimeException unavailable) {
+            }
+            return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), () -> false);
+        }
         var window = sameCalendarWindow(() -> service.clearResidentCalendarWindow(
             surface == null ? underlay : service.currentForegroundPackage(),
             surface == null ? underlay : surface.packageName(),
@@ -1849,6 +1869,14 @@ public final class AlphaFloatingOverlayController implements
         return () -> {
             int id = window.getAsInt();
             return selected.updateAndGet(old -> id > 0 && (old == -1 || old == id) ? id : 0) > 0;
+        };
+    }
+
+    static BooleanSupplier sameSignedCalendarVisit(LongSupplier visit) {
+        var selected = new AtomicLong(-1L);
+        return () -> {
+            long id = visit.getAsLong();
+            return selected.updateAndGet(old -> id > 0L && (old == -1L || old == id) ? id : 0L) > 0L;
         };
     }
 

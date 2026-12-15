@@ -101,10 +101,12 @@ public final class AlphaContextRegistryService extends Service {
         }
     }
 
+    private static final String NATIVE_CALENDAR_PACKAGE = "ai.alphacompute.native.calendar";
     private static final Object STATE_LOCK = new Object();
     private static final CopyOnWriteArrayList<CountDownLatch> CONTEXT_CHANGE_WAITERS = new CopyOnWriteArrayList<>();
     private static volatile ActiveContext currentContext;
     private static long browserPublication;
+    private static long signedCalendarVisitSerial;
     private static volatile String foregroundRegisteredPackage = "";
     private static volatile String foregroundRegisteredView = "";
     private static volatile long foregroundRegisteredUpdatedAt;
@@ -117,6 +119,7 @@ public final class AlphaContextRegistryService extends Service {
     private volatile ClientRegistration legacyFilesSource;
     private ClientRegistration contextVisit;
     private long newestVisitNanos;
+    private long activeCalendarVisitSerial;
     private final Object appBarLock = new Object();
     private final Handler appBarEvents = new Handler(Looper.getMainLooper());
     private ForegroundAppBarOwner foregroundAppBarOwner;
@@ -217,6 +220,18 @@ public final class AlphaContextRegistryService extends Service {
                 foregroundRegisteredPackage = callingPkg;
                 foregroundRegisteredView = view;
                 foregroundRegisteredUpdatedAt = now;
+                if (topSinceNanos > 0 && contextVisit != null && contextVisit.token().isBinderAlive()
+                    && NATIVE_CALENDAR_PACKAGE.equals(callingPkg) && "calendar".equals(view) && !sensitive) {
+                    boolean sameActiveCalendarVisit = activeCalendarVisitSerial > 0L && retired == null
+                        && previous != null && !previous.expired(now) && !previous.sensitive()
+                        && NATIVE_CALENDAR_PACKAGE.equals(previous.packageName())
+                        && "calendar".equals(previous.view());
+                    if (!sameActiveCalendarVisit) {
+                        activeCalendarVisitSerial = ++signedCalendarVisitSerial;
+                    }
+                } else {
+                    activeCalendarVisitSerial = 0L;
+                }
                 boolean isAssistant = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(callingPkg);
                 notifyOverlay = wasAssistant != isAssistant
                     || hadSignedForeground != hasSignedForegroundVisitLocked();
@@ -460,6 +475,10 @@ public final class AlphaContextRegistryService extends Service {
                 && (view == null || view.isEmpty() || view.equals(foregroundRegisteredView))) {
                 clearForegroundRegisteredLocked();
             }
+            if (NATIVE_CALENDAR_PACKAGE.equals(callingPkg)
+                && (release == Release.VISIT || view == null || view.isEmpty() || "calendar".equals(view))) {
+                activeCalendarVisitSerial = 0L;
+            }
             notifyOverlay = retired != null || wasAssistant != assistantInFront()
                 || hadSignedForeground != hasSignedForegroundVisitLocked();
         }
@@ -568,6 +587,35 @@ public final class AlphaContextRegistryService extends Service {
         return result;
     }
 
+    /**
+     * Returns the monotonic visit serial when signed Calendar owns an active, unexpired,
+     * non-sensitive top-resumed foreground publication, or {@code 0} otherwise.
+     * Leaving Calendar, becoming sensitive, expiring, Binder death, or another app taking
+     * foreground immediately retires the serial so a later visit receives a new value.
+     */
+    public static long currentSignedCalendarVisit() {
+        long now = System.currentTimeMillis();
+        synchronized (STATE_LOCK) {
+            AlphaContextRegistryService instance = liveInstance;
+            ActiveContext current = currentContext;
+            if (instance == null || instance.activeCalendarVisitSerial <= 0L || instance.contextVisit == null
+                || current == null || current.expired(now) || current.sensitive()
+                || !"calendar".equals(current.view())
+                || !NATIVE_CALENDAR_PACKAGE.equals(current.packageName())
+                || !NATIVE_CALENDAR_PACKAGE.equals(instance.contextVisit.packageName())
+                || !NATIVE_CALENDAR_PACKAGE.equals(foregroundRegisteredPackage)
+                || instance.contextVisit.token() == null || !instance.contextVisit.token().isBinderAlive()) {
+                if (instance != null && (current == null || current.expired(now) || current.sensitive()
+                    || instance.contextVisit == null || instance.contextVisit.token() == null
+                    || !instance.contextVisit.token().isBinderAlive())) {
+                    instance.activeCalendarVisitSerial = 0L;
+                }
+                return 0L;
+            }
+            return instance.activeCalendarVisitSerial;
+        }
+    }
+
     /** Whether a live, signed Alpha native foreground visit is currently confirmed on top. */
     public static boolean hasSignedForegroundVisit() {
         synchronized (STATE_LOCK) {
@@ -593,6 +641,8 @@ public final class AlphaContextRegistryService extends Service {
         foregroundRegisteredPackage = "";
         foregroundRegisteredView = "";
         foregroundRegisteredUpdatedAt = 0L;
+        AlphaContextRegistryService instance = liveInstance;
+        if (instance != null) instance.activeCalendarVisitSerial = 0L;
     }
 
     /** Clears the foreground visit even when its readable context has already expired. */
@@ -765,6 +815,9 @@ public final class AlphaContextRegistryService extends Service {
             if (packageName == null || packageName.equals(foregroundRegisteredPackage)) {
                 clearForegroundRegisteredLocked();
             }
+            if (current != null && (packageName == null || NATIVE_CALENDAR_PACKAGE.equals(packageName))) {
+                current.activeCalendarVisitSerial = 0L;
+            }
             if (current != null && (wasAssistant != assistantInFront()
                 || hadSignedForeground != current.hasSignedForegroundVisitLocked())) {
                 notifyService = current;
@@ -800,6 +853,7 @@ public final class AlphaContextRegistryService extends Service {
             }
             visit = contextVisit;
             contextVisit = null;
+            activeCalendarVisitSerial = 0L;
             if (visit != null) {
                 if (currentContext != null && visit.packageName().equals(currentContext.packageName())) currentContext = null;
                 if (visit.packageName().equals(foregroundRegisteredPackage)) clearForegroundRegisteredLocked();

@@ -4522,6 +4522,110 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse("Must never revoke enrollment if durable owner-control save fails", revokeCalled.get());
     }
 
+    @Test
+    public void calendarEditReceiptTimeoutCoversColdOpenSyncAndOverlayCollapseFollowsCalendarFlow() throws Exception {
+        assertTrue(AlphaHeadlessDeviceActionClient.CALENDAR_EDIT_RECEIPT_TIMEOUT_MS >= 15_000L);
+        assertTrue(AlphaHeadlessDeviceActionClient.CALENDAR_EDIT_RECEIPT_TIMEOUT_MS < 30_000L);
+
+        var event = new JSONObject()
+            .put("title", "test event")
+            .put("allDay", false)
+            .put("start", "2026-12-15T17:00:00.000Z")
+            .put("end", "2026-12-15T18:00:00.000Z");
+        var opened = new ActionOpenReceipt(
+            true,
+            new JSONObject()
+                .put("version", 1)
+                .put("kind", "calendar_edit_local")
+                .put("status", "opened")
+                .put("timeZone", "UTC")
+                .put("events", new JSONArray().put(event))
+                .put("shown", event)
+                .toString(),
+            null
+        );
+        var noMatch = new ActionOpenReceipt(
+            true,
+            new JSONObject()
+                .put("version", 1)
+                .put("kind", "calendar_edit_local")
+                .put("status", "no-match")
+                .put("timeZone", "UTC")
+                .put("events", new JSONArray())
+                .toString(),
+            null
+        );
+        var failed = new ActionOpenReceipt(false, null, "RouteRefused");
+        assertTrue(AlphaHeadlessDeviceActionClient.shouldForceCollapseAfterCalendarEdit(opened));
+        assertFalse(AlphaHeadlessDeviceActionClient.shouldForceCollapseAfterCalendarEdit(noMatch));
+        assertFalse(AlphaHeadlessDeviceActionClient.shouldForceCollapseAfterCalendarEdit(failed));
+        assertFalse(AlphaHeadlessDeviceActionClient.shouldForceCollapseAfterCalendarEdit(null));
+
+        var policy = ai.alphacompute.ipc.AlphaSuitePolicy.defaults();
+        var normalCollapse = new java.util.concurrent.atomic.AtomicInteger(0);
+        var forcedCollapse = new java.util.concurrent.atomic.AtomicInteger(0);
+        ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
+            new ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.LaunchExecutor() {
+            @Override public boolean isSignedAlphaInstalled(String packageName) {
+                return "ai.alphacompute.native.calendar".equals(packageName);
+            }
+            @Override public boolean launchSettingsRoute(String packageName, String route) { return false; }
+            @Override public boolean launchAgentOpen(
+                String packageName,
+                String rawUri,
+                String claimId,
+                String payloadJson,
+                java.util.function.Consumer<Boolean> onResult
+            ) {
+                return false;
+            }
+            @Override public boolean launchAgentOpenWithReceipt(
+                String packageName,
+                String deepUri,
+                String nonce,
+                String payloadJson,
+                java.util.function.Consumer<ActionOpenReceipt> callback
+            ) {
+                callback.accept(new ActionOpenReceipt(true, "{}", null));
+                return true;
+            }
+            @Override public boolean launchPackage(String packageName) { return false; }
+            @Override public boolean launchHome() { return false; }
+            @Override public void collapseOverlay() { normalCollapse.incrementAndGet(); }
+            @Override public void collapseOverlayForBrowserPage() { forcedCollapse.incrementAndGet(); }
+        };
+
+        var forced = AlphaHeadlessDeviceActionClient.launchSignedAlphaUriWithReceipt(
+            policy,
+            "ai.alphacompute.native.calendar",
+            ai.alphacompute.ipc.AlphaCalendarAvailability.URI,
+            "{}",
+            5_000L,
+            null,
+            true,
+            launcher
+        );
+        assertNotNull(forced);
+        assertTrue(forced.switched());
+        assertEquals(1, forcedCollapse.get());
+        assertEquals(0, normalCollapse.get());
+
+        var soft = AlphaHeadlessDeviceActionClient.launchSignedAlphaUriWithReceipt(
+            policy,
+            "ai.alphacompute.native.calendar",
+            ai.alphacompute.ipc.AlphaCalendarEdit.URI,
+            "{}",
+            5_000L,
+            null,
+            false,
+            launcher
+        );
+        assertNotNull(soft);
+        assertTrue(soft.switched());
+        assertEquals(1, forcedCollapse.get());
+        assertEquals(1, normalCollapse.get());
+    }
+
     private static CompletableFuture<AgentChannel.Response> okJson(JSONObject obj) {
         return statusJson(200, obj);
     }

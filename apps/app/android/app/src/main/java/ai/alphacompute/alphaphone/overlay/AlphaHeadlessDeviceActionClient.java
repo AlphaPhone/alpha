@@ -143,6 +143,7 @@ public final class AlphaHeadlessDeviceActionClient {
     private static final long RPC_TIMEOUT_MS = 10_000L;
     private static final long CAMERA_CAPTURE_TIMEOUT_MS = 15_000L;
     private static final long ACTION_RECEIPT_TIMEOUT_MS = 5_000L;
+    static final long CALENDAR_EDIT_RECEIPT_TIMEOUT_MS = 20_000L;
     private static final String SYSTEM_PREFS_NAME = "alpha_device_system_controls";
     private static final int[] TEXT_SIZE_STEPS = {75, 100, 115, 130, 150};
     private static final long DAY_MS = 86_400_000L;
@@ -5275,9 +5276,14 @@ public final class AlphaHeadlessDeviceActionClient {
                 var calendar = AlphaSuitePolicyLoader.load(appContext).ruleForId("native_calendar");
                 if (calendar == null) return null;
                 var result = launchSignedAlphaUriWithReceipt(appContext, calendar.applicationId(), AlphaCalendarEdit.URI,
-                    op.edit().payload(), 2 * ACTION_RECEIPT_TIMEOUT_MS, owner);
-                return result == null || AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? result
-                    : new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
+                    op.edit().payload(), CALENDAR_EDIT_RECEIPT_TIMEOUT_MS, owner, false);
+                if (result != null && !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) {
+                    return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
+                }
+                if (shouldForceCollapseAfterCalendarEdit(result)) {
+                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext).collapseOverlayForBrowserPage();
+                }
+                return result;
             }
 
             @Override public CalendarDayReadResult readCalendarDay(String date, int days, long epoch) {
@@ -5297,7 +5303,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 if (calendar == null) return null;
                 try {
                     var response = launchSignedAlphaUriWithReceipt(appContext, calendar.applicationId(), AlphaCalendarAvailability.URI,
-                        window.payload(), 31_000L, owner);
+                        window.payload(), 31_000L, owner, true);
                     return AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? response : null;
                 } catch (JSONException invalid) {
                     return null;
@@ -5312,7 +5318,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 var calendar = AlphaSuitePolicyLoader.load(appContext).ruleForId("native_calendar");
                 if (calendar == null) return null;
                 var response = launchSignedAlphaUriWithReceipt(appContext, calendar.applicationId(), AlphaCalendarDelete.URI,
-                    request.payload(), 31_000L, owner);
+                    request.payload(), 31_000L, owner, true);
                 return AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? response : null;
             }
 
@@ -5585,6 +5591,12 @@ public final class AlphaHeadlessDeviceActionClient {
         return URLEncoder.encode(raw == null ? "" : raw, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    static boolean shouldForceCollapseAfterCalendarEdit(AlphaHeadlessViewOpenHandler.ActionOpenReceipt reply) {
+        if (reply == null) return false;
+        JSONObject parsed = calendarEditResult(reply);
+        return parsed != null && "opened".equals(parsed.opt("status"));
+    }
+
     private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
         Context appContext,
         String appKey,
@@ -5592,27 +5604,63 @@ public final class AlphaHeadlessDeviceActionClient {
         String payloadJson,
         long timeoutMs
     ) {
-        return launchSignedAlphaUriWithReceipt(appContext, appKey, deepUri, payloadJson, timeoutMs, null);
+        return launchSignedAlphaUriWithReceipt(appContext, appKey, deepUri, payloadJson, timeoutMs, null, false);
     }
 
     private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
         Context appContext, String appKey, String deepUri, String payloadJson, long timeoutMs, AlphaAgentService.Session owner
     ) {
-        if (appContext == null || appKey == null || deepUri == null || deepUri.isBlank()) return null;
-        AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+        return launchSignedAlphaUriWithReceipt(appContext, appKey, deepUri, payloadJson, timeoutMs, owner, false);
+    }
+
+    private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
+        Context appContext,
+        String appKey,
+        String deepUri,
+        String payloadJson,
+        long timeoutMs,
+        AlphaAgentService.Session owner,
+        boolean forceCollapseOverlay
+    ) {
+        if (appContext == null) return null;
+        return launchSignedAlphaUriWithReceipt(
+            AlphaSuitePolicyLoader.load(appContext),
+            appKey,
+            deepUri,
+            payloadJson,
+            timeoutMs,
+            owner == null ? null : () -> owner.equals(AlphaAgentService.servingSession(appContext)),
+            forceCollapseOverlay,
+            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext)
+        );
+    }
+
+    static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
+        AlphaSuitePolicy policy,
+        String appKey,
+        String deepUri,
+        String payloadJson,
+        long timeoutMs,
+        BooleanSupplier ownerCurrent,
+        boolean forceCollapseOverlay,
+        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher
+    ) {
+        if (policy == null || appKey == null || deepUri == null || deepUri.isBlank() || launcher == null) return null;
         List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, appKey);
-        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
-            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
             if (!launcher.isSignedAlphaInstalled(pkg)) continue;
             CompletableFuture<AlphaHeadlessViewOpenHandler.ActionOpenReceipt> future = new CompletableFuture<>();
-            if (owner != null && !owner.equals(AlphaAgentService.servingSession(appContext))) return null;
+            if (ownerCurrent != null && !ownerCurrent.getAsBoolean()) return null;
             if (launcher.launchAgentOpenWithReceipt(pkg, deepUri, UUID.randomUUID().toString(), payloadJson, future::complete)) {
-                launcher.collapseOverlay();
+                if (forceCollapseOverlay) {
+                    launcher.collapseOverlayForBrowserPage();
+                } else {
+                    launcher.collapseOverlay();
+                }
                 try {
                     var receipt = future.get(timeoutMs, TimeUnit.MILLISECONDS);
-                    return owner == null || (launcher.isCurrent() && owner.equals(AlphaAgentService.servingSession(appContext)))
+                    return ownerCurrent == null || (launcher.isCurrent() && ownerCurrent.getAsBoolean())
                         ? receipt : new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
                 } catch (Exception timedOut) {
                     return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Timeout");
