@@ -329,4 +329,67 @@ class CalendarAgentDeleteTest {
         assertEquals("owner-chosen", JSONObject(replyJson!!).getString("basis"))
         assertTrue(store.uiState.value.events.none { it.id == "dev-201" })
     }
+
+    @Test
+    fun deleteConfirmationToleratesSlowRemoteSyncAboveFiveSeconds() = runTest {
+        val event = phoneEvent("dev-slow", "test event", fixedToday, 17)
+        val events = mutableListOf(event)
+        val phoneCal = CalendarAccount(
+            id = "dev-cal-1",
+            displayName = "Phone",
+            accountName = "owner@device",
+            source = CalendarSource.DEVICE,
+            writable = true,
+            isPrimary = true,
+        )
+        val slowClient = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId): CalendarRemoteSnapshot {
+                kotlinx.coroutines.delay(6_000L)
+                return CalendarRemoteSnapshot(
+                    sourcesChecked = true,
+                    agentConnected = true,
+                    cloudConnected = true,
+                    incomplete = false,
+                    remindersIncomplete = false,
+                )
+            }
+        }
+        val store = CalendarStore(
+            systemProvider = FakeDeleteSystemProvider(
+                perms = CalendarPermissionsSnapshot(readCalendar = true, writeCalendar = true),
+                calendars = mutableListOf(phoneCal),
+                events = events,
+            ),
+            remoteSyncClient = slowClient,
+            zoneProvider = { zone },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+
+        var replyOk: Boolean? = null
+        var replyJson: String? = null
+        val payload = """{"type":"calendar_named","action":"delete","name":"test event","date":"2026-12-15"}"""
+        val request = AlphaCalendarDelete.parse(payload)!!
+        val verified = deleteRequest("claim-del-slow", payload) { switched, resultJson, _ ->
+            replyOk = switched
+            replyJson = resultJson
+        }
+
+        val job = async(start = CoroutineStart.UNDISPATCHED) {
+            CalendarAgentDelete.openAndAwaitConfirmation(
+                store = store,
+                verified = verified,
+                zone = zone,
+                syncTimeoutMs = CalendarStore.COLD_OPEN_SYNC_TIMEOUT_MS,
+            ) { true }
+        }
+        val review = store.uiState.first { it.pendingDeletion != null }.pendingDeletion!!
+        assertEquals(event.id, review.event.id)
+        assertTrue(store.confirmDeleteEvent(event.id, review, CalendarDeleteScope.EVENT))
+
+        assertTrue(job.await())
+        assertEquals(true, replyOk)
+        assertNotNull(request.checkedResult(replyJson))
+        assertTrue(events.isEmpty())
+    }
 }

@@ -10,6 +10,7 @@
   <domain includeSubdomains="false">cdn.signal.org</domain>
   <domain includeSubdomains="false">cdn2.signal.org</domain>
   <domain includeSubdomains="false">cdn3.signal.org</domain>
+  <domain includeSubdomains="false">storage.signal.org</domain>
   <trust-anchors>
    <certificates src="@raw/signal_messenger" />
   </trust-anchors>

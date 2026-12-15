@@ -1,7 +1,8 @@
 # Site
 
-Alpha’s public site at alphaphone.dev is built in `apps/site`. Its home page
-introduces Enterprise Edition and links to the open source project. Visitors
+Alpha’s public site at alphaphone.dev is built in `apps/site`. Links using
+`www.alphaphone.dev` redirect to the same path and query on the HTTPS site.
+The homepage introduces Enterprise Edition and links to the open source project. Visitors
 scroll or jump to Alpha OS, integrations, security, hardware and Make it yours.
 A site lead, courier, store associate, producer, stock picker or IT admin
 can see a tailored launcher. Hover, focus or tap changes the story, shortcuts

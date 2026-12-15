@@ -834,34 +834,30 @@ private fun NotesHomeScreen(
                                                 onClick = onToggleLayoutMode,
                                             )
                                         }
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = palette.divider,
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                        )
+                                        NotesOverflowMenuItem(
+                                            label = when {
+                                                accountSelected -> "Phone notes"
+                                                accountAvailable -> "Account notes"
+                                                else -> "Connect to Alpha"
+                                            },
+                                            icon = Icons.Outlined.Description,
+                                            palette = palette,
+                                            onClick = {
+                                                onListModeChange(NotesListMode.LIST)
+                                                onSwitchStorage()
+                                            },
+                                        )
                                     }
                                 }
                         }
                     }
                 }
 
-                if (!isSelecting && !showSearchBar) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (accountSelected) "Account notes" else "On this phone only",
-                            color = palette.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onSwitchStorage) {
-                            Text(
-                                text = when {
-                                    accountSelected -> "See phone notes"
-                                    accountAvailable -> "See account notes"
-                                    else -> "Connect to Alpha"
-                                },
-                            )
-                        }
-                    }
-                }
                 if (!isSelecting && uiState.folders.isNotEmpty()) {
                     val activeFolder = uiState.selectedFolder
                     if (activeFolder != null) {

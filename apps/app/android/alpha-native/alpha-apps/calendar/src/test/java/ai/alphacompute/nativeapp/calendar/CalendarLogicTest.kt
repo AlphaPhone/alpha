@@ -2968,4 +2968,80 @@ class CalendarLogicTest {
         assertEquals(19, draft.endHour)
         assertEquals(0, draft.endMinute)
     }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun agentEditColdOpenToleratesSlowRemoteSyncAboveFiveSeconds() = runTest {
+        val zone = utc
+        val startMs = fixedToday.atTime(17, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val endMs = fixedToday.atTime(18, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val phoneCal = CalendarAccount(
+            id = "device-1",
+            displayName = "Phone Calendar",
+            accountName = "owner@device",
+            source = CalendarSource.DEVICE,
+            writable = true,
+            isPrimary = true,
+        )
+        val event = CalendarEvent(
+            id = "provider-4",
+            eventId = "4",
+            calendarId = phoneCal.id,
+            calendarName = phoneCal.displayName,
+            source = CalendarSource.DEVICE,
+            title = "test event",
+            startEpochMs = startMs,
+            endEpochMs = endMs,
+            editable = true,
+        )
+        val slowClient = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId): CalendarRemoteSnapshot {
+                kotlinx.coroutines.delay(6_000L)
+                return CalendarRemoteSnapshot(
+                    sourcesChecked = true,
+                    agentConnected = true,
+                    cloudConnected = true,
+                    incomplete = false,
+                    remindersIncomplete = false,
+                )
+            }
+        }
+        val store = CalendarStore(
+            systemProvider = FakeCalendarSystemProvider(
+                calendars = mutableListOf(phoneCal),
+                events = mutableListOf(event),
+            ),
+            remoteSyncClient = slowClient,
+            zoneProvider = { zone },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+
+        var replyOk: Boolean? = null
+        var replyPayload: String? = null
+        val verified = VerifiedAgentOpen(
+            uri = ai.alphacompute.ipc.AlphaCalendarEdit.URI,
+            claimId = "claim-edit-slow",
+            ticket = 1,
+            nonce = "nonce-edit-slow",
+            payload = """{"type":"calendar_edit_local","event":{"title":"test event"},"change":{"time":"18:00"}}""",
+            replySink = AgentOpenReplySink { _, switched, resultJson, _ ->
+                replyOk = switched
+                replyPayload = resultJson
+            },
+        )
+        val handled = CalendarAgentOpenHandler.apply(
+            store = store,
+            verified = verified,
+            zone = zone,
+            confirmDraft = { true },
+            isCurrent = { true },
+        )
+        assertTrue(handled)
+        assertEquals(true, replyOk)
+        assertEquals("opened", JSONObject(requireNotNull(replyPayload)).getString("status"))
+        val draft = requireNotNull(store.uiState.value.draft)
+        assertEquals(18, draft.startHour)
+        assertEquals(0, draft.startMinute)
+    }
 }

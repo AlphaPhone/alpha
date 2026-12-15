@@ -35,6 +35,25 @@ function actionOf(plugin: ReturnType<typeof createAlphaAppsPlugin>["plugin"], na
   return found;
 }
 
+const openMeteoFixture = {
+  places: [
+    { name: "San Francisco", admin1: "Central Visayas", country: "Philippines", country_code: "PH", latitude: 10.64, longitude: 124.37, population: 59000 },
+    { name: "San Francisco", admin1: "California", country: "United States", country_code: "US", latitude: 37.7749, longitude: -122.4194, population: 864816 },
+    { name: "London", admin1: "England", country: "United Kingdom", country_code: "GB", latitude: 51.5085, longitude: -0.1257, population: 8961989 },
+  ],
+  forecast: {
+    timezone: "America/Los_Angeles",
+    current: { temperature_2m: 62.4, apparent_temperature: 60.1, relative_humidity_2m: 68, weather_code: 2, wind_speed_10m: 11.2 },
+    daily: {
+      time: ["2026-12-08", "2026-12-09"],
+      weather_code: [2, 61],
+      temperature_2m_max: [64.2, 59.8],
+      temperature_2m_min: [50.7, 48.2],
+      precipitation_probability_max: [10, 75],
+    },
+  },
+} as const;
+
 describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
   const servers: http.Server[] = [];
 
@@ -244,6 +263,36 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
     }
   });
 
+  it(`checks the shared Open-Meteo emulator through WEATHER_LOOKUP (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, async ({ onTestFinished }) => {
+    let origin = process.env.OPEN_METEO_BASE_URL;
+    if (origin === undefined) {
+      const local = await startOpenMeteo(openMeteoFixture);
+      onTestFinished(() => local.stop());
+      origin = local.base;
+    }
+    if (!URL.canParse(origin) || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin)) {
+      throw new Error("Use the loopback OPEN_METEO_BASE_URL printed by the shared emulator.");
+    }
+    const { plugin } = createAlphaAppsPlugin({
+      environment: { ALPHA_WEATHER_BASE_URL: origin, MET_BASE_URL: origin, NOMINATIM_BASE_URL: origin },
+    });
+    const weather = actionOf(plugin, WEATHER_LOOKUP_ACTION);
+    const forecast = await weather.handler(emptyRuntime, emptyMessage, emptyState, {
+      parameters: { location: "San Francisco, CA", days: 2 },
+    });
+    expect(forecast).toMatchObject({
+      success: true,
+      data: {
+        timeZone: "America/Los_Angeles",
+        daily: [{ weatherCode: 2 }, { weatherCode: 61 }],
+      },
+    });
+    expect(forecast?.text).toContain("San Francisco, California, United States");
+    expect(forecast?.text).toContain("Light rain");
+    const unknown = await weather.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "AtlantisXYZ" } });
+    expect(unknown).toMatchObject({ success: false, data: { refusal: "LOCATION_NOT_FOUND" } });
+  });
+
   it(`resolves city and region weather via configured Open-Meteo or commercial-safe MET Norway fallback and fails closed on misconfiguration, missing location, oversized response, or network failure (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, async () => {
     expect(describeWmoWeatherCode(0)).toBe("Clear sky");
     expect(describeWmoWeatherCode(2)).toBe("Partly cloudy");
@@ -257,24 +306,7 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
     expect(parseLocationQuery("San Francisco, CA")).toEqual({ place: "San Francisco", regionHint: "CA" });
     expect(parseLocationQuery("SF")).toEqual({ place: "San Francisco" });
 
-    const openMeteo = await startOpenMeteo({
-      places: [
-        { name: "San Francisco", admin1: "Central Visayas", country: "Philippines", country_code: "PH", latitude: 10.64, longitude: 124.37, population: 59000 },
-        { name: "San Francisco", admin1: "California", country: "United States", country_code: "US", latitude: 37.7749, longitude: -122.4194, population: 864816 },
-        { name: "London", admin1: "England", country: "United Kingdom", country_code: "GB", latitude: 51.5085, longitude: -0.1257, population: 8961989 },
-      ],
-      forecast: {
-        timezone: "America/Los_Angeles",
-        current: { temperature_2m: 62.4, apparent_temperature: 60.1, relative_humidity_2m: 68, weather_code: 2, wind_speed_10m: 11.2 },
-        daily: {
-          time: ["2026-12-08", "2026-12-09"],
-          weather_code: [2, 61],
-          temperature_2m_max: [64.2, 59.8],
-          temperature_2m_min: [50.7, 48.2],
-          precipitation_probability_max: [10, 75],
-        },
-      },
-    });
+    const openMeteo = await startOpenMeteo(openMeteoFixture);
     const metWeather = await startMetWeather({
       places: [
         {

@@ -1,0 +1,13 @@
+allprojects { p ->
+    if (p.path == ":alpha-apps:browser") {
+        p.pluginManager.withPlugin("com.android.application") {
+            p.androidComponents.finalizeDsl { dsl ->
+                File dir = new File(System.getenv("TWINS_TEST_ROOT"))
+                dsl.sourceSets.debug.res.srcDir(new File(dir, "res"))
+                dsl.sourceSets.debug.manifest.srcFile(new File(dir, "AndroidManifest.xml"))
+                dsl.buildTypes.debug.applicationIdSuffix = ".twins"
+                p.layout.buildDirectory.set(new File(dir, "build"))
+            }
+        }
+    }
+}
