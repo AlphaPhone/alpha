@@ -350,11 +350,13 @@ async function verifiedImage(image: string, expected: ImageDigest) {
 function verifiedVerity(delta: BridgeManifest, canonicalVbmeta: readonly string[]) {
   const bound = new Set<string>();
   for (const info of canonicalVbmeta) for (const descriptor of info.matchAll(/^    Hashtree descriptor:\n((?:      [^\n]+\n)+)/gm)) {
-    const fields = new Map(descriptor[1].trimEnd().split("\n").map(line => {
-      const match = /^      ([\w ]+):\s*(.*)$/.exec(line);
-      assert(match, "Invalid AVB hashtree descriptor field");
-      return [match[1], match[2].trim()] as const;
-    }));
+    const fields = new Map<string, string>();
+    for (const line of descriptor[1].trimEnd().split("\n")) {
+      const match = /^      (Version of dm-verity|[\w ]+):\s*(.*)$/.exec(line);
+      assert(match && !fields.has(match[1]), "Invalid AVB hashtree descriptor field");
+      fields.set(match[1], match[2].trim());
+    }
+    assert(fields.get("Version of dm-verity") === "1", "Invalid AVB dm-verity version");
     const name = fields.get("Partition Name") ?? "";
     if (!delta.dynamic.includes(name)) continue;
     assert(!bound.has(name), `Ambiguous Pixel AVB hashtree: ${name}`);
