@@ -128,10 +128,12 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_NOTES_ORGANIZE_V1 = "notes.organize.v1";
     static final String CAP_SYSTEM_CONTROLS_V1 = "system.controls.v1";
     static final String CAP_SCREEN_CONTROL_V1 = "screen.control.v1";
+    static final Set<String> OWNER_CONTROL_CAPABILITIES = Set.of(CAP_NOTES_ORGANIZE_V1, CAP_SYSTEM_CONTROLS_V1);
 
     static final String ROUTE_CAPABILITIES = "/api/client-devices/capabilities";
     static final String ROUTE_CONTEXT = "/api/client-devices/context";
     static final String ROUTE_REGISTER = "/api/client-devices/register";
+    static final String ROUTE_REVOKE = "/api/client-devices/revoke";
     static final String ROUTE_PROPOSALS = "/api/client-devices/proposals";
     static final String TRACKED_REVIEW_ID_PREFIX = "device-proposal:";
     static final String TRACKED_REVIEW_KIND = "device_action";
@@ -1345,6 +1347,15 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
+    /** Durable Core-private store preserving prior owner-control grants across idle revoke->register refreshes. */
+    interface PreservedOwnerControlStore {
+        Set<String> load(String agentId);
+        boolean save(String agentId, Set<String> preservedOwnerControls);
+        void clear(String agentId);
+    }
+
+    private static final String PRESERVED_OWNER_CONTROLS_PREFS = "alpha_device_refresh_owner_controls_v1";
+
     private final AtomicReference<Runnable> waitingForFiles = new AtomicReference<>();
     private final KeyProvider keyProvider;
     private final ContactResolver contactResolver;
@@ -1352,6 +1363,7 @@ public final class AlphaHeadlessDeviceActionClient {
     private final ExecutorService executor;
     private final BooleanSupplier askFirstSupplier;
     private final CalendarDelivery calendarDelivery;
+    private final PreservedOwnerControlStore preservedOwnerControlStore;
     private final Object enrollmentLock = new Object();
     private volatile EnrollmentState cachedEnrollment;
     private final Set<String> handledProposalIds = Collections.synchronizedSet(
@@ -1374,6 +1386,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 AlphaAgentService.calendarReplyReady(destination.caller(), destination.session());
             }
         };
+        this.preservedOwnerControlStore = sharedPreferencesOwnerControlStore(appContext);
         this.executor = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "AlphaHeadlessDeviceAction");
             thread.setDaemon(true);
@@ -1413,12 +1426,93 @@ public final class AlphaHeadlessDeviceActionClient {
         KeyProvider keyProvider, ContactResolver contactResolver, DeviceActionExecutor actionExecutor,
         ExecutorService executor, BooleanSupplier askFirstSupplier, CalendarDelivery calendarDelivery
     ) {
+        this(keyProvider, contactResolver, actionExecutor, executor, askFirstSupplier, calendarDelivery, inMemoryOwnerControlStore());
+    }
+
+    AlphaHeadlessDeviceActionClient(
+        KeyProvider keyProvider, ContactResolver contactResolver, DeviceActionExecutor actionExecutor,
+        ExecutorService executor, BooleanSupplier askFirstSupplier, CalendarDelivery calendarDelivery,
+        PreservedOwnerControlStore preservedOwnerControlStore
+    ) {
         this.calendarDelivery = calendarDelivery;
         this.keyProvider = keyProvider;
         this.contactResolver = contactResolver;
         this.actionExecutor = actionExecutor;
         this.executor = executor;
         this.askFirstSupplier = askFirstSupplier != null ? askFirstSupplier : () -> true;
+        this.preservedOwnerControlStore = preservedOwnerControlStore != null
+            ? preservedOwnerControlStore : inMemoryOwnerControlStore();
+    }
+
+    static PreservedOwnerControlStore inMemoryOwnerControlStore() {
+        return new PreservedOwnerControlStore() {
+            private final Map<String, Set<String>> entries = new LinkedHashMap<>();
+
+            @Override public synchronized Set<String> load(String agentId) {
+                return agentId == null ? null : entries.get(agentId);
+            }
+
+            @Override public synchronized boolean save(String agentId, Set<String> preservedOwnerControls) {
+                if (agentId == null || agentId.isBlank() || preservedOwnerControls == null) return false;
+                entries.put(agentId, Set.copyOf(preservedOwnerControls));
+                return true;
+            }
+
+            @Override public synchronized void clear(String agentId) {
+                if (agentId != null) entries.remove(agentId);
+            }
+        };
+    }
+
+    static PreservedOwnerControlStore sharedPreferencesOwnerControlStore(Context appContext) {
+        return new PreservedOwnerControlStore() {
+            @Override public synchronized Set<String> load(String agentId) {
+                if (agentId == null || agentId.isBlank()) return null;
+                try {
+                    android.content.SharedPreferences prefs = appContext.getSharedPreferences(
+                        PRESERVED_OWNER_CONTROLS_PREFS, Context.MODE_PRIVATE);
+                    String raw = prefs == null ? null : prefs.getString(agentId, null);
+                    if (raw == null) return null;
+                    JSONArray array = new JSONArray(raw);
+                    Set<String> restored = new LinkedHashSet<>();
+                    for (int i = 0; i < array.length(); i++) {
+                        if (array.opt(i) instanceof String cap && OWNER_CONTROL_CAPABILITIES.contains(cap.trim())) {
+                            restored.add(cap.trim());
+                        }
+                    }
+                    return Set.copyOf(restored);
+                } catch (Exception corrupt) {
+                    // Fail closed: withhold unconfirmed owner controls rather than auto-granting on a corrupt marker.
+                    return Set.of();
+                }
+            }
+
+            @Override public synchronized boolean save(String agentId, Set<String> preservedOwnerControls) {
+                if (agentId == null || agentId.isBlank() || preservedOwnerControls == null) return false;
+                try {
+                    android.content.SharedPreferences prefs = appContext.getSharedPreferences(
+                        PRESERVED_OWNER_CONTROLS_PREFS, Context.MODE_PRIVATE);
+                    if (prefs == null) return false;
+                    JSONArray array = new JSONArray();
+                    for (String cap : preservedOwnerControls) {
+                        if (OWNER_CONTROL_CAPABILITIES.contains(cap)) array.put(cap);
+                    }
+                    return prefs.edit().putString(agentId, array.toString()).commit();
+                } catch (RuntimeException unavailable) {
+                    return false;
+                }
+            }
+
+            @Override public synchronized void clear(String agentId) {
+                if (agentId == null || agentId.isBlank()) return;
+                try {
+                    android.content.SharedPreferences prefs = appContext.getSharedPreferences(
+                        PRESERVED_OWNER_CONTROLS_PREFS, Context.MODE_PRIVATE);
+                    if (prefs != null) prefs.edit().remove(agentId).commit();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        };
     }
 
     private static DeviceActionExecutor adaptComposeLauncher(ComposeLauncher composeLauncher) {
@@ -1701,15 +1795,61 @@ public final class AlphaHeadlessDeviceActionClient {
                 headers.put(HEADER_DEVICE_CAPABILITIES, String.join(",", ordinary));
                 Map<String, Object> immutableHeaders = Collections.unmodifiableMap(headers);
 
-                String enrollmentId = readContextEnrollmentId(rpc, immutableHeaders, agentId);
-                if (enrollmentId == null) {
-                    JSONArray regCaps = new JSONArray();
+                ContextEnrollment context = readContextEnrollment(rpc, immutableHeaders, agentId);
+                String enrollmentId = context.enrollmentId();
+                boolean refreshed = false;
+                if (enrollmentId != null && !enrollmentId.isEmpty() && context.registeredCapabilities() != null) {
+                    boolean missingNonOwner = false;
                     for (String cap : negotiated) {
+                        if (!OWNER_CONTROL_CAPABILITIES.contains(cap) && !context.registeredCapabilities().contains(cap)) {
+                            missingNonOwner = true;
+                            break;
+                        }
+                    }
+                    if (missingNonOwner && isIdleForEnrollmentRefresh(rpc, agentId, key, offered, currentNow())) {
+                        Set<String> preservedOwner = new LinkedHashSet<>();
+                        for (String ownerCap : OWNER_CONTROL_CAPABILITIES) {
+                            if (context.registeredCapabilities().contains(ownerCap) && negotiated.contains(ownerCap)) {
+                                preservedOwner.add(ownerCap);
+                            }
+                        }
+                        if (preservedOwnerControlStore.save(agentId, preservedOwner)) {
+                            if (revokeEnrollment(rpc, agentId, key)) {
+                                enrollmentId = null;
+                                refreshed = true;
+                            } else {
+                                preservedOwnerControlStore.clear(agentId);
+                            }
+                        }
+                    }
+                }
+                if (!refreshed && enrollmentId != null && !enrollmentId.isEmpty()) {
+                    preservedOwnerControlStore.clear(agentId);
+                }
+                if (enrollmentId == null) {
+                    Set<String> preservedOwner = preservedOwnerControlStore.load(agentId);
+                    JSONArray regCaps = new JSONArray();
+                    List<String> regOrdinary = new ArrayList<>();
+                    for (String cap : negotiated) {
+                        if (preservedOwner != null && OWNER_CONTROL_CAPABILITIES.contains(cap)
+                            && !preservedOwner.contains(cap)) {
+                            continue;
+                        }
                         regCaps.put(cap);
+                        if (!CAP_BROWSER_OPEN_DIRECT_V1.equals(cap) && !CAP_BROWSER_TABS_V1.equals(cap)) {
+                            regOrdinary.add(cap);
+                        }
                     }
                     if (offered.contains(CAP_SCREEN_CONTROL_V1)) {
                         regCaps.put(CAP_SCREEN_CONTROL_V1);
                     }
+                    Map<String, Object> regHeaders = preservedOwner == null
+                        ? immutableHeaders
+                        : Map.of(
+                            HEADER_DEVICE_ID, agentId,
+                            HEADER_DEVICE_KEY, key,
+                            HEADER_DEVICE_CAPABILITIES, String.join(",", regOrdinary)
+                        );
                     JSONObject regBody = new JSONObject()
                         .put("label", DEVICE_LABEL)
                         .put("capabilities", regCaps);
@@ -1717,7 +1857,7 @@ public final class AlphaHeadlessDeviceActionClient {
                         "POST",
                         ROUTE_REGISTER,
                         regBody.toString().getBytes(StandardCharsets.UTF_8),
-                        immutableHeaders
+                        regHeaders
                     ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                     if (regResp == null || regResp.status() != 200 || regResp.body() == null) {
                         return null;
@@ -1726,6 +1866,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     if (!agentId.equals(regJson.optString("installationId", "").trim())) {
                         return null;
                     }
+                    preservedOwnerControlStore.clear(agentId);
                     enrollmentId = regJson.optString("enrollmentId", "").trim();
                     if (enrollmentId.isEmpty()) {
                         enrollmentId = readContextEnrollmentId(rpc, immutableHeaders, agentId);
@@ -1749,6 +1890,107 @@ public final class AlphaHeadlessDeviceActionClient {
                 warnQuietly("Client-device enrollment unavailable: " + unavailable.getMessage());
                 return null;
             }
+        }
+    }
+
+    private record ContextEnrollment(String enrollmentId, Set<String> registeredCapabilities) {}
+
+    /** Reads enrollment context with registered capabilities when supported by the local host. */
+    private static ContextEnrollment readContextEnrollment(Rpc rpc, Map<String, Object> headers, String expectedAgentId) {
+        try {
+            Map<String, Object> detailHeaders = new LinkedHashMap<>(headers);
+            detailHeaders.put(AlphaControlUpgrade.DETAIL, "registered-capabilities-v1");
+            var reply = rpc.request("GET", ROUTE_CONTEXT, null, Collections.unmodifiableMap(detailHeaders))
+                .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (reply != null && reply.status() == 400) {
+                return new ContextEnrollment(readContextEnrollmentId(rpc, headers, expectedAgentId, null), null);
+            }
+            if (reply != null && reply.status() == 401) return new ContextEnrollment(null, null);
+            if (reply == null || reply.status() != 200 || reply.body() == null) return new ContextEnrollment("", null);
+            var context = new JSONObject(new String(reply.body(), StandardCharsets.UTF_8));
+            if (!expectedAgentId.equals(context.opt("agentId")) || !expectedAgentId.equals(context.opt("installationId"))
+                || !(context.opt("enrollmentId") instanceof String id) || id.isBlank() || !id.equals(id.trim())) {
+                return new ContextEnrollment("", null);
+            }
+            Set<String> registered = parseRegisteredCapabilities(context.optJSONArray("registeredCapabilities"));
+            return new ContextEnrollment(id, registered);
+        } catch (Exception unavailable) {
+            return new ContextEnrollment("", null);
+        }
+    }
+
+    private static Set<String> parseRegisteredCapabilities(JSONArray array) {
+        if (array == null) return null;
+        Set<String> names = new LinkedHashSet<>();
+        for (int i = 0; i < array.length(); i++) {
+            if (!(array.opt(i) instanceof String name) || name.isBlank() || !names.add(name.trim())) {
+                return null;
+            }
+        }
+        return Set.copyOf(names);
+    }
+
+    private Instant currentNow() {
+        Instant now = actionExecutor != null ? actionExecutor.now() : null;
+        return now != null ? now : Instant.now();
+    }
+
+    private static boolean isIdleForEnrollmentRefresh(Rpc rpc, String agentId, String key, Set<String> offered, Instant now) {
+        try {
+            Map<String, Object> headers = Map.of(
+                HEADER_DEVICE_ID, agentId,
+                HEADER_DEVICE_KEY, key,
+                HEADER_DEVICE_CAPABILITIES, String.join(",", offered)
+            );
+            var reply = rpc.request("GET", ROUTE_PROPOSALS, null, headers).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (reply == null || reply.status() != 200 || reply.body() == null) return false;
+            JSONObject body = new JSONObject(new String(reply.body(), StandardCharsets.UTF_8));
+            return isIdleForEnrollmentRefresh(body.optJSONArray("proposals"), now);
+        } catch (Exception unavailable) {
+            if (unavailable instanceof InterruptedException) Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /** True only when the proposals list contains zero unsettled or unexpired open rows. */
+    static boolean isIdleForEnrollmentRefresh(JSONArray proposals, Instant now) {
+        if (proposals == null || now == null) return false;
+        for (int i = 0; i < proposals.length(); i++) {
+            JSONObject entry = proposals.optJSONObject(i);
+            if (entry == null) return false;
+            String state = entry.optString("state", "").trim();
+            switch (state) {
+                case "done", "rejected", "expired" -> { }
+                case "pending", "approved" -> {
+                    String expiresAt = entry.optString("expiresAt", "").trim();
+                    if (expiresAt.isEmpty() || !isExpired(expiresAt, now)) {
+                        return false;
+                    }
+                }
+                default -> {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean revokeEnrollment(Rpc rpc, String agentId, String key) {
+        try {
+            Map<String, Object> headers = Map.of(
+                HEADER_DEVICE_ID, agentId,
+                HEADER_DEVICE_KEY, key
+            );
+            var reply = rpc.request("POST", ROUTE_REVOKE, "{}".getBytes(StandardCharsets.UTF_8), headers)
+                .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (reply == null) return false;
+            if (reply.status() == 401) return true;
+            if (reply.status() != 200 || reply.body() == null) return false;
+            JSONObject body = new JSONObject(new String(reply.body(), StandardCharsets.UTF_8));
+            return Boolean.TRUE.equals(body.opt("revoked"));
+        } catch (Exception unavailable) {
+            if (unavailable instanceof InterruptedException) Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -4498,6 +4740,14 @@ public final class AlphaHeadlessDeviceActionClient {
             body.toString().getBytes(StandardCharsets.UTF_8),
             state.headers()
         ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+    }
+
+    void invalidateEnrollmentForEpoch(long epoch) {
+        synchronized (enrollmentLock) {
+            if (cachedEnrollment != null && cachedEnrollment.servingEpoch() == epoch) {
+                cachedEnrollment = null;
+            }
+        }
     }
 
     private void invalidateEnrollment(EnrollmentState failedState) {

@@ -10,6 +10,7 @@ import ai.alphacompute.nativeipc.ProfilePreviewState
 import ai.alphacompute.nativeipc.ProfileRestoreSummary
 import ai.alphacompute.os.settings.AlphaThemeProvider
 import ai.alphacompute.os.settings.OverlayChatReset
+import ai.alphacompute.os.settings.PhoneControlActivityState
 import ai.alphacompute.os.settings.PhoneControlReview
 import ai.alphacompute.os.settings.rememberClearChat
 import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
@@ -95,9 +96,11 @@ internal fun PhoneUseScreen(
     state: PhoneUseState,
     reset: OverlayChatReset,
     controls: PhoneControlReview,
+    activity: PhoneControlActivityState = remember { PhoneControlActivityState() },
     seeScreenEnabled: Boolean = AlphaThemeProvider.DEFAULT_SEE_SCREEN_ENABLED,
     askBeforeActingEnabled: Boolean = true,
     onBack: () -> Unit,
+    onOpenActivity: () -> Unit = {},
     onSeeScreenToggle: (Boolean) -> Unit = {},
     onAskBeforeActingToggle: (Boolean) -> Unit = {},
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
@@ -191,16 +194,25 @@ internal fun PhoneUseScreen(
                         SettingsActionRow(
                             title = "Restore phone controls",
                             leadingIcon = Icons.Rounded.Tune,
-                            enabled = !reset.active && !controls.active,
+                            enabled = !reset.active && !controls.active && !controls.busyNotice && !activity.active,
                             onClick = { if (current()) controls.open(offer) },
                         )
                     }
                 }
                 item {
                     SettingsActionRow(
+                        title = "Phone actions",
+                        summary = "Review pending or unconfirmed phone actions",
+                        leadingIcon = Icons.Rounded.VerifiedUser,
+                        enabled = !reset.active && !controls.active && !controls.busyNotice && !activity.active,
+                        onClick = { if (current()) onOpenActivity() },
+                    )
+                }
+                item {
+                    SettingsActionRow(
                         title = "Clear chat",
                         leadingIcon = Icons.Rounded.ChatBubbleOutline,
-                        enabled = !reset.active && !controls.active,
+                        enabled = !reset.active && !controls.active && !controls.busyNotice && !activity.active,
                         onClick = clearChat,
                     )
                 }

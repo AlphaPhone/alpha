@@ -213,6 +213,7 @@ internal fun AssistantScreen(
     onSelectChoice: (AssistantTurn, String, Int) -> Unit = { _, _, _ -> },
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
+    onOpenThreadsHandled: (Long) -> Unit = {},
     onRetryLastPrompt: () -> Unit,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -317,6 +318,15 @@ internal fun AssistantScreen(
         if (page != null) {
             drawerState.close()
             if (page.anchor >= 0) listState.scrollToItem(page.anchor)
+        }
+    }
+
+    LaunchedEffect(uiState.openThreadsRequestNonce) {
+        val nonce = uiState.openThreadsRequestNonce
+        if (nonce > 0L) {
+            onOpenThreadsHandled(nonce)
+            changeSearch(null)
+            drawerState.open()
         }
     }
 
