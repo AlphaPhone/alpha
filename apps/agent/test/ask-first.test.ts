@@ -254,23 +254,35 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(store.getReminders().lists.some((entry) => entry.id === list.id)).toBe(false);
   });
 
+  const makeNotesListAction = (notes: ReadonlyArray<{ id: string; title: string }>): AgentAction => ({
+    name: "NOTES_LIST",
+    description: "List notes",
+    validate: () => Promise.resolve(true),
+    handler: () => Promise.resolve({ success: true, data: { notes } }),
+  });
+
+  const makeNotesDeleteAction = (
+    deleted: string[],
+    parameters?: AgentAction["parameters"],
+  ): AgentAction => ({
+    name: "NOTES_DELETE",
+    description: "Delete one note",
+    ...(parameters === undefined ? {} : { parameters }),
+    validate: () => Promise.resolve(true),
+    handler: (_runtime, _message, _state, options) => {
+      const params = (options as { parameters?: { noteId?: string; content?: string } } | undefined)?.parameters;
+      const target = params?.noteId ?? params?.content ?? "";
+      deleted.push(target);
+      return Promise.resolve({ success: true, text: `Deleted ${target}` });
+    },
+  });
+
   it("wraps NOTES_DELETE via withNotesAskFirst without blocking when askBeforeActing is false", async () => {
     const deleted: string[] = [];
-    const notesAction: AgentAction = {
-      name: "NOTES_DELETE",
-      description: "Delete one note",
-      parameters: [
-        { name: "noteId", description: "Note id", required: false, schema: { type: "string" } },
-        { name: "content", description: "Note title", required: false, schema: { type: "string" } },
-      ],
-      validate: () => Promise.resolve(true),
-      handler: (_runtime, _message, _state, options) => {
-        const params = (options as { parameters?: { noteId?: string; content?: string } } | undefined)?.parameters;
-        const target = params?.noteId ?? params?.content ?? "";
-        deleted.push(target);
-        return Promise.resolve({ success: true, text: `Deleted ${target}` });
-      },
-    };
+    const notesAction = makeNotesDeleteAction(deleted, [
+      { name: "noteId", description: "Note id", required: false, schema: { type: "string" } },
+      { name: "content", description: "Note title", required: false, schema: { type: "string" } },
+    ]);
     const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [notesAction] };
     withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
 
@@ -408,31 +420,11 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
 
   it("matches NOTES_DELETE confirmation across content and noteId via sibling NOTES_LIST while staying one-shot", async () => {
     const deleted: string[] = [];
-    const notesListAction: AgentAction = {
-      name: "NOTES_LIST",
-      description: "List notes",
-      validate: () => Promise.resolve(true),
-      handler: () => Promise.resolve({
-        success: true,
-        data: {
-          notes: [
-            { id: "note-uuid-42", title: "Alpha QA Temp Note" },
-            { id: "note-uuid-99", title: "Shopping List" },
-          ],
-        },
-      }),
-    };
-    const notesDeleteAction: AgentAction = {
-      name: "NOTES_DELETE",
-      description: "Delete one note",
-      validate: () => Promise.resolve(true),
-      handler: (_runtime, _message, _state, options) => {
-        const params = (options as { parameters?: { noteId?: string; content?: string } } | undefined)?.parameters;
-        const target = params?.noteId ?? params?.content ?? "";
-        deleted.push(target);
-        return Promise.resolve({ success: true, text: `Deleted ${target}` });
-      },
-    };
+    const notesListAction = makeNotesListAction([
+      { id: "note-uuid-42", title: "Alpha QA Temp Note" },
+      { id: "note-uuid-99", title: "Shopping List" },
+    ]);
+    const notesDeleteAction = makeNotesDeleteAction(deleted);
     const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [notesListAction, notesDeleteAction] };
     withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
 
@@ -503,30 +495,11 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(gateTurn2Mismatch?.success).toBe(false);
 
     const deleted: string[] = [];
-    const notesListAction: AgentAction = {
-      name: "NOTES_LIST",
-      description: "List notes",
-      validate: () => Promise.resolve(true),
-      handler: () => Promise.resolve({
-        success: true,
-        data: {
-          notes: [
-            { id: "note-dup-1", title: "Shopping" },
-            { id: "note-dup-2", title: "Shopping" },
-          ],
-        },
-      }),
-    };
-    const notesDeleteAction: AgentAction = {
-      name: "NOTES_DELETE",
-      description: "Delete one note",
-      validate: () => Promise.resolve(true),
-      handler: (_runtime, _message, _state, options) => {
-        const params = (options as { parameters?: { noteId?: string; content?: string } } | undefined)?.parameters;
-        deleted.push(params?.noteId ?? params?.content ?? "");
-        return Promise.resolve({ success: true, text: "Deleted." });
-      },
-    };
+    const notesListAction = makeNotesListAction([
+      { id: "note-dup-1", title: "Shopping" },
+      { id: "note-dup-2", title: "Shopping" },
+    ]);
+    const notesDeleteAction = makeNotesDeleteAction(deleted);
     withNotesAskFirst({
       name: "@elizaos/plugin-notes",
       plugin: { name: "@elizaos/plugin-notes", description: "Notes", actions: [notesListAction, notesDeleteAction] },
