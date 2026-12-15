@@ -696,7 +696,9 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
     { id: expect.any(String) as unknown, role: "button", label: "Recently deleted" },
     { id: expect.any(String) as unknown, role: "button", label: "New folder" },
   ] }) as unknown });
-  const earlierFolder = openMenu?.offer?.controls[0]?.id ?? "";
+  const earlierSelect = openMenu?.offer?.controls[0]?.id ?? "";
+  const beforeReload = openMenu?.offer?.controls.find(({ label }) => label === "New folder")?.id ?? "";
+  expect(beforeReload).not.toBe("");
   const folderBeforeRead = folder.element();
   const menu = folderBeforeRead.closest('[role="menu"]');
   expect(menu).not.toBeNull();
@@ -727,9 +729,24 @@ it('Works the visible Notes folder draft (spec/app/notes/index.md, "Story: Selec
   expect(newNoteInShelf()).not.toBe(noteBeforeRead);
   expect(folder.element().closest('[role="menu"]')).toBe(menu);
   expect(folder.element()).not.toBe(folderBeforeRead);
-  expect(host.alphaThinScreen?.perform(earlierFolder)).toBe("refused");
+  expect(host.alphaThinScreen?.perform(earlierSelect)).toBe("refused");
+  expect(host.alphaThinScreen?.perform(beforeReload)).toBe("refused");
 
-  await pressNamed("New folder");
+  const currentFolder = read()?.offer?.controls.find(({ label }) => label === "New folder")?.id ?? "";
+  expect(currentFolder).not.toBe("");
+  const beforeTyping = listReads;
+  const root = document.documentElement;
+  const focused = root.dataset.alphaNativeFocused;
+  root.dataset.alphaNativeFocused = "false";
+  try {
+    await later(alpha, 31_000);
+    expect(listReads).toBe(beforeTyping);
+  } finally {
+    if (focused === undefined) delete root.dataset.alphaNativeFocused;
+    else root.dataset.alphaNativeFocused = focused;
+  }
+  const openedFolder = host.alphaThinScreen?.perform(currentFolder);
+  await expect.poll(() => openedFolder === "pending" ? host.alphaThinScreen?.status(currentFolder) : openedFolder).toBe("applied");
   const field = page.getByRole("textbox", { name: "Folder name", exact: true });
   await expect.element(field).toBeVisible();
   const draft = read();

@@ -76,6 +76,8 @@ module web {
   export const pages = (): EventTarget => document
   /** @throws {never} */
   export const showing = (): boolean => document.visibilityState === "visible"
+  /** Whether the host window still has input focus for scheduled list reads. @throws {never} */
+  export const listInFront = (): boolean => document.documentElement.dataset.alphaNativeFocused !== "false"
   /** Open exactly one chooser for the selected words. Cancel does not choose another destination. */
   export async function shareWords(title: string, text: string): Promise<boolean> {
     if (!showing() || !text.trim() || title.length > 200 || new TextEncoder().encode(text).length > 65536 || text.includes("\0")) return false
@@ -221,6 +223,8 @@ export service Device {
   closeTextAsk(ticket: number): boolean!!
   /** Each time the page is shown or hidden, and which: a page that was hidden may have slept. */
   readonly visible: Stream.Stream<boolean>
+  /** Thirty-second list refreshes while the phone's app window has focus. */
+  readonly listRefreshes: Stream.Stream<unknown>
   /** Whether the page shows now. */
   showing(): boolean!!
   /** How much longer than asked Android shows what asks for action, in percent, where it says. */
@@ -324,6 +328,7 @@ effect function paged() {
     imageChanges: imageChecks(),
     uncaught: Stream.suspend(() => Stream.fromEventListener(page(), "error")),
     visible: heard(),
+    listRefreshes: Stream.filter(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => listInFront()),
     showing: () => sync(showing),
   }
 }

@@ -23,6 +23,12 @@ client reads the cloud's refusals.
 
 ### Alpha is the browser page off the phone, the Alpha image where the phone's host says so, and the launcher otherwise
 
+While Ask Alpha or another window has input focus over a standalone
+Android app, Notes, Workflows, Digests and Files Trash skip their
+half-minute list reads. The next scheduled read can run when focus
+returns. Only that schedule depends on window focus. The app still
+responds to owner changes, real data changes and explicit refreshes.
+
 On Android a registered telephony plugin is usable only when the phone's
 host confirms image provisioning. The standalone communications apps ask
 Core for that same decision. A missing or failed check leaves them

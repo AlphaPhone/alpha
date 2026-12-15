@@ -843,10 +843,11 @@ const trashChanges = hearing(
   Stream.unwrap(effect {
     const bin = try Bin.Machine
     const canRefresh = () => Effect.map(bin.get(), (state) => state.open && state.allowed && Bin.canRefresh(state, "Phone"))
-    const resumed = Stream.filter((try Device).visible, (visible) => visible)
+    const device = try Device
+    const resumed = Stream.filter(device.visible, (visible) => visible)
     const periodic = Stream.switchMap(
       Stream.changes(Stream.map(bin.changes, (state) => state.open && state.allowed)),
-      (open) => open ? Stream.fromSchedule(Schedule.spaced("30 seconds")) : Stream.empty,
+      (open) => open ? device.listRefreshes : Stream.empty,
     )
     return Stream.filterEffect(Stream.merge(Stream.merge((try Files).changed, resumed), periodic), canRefresh)
   }),

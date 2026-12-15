@@ -154,6 +154,11 @@ note the agent made or changed elsewhere meanwhile, without waiting.
 If the resident was starting and Notes could not identify its owner, the
 resident becoming ready retries the existing read on that same visible visit.
 
+In standalone Notes the regular half-minute reads wait while another
+window has input focus. This keeps an open Notes menu in place while
+the owner types a request in Ask Alpha. A read that actually replaces
+a menu item still retires the earlier press.
+
 While the same owner’s last successful empty list refreshes, its empty-state
 buttons stay mounted but disabled. A pending screen press can use the same
 button once the unchanged list returns. A failure, owner change or different

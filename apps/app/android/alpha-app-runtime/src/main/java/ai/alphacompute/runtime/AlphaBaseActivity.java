@@ -782,14 +782,18 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         windowFocused = hasFocus;
-        if (hasFocus) finishScreenFocus(true);
-        if (!hasFocus || !pageLoaded) return;
-        deliverPendingCaptureIntent();
         var bridge = getBridge();
         WebView page = bridge == null ? null : bridge.getWebView();
-        if (page != null) {
-            page.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null);
-        }
+        if (pageLoaded && page != null) publishWindowFocus(page);
+        if (!hasFocus) return;
+        finishScreenFocus(true);
+        if (!pageLoaded) return;
+        deliverPendingCaptureIntent();
+        if (page != null) page.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null);
+    }
+
+    private void publishWindowFocus(WebView page) {
+        page.evaluateJavascript("document.documentElement.dataset.alphaNativeFocused = '" + windowFocused + "'", null);
     }
 
     /** True while this activity is resumed, focused, and the user device is unlocked. */
@@ -978,6 +982,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     }
                 }
                 pageLoaded = true;
+                publishWindowFocus(page);
                 if (insets != null) insets.publish(page);
                 syncSharedAppearanceAndTextScale();
                 if (isCameraCaptureTask()) {
