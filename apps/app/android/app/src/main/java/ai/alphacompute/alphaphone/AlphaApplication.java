@@ -256,6 +256,7 @@ public final class AlphaApplication extends Application {
   if (main) {
    AgentService.useGoogleBroker(DeviceCustody.googleBroker(this, BuildConfig.CLOUD_API_ORIGIN));
    AgentService.observe(AlphaAgentService::retireStaleBridges);
+   AlphaHeadlessPhoneStatus.reconcileAccountContactAsync(this);
   }
   HostedDigestDelivery digests = main ? HostedDigestDelivery.start(this, reader) : null;
   InboxNoticeDelivery inbox = main ? InboxNoticeDelivery.get(this) : null;
@@ -274,8 +275,11 @@ public final class AlphaApplication extends Application {
    boolean changed = retired || notice instanceof Notice.Announce;
    if (main && changed) AlphaAgentService.retireStaleBridges();
    if (main && retired) {
+    AlphaHeadlessPhoneStatus.clearAccountContact(this);
     AlphaCoreSignInHost.credentialRetired();
     MainActivity.notifyCredentialRetired();
+   } else if (main && changed) {
+    AlphaHeadlessPhoneStatus.reconcileAccountContactAsync(this);
    }
    if (widgets != null && changed) {
     var current = AlphaAgentCredentials.owner(this);

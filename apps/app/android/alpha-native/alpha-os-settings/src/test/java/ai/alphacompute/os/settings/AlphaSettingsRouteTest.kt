@@ -289,6 +289,9 @@ class AlphaSettingsRouteTest {
         assertEquals(listOf("Back", label), offer.targets.map { it.label })
         assertTrue(NativeSettingsScreen.Panel.PHONE_USE.admitsPress(label))
         assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Apply"))
+        assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Apply Focus Mode"))
+        assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Apply Recording Mode"))
+        assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Retry restore"))
         val press = async { actions.perform(assistant, visit.frame(), offer.targets.last().id, ScreenInput.Press) }
         invoked.await()
         assertFalse(press.isCompleted)

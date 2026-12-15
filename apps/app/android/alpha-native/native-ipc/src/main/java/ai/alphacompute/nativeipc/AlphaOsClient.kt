@@ -328,6 +328,7 @@ class AlphaOsClient(
             notificationEngine.updateDeviceRamGb(liveRam)
 
             // Real AndroidSettingStore live reads + write-permission check.
+            val beforeSettings = _state.value.phoneUse
             val liveSettings = activeProfileManager.currentValues()
             val hasWritePerms = ReversibleProfileManager.hasLiveOsWritePermissions(ctx)
 
@@ -348,7 +349,10 @@ class AlphaOsClient(
                         controlTierLabel = buildControlTierLabel(
                             current.phoneUse.discoveredFunctions.isNotEmpty(), vdSupported, current.phoneUse.accessibilityActive,
                         ),
-                        currentSettingValues = liveSettings,
+                        currentSettingValues = if (
+                            current.phoneUse.profileChange === beforeSettings.profileChange &&
+                            current.phoneUse.previewingProfile === beforeSettings.previewingProfile
+                        ) liveSettings else current.phoneUse.currentSettingValues,
                     ),
                     notifications = notificationEngine.currentState(),
                     avfTerminal = refreshedAvf,
@@ -462,48 +466,19 @@ class AlphaOsClient(
         return true
     }
 
-    fun applyProfile(profileId: String) {
-        val active = activeProfileManager.apply(profileId) ?: return
-        _state.update { current ->
-            current.copy(
-                phoneUse = current.phoneUse.copy(
-                    currentSettingValues = activeProfileManager.currentValues(),
-                    previewingProfile = null,
-                    activeProfile = active,
-                    lastRestoreSummary = null,
-                ),
-            )
-        }
-    }
+    fun applyProfile(profileId: String) = reportProfile(activeProfileManager.apply(profileId))
 
-    /**
-     * Record an owner manual setting override mid-profile (e.g. changing Do Not Disturb manually)
-     * so Restore proves Phase 1's [ReversibleProfileController] manual-edit preservation live.
-     */
-    fun applyManualProfileEdit(
-        key: ReversibleProfileController.SettingKey = ReversibleProfileController.SettingKey.DO_NOT_DISTURB,
-        value: String = "total_silence",
-    ) {
-        val updated = activeProfileManager.applyManualEdit(key, value)
-        _state.update { current ->
-            current.copy(
-                phoneUse = current.phoneUse.copy(
-                    currentSettingValues = activeProfileManager.currentValues(),
-                    activeProfile = updated,
-                ),
-            )
-        }
-    }
+    fun restoreActiveProfile() = reportProfile(activeProfileManager.restore())
 
-    fun restoreActiveProfile() {
-        val summary = activeProfileManager.restore() ?: return
+    private fun reportProfile(change: ProfileChange?) {
+        if (change == null) return
+        val live = activeProfileManager.currentValues()
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
-                    currentSettingValues = activeProfileManager.currentValues(),
-                    activeProfile = null,
+                    currentSettingValues = live,
                     previewingProfile = null,
-                    lastRestoreSummary = summary,
+                    profileChange = change,
                 ),
             )
         }

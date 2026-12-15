@@ -9,6 +9,7 @@ const MAX_PENDING_CONFIRMATIONS = 200;
 interface PendingConfirmation {
   readonly issuedByMessageId: string;
   readonly expiresAt: number;
+  readonly keys: readonly string[];
 }
 
 export type ConfirmationTargets = readonly string[] | Readonly<Record<string, string>>;
@@ -19,6 +20,7 @@ export interface DestructiveConfirmationInput {
   readonly action: string;
   readonly op: string;
   readonly targetKey: string;
+  readonly aliasKeys?: readonly string[];
   readonly summary: string;
   readonly nowMs: number;
   readonly targets?: ConfirmationTargets;
@@ -67,22 +69,53 @@ export class DestructiveActionGate {
     const rawMessage = asRecord(input.message);
     const roomId = readString(rawMessage, "roomId") ?? "default";
     const messageId = readString(rawMessage, "id") ?? "";
-    const key = `${roomId}|${input.action}|${input.targetKey}`;
-    const existing = this.pending.get(key);
+    const prefix = `${roomId}|${input.action}|`;
+    const idPrefix = `${prefix}id:`;
+    const allKeys = [...new Set([input.targetKey, ...(input.aliasKeys ?? [])].filter((k) => k !== "").map((k) => `${prefix}${k}`))];
+    const requestIdKey = allKeys.find((k) => k.startsWith(idPrefix));
+    const existing = allKeys
+      .map((k) => this.pending.get(k))
+      .find((entry): entry is PendingConfirmation => {
+        if (entry === undefined) return false;
+        if (requestIdKey !== undefined) {
+          const entryIdKey = entry.keys.find((k) => k.startsWith(idPrefix));
+          if (entryIdKey !== undefined && entryIdKey !== requestIdKey) return false;
+        }
+        return true;
+      });
     const confirmed = readBoolean(input.params, "confirmed") === true;
     const sameTurn = existing !== undefined && messageId !== "" && existing.issuedByMessageId === messageId;
     if (confirmed && existing !== undefined && existing.expiresAt > input.nowMs && !sameTurn) {
-      this.pending.delete(key);
+      for (const k of existing.keys) {
+        if (this.pending.get(k) === existing) this.pending.delete(k);
+      }
       return undefined;
     }
-    if (this.pending.size >= MAX_PENDING_CONFIRMATIONS && !this.pending.has(key)) {
-      const oldest = this.pending.keys().next().value;
-      if (oldest !== undefined) this.pending.delete(oldest);
+    if (existing !== undefined) {
+      for (const k of existing.keys) {
+        if (this.pending.get(k) === existing) this.pending.delete(k);
+      }
     }
-    this.pending.set(key, {
+    const record: PendingConfirmation = {
       issuedByMessageId: messageId,
       expiresAt: input.nowMs + CONFIRMATION_TTL_MS,
-    });
+      keys: allKeys,
+    };
+    while (this.pending.size + allKeys.length > MAX_PENDING_CONFIRMATIONS) {
+      const oldestKey = this.pending.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.pending.get(oldestKey);
+      if (oldest !== undefined) {
+        for (const k of oldest.keys) {
+          if (this.pending.get(k) === oldest) this.pending.delete(k);
+        }
+      } else {
+        this.pending.delete(oldestKey);
+      }
+    }
+    for (const k of allKeys) {
+      this.pending.set(k, record);
+    }
     return {
       success: false,
       text: `Ask before Alpha acts is on. Ask the owner to confirm before ${input.summary}. Nothing was changed yet; retry with confirmed: true only after the owner confirms.`,
@@ -230,16 +263,27 @@ export function withNotesAskFirst<M extends { readonly plugin: AgentPlugin }>(
       const content = readString(rawParams, "content");
       const hasSingleTarget = (noteId !== undefined) !== (content !== undefined);
       if (hasSingleTarget) {
-        const targetKey = noteId !== undefined ? `id:${noteId}` : `content:${(content ?? "").trim().toLowerCase()}`;
-        const summary = noteId !== undefined
-          ? `deleting note "${noteId}"`
-          : `deleting the note "${(content ?? "").trim().slice(0, 80)}"`;
+        const normalizedContent = content !== undefined ? normalizeNoteLookup(content) : undefined;
+        const resolved = await resolveSingleNoteIdentity(module.plugin, runtime, message, state, noteId, normalizedContent);
+        const targetKey = noteId !== undefined ? `id:${noteId}` : `content:${normalizedContent ?? ""}`;
+        const aliasKeys: string[] = [];
+        if (noteId !== undefined && resolved?.title !== undefined && resolved.uniqueTitle) {
+          const normTitle = normalizeNoteLookup(resolved.title);
+          if (normTitle !== "") aliasKeys.push(`content:${normTitle}`);
+        } else if (content !== undefined && resolved?.id !== undefined) {
+          aliasKeys.push(`id:${resolved.id}`);
+        }
+        const displayLabel = resolved?.title ?? (noteId !== undefined ? noteId : (content ?? "").trim().slice(0, 80));
+        const summary = noteId !== undefined && resolved?.title === undefined
+          ? `deleting note "${displayLabel}"`
+          : `deleting the note "${displayLabel.slice(0, 80)}"`;
         const blocked = gate.requireConfirmation({
           message,
           params: rawParams,
           action: "NOTES_DELETE",
           op: "delete",
           targetKey,
+          aliasKeys,
           summary,
           nowMs: now(),
           targets: noteId !== undefined ? { noteId } : { content: content ?? "" },
@@ -250,4 +294,52 @@ export function withNotesAskFirst<M extends { readonly plugin: AgentPlugin }>(
     return originalHandler(runtime, message, state, options, callback, responses);
   };
   return module;
+}
+
+function normalizeNoteLookup(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^["'“”]+|["'“”]+$/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+}
+
+async function resolveSingleNoteIdentity(
+  plugin: AgentPlugin,
+  runtime: Parameters<AgentAction["handler"]>[0],
+  message: Parameters<AgentAction["handler"]>[1],
+  state: Parameters<AgentAction["handler"]>[2],
+  noteId: string | undefined,
+  normalizedContent: string | undefined,
+): Promise<{ readonly id: string; readonly title: string; readonly uniqueTitle: boolean } | undefined> {
+  const listAction = plugin.actions?.find((entry) => entry.name === "NOTES_LIST");
+  if (listAction === undefined) return undefined;
+  try {
+    const listed = await listAction.handler(runtime, message, state, { parameters: {} }, undefined, undefined);
+    const rawNotes = asRecord(listed?.data).notes;
+    if (!Array.isArray(rawNotes)) return undefined;
+    const notes = rawNotes
+      .map((entry) => {
+        const rec = asRecord(entry);
+        const id = readString(rec, "id");
+        const title = readString(rec, "title") ?? "";
+        return id !== undefined ? { id, title } : undefined;
+      })
+      .filter((entry): entry is { readonly id: string; readonly title: string } => entry !== undefined);
+    if (noteId !== undefined) {
+      const match = notes.find((entry) => entry.id === noteId);
+      if (match === undefined || match.title.trim() === "") return undefined;
+      const normTitle = normalizeNoteLookup(match.title);
+      const uniqueTitle = normTitle !== "" && notes.filter((entry) => normalizeNoteLookup(entry.title) === normTitle).length === 1;
+      return { ...match, uniqueTitle };
+    }
+    if (normalizedContent !== undefined && normalizedContent !== "") {
+      const exact = notes.filter((entry) => normalizeNoteLookup(entry.title) === normalizedContent);
+      if (exact.length === 1) return { ...exact[0], uniqueTitle: true };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }

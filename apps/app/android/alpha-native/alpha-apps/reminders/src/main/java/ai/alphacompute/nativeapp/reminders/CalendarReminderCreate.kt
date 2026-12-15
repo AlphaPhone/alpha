@@ -7,6 +7,11 @@ import java.time.ZoneId
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal fun ReminderItem.matchesCreation(expected: ReminderItem): Boolean =
+    createdAtMs > 0L && updatedAtMs >= createdAtMs && revision == (if (agentTaskId == null) 1 else 2) &&
+        this == expected.copy(revision = revision, agentTaskId = agentTaskId,
+            createdAtMs = createdAtMs, updatedAtMs = updatedAtMs)
+
 /** Nothing on a lookup may fall back to POST, even when both stores are empty. */
 internal suspend fun createFromCalendar(
     request: CalendarCreateRequest, disk: RemindersPersistence, agent: RemindersAgentClient,
@@ -26,13 +31,10 @@ internal suspend fun createFromCalendar(
     val (local, known) = disk.atomic { disk.selected(form.id) to disk.loadRevisions() }
     if (local?.revision != known.items[form.id] || local != null && !request.checking ||
         !live() || !form.valid(request.zone, now(), request.checking)) return null
-    val snapshot = (if (request.checking) agent.calendarSnapshot(form.id) else agent.createForCalendar(expected)) ?: return null
+    val snapshot = (if (request.checking) agent.calendarSnapshot(form.id) else agent.createItem(expected, timeoutMs = 5_000L)) ?: return null
     val saved = snapshot.items.singleOrNull { it.id == form.id } ?: return null
-    if (!live() || saved.createdAtMs <= 0 || saved.updatedAtMs < saved.createdAtMs ||
-        saved.agentTaskId in snapshot.deletedAgentTaskIds || request.checking && saved.agentTaskId == null ||
-        saved.revision != (if (saved.agentTaskId == null) 1 else 2) ||
-        saved != expected.copy(revision = saved.revision, agentTaskId = saved.agentTaskId,
-            createdAtMs = saved.createdAtMs, updatedAtMs = saved.updatedAtMs)
+    if (!live() || !saved.matchesCreation(expected) ||
+        saved.agentTaskId in snapshot.deletedAgentTaskIds || request.checking && saved.agentTaskId == null
     ) return null
     if (local == null) {
         if (!disk.commitCalendarRow(null, null, saved, snapshot.version, ::live)) return null

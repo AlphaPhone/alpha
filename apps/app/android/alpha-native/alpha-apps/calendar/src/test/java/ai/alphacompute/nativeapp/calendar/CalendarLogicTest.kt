@@ -2857,4 +2857,115 @@ class CalendarLogicTest {
         )
         assertNull(draftCtx.selectedObject)
     }
+
+    // spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"
+    @Test
+    fun cancelledRemoteFeedSyncDoesNotBreakAgentEditRefresh() = runTest {
+        val zone = utc
+        val startMs = fixedToday.atTime(17, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val endMs = fixedToday.atTime(18, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val phoneCal = CalendarAccount(
+            id = "device-1",
+            displayName = "Phone Calendar",
+            accountName = "owner@device",
+            source = CalendarSource.DEVICE,
+            writable = true,
+            isPrimary = true,
+        )
+        val event = CalendarEvent(
+            id = "provider-3",
+            eventId = "3",
+            calendarId = phoneCal.id,
+            calendarName = phoneCal.displayName,
+            source = CalendarSource.DEVICE,
+            title = "test event",
+            startEpochMs = startMs,
+            endEpochMs = endMs,
+            editable = true,
+        )
+        val firstFeedStarted = CompletableDeferred<Unit>()
+        val firstFeedGate = CompletableDeferred<CalendarRemoteSnapshot>()
+        val editFetchStarted = CompletableDeferred<Unit>()
+        val editFetchGate = CompletableDeferred<CalendarRemoteSnapshot>()
+        var calls = 0
+        val client = object : CalendarRemoteSyncClient by NoOpCalendarRemoteSyncClient {
+            override suspend fun fetchRemoteSnapshot(windowStartMs: Long, windowEndMs: Long, zone: ZoneId): CalendarRemoteSnapshot {
+                return when (++calls) {
+                    1 -> {
+                        firstFeedStarted.complete(Unit)
+                        firstFeedGate.await()
+                    }
+                    else -> {
+                        editFetchStarted.complete(Unit)
+                        editFetchGate.await()
+                    }
+                }
+            }
+        }
+        val store = CalendarStore(
+            systemProvider = FakeCalendarSystemProvider(
+                calendars = mutableListOf(phoneCal),
+                events = mutableListOf(event),
+            ),
+            remoteSyncClient = client,
+            zoneProvider = { zone },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+        val navBefore = store.uiState.value.navigationRevision
+
+        // Start a background feed read, then start CalendarAgentEdit.open(), then cancel the background feed read
+        // while refreshForEdit() is suspended (mirroring cloudProbe reconnect cancelling feedRead #1).
+        val bgFeed = launch(start = CoroutineStart.UNDISPATCHED) { store.syncRemoteSources() }
+        firstFeedStarted.await()
+        assertTrue(store.uiState.value.syncStatus.isSyncing)
+
+        var replyOk: Boolean? = null
+        var replyPayload: String? = null
+        val verified = VerifiedAgentOpen(
+            uri = ai.alphacompute.ipc.AlphaCalendarEdit.URI,
+            claimId = "claim-edit-1",
+            ticket = 1,
+            nonce = "nonce-edit-1",
+            payload = """{"type":"calendar_edit_local","event":{"title":"test event"},"change":{"time":"18:00"}}""",
+            replySink = AgentOpenReplySink { _, switched, resultJson, _ ->
+                replyOk = switched
+                replyPayload = resultJson
+            },
+        )
+        val editJob = async(start = CoroutineStart.UNDISPATCHED) {
+            CalendarAgentEdit.open(
+                store = store,
+                verified = verified,
+                zone = zone,
+                timeoutMs = 5_000L,
+                confirm = { true },
+                isCurrent = { true },
+            )
+        }
+        editFetchStarted.await()
+
+        bgFeed.cancel()
+        yield()
+        assertEquals(navBefore, store.uiState.value.navigationRevision)
+
+        editFetchGate.complete(
+            CalendarRemoteSnapshot(
+                sourcesChecked = true,
+                agentConnected = true,
+                cloudConnected = true,
+                incomplete = false,
+                remindersIncomplete = false,
+            ),
+        )
+        assertTrue(editJob.await())
+        assertEquals(true, replyOk)
+        assertEquals("opened", JSONObject(requireNotNull(replyPayload)).getString("status"))
+        val draft = requireNotNull(store.uiState.value.draft)
+        assertEquals("test event", draft.title)
+        assertEquals(18, draft.startHour)
+        assertEquals(0, draft.startMinute)
+        assertEquals(19, draft.endHour)
+        assertEquals(0, draft.endMinute)
+    }
 }

@@ -977,9 +977,9 @@ class CalendarStore(
     private val deletingEvents = mutableSetOf<String>()
     private var deletionRequest = 0L
 
-    private fun invalidateSnapshot() {
+    private fun invalidateSnapshot(kind: ScreenUpdate = ScreenUpdate.CHANGE) {
         ++remoteRequest
-        updateScreen {
+        updateScreen(kind) {
             it.copy(
                 reminders = emptyList(), selectedReminder = null, creating = null,
                 syncStatus = it.syncStatus.copy(isSyncing = false, remindersIncomplete = !phoneOnly || it.syncStatus.remindersIncomplete),
@@ -1115,14 +1115,14 @@ class CalendarStore(
         val result = try {
             remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone).also { currentCoroutineContext().ensureActive() }
         } catch (e: CancellationException) {
-            if (request == remoteRequest) invalidateSnapshot()
+            if (request == remoteRequest) invalidateSnapshot(ScreenUpdate.FEED)
             throw e
         } catch (_: Exception) {
             CalendarRemoteSnapshot(incomplete = true, remindersIncomplete = true)
         }
         if (request != remoteRequest) return null
         if (month != _uiState.value.visibleMonth || zone != zoneProvider()) {
-            invalidateSnapshot()
+            invalidateSnapshot(ScreenUpdate.FEED)
             return null
         }
         return publishSnapshot(result)

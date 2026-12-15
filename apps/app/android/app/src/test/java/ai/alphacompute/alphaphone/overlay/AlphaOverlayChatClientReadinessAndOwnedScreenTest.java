@@ -320,6 +320,27 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertTrue(stopped.await(5, TimeUnit.SECONDS));
             assertEquals(1, requests.size());
             assertTrue(listener.errors.isEmpty());
+
+            // When signed BrowserPage context is live on a non-sheet page, null DirectActions
+            // (shown == null) still permits page Q&A, while an explicit non-page layer still refuses.
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", active);
+            var nullOfferLatch = new CountDownLatch(1);
+            listener.nextSettled.set(nullOfferLatch);
+            AlphaOverlayChatClient.NotesReader missingOffer = (current, reply) -> reply.accept(null);
+            client.sendPrompt("Summarize this page", shared, true, false, missingOffer, access, () -> true, null);
+            assertTrue(nullOfferLatch.await(5, TimeUnit.SECONDS));
+            assertEquals(2, requests.size());
+            assertEquals("Fresh article body", requests.get(1).getJSONObject("metadata").getJSONObject("browserPage").getString("text"));
+
+            var menuOfferLatch = new CountDownLatch(1);
+            listener.nextSettled.set(menuOfferLatch);
+            var menuMeta = new JSONObject().put("screen", new JSONObject().put("view", "browser")
+                .put("layer", "browser-menu").put("controls", new JSONArray()));
+            AlphaOverlayChatClient.NotesReader menuOffer = (current, reply) -> reply.accept(
+                new AlphaNativeScreen.Description(menuMeta, "Browser menu", current));
+            client.sendPrompt("Summarize this page", shared, true, false, menuOffer, access, () -> true, null);
+            assertTrue(menuOfferLatch.await(5, TimeUnit.SECONDS));
+            assertEquals(2, requests.size());
         } finally {
             ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
         }

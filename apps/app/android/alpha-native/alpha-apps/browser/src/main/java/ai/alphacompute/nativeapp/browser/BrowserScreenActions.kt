@@ -359,3 +359,23 @@ internal fun BrowserStore.browserScreenSurface(
     ) "browser-library" else frame.layer.key
     return ScreenSurface(view = "browser", layer = layer, controls = controls)
 }
+
+internal suspend fun awaitTabChangeConfirmation(
+    result: String,
+    beforeActiveTabId: String,
+    expected: BrowserUiState,
+    retainedPage: (BrowserTab) -> RetainedPage?,
+    awaitSelection: suspend (BrowserUiState, BrowserTab, RetainedPage) -> Boolean?,
+    awaitDisplayed: suspend (BrowserUiState) -> Boolean,
+): Boolean {
+    if (result == "browser_tab_switch" && beforeActiveTabId != expected.activeTabId) {
+        val tab = expected.activeTab ?: return false
+        val page = retainedPage(tab)
+        return if (page != null) {
+            awaitSelection(expected, tab, page) == true
+        } else {
+            awaitDisplayed(expected)
+        }
+    }
+    return awaitDisplayed(expected)
+}

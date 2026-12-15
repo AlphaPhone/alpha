@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1523,6 +1524,238 @@ class MapsTransportTest {
         requests.stop()
         testScheduler.advanceUntilIdle()
         assertEquals(3, attempts)
+    }
+
+    // spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge"
+    @Test
+    fun googleRasterCapabilitiesEnableVerifiedGoogleDirectionsAndKeepSaveShareOff() = runTest {
+        val capsJson = """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps",
+            "sources":{"data":"Google Maps","search":"Google Places API","routing":"Google Routes API"},
+            "disclosure":{"recipients":[{"role":"gateway","name":"Cloud maps","operator":"Alpha Cloud"},
+                {"role":"search","name":"Google Places API","operator":"Google"}]},
+            "capabilities":{"map":true,"search":true,"placeDetails":true,"modes":["drive","walk","bicycle","transit"]},
+            "tiles":{"urlTemplate":"/api/v1/maps/tiles/{z}/{x}/{y}","tileSize":256,"minZoom":0,"maxZoom":22,"attribution":"Map data © Google"}}"""
+        val noTilesCaps = """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps",
+            "capabilities":{"map":false,"search":true,"modes":["drive"]}}"""
+        // Empty modes is an unoffered deployment (spec/app/maps/connection.md:130-147).
+        assertNull(
+            MapsJsonCodec.parseCloudCapabilities(
+                """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps","capabilities":{"map":true,"search":true,"modes":[]},"tiles":{"urlTemplate":"/api/v1/maps/tiles/{z}/{x}/{y}","tileSize":256,"minZoom":0,"maxZoom":22}}""",
+            ),
+        )
+        // Invalid minZoom > maxZoom or unexpected urlTemplate refuses Cloud raster tiles.
+        assertFalse(
+            requireNotNull(
+                MapsJsonCodec.parseCloudCapabilities(
+                    """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps","capabilities":{"map":true,"search":true,"modes":["drive"]},"tiles":{"urlTemplate":"/api/v1/maps/tiles/{z}/{x}/{y}","tileSize":256,"minZoom":16,"maxZoom":10}}""",
+                ),
+            ).drawsGoogleMap,
+        )
+        assertFalse(
+            requireNotNull(
+                MapsJsonCodec.parseCloudCapabilities(
+                    """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps","capabilities":{"map":true,"search":true,"modes":["drive"]},"tiles":{"urlTemplate":"https://evil.example/{z}/{x}/{y}","tileSize":256,"minZoom":0,"maxZoom":22}}""",
+                ),
+            ).drawsGoogleMap,
+        )
+        // visibleTiles clamps tile zoom to provider minTileZoom..maxTileZoom.
+        assertTrue(MapsProjection.visibleTiles(origin, 19.0, 400f, 400f, minTileZoom = 2, maxTileZoom = 16).all { it.coord.z == 16 })
+        assertTrue(MapsProjection.visibleTiles(origin, 2.0, 400f, 400f, minTileZoom = 4, maxTileZoom = 16).all { it.coord.z == 4 })
+        val surface = requireNotNull(MapsJsonCodec.parseCloudCapabilities(capsJson))
+        assertTrue(surface.drawsGoogleMap)
+        assertEquals("eliza-cloud-google", surface.providerId)
+        assertEquals(setOf(TravelMode.DRIVE, TravelMode.WALK, TravelMode.BICYCLE, TravelMode.TRANSIT), surface.modes)
+        assertEquals(listOf("Cloud maps · Alpha Cloud", "Google Places API · Google"), surface.disclosureLines)
+        val untiledSurface = requireNotNull(MapsJsonCodec.parseCloudCapabilities(noTilesCaps))
+        assertFalse(untiledSurface.drawsGoogleMap)
+        assertTrue(MapsUiState(cloudSurface = untiledSurface).googleMapMissing)
+        assertFalse(MapsUiState(cloudSurface = surface).googleMapMissing)
+
+        val stanfordCoord = """{"latitude":37.4274745,"longitude":-122.169719}"""
+        val from = """{"latitude":36.000000,"longitude":-122.000000}"""
+        val to = """{"latitude":37.427475,"longitude":-122.169719}"""
+        val googlePlaceDetails = """{"providerId":"eliza-cloud-google","attribution":"Google Maps","place":{
+            "id":"ChIJ_xkgOm3kj4AR-1h3v2x2lE0","name":"Stanford University","address":"450 Jane Stanford Way",
+            "coordinate":$stanfordCoord,"providerId":"eliza-cloud-google","attribution":"Google Maps"}}"""
+        val googleRouteReply = """{"providerId":"eliza-cloud-google","attribution":"Google Maps","routes":[{
+            "providerId":"eliza-cloud-google","attribution":"Google Maps","mode":"drive","from":$from,"to":$to,
+            "distanceMeters":160000,"durationSeconds":5400,"geometry":[$from,$to],
+            "steps":[{"instruction":"Head north on US-101","coordinate":$from,"distanceMeters":160000}]}]}"""
+        val calls = mutableListOf<CloudProxyRequest>()
+        val fallback = Fallback()
+        val remote = HybridMapsRemoteService(Probe { request ->
+            calls += request
+            val body = when (request.path) {
+                MapsCloudContract.PATH_CAPABILITIES -> capsJson
+                MapsCloudContract.PATH_PLACES_DETAILS -> googlePlaceDetails
+                MapsCloudContract.PATH_ROUTES -> googleRouteReply
+                MapsCloudContract.PATH_TILES_VIEWPORT -> """{"providerId":"eliza-cloud-google","copyright":"Map data ©2026 Google"}"""
+                else -> error("Unexpected path: ${request.path}")
+            }
+            CloudProxyResponse(request.callId, 200, body)
+        }, fallback)
+        val db = InMemorySavedPlacesPersistence()
+        val store = MapsStore(remote, db, elapsedMs = { 1_000L })
+        store.setCloudSurface(requireNotNull(remote.loadCapabilities()))
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(origin, 8f)
+
+        // Works both with explicit provider=eliza-cloud-google and with omitted provider when Google raster map is active.
+        for (extra in listOf(""","provider":"eliza-cloud-google"""", "")) {
+            val navHandoff = VerifiedAgentOpen(
+                "alpha://maps/navigate?lat=37.4274745&lng=-122.169719&providerPlaceId=ChIJ_xkgOm3kj4AR-1h3v2x2lE0&name=Stanford",
+                "claim", 1, "nonce",
+                """{"providerPlaceId":"ChIJ_xkgOm3kj4AR-1h3v2x2lE0","lat":37.4274745,"lng":-122.169719$extra}""",
+            )
+            assertTrue(MapsAgentOpenHandler.apply(store, navHandoff))
+            val state = store.uiState.value
+            assertFalse(state.googleMapMissing)
+            assertTrue(state.hasGoogleRasterMap)
+            val place = requireNotNull(state.selectedPlace)
+            assertTrue(place.google)
+            assertFalse(place.unverifiedReference)
+            assertTrue(state.canRequestDirections(place))
+            assertTrue(state.canDrawPlaceOnMap(place))
+            assertFalse(place.canKeepOrShare)
+            assertFalse(state.mayExport(place))
+            assertNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+            assertTrue(db.loadAll().isEmpty())
+            val route = requireNotNull(state.activeRoute)
+            assertTrue(route.google)
+            assertFalse(route.mixedProvider)
+            assertTrue(state.supportsGuidance(route))
+            assertTrue(store.startNavigation())
+            assertTrue(store.uiState.value.isNavigating)
+            store.stopNavigation()
+        }
+
+        // Viewport copyright only applies to the matching provider.
+        val copyright = remote.fetchViewportCopyright(14, 37.5, 37.3, -122.1, -122.2, "eliza-cloud-google")
+        assertEquals("Map data ©2026 Google", copyright)
+        store.setViewportCopyright("other-provider", "Wrong")
+        assertEquals("", store.uiState.value.viewportCopyright)
+        store.setViewportCopyright("eliza-cloud-google", requireNotNull(copyright))
+        assertEquals("Map data ©2026 Google", store.uiState.value.viewportCopyright)
+        // Moving camera / failed fetch clears stale viewport copyright (spec/app/maps/credits.md:204-205, 224).
+        store.clearViewportCopyright()
+        assertEquals("", store.uiState.value.viewportCopyright)
+        store.setViewportCopyright("eliza-cloud-google", requireNotNull(copyright))
+        store.setViewportCopyright("eliza-cloud-google", null)
+        assertEquals("", store.uiState.value.viewportCopyright)
+
+        // Account switch forgets Google cloud surface & viewport copyright.
+        store.forgetVisit()
+        assertNull(store.uiState.value.cloudSurface)
+        assertEquals("", store.uiState.value.viewportCopyright)
+        assertEquals(0, fallback.calls)
+    }
+
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
+    @Test
+    fun cloudTileMemoryCacheEnforcesMaxAgeCapLruEphemeralAndAccountClear() = runTest {
+        assertEquals(0, MapsJsonCodec.parseCacheMaxAgeSeconds(null))
+        assertEquals(0, MapsJsonCodec.parseCacheMaxAgeSeconds("no-store"))
+        assertEquals(0, MapsJsonCodec.parseCacheMaxAgeSeconds("private, no-cache, max-age=300"))
+        assertEquals(60, MapsJsonCodec.parseCacheMaxAgeSeconds("private, max-age=60"))
+        assertEquals(86_400, MapsJsonCodec.parseCacheMaxAgeSeconds("public, max-age=999999"))
+        assertEquals(1, TileDownload.cloudSampleSize("image/png", 256, 256))
+        assertEquals(1, TileDownload.cloudSampleSize("image/jpeg", 256, 256))
+        assertEquals(2, TileDownload.cloudSampleSize("image/webp", 512, 512))
+        assertNull(TileDownload.cloudSampleSize("image/gif", 256, 256))
+
+        var clockMs = 1_000L
+        val cache = CloudTileMemoryCache<ByteArray>(maxBytes = 10, sizeOf = { it.size }, nowMs = { clockMs })
+        val c1 = TileCoord(12, 1, 1)
+        val c2 = TileCoord(12, 1, 2)
+        val c3 = TileCoord(12, 1, 3)
+        cache.put(c1, ByteArray(6), maxAgeSeconds = 60, takenAtMs = clockMs)
+        cache.put(c2, ByteArray(6), maxAgeSeconds = 999_999, takenAtMs = clockMs)
+        assertNull(cache.get(c1)) // LRU evicted to stay <= 10 bytes
+        assertNotNull(cache.get(c2))
+        clockMs += 86_400_000L // capped at 1 day
+        assertNull(cache.get(c2))
+
+        // maxAge=0 tiles are ephemeral to the visible viewport only and cleared on leave/account change.
+        cache.put(c3, ByteArray(4), maxAgeSeconds = 0, takenAtMs = clockMs)
+        assertNotNull(cache.get(c3))
+        cache.retainVisible(setOf(c1))
+        assertNull(cache.get(c3))
+        cache.put(c3, ByteArray(4), maxAgeSeconds = 60, takenAtMs = clockMs)
+        cache.clear()
+        assertNull(cache.get(c3))
+        assertEquals(0, cache.totalBytes())
+
+        // Tile 429 affects that tile alone; 503 with short retry retries once; 402 allowance_exhausted holds Maps globally.
+        var tileStatus = 200
+        var tileBody = ""
+        var tileBytes: ByteArray? = byteArrayOf(1, 2, 3)
+        var tileAttempts = 0
+        var viewportHeaders: String? = null
+        val remote = HybridMapsRemoteService(Probe { req ->
+            if (req.path == MapsCloudContract.PATH_TILES_VIEWPORT) {
+                viewportHeaders = req.headersJson
+                return@Probe CloudProxyResponse(
+                    req.callId,
+                    200,
+                    """{"providerId":"eliza-cloud-google","copyright":"Map data ©2026 Google"}""",
+                )
+            }
+            assertTrue(req.expectsBinary)
+            assertEquals("/api/v1/maps/tiles/12/1/1", req.path)
+            assertTrue(req.headersJson.contains("Idempotency-Key"))
+            assertFalse(req.headersJson.contains("accept", ignoreCase = true))
+            tileAttempts++
+            if (tileStatus == 503 && tileAttempts == 2) {
+                return@Probe CloudProxyResponse(req.callId, 200, "", bodyBytes = byteArrayOf(9, 8), contentType = "image/png", cacheControl = "private, max-age=60")
+            }
+            CloudProxyResponse(req.callId, tileStatus, tileBody, bodyBytes = tileBytes, contentType = "image/png", cacheControl = "private, max-age=120")
+        }, Fallback(), nowMs = { 10_000L }, elapsedMs = { 5_000L })
+        val copyright = remote.fetchViewportCopyright(12, 37.8, 37.7, -122.3, -122.5, "eliza-cloud-google")
+        assertEquals("Map data ©2026 Google", copyright)
+        assertFalse(viewportHeaders.orEmpty().contains("Idempotency-Key", ignoreCase = true))
+
+        val ok = requireNotNull(remote.fetchCloudTile(c1))
+        assertEquals(120, ok.maxAgeSeconds)
+        assertEquals(3, ok.bytes.size)
+
+        // 503 with short retryAt (<= 3000ms) retries once and succeeds without holding Maps globally.
+        tileAttempts = 0
+        tileStatus = 503
+        tileBody = """{"error":"service_unavailable","retryAt":10100}"""
+        tileBytes = null
+        val retried = requireNotNull(remote.fetchCloudTile(c1))
+        assertEquals(2, tileAttempts)
+        assertEquals(2, retried.bytes.size)
+        assertEquals(60, retried.maxAgeSeconds)
+        assertNull(remote.cloudWait.value)
+
+        // 503 with retryAt <= now (clock skew / transit lag) still retries once immediately (spec/app/maps/connection.md:408-410).
+        tileAttempts = 0
+        tileStatus = 503
+        tileBody = """{"error":"service_unavailable","retryAt":9800}"""
+        val skewed = requireNotNull(remote.fetchCloudTile(c1))
+        assertEquals(2, tileAttempts)
+        assertEquals(2, skewed.bytes.size)
+        assertNull(remote.cloudWait.value)
+
+        // 503 with retryAt > now + 3000ms does NOT retry.
+        tileAttempts = 0
+        tileStatus = 503
+        tileBody = """{"error":"service_unavailable","retryAt":15000}"""
+        assertNull(remote.fetchCloudTile(c1))
+        assertEquals(1, tileAttempts)
+        assertNull(remote.cloudWait.value)
+
+        tileStatus = 429
+        tileBody = """{"error":"rate_limited","retryAt":70000}"""
+        tileBytes = null
+        assertNull(remote.fetchCloudTile(c1))
+        assertNull(remote.cloudWait.value) // 429 on tile does NOT hold Maps globally
+
+        tileStatus = 402
+        tileBody = """{"error":"allowance_exhausted","resetsAt":96400000}"""
+        assertNull(remote.fetchCloudTile(c1))
+        assertNotNull(remote.cloudWait.value) // 402 allowance_exhausted DOES hold Maps globally
     }
 
     private class Probe(private val reply: suspend (CloudProxyRequest) -> CloudProxyResponse?) : MapsCloudBrokerProbe {

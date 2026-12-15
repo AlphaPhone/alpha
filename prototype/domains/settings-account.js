@@ -616,6 +616,17 @@ function signedOut(S) {
   S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
 }
 
+function signedOutWithLocalModel(S) {
+  signedOut(S);
+  S.account.ai = createAccountState().ai;
+  const ai = S.account.ai;
+  ai.modelMode = "local";
+  const model = ai.models.find(canActivateModel);
+  model.status = "active";
+  ai.activeModelId = model.id;
+  S.account.records.agentState = "Ready";
+}
+
 function canReviewKept(S) {
   const records = S.account.records;
   return accountKnown(S) && !S.updateHolding && records.agentState === "Review"
@@ -2011,6 +2022,7 @@ P.registerDomain("settings-account", {
       ctx.navTo("Settings", { settingsPage: "General" });
     },
     "signed-out": signedOut,
+    "signed-out-local": signedOutWithLocalModel,
     "agent-kept": (S, ctx) => {
       Object.assign(S.account.records, { agentState: "Review", count: 14 });
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
@@ -2024,12 +2036,7 @@ P.registerDomain("settings-account", {
       openAgentAccount(S, ctx, null, true);
     },
     "agent-local": (S, ctx) => {
-      signedOut(S);
-      S.account.ai = createAccountState().ai;
-      S.account.ai.modelMode = "local";
-      const model = S.account.ai.models.find(canActivateModel);
-      model.status = "active";
-      S.account.ai.activeModelId = model.id;
+      signedOutWithLocalModel(S);
       S.account.records.agentState = "Starting";
       S.account.records.exhausting = true;
       ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
@@ -2769,7 +2776,7 @@ P.registerDomain("settings-account", {
       S.account.signedIn = true;
       S.account.notice = null;
       S.account.sheetOpen = false;
-      if (S.scenario === "signed-out") S.scenario = "happy";
+      if (["signed-out", "signed-out-local", "agent-local"].includes(S.scenario)) S.scenario = "happy";
       ctx.showToast("Signed in to Alpha");
     },
   },

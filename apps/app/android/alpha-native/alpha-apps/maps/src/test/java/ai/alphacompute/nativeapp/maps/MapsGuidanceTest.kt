@@ -335,12 +335,20 @@ class MapsGuidanceTest {
     }
 
     // spec/app/maps/navigation.md, "A failed request keeps the route already shown"
+    // spec/app/maps/index.md, "A finger held still on the map for half a second drops a pin there, never during guidance"
     @Test
     fun failedModeChangeKeepsTheOriginalRouteAndGuidanceCannotBeReplacedByATapOrMissingMap() = runTest {
         preview()
+        fun holdKeepsRoute() {
+            val before = state
+            store.holdMap(start)
+            assertTrue(state === before)
+        }
+        holdKeepsRoute()
         val gate = CompletableDeferred<Unit>()
         delay = gate
         val pending = async(start = CoroutineStart.UNDISPATCHED) { store.requestDirectionsToSelected(TravelMode.WALK) }
+        holdKeepsRoute()
         assertTrue(state.activeRoute === route)
         assertTrue(state.isLoadingRoute)
         assertFalse(store.startNavigation())
@@ -352,6 +360,7 @@ class MapsGuidanceTest {
         assertTrue(state.activeRoute === route)
         assertEquals(TravelMode.DRIVE, state.travelMode)
         assertTrue(store.startNavigation())
+        holdKeepsRoute()
         val count = requests
         assertNull(store.requestDirectionsToSelected(TravelMode.WALK))
         assertEquals(count, requests)
@@ -359,6 +368,13 @@ class MapsGuidanceTest {
         assertEquals(RerouteOutcome.NoRoute, store.rerouteActiveNavigation())
         assertTrue(state.activeRoute === route)
         assertTrue(state.isNavigating)
+        store.goBack()
+        holdKeepsRoute()
+        store.goBack()
+        store.holdMap(start)
+        assertEquals(start, state.selectedPlace?.point)
+        assertTrue(state.selectedPlace?.localPin == true)
+        assertNull(state.activeRoute)
     }
 
     @Test

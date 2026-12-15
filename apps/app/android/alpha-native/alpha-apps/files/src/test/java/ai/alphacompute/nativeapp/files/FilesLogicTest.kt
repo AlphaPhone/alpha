@@ -1480,6 +1480,74 @@ class FilesLogicTest {
         assertEquals(FilesSection.DOCUMENTS, store.uiState.value.section)
     }
 
+    @Test
+    fun allFilesAndBrowseRoutesResetToStorageRootFromDownloadAndTrash() {
+        val root = "/storage/emulated/0"
+        val store = FilesStore(FilesUiState(hasAllFilesAccess = true, rootPath = root, currentDirectoryPath = root))
+        store.navigateToDirectory("$root/Download")
+        store.updateSearch("invoice")
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertEquals("$root/Download", store.uiState.value.currentDirectoryPath)
+
+        val browseFromDownload = VerifiedAgentOpen(
+            uri = "alpha://files/browse",
+            claimId = "f-all-1",
+            ticket = 1,
+            nonce = "n-all-1",
+            payload = null,
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, browseFromDownload))
+        assertFalse(store.uiState.value.isHomeScreen)
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertEquals(root, store.uiState.value.currentDirectoryPath)
+        assertEquals("", store.uiState.value.searchQuery)
+        assertFalse(store.uiState.value.filterOpen)
+
+        store.navigateToDirectory("$root/Download")
+        store.selectSection(FilesSection.TRASH)
+        val trashed = sampleEntries.first().copy(id = "trash-1", trashOrigin = "$root/Download/old.txt")
+        store.replaceEntries(listOf(trashed))
+        store.markTrash(store.uiState.value, setOf("trash-1"))
+        store.reviewErase(store.uiState.value, true)
+        assertEquals("$root/Download", store.uiState.value.currentDirectoryPath)
+        assertEquals(setOf("trash-1"), store.uiState.value.trashMarked)
+
+        val allFilesFromTrash = VerifiedAgentOpen(
+            uri = "alpha://files/all-files",
+            claimId = "f-all-2",
+            ticket = 2,
+            nonce = "n-all-2",
+            payload = null,
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, allFilesFromTrash))
+        assertFalse(store.uiState.value.isHomeScreen)
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertEquals(root, store.uiState.value.currentDirectoryPath)
+        assertTrue(store.uiState.value.entries.isEmpty())
+        assertTrue(store.uiState.value.trashMarked.isEmpty())
+        assertFalse(store.uiState.value.reviewingErase)
+
+        store.navigateToDirectory("$root/Download")
+        store.replaceEntries(sampleEntries)
+        val browseWithQuery = VerifiedAgentOpen(
+            uri = "alpha://files/browse?q=readme",
+            claimId = "f-all-3",
+            ticket = 3,
+            nonce = "n-all-3",
+            payload = null,
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, browseWithQuery))
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertEquals(root, store.uiState.value.currentDirectoryPath)
+        assertEquals("readme", store.uiState.value.searchQuery)
+        assertEquals(1, store.uiState.value.visibleEntries.size)
+
+        store.navigateToDirectory("$root/Documents")
+        store.selectSection(FilesSection.BROWSE)
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertEquals(root, store.uiState.value.currentDirectoryPath)
+    }
+
     private fun owner(epoch: Long = 1, key: Char = 'a'): ResidentSession {
         val scope = key.toString().repeat(64)
         return requireNotNull(ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"$scope"}"""))

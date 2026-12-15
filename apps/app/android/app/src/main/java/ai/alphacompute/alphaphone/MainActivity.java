@@ -265,7 +265,7 @@ public class MainActivity extends BridgeActivity {
   SplashScreen.installSplashScreen(this);
   Intent incoming = getIntent();
   BillingReturn.capture(incoming);
-  if (incoming == null || !TEXT_ASK.equals(incoming.getAction())) HostedDigestDelivery.get().capture(incoming);
+  if (state == null) HostedDigestDelivery.capture(incoming);
   InboxNoticeDelivery.get(this).capture(incoming);
   MainActivity live = livePage.get();
   if (handoffOrRetireLive(incoming)) {
@@ -612,7 +612,7 @@ public class MainActivity extends BridgeActivity {
   resumed = true;
   windowFocused = hasWindowFocus();
   if (webViewFailure != null) webViewFailure.refresh();
-  HostedDigestDelivery.get().refreshNotices();
+  HostedDigestDelivery.refreshNotices();
   InboxNoticeDelivery.get(this).changed();
   if (livePage.get() == this) unansweredFrontStarts = 0;
   if (isViewTask() && live() == null) {
@@ -706,7 +706,7 @@ public class MainActivity extends BridgeActivity {
    WebView billingView = getBridge().getWebView();
    if (billingView != null) billingView.evaluateJavascript("window.dispatchEvent(new Event('alpha-billing-return'))", null);
   }
-  HostedDigestDelivery.get().capture(intent);
+  HostedDigestDelivery.capture(intent);
   InboxNoticeDelivery.get(this).capture(intent);
   if (isFrontStart(intent)) {
    if (!handingOff && livePage.get() == this) unansweredFrontStarts = 0;

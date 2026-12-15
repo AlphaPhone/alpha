@@ -644,6 +644,14 @@ it.each(accountBuilds)('Keeps Back with the front Browser layer and selected tab
   expect(await article.innerText()).toContain("Alpha Phone");
   await scenario("loading");
   await jump.selectOption("Browser");
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  const pending = phone.getByRole("textbox", { name: "Ask Alpha" });
+  await pending.fill("What controls are visible");
+  await pending.press("Enter");
+  expect(await pending.inputValue()).toBe("What controls are visible");
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
+  await phone.getByRole("button", { name: "Stop reply" }).click();
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   await control("br-tabs-btn").click();
   if (build === "native") await control("br-tab-close-tab-3").click();
   await control("br-tabs-new").click();
@@ -1297,6 +1305,7 @@ it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews nati
   await button("Sign in").click();
   await button("Continue with Google").click();
   await button("Complete sign-in").click();
+  await phone.locator('[data-proto-id="account-records-card"]').getByText("Connected", { exact: true }).waitFor();
   await jump.selectOption("Calendar");
   expect(await button("Resume event draft").count()).toBe(0);
   await button("New event").click();
@@ -1364,7 +1373,7 @@ it(`Retires a pending local Calendar review on sign-in and permits a fresh reque
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   const approval = phone.locator('[data-proto-id="asst-cal-proposal"]');
   const minimize = phone.getByRole("button", { name: "Minimize Ask Alpha" });
-  await scenario("signed-out");
+  await scenario("signed-out-local");
   await submit("Move Design Review to 1pm");
   await approval.waitFor({ timeout: 3000 });
   await minimize.click();
@@ -1372,6 +1381,7 @@ it(`Retires a pending local Calendar review on sign-in and permits a fresh reque
   await phone.getByRole("button", { name: "Sign in", exact: true }).click();
   await phone.getByRole("button", { name: "Continue with Google" }).click();
   await phone.getByRole("button", { name: "Complete sign-in" }).click();
+  await phone.locator('[data-proto-id="account-records-card"]').getByText("Ready", { exact: true }).waitFor();
   await phone.getByRole("button", { name: "Open Ask Alpha" }).click();
   expect(await approval.count()).toBe(0);
   const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
@@ -1752,6 +1762,49 @@ it.each(["index", "workflows"])('Reviews the newest missed morning digest and re
   await morning.click();
   expect(await button("Run missed digest").count()).toBe(0);
   expect(await results.innerText()).toBe(kept);
+});
+
+it.each(accountBuilds)('Back keeps the %s Talk controls active until Stop (spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/shell/index.md, "Story: Move between Home and the apps")', async (build) => {
+  const { action, phone, scenario, page } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await scenario("voice");
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await button("Mute speaker").click();
+  await action("mute").click();
+  await page.keyboard.press("Escape");
+  await button("Open conversation").waitFor();
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Notes");
+  expect(await button("Unmute speaker").getAttribute("aria-pressed")).toBe("true");
+  expect(await action("unmute").getAttribute("aria-pressed")).toBe("true");
+  await button("Stop voice conversation").click();
+  expect(await phone.getByRole("region", { name: "Voice conversation" }).count()).toBe(0);
+});
+
+it('Keeps an unclear first clip in native Talk for review and discards it on Stop (spec/app/voice/index.md, "Story: Go where the conversation takes me")', async () => {
+  const { action, phone, scenario, page } = await preview("index");
+  await selectNativeBuild(page);
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  const button = (name: string) => phone.getByRole("button", { name, exact: true });
+  await scenario("voice-handoff");
+  const note = phone.getByText("First part unclear. Review before sending.");
+  await expect.poll(() => note.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el === document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  })).toBe(true);
+  await page.keyboard.press("Escape");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Clock");
+  expect(await action("sendTurn").count()).toBe(0);
+  await action("handoffDraftOnly").and(button("Review voice draft")).click();
+  expect(await draft.inputValue()).toBe("my calendar");
+  expect(await button("my calendar").count()).toBe(0);
+  expect(await button("Stop voice conversation").count()).toBe(0);
+  await draft.fill("Review my calendar");
+  await phone.locator('[data-proto-id="asst-send-btn"]').click();
+  expect(await button("Review my calendar").count()).toBe(1);
+  await scenario("voice-handoff");
+  await button("Stop voice conversation").click();
+  expect(await draft.inputValue()).toBe("");
+  expect(await button("my calendar").count()).toBe(0);
 });
 
 it('Discards muted speech and finishes one reply in the native Talk pill across apps (spec/app/voice/index.md, "Story: Mute, interrupt and stop"; spec/app/voice/index.md, "Story: Go where the conversation takes me")', async () => {
@@ -2153,7 +2206,7 @@ it('Shows the installed model only while it is active on this phone (spec/app/ac
 });
 
 it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/app/account/index.md, "Story: Have the agent running")', async (build) => {
-  const { action, ask, page, phone, scenario } = await preview("account");
+  const { action, submit, page, phone, scenario } = await preview("account");
   if (build === "native") await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   const start = action("start").and(phone.getByRole("button", { name: "Start agent", exact: true }));
@@ -2167,11 +2220,23 @@ it.each(accountBuilds)('Only the owner can release a Stop in %s Account (spec/ap
   await jump.selectOption("Clock");
   await jump.selectOption("Settings");
   expect(await start.getAttribute("data-review")).not.toBe(review);
-  expect(await ask("Press Start agent")).not.toContain("Pressed");
+  await jump.selectOption("Home");
+  expect(await phone.getByRole("button", { name: "Talk to Alpha" }).isDisabled()).toBe(true);
+  await jump.selectOption("Settings");
+  await submit("Press Start agent");
+  const draft = phone.getByRole("textbox", { name: "Ask Alpha" });
+  expect(await draft.inputValue()).toBe("Press Start agent");
+  expect(await phone.getByRole("button", { name: "Send", exact: true }).isDisabled()).toBe(true);
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   expect(await start.isVisible()).toBe(true);
   await start.click();
   expect(await start.count()).toBe(0);
   await phone.locator('[data-proto-id="account-records-card"]').getByText(build === "native" ? "Connected" : "Ready", { exact: true }).waitFor();
+  await page.locator('[data-proto-id="proto-ask-alpha"]').click();
+  expect(await draft.inputValue()).toBe("Press Start agent");
+  expect(await phone.getByRole("button", { name: "Send", exact: true }).isEnabled()).toBe(true);
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
 });
 
 it('Offers Start after local retries fail before connecting and keeps cloud sign-in separate (spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision")', async () => {
@@ -2197,12 +2262,15 @@ it.each([
   ["stop-cancelled", "Recovering", true],
   ["stop-erased", "Stopped", false],
 ] as const)('Recovers %s with the original stop purpose in Classic (spec/app/account/index.md, "Story: Reopen Alpha")', async (state, result, ownerStart) => {
-  const { action, ask, phone, scenario } = await preview("account");
+  const { action, submit, phone, scenario } = await preview("account");
   await scenario(state);
   const card = phone.locator('[data-proto-id="account-records-card"]');
   const retry = action("retryStop");
   expect(await retry.getAttribute("data-screen-observe-only")).toBe("");
-  expect(await ask("Press Retry stop")).not.toContain("Pressed");
+  await submit("Press Retry stop");
+  expect(await phone.getByRole("textbox", { name: "Ask Alpha" }).inputValue()).toBe("Press Retry stop");
+  expect(await phone.locator("[data-screen-reply]").count()).toBe(0);
+  await phone.getByRole("button", { name: "Minimize Ask Alpha" }).click();
   expect(await retry.isVisible()).toBe(true);
   expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
   await retry.click();
@@ -2296,7 +2364,7 @@ it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/messag
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const { action, ask, phone, scenario, page } = await preview("inbox");
   await selectNativeBuild(page);
-  await scenario("signed-out");
+  await scenario("signed-out-local");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
   expect(await action("compose").count()).toBe(0);
   expect(await phone.getByRole("button", { name: "Mail options" }).count()).toBe(0);

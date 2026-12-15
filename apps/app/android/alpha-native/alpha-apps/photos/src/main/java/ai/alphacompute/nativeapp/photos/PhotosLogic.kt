@@ -663,8 +663,9 @@ object PhotosAgentOpenHandler {
             return false
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
+        val query = target.queryOrPayload("search", "q")
         val viewer = first == "newest" || first == "item" || first == "photo" || first == "viewer"
-        if (viewer && target.queryOrPayload("search", "q") != null) {
+        if (viewer && query != null) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
@@ -672,6 +673,7 @@ object PhotosAgentOpenHandler {
             "all", "library" -> {
                 store.closeViewer()
                 store.selectTab(PhotosTab.ALL)
+                if (query == null) store.setSearchExpanded(false)
             }
             "albums" -> {
                 store.closeViewer()
@@ -680,6 +682,7 @@ object PhotosAgentOpenHandler {
             "videos" -> {
                 store.closeViewer()
                 store.selectTab(PhotosTab.VIDEOS)
+                if (query == null) store.setSearchExpanded(false)
             }
             "album" -> {
                 val albumQuery = target.secondSegment() ?: target.queryOrPayload("album", "name")
@@ -733,8 +736,9 @@ object PhotosAgentOpenHandler {
                 return false
             }
         }
-        target.queryOrPayload("search", "q")?.let { q ->
+        query?.let { q ->
             store.closeViewer()
+            store.setSearchExpanded(true)
             store.updateSearch(q)
         }
         val current = store.uiState.value

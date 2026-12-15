@@ -81,16 +81,24 @@ data class ActiveProfileState(
     val profileId: String,
     val displayName: String,
     val appliedKeyCount: Int,
-    val manualEditSimulatedKey: ReversibleProfileController.SettingKey? = null,
-    val manualEditSummary: String? = null,
 )
 
-/** Summary of the most recent profile restoration showing restored vs preserved edits. */
+sealed interface ProfileChange {
+    val active: ActiveProfileState?
+    val failedKeys: List<ReversibleProfileController.SettingKey>
+}
+
+data class ProfileApplication(
+    override val active: ActiveProfileState?,
+    override val failedKeys: List<ReversibleProfileController.SettingKey>,
+) : ProfileChange
+
 data class ProfileRestoreSummary(
-    val profileId: String,
+    override val active: ActiveProfileState?,
+    override val failedKeys: List<ReversibleProfileController.SettingKey>,
     val restoredLabels: List<String>,
     val preservedEditDescriptions: List<String>,
-)
+) : ProfileChange
 
 /** Phone Use & APK Control subsystem state backed by Phase 1 control bridges & Android OS stores. */
 data class PhoneUseState(
@@ -107,9 +115,10 @@ data class PhoneUseState(
     val takeoverGuards: List<TakeoverGuardItem> = defaultTakeoverGuards(),
     val currentSettingValues: Map<ReversibleProfileController.SettingKey, String> = emptyMap(),
     val previewingProfile: ProfilePreviewState? = null,
-    val activeProfile: ActiveProfileState? = null,
-    val lastRestoreSummary: ProfileRestoreSummary? = null,
+    val profileChange: ProfileChange? = null,
 ) {
+    val activeProfile: ActiveProfileState? get() = profileChange?.active
+
     companion object {
         fun defaultTakeoverGuards(): List<TakeoverGuardItem> = listOf(
             TakeoverGuardItem(

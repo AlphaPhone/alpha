@@ -91,7 +91,13 @@ internal fun HubScreen(
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
         if (activeProfile != null) {
-            append("${activeProfile.displayName} active")
+            val change = state.phoneUse.profileChange
+            append(activeProfile.displayName)
+            append(when {
+                change is ai.alphacompute.nativeipc.ProfileRestoreSummary -> " restore pending"
+                change?.failedKeys?.isNotEmpty() == true -> " partially applied"
+                else -> " active"
+            })
         } else if (state.phoneUse.executionMode == PhoneUseExecutionMode.VIRTUAL_DISPLAY) {
             append("Background sandbox")
         } else {

@@ -319,7 +319,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", localInferenceEngineFor, makeNativeNotesCleanup, workflowNoticeIdentityRoute, notesTranscriptionRoutes, withBackNavigationView, withCalendarReviews, withDriveReviews, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", localInferenceEngineFor, makeNativeNotesCleanup, workflowNoticeIdentityRoute, notesTranscriptionRoutes, withBackNavigationView, withCalendarReviews, withDriveReviews, withInboxReads, withNotesAskFirst, withSlackActions, withTelegramSavedMessages, withWorkflowScheduleCompat" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...disableUndiciHttp2,
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
@@ -363,7 +363,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       const plugin = name === webSearchPluginName
         ? `{ ...plugin${index}.webSearchEdgePlugin, name: ${JSON.stringify(webSearchPluginName)} }`
         : `plugin${index}.default ?? plugin${index}.plugin`
-      const wrapped = name === workflowPluginName ? `startedLater(${plugin})`
+      const wrapped = name === workflowPluginName ? `withWorkflowScheduleCompat(startedLater(${plugin}))`
         : name === calendarPluginName ? `withCalendarReviews(${plugin})`
         : name === drivePluginName ? `withDriveReviews(${plugin})`
         : name === inboxPluginName ? `withInboxReads(${plugin})`
@@ -391,6 +391,9 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       }
       if (name === slackModuleName) {
         factory = `(context) => Effect.map((${factory})(context), (module) => withSlackActions(module, context.timeZone, { owner: context.ownerEntityId, turnElsewhere, turnReadsFirst, turnReplyChecks }))`
+      }
+      if (name === telegramModuleName) {
+        factory = `(context) => Effect.map((${factory})(context), (module) => withTelegramSavedMessages(module))`
       }
       if (name === localSpeechModule) {
         const named = JSON.stringify(localSpeechModule)
