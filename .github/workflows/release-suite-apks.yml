@@ -131,12 +131,13 @@ jobs:
         env:
           ALPHA_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
           ELIZAOS_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6144m"
         run: |
           set -euo pipefail
           unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
           unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
-          ./gradlew --no-daemon assembleRelease
+          # Keep D8 from merging multiple large native apps in the same heap at once.
+          ./gradlew --no-daemon --no-parallel --max-workers=2 assembleRelease
       - name: Build and verify unsigned Headless Core release APK
         if: inputs.include_headless_core
         shell: bash
