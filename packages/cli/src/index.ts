@@ -1,3 +1,4 @@
+export { alphaApkIdentity } from "./commands/ota/identity.ts";
 export { commands } from "./commands/index.ts";
 export { nativeHostAtRest } from "./commands/qa/native.ts";
 export { visibleKeyboardFrame } from "./commands/qa/device-adb.ts";

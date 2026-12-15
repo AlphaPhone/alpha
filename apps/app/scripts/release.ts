@@ -15,11 +15,11 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  aaptManifestTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts,
+  aaptManifestTree, parseAaptAttributeValue, parseXmlTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts,
   packageRetainedIncremental, readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
-import { resolveAapt2Path, verifyImageUpdater, type ImageUpdaterProfile } from "@repo/cli";
+import { alphaApkIdentity, resolveAapt2Path, verifyImageUpdater, type ImageUpdaterProfile } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
 import pilotUpdater from "../aosp/pilot-system-update-enrollment.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
@@ -40,7 +40,6 @@ import {
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SIGNER = join(app, "aosp/signing/release-signer.json");
 const PACKAGE = "ai.alphacompute.alphaphone";
-const LAUNCHER_MARK = "android.permission.READ_CONTACTS";
 const KEYSTORE_PASSWORD = "ALPHA_APP_RELEASE_KEYSTORE_PASSWORD";
 const PILOT_LOCKS = join(homedir(), ".local", "state", "alpha-pilot");
 const ELIZA_LOCK = join(app, "../../eliza.lock.json");
@@ -250,12 +249,14 @@ function recordedBlockers(file: string, platform: string | undefined, signed: bo
 /** The facts the admission rule reads from the APK's own bytes, never from a record of it. */
 const apkFacts = (file: string) => Effect.gen(function* () {
   const snapshot = yield* snapshotAndroidArtifact(file, { maxArtifactBytes: maxApkBytes });
-  const facts = manifestFacts(yield* aaptManifestTree(file));
+  const tree = yield* aaptManifestTree(file);
+  const facts = manifestFacts(tree);
+  const identity = alphaApkIdentity(tree, { parseXmlTree, parseAaptAttributeValue });
   const signer = yield* readApkSignerDigest(file);
   const entries = yield* Effect.exit(listAndroidArtifactEntries(file, { artifactBytes: snapshot.bytes }));
   const flagged = yield* readApkBuildFlags(file, { artifactBytes: snapshot.bytes });
   const apk: Apk = {
-    launcher: facts.packageName === PACKAGE && facts.permissions.includes(LAUNCHER_MARK),
+    launcher: facts.packageName === PACKAGE && identity.variant === "launcher" && identity.home,
     signer: signer === reviewedSigner(),
     version: facts.versionCode ?? 0,
     debuggable: facts.application.debuggable !== null,

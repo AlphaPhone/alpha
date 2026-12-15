@@ -32,6 +32,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserLogicTest {
+    @Test
+    fun publicReleaseDownloadsUseTheOriginalGitHubLinkAndOnlyASingleSafeFileName() {
+        val base = "https://github.com/AlphaPhone/alpha/releases/download"
+        val launcher = "$base/app-stable-alphacompute/alpha-phone-1621.apk"
+        val core = "$base/suite-v1630/alpha-core-headless-release.apk"
+        val os = "$base/alpha-v1532/alpha-os-48757063906-1.zip"
+        listOf(launcher, core, os).forEach { url ->
+            assertEquals(url.substringAfterLast('/'), BrowserUrlEngine.releaseDownloadName(url))
+        }
+        listOf(
+            launcher.replace("https:", "http:"), launcher.replace("github.com", "github.com.example.net"),
+            launcher.replace("github.com", "user@github.com"), launcher.replace("AlphaPhone", "another"),
+            launcher + "?token=secret", launcher + "#part", launcher + ".html", launcher.replace("1621", "../next"),
+            core.replace("-headless", "%2F"), os.replace("alpha-os", "alpha-.."), "$base/alpha-v0/alpha-1.zip",
+        ).forEach { url -> assertNull(url, BrowserUrlEngine.releaseDownloadName(url)) }
+    }
+
 
     private fun BrowserStore.onWebPageFinished(
         tabId: String,
