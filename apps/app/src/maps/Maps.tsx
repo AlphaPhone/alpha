@@ -2,7 +2,7 @@
 import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, type MapViewProps, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
-import { type CSSProperties, type PointerEvent, type ReactNode, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
 import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
@@ -1136,13 +1136,13 @@ function bindPlaceExit(button: HTMLButtonElement | null, runtime: MapsRuntime, s
 function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLayer, visit, thinRuntime, exit }: {
   screen: Screen; state: State; spot: Spot; kept: Kept | undefined; height: number | string; back: (() => void) | undefined;
   outside: boolean; returnLayer: "maps-search" | "maps-browse" | undefined; visit: string | undefined; thinRuntime?: MapsRuntime | undefined;
-  exit: React.RefCallback<HTMLButtonElement> | undefined;
+  exit: RefCallback<HTMLButtonElement> | undefined;
 }) {
   const [draft, setDraft] = useState({ name: "", revision: 0 });
   const setName = (name: string) => setDraft((previous) => ({ name, revision: previous.revision + 1 }));
   const [sharing, setSharing] = useState(0);
-  const opener = useRef<HTMLButtonElement | null>(null);
-  const closer = useRef<HTMLButtonElement | null>(null);
+  const shareOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const shareCloseRef = useRef<HTMLButtonElement | null>(null);
   const { can, send } = screen;
   const shareTo = sharedFromThePanel.filter(({ kind }) => can({ type: "handOn", kind })).map(({ label, Icon, kind }) => ({ label, Icon, choose: () => { setSharing(0); void send({ type: "handOn", kind }); } }));
   // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": Save keeps the pin under the name the owner gave it, as v119's toggleSaved kept its label (ui/maps/maps-screen.ts:843-856)
@@ -1154,12 +1154,12 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const editingName = state.renaming && can(apply);
   const sharingPlace = sharing === state.place && shareTo.length > 0;
   const shareVisit = exit && shareTo.length > 0 ? cardVisit(state) : undefined;
-  const shareDialog = () => closer.current?.closest("[role='dialog'][data-alpha-thin-layer='maps-share'][data-state='open']");
+  const shareDialog = () => shareCloseRef.current?.closest("[role='dialog'][data-alpha-thin-layer='maps-share'][data-state='open']");
   const bindShare = (closing: boolean) => (button: HTMLButtonElement | null) => {
-    (closing ? closer : opener).current = button;
+    (closing ? shareCloseRef : shareOpenerRef).current = button;
     if (!button || !thinRuntime || !shareVisit || sharingPlace !== closing) return;
     return thinScreenDestination(button, () => {
-      const trigger = opener.current;
+      const trigger = shareOpenerRef.current;
       const card = trigger?.closest<HTMLElement>("section[aria-label='Place details']");
       const root = card?.parentElement;
       const dialog = shareDialog();
@@ -1167,13 +1167,13 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
       const samePlace = () => {
         const [live, info] = readMapScreen(thinRuntime);
         return !info.infoOpen && ordinaryPlaceResize(live) && cardVisit(live) === shareVisit
-          && !live.restricted && !googleShown(live) && opener.current === trigger && card.contains(trigger)
+          && !live.restricted && !googleShown(live) && shareOpenerRef.current === trigger && card.contains(trigger)
           && sheetAtRest(root, card);
       };
       if (!samePlace()) return undefined;
       return (anchor) => samePlace() && (closing
         ? !dialog?.isConnected && anchor === card && visiblePlaceClose(card) && screenFullyVisible(trigger)
-        : anchor === shareDialog() && closer.current !== null && screenFullyVisible(closer.current));
+        : anchor === shareDialog() && shareCloseRef.current !== null && screenFullyVisible(shareCloseRef.current));
     }, shareVisit);
   };
   const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
