@@ -17,7 +17,7 @@ import type { Shell as ShellState } from "../gen/app__shell.ts";
 import assistant from "../src/assistant/index.tsx";
 import { button, closeAll, drawn, fill, only, open, press, pressOnTop, until, seen } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
-import { scene } from "./fakes/scene.ts";
+import { alphaImage, scene } from "./fakes/scene.ts";
 import tokens from "@repo/design-system/tokens.json" with { type: "json" };
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -512,9 +512,9 @@ describe("Ask Alpha dock and shell navigation", () => {
     expect(section?.getAttribute("data-alpha-dragging")).toBeNull();
   });
 
-  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"; spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
   it("dragging Ask Alpha down at rest stows it as the white pill on Home, in an app and in the Browser until a tap or a drag up brings it back, and closing an open sheet rests on the bar first", async () => {
-    const { runtime } = await mountDock({ view: "Home", flush: underAct, speech: { onTalk: () => undefined } });
+    const { runtime } = await mountDock({ view: "Home", flush: underAct, over: alphaImage(), speech: { onTalk: () => undefined } });
     const dockState = () => runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()));
     const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
     const whitePill = () => named<HTMLButtonElement>("Show Ask Alpha");
@@ -598,6 +598,17 @@ describe("Ask Alpha dock and shell navigation", () => {
     });
     await expect.poll(async () => [(await shellState()).trail, ...await rests()]).toEqual([[], ...stowedPill]);
     await tapWhitePill();
+    await expect.poll(rests).toEqual(wholeBar);
+
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "openView", view: "Messages" })));
+    });
+    await expect.poll(() => named("Search or ask")).not.toBeNull();
+    expect((await dockState()).stow).toBe("Shown");
+    expect(named("Ask Alpha")).toBeNull();
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
+    });
     await expect.poll(rests).toEqual(wholeBar);
 
     await act(async () => {
@@ -687,7 +698,7 @@ describe("Ask Alpha dock and shell navigation", () => {
     }
   });
 
-  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"
+  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"
   it("swiping down while Typing inside Notes settles cleanly to the white pill with zero leftover inline styles", async () => {
     const { runtime } = await mountDock({ view: "Notes", flush: underAct, speech: { onTalk: () => undefined } });
     const dockState = () => runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()));
@@ -735,7 +746,7 @@ describe("Ask Alpha dock and shell navigation", () => {
     expect(barAgain).toBe(dockEl);
     expect([barAgain?.style.transform, barAgain?.style.opacity, barAgain?.style.transition, barAgain?.style.animation]).toEqual(["", "", "", ""]);
 
-    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet": even if an external blur swaps the bar to the pill mid-drag, releasing clears paint on the exact painted element.
+    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha": even if an external blur swaps the bar to the pill mid-drag, releasing clears paint on the exact painted element.
     await send("pointerdown", 700, 42);
     await send("pointermove", 730, 42);
     expect(barAgain?.style.transform).toBe("translateY(30px)");
@@ -810,7 +821,7 @@ describe("Ask Alpha dock and shell navigation", () => {
     await expect.poll(async () => (await dockState()).placed).toBe(false);
   });
 
-  // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet": the bar Type raises from the pill rises on the design system's rise
+  // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha": the bar Type raises from the pill rises on the design system's rise
   it("Type raises the pill to the bar on the rise token", async () => {
     const { runtime } = await mountDock({ view: "Calendar", flush: underAct });
     const pill = document.querySelector<HTMLElement>("[data-alpha-pill]");

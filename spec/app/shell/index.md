@@ -151,9 +151,11 @@ pure def raise(s: Shell, detent: Detent): Shell = recordRoute({ before: s, after
 ### On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises
 
 In Classic these apps draw one bar that addresses the person on screen
-or Alpha. Ask Alpha rests as a small white pill above that bar
-([Dock](../assistant/dock.md)). A tap shows the compact pill, and a drag
-up opens the sheet over the app.
+or Alpha. The app's bar takes the place of the whole resting
+[Dock](../assistant/dock.md), even after the owner has stowed or restored
+the pill in another app. Tapping Alpha's mark or dragging up opens the
+sheet. Closing it restores the app's bar. An ongoing voice conversation
+keeps its controls accessible above the bar.
 The bar or pill stays in reach on Home and in other apps, with a clear
 viewfinder for standalone Camera as described below.
 

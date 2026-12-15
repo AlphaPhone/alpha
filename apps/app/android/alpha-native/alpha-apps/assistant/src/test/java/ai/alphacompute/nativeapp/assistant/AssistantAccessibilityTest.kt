@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.ipc.HostedInference
 import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ui.ComposerInput
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
@@ -354,7 +355,7 @@ class AssistantAccessibilityTest {
                         AssistantScreen(
                             uiState = state.value,
                             connectionState = AgentConnectionState(),
-                            inferenceProvider = null,
+                            inferenceProvider = HostedInference.CLOUD,
                             navigation = navigation,
                             keyboardViewportBottom = { 640 },
                             onSelectThread = {},
@@ -397,15 +398,22 @@ class AssistantAccessibilityTest {
                             root.measureAndLayoutForTest()
                         }
                     }
+                    fun assertProviderAbsent() {
+                        assertTrue(root.semanticsOwner.rootSemanticsNode.walk().none { node ->
+                            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == HostedInference.CLOUD.label } == true
+                        })
+                    }
                     pump(5)
                     if (!coldStart) {
                         assertEquals(AssistantPanel.CHAT, navigation.current()?.panel)
+                        assertProviderAbsent()
                         state.value = state.value.copy(openThreadsRequestNonce = 1L)
                     }
                     pump(45)
                     assertEquals("coldStart=$coldStart", listOf(1L), handled)
                     assertEquals("coldStart=$coldStart", 0L, state.value.openThreadsRequestNonce)
                     assertEquals("coldStart=$coldStart", AssistantPanel.THREADS, navigation.current()?.panel)
+                    assertProviderAbsent()
                 } finally {
                     recomposer.cancel()
                     scope.cancel()

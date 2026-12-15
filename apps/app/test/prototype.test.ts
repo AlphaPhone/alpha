@@ -2341,7 +2341,7 @@ it.each([
   expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
 });
 
-// spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+// spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
 it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/message.md, "Story: Read a message")', async () => {
   const { ask, phone, page } = await preview("inbox");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");

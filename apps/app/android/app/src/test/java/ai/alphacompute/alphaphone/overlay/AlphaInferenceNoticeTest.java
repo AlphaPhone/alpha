@@ -2,67 +2,51 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
-import static org.robolectric.Shadows.shadowOf;
+import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
+import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
+import static org.robolectric.util.ReflectionHelpers.getField;
+import static org.robolectric.util.ReflectionHelpers.setField;
 
-import android.os.Handler;
-import android.os.Looper;
+import ai.alphacompute.alphaphone.R;
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
 import android.view.View;
-import android.widget.TextView;
-import java.util.ArrayDeque;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicReference;
+import android.view.ViewGroup;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
-import org.robolectric.RuntimeEnvironment;
-import org.robolectric.annotation.LooperMode;
+import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
-@LooperMode(LooperMode.Mode.PAUSED)
+@Config(application = Application.class, sdk = 35)
 public final class AlphaInferenceNoticeTest {
-    @Test public void currentProviderWinsAcrossBindingChangesAndSheetVisits() {
-        var label = new TextView(RuntimeEnvironment.getApplication());
-        var reads = new ArrayDeque<CompletableFuture<String>>();
-        var listener = new AtomicReference<Runnable>();
-        var main = Looper.getMainLooper();
-        var notice = new AlphaInferenceNotice(label, new Handler(main), () -> {
-            var request = new CompletableFuture<String>();
-            reads.add(request);
-            return request;
-        }, callback -> {
-            listener.set(callback);
-            return () -> listener.set(null);
-        });
-        notice.open();
-        assertEquals(View.GONE, label.getVisibility());
-        var stale = reads.remove();
-        listener.get().run();
-        shadowOf(main).idle();
-        String cloud = "Alpha Cloud";
-        reads.remove().complete(cloud);
-        stale.complete("Former provider");
-        shadowOf(main).idle();
-        assertEquals(View.VISIBLE, label.getVisibility());
-        assertEquals(cloud, label.getText().toString());
-        listener.get().run();
-        shadowOf(main).idle();
-        assertEquals(View.GONE, label.getVisibility());
-        assertEquals("", label.getText().toString());
-        reads.remove().complete(null);
-        shadowOf(main).idle();
-        assertEquals(View.GONE, label.getVisibility());
-        assertEquals("", label.getText().toString());
-        listener.get().run();
-        shadowOf(main).idle();
-        var oldVisit = reads.remove();
-        notice.close();
-        assertNull(listener.get());
-        notice.open();
-        reads.remove().completeExceptionally(new IllegalStateException());
-        oldVisit.complete(cloud);
-        shadowOf(main).idle();
-        assertEquals(View.GONE, label.getVisibility());
-        notice.close();
+    @Test public void sheetVisitsKeepPrivateScreenFeedbackWithoutAnnouncingTheProvider() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            var host = activity.get();
+            var overlay = new AlphaFloatingOverlayController(host, () -> null);
+            try (var client = overlay.chatClientForTest()) {
+                View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+                host.setContentView(root);
+                setField(overlay, "rootView", root);
+                View privacy = root.findViewById(R.id.alpha_overlay_privacy_badge);
+                for (boolean sensitive : new boolean[] {true, false}) {
+                    callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+                    overlay.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                        "ai.alphacompute.native.browser", "Browser", null, sensitive, false, "", 1));
+                    assertEquals(sensitive ? View.VISIBLE : View.GONE, privacy.getVisibility());
+                    assertQuietHeader(getField(overlay, "sheetHeaderRow"));
+                    callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.PILL));
+                }
+            }
+        }
+    }
+
+    private static void assertQuietHeader(View view) {
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, view.getAccessibilityLiveRegion());
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) assertQuietHeader(group.getChildAt(i));
+        }
     }
 }

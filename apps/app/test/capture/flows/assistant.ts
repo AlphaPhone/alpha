@@ -702,20 +702,20 @@ export const assistant: AreaFlows = {
   flows: [
     {
       id: "inference-disclosure",
-      title: "Where prompts and shared context go",
+      title: "Send and draft a follow-up without a provider caption",
       device: "phone",
       stories: ['spec/app/assistant/context.md, "Story: Know when my words leave the phone"'],
       async run(capture) {
         const { page } = capture;
-        const provider = page.locator("[data-alpha-inference]").filter({ visible: true, hasText: /^Alpha Cloud$/u });
+        const provider = page.getByRole("region", { name: "Ask Alpha", exact: true }).getByText("Alpha Cloud", { exact: true });
         await openChat(page);
-        await provider.waitFor({ timeout: 20_000 });
-        await capture.shot("Alpha Cloud named in an empty chat");
+        if (await provider.isVisible()) throw new Error("The empty chat shows a provider caption");
+        await capture.shot("Empty chat ready for a message");
         await send(page, "Plan my week");
         await shows(page, "You said: Plan my week");
         await field(page).fill("What about Friday?");
-        await provider.waitFor({ timeout: 20_000 });
-        await capture.shot("The next draft beside the same hosted destination");
+        if (await provider.isVisible()) throw new Error("The draft shows a provider caption");
+        await capture.shot("Reply and unsent follow-up");
       },
     },
     {
