@@ -257,14 +257,17 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
   const reviewsRunNow = (runId: number) => reviewsRun(runtime.runSync(Effect.flatMap(ApprovalsMachine, (machine) => machine.get())), runId);
   const readSheet = () => runtime.runSync(Effect.flatMap(Machine, (machine) => machine.get()));
   const reviewInRun = reviewsRun(approvals, state.runId);
-  const offersDone = ordinaryHistory && state.runId > 0 && state.status === "Done" && state.output.status === "Loaded"
-    && state.speech.outcome !== "Sent" && opened?.raw.finished === true && !reviewInRun
+  const offersDone = ordinaryHistory && state.runId > 0 && state.output.status === "Loaded"
+    && state.speech.outcome !== "Sent" && opened !== undefined && !reviewInRun && opened.raw.status !== "waiting-approval"
+    && statusOf(opened.raw) === state.status
+    && (state.status === "Interrupted" || (opened.raw.finished && (state.status === "Done" || state.status === "Failed" || state.status === "Stopped")))
     && !opened.approvals.some((approval) => approval.status === "pending");
   const listedRun = state.runId > 0 ? history.all.find((run) => run.number === state.runId && run.status === "Done")?.raw : undefined;
   const retry = { type: "refreshRun" } as const;
   const offersRetry = standalone && ordinaryHistory && state.status === "Done" && state.output.status === "Failed" && state.text === "NoOutput"
     && !opened && listedRun?.finished === true && state.speech.outcome !== "Sent" && !reviewInRun && sheet.can(retry);
   const runRevision = offersDone || offersRetry ? `${state.runId}/${state.output.ticket}` : undefined;
+  const finishedResult = offersDone && state.status === "Done" ? runRevision : undefined;
   const pressRetry = () => {
     const current = retryGuardRef.current;
     retryGuardRef.current = undefined;
@@ -307,9 +310,12 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
   };
   const describesHistory = ordinaryHistory && state.runId === 0;
   const detail = loadedRoutine && state.runId === 0 && definition !== undefined;
-  const describesDetail = detail && changeable(definition) && !definition.removed && !row.removed
+  const sameDetail = detail && definition.removed === row.removed
     && history.workflow?.id === row.id && history.workflow.versionId === row.record.versionId
+    && history.workflow.removed === row.removed
     && !history.all.some((run) => reviewsRun(approvals, run.number));
+  const describesDetail = sameDetail && !row.removed && changeable(definition);
+  const removedDetail = standalone && sameDetail && row.removed && state.shown === 0 && history.all.length === 0;
   const canOpenSteps = detail && !unfinished && changeable(definition)
     && runs?.reading.status === "Loaded" && !runPending(runs);
   const visibleRuns = history.all.slice(0, state.shown);
@@ -384,9 +390,9 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
           : opened?.raw.error && <p role="status" className="mt-4 text-sm leading-chat">{errorText(opened.raw)}</p>}
         <Approval runtime={runtime} run={state.runId} owner={owner} {...(opened ? { approvals: opened.approvals } : {})} />
         <WorkflowDeviceApproval runtime={runtime} run={state.runId} owner={owner} />
-        {state.text === "Empty" && <p data-alpha-workflows-run-result={offersDone ? runRevision : undefined} className="mt-4 text-sm text-muted-foreground">No output</p>}
+        {state.text === "Empty" && <p data-alpha-workflows-run-result={finishedResult} className="mt-4 text-sm text-muted-foreground">No output</p>}
         {opened?.raw.output && (state.text === "Text" || state.text === "Truncated") &&
-          <div data-alpha-workflows-run-result={offersDone ? runRevision : undefined} data-screen-withheld=""
+          <div data-alpha-workflows-run-result={finishedResult} data-screen-withheld=""
             className="mt-5.5 rounded-panel bg-secondary px-5 py-4.5 font-display text-xl leading-detail font-light whitespace-pre-wrap break-words">{opened.raw.output}</div>}
         {state.text === "Truncated" && <p className="mt-4 text-sm text-muted-foreground">Output truncated</p>}
         {opened && <RunActivity key={opened.raw.id} run={opened.raw} status={status} />}
@@ -458,7 +464,7 @@ export function History({ runtime, row, owner, editing, detailRef, editSteps }: 
   );
   const idleDetail = standalone && describesDetail && !describesHistory && canOpenSteps;
   return (
-    <section {...(idleDetail && detailRef ? { ref: detailRef } : thin)} className="-mx-4 px-6">
+    <section {...((idleDetail || removedDetail) && detailRef ? { ref: detailRef } : thin)} className="-mx-4 px-6">
       <h2 className="font-display text-display font-light wrap-anywhere">{row.title}</h2>
       {description !== "" && <p className="mt-3.5 text-lg leading-message text-pretty whitespace-pre-wrap break-words">{description}</p>}
       <LifecycleReview runtime={runtime} row={row.number} owner={owner} unfinished={unfinished} />

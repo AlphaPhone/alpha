@@ -1381,6 +1381,8 @@ In that standalone React app, Ask Alpha can open a visible routine by
 position, press **Edit steps** when the current version can be edited,
 and fill **Name** in the local draft. On idle routine details,
 **Back to workflows** returns to the same owner's list and filters.
+On a removed routine with an empty history, the same return is the
+only action offered. Restore stays with the owner.
 Opening an editor or review retires that offer. The offer omits routine names,
 step text, versions and identifiers. Only the owner can save the edit.
 On the details of an idle editable routine, Ask Alpha can open

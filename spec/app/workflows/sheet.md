@@ -211,10 +211,12 @@ pure def askAbout(s: Sheet): Moved = { state: s, out: List(AskAlpha({ runId: s.r
 
 ### Closing the run stops its speech
 
-In standalone Workflows, a finished routine run with its output read can
-offer Done to Ask Alpha while speech and reviews are closed. Done returns
-to the same workflow's Run history. The screen offer uses the fixed Run
-details and Run history labels and withholds run identities and output.
+In standalone Workflows, Ask Alpha can press Done after the app reads
+the same routine run and shows a finished, failed, stopped or unknown
+outcome. Speech, approval and review must be closed. Done only returns
+to the same workflow's Run history. An unknown outcome stays unknown.
+The offer shares the fixed Run details and Run history labels and
+withholds run identities, errors and output.
 
 ```quint
 pure def canCloseRun(s: Sheet): bool = s.runId >= 1

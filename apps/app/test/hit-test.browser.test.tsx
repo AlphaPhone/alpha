@@ -2932,6 +2932,18 @@ describe("Browser hit-test", () => {
     await actThin("All types");
     await actThin("Done");
 
+    await actThin("Filter workflows");
+    await actThin("Removed");
+    await actThin("Done");
+    const retired = rows.getByText("Retired brief", { exact: true });
+    await retired.click();
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to workflows"]);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Retired brief|retired-brief/);
+    await actThin("Back to workflows");
+    await expect.element(retired).toBeVisible();
+    await actThin("Filter workflows");
+    await actThin("All");
+    await actThin("Done");
     await monthly.click();
     await page.getByRole("button", { name: "Workflow actions", exact: true }).click();
     const remove = page.getByRole("menuitem", { name: "Remove workflow", exact: true });
@@ -3085,6 +3097,17 @@ describe("Browser hit-test", () => {
     expect(expandedHistory).toMatchObject({ view: "workflows", layer: "workflows-run-history" });
     expect(expandedHistory?.controls.some(({ label }) => label === "More history")).toBe(false);
     expect(workflows.workflows.executionListReads).toBe(executionReads);
+    expect(runWrites).toEqual(beforeWrites);
+
+    workflows.workflows.stage = "Stopped";
+    await back.click();
+    await monthly.click();
+    const stopped = history.getByRole("button", { name: "Stopped execution", exact: true });
+    await stopped.click();
+    await expect.poll(() => thinOffer()?.controls.map(({ label }) => label)).toEqual(["Done"]);
+    expect(thinBridge()?.perform(oldDone)).toBe("refused");
+    await actThin("Done");
+    await expect.element(stopped).toBeVisible();
     expect(runWrites).toEqual(beforeWrites);
 
     workflows.workflows.stage = "Waiting";
