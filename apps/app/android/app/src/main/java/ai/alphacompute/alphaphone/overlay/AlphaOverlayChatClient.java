@@ -3052,12 +3052,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             turn.end(AlphaCoreScreenTurn.End.FAILED, "");
         }
         if (!turnCurrent.getAsBoolean()) return true;
-        if (!sameChat.getAsBoolean()) {
-            notifyAssistantError(UNCONFIRMED);
-            return true;
-        }
-        String preview = settled.get();
-        if (answer.end() != AlphaCoreScreenTurn.End.FINISHED) {
+        boolean replaced = !sameChat.getAsBoolean();
+        String preview = replaced ? null : settled.get();
+        if (replaced || answer.end() != AlphaCoreScreenTurn.End.FINISHED) {
             TurnError interrupted = switch (turn.action()) {
                 case PENDING -> SCREEN_UNCONFIRMED;
                 case APPLIED -> APPLIED_BEFORE_CUT_OFF;
@@ -3066,6 +3063,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             };
             if (interrupted != null) {
                 notifyInterrupted(interrupted, preview == null ? "" : preview);
+                return true;
+            }
+            if (replaced) {
+                notifyAssistantError(UNCONFIRMED);
                 return true;
             }
         }

@@ -916,6 +916,24 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertEquals(List.of("Fresh answer"), listener.replies);
             assertEquals(1, listener.errors.size());
             assertEquals(1, requests.size());
+
+            var afterPress = new CountDownLatch(1);
+            listener.nextSettled.set(afterPress);
+            var preview = new JSONObject().put("kind", "preview").put("text", "Previous account");
+            var dispatched = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                turn.reply(preview);
+                assertTrue(turn.beginAction());
+                channel.retire(2);
+                channel.open(3, "third", Path.of("/tmp/third.sock"));
+                turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+            }, () -> null);
+            client.sendPrompt("Press Edit", null, true, false, offer, dispatched);
+            assertTrue(afterPress.await(5, TimeUnit.SECONDS));
+            assertEquals(3L, channel.policy().servingEpoch());
+            assertEquals(List.of("Fresh answer"), listener.replies);
+            assertEquals(2, listener.errors.size());
+            assertEquals("I couldn’t confirm that action. Check the app before trying again.", listener.errors.get(1));
+            assertEquals(1, requests.size());
         } finally {
             channel.retire(channel.policy().servingEpoch());
         }
