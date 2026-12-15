@@ -59,6 +59,8 @@ internal fun residentAgentSummary(serving: Boolean, mode: LocalAiMode?, account:
     mode == LocalAiMode.CLOUD && !account.isSignedIn -> "Sign in under Account for Alpha Cloud"
     account.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING -> "Reconnecting…"
     serving -> "Connected"
+    account.agentStartReview?.restartRequired == true -> account.agentStartReview.label
+    account.agentStartReview?.records == true -> "Review kept records in Account"
     account.agentStartReview != null -> "Start agent in Account"
     mode == LocalAiMode.OWN_KEY -> "Check AI engine & API keys"
     mode == LocalAiMode.LOCAL -> "Check Local AI"
@@ -141,7 +143,7 @@ internal fun HubScreen(
                     SettingsActionRow(
                         title = SettingsHubLink.ACCOUNT.label,
                         modifier = Modifier.trackLink(SettingsHubLink.ACCOUNT, onLinkPlaced, onLinkRemoved),
-                        summary = if (!serving && accountState.agentStartReview != null) "Start agent" else accountState.hubSummaryLine,
+                        summary = accountState.agentStartReview?.takeUnless { serving }?.label ?: accountState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.AccountCircle,
                         iconTint = MaterialTheme.colorScheme.onSurface,
                         showChevron = true,

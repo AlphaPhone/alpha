@@ -397,7 +397,7 @@ public final class AlphaAgentService extends AgentService {
     result.remove("agentStartReview");
     if ("ai.alphacompute.os.settings".equals(verifiedPackage)) {
       try {
-        result.put("agentStartReview", settingsStartReview(context));
+        result.put("agentStartReview", settingsStartReview(context, result));
       } catch (JSONException impossible) {
         throw new IllegalStateException(impossible);
       }
@@ -491,7 +491,7 @@ public final class AlphaAgentService extends AgentService {
 
   private static boolean held(Context context) {
     if (classicHeld(context) || settingsSignOutHeld(context)) return true;
-    return !AlphaApplication.credentialsReady(context) || isOwnerStopped(context);
+    return !AlphaApplication.credentialsReady(context) || isOwnerStopped(context) || AlphaRecordsRecovery.pending(context);
   }
 
   // spec/app/account/session.md, "Confirming waits for a turn in flight, holds the agent, then asks the phone to remove the sign-in, and only the phone's answer signs out"
@@ -629,7 +629,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
-  private record SettingsStart(AlphaAgentCredentials.PreferenceVisit visit, String ticket) {}
+  private record SettingsStart(AlphaAgentCredentials.PreferenceVisit visit, long failure, String ticket) {}
   private static SettingsStart pendingSettingsStart;
 
   private static AlphaAgentCredentials.PreferenceVisit startableSettingsVisit(Context context) {
@@ -645,24 +645,77 @@ public final class AlphaAgentService extends AgentService {
     return "stopped".equals(state) || "failed".equals(state) ? visit : null;
   }
 
-  private static String settingsStartReview(Context context) {
+  // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+  private static long storageFailure(JSONObject status) {
+    return "failed".equals(status.optString("state")) && "storage".equals(status.optString("failure"))
+        ? status.optLong("epoch", -1L) : -1L;
+  }
+
+  private static String settingsStartReview(Context context, JSONObject status) {
     synchronized (AI_MODE_LOCK) {
-      var visit = startableSettingsVisit(context);
+      if (AlphaRecordsRecovery.pending(context)) {
+        pendingSettingsStart = null;
+        return AlphaIpcContract.RECORDS_RESTART_REQUIRED;
+      }
+      // Local epoch reservation errors do not refer to the SDK's retained records.
+      long failure = AlphaLocalAgentRunner.shared(context).isActive() ? -1 : storageFailure(status);
+      var visit = failure < 0 ? startableSettingsVisit(context) : recoveryVisit(context, failure);
       if (visit == null) {
         pendingSettingsStart = null;
         return null;
       }
-      if (pendingSettingsStart == null || !visit.equals(pendingSettingsStart.visit())) {
-        pendingSettingsStart = new SettingsStart(visit, UUID.randomUUID().toString());
+      if (pendingSettingsStart == null || !visit.equals(pendingSettingsStart.visit()) || pendingSettingsStart.failure() != failure) {
+        String prefix = failure < 0 ? "" : AlphaIpcContract.RECORDS_REVIEW_PREFIX;
+        pendingSettingsStart = new SettingsStart(visit, failure, prefix + UUID.randomUUID());
       }
       return pendingSettingsStart.ticket();
+    }
+  }
+
+  private static AlphaAgentCredentials.PreferenceVisit recoveryVisit(Context context, long epoch) {
+    if (epoch <= 0 || !AlphaIpcContract.isInteractiveAndUnlocked(context) || classicHeld(context)
+        || settingsSignOutHeld(context) || pausedForUpdate() || isOwnerStopped(context)
+        || AlphaLocalAgentRunner.shared(context).isActive() || shouldUseLocalRunner(context)) return null;
+    return AlphaAgentCredentials.failedLaunchVisit(context, epoch);
+  }
+
+  static AlphaRecordsRecovery.Failure failedLaunch(Context context) {
+    synchronized (AI_MODE_LOCK) {
+      long epoch = storageFailure(status(context));
+      var visit = recoveryVisit(context, epoch);
+      return visit == null ? null : new AlphaRecordsRecovery.Failure(visit, epoch);
+    }
+  }
+
+  static AlphaRecordsRecovery.Failure takeSettingsFailure(Context context, String ticket) {
+    synchronized (AI_MODE_LOCK) {
+      var offered = pendingSettingsStart;
+      if (offered == null || offered.failure() < 0 || !offered.ticket().equals(ticket)) return null;
+      pendingSettingsStart = null;
+      if (!offered.visit().equals(recoveryVisit(context, offered.failure()))) return null;
+      return new AlphaRecordsRecovery.Failure(offered.visit(), offered.failure());
+    }
+  }
+
+  static boolean stillFailed(Context context, AlphaRecordsRecovery.Failure failure) {
+    return failure.equals(failedLaunch(context));
+  }
+
+  static boolean restartArchived(Context context, AlphaRecordsRecovery.Failure failure) {
+    synchronized (AI_MODE_LOCK) {
+      var agent = status(context);
+      if (!failure.owner().equals(recoveryVisit(context, failure.epoch())) || !"stopped".equals(agent.optString("state"))
+          || failure.epoch() != agent.optLong("epoch", -1L)) return false;
+      ensureAgentStarted(context);
+      return true;
     }
   }
 
   public static boolean startSettingsAgent(Context context, String ticket, String credential) {
     synchronized (AI_MODE_LOCK) {
       var review = pendingSettingsStart;
-      if (review == null || !review.ticket().equals(ticket) || !review.visit().credential().equals(credential)) return false;
+      if (review == null || review.failure() >= 0 || !review.ticket().equals(ticket)
+          || !review.visit().credential().equals(credential) || AlphaRecordsRecovery.pending(context)) return false;
       pendingSettingsStart = null;
       if (!review.visit().equals(startableSettingsVisit(context))) return false;
       return startReviewed(context);
@@ -1023,6 +1076,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static void startConfigured(Context context, boolean restart) {
+    if (AlphaRecordsRecovery.pending(context)) return;
     Context appContext = context.getApplicationContext();
     if (!isUnlockedForegroundUser(appContext)) {
       stopRuntime(appContext);

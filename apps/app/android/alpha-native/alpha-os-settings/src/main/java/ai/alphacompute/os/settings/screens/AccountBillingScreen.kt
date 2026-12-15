@@ -136,6 +136,7 @@ fun AccountBillingScreen(
     onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) -> Unit,
     serving: Boolean = false,
     onStartResidentAgent: () -> Unit = {},
+    onReviewRecords: () -> Unit = {},
     onReconnectResidentAgent: () -> Unit = {},
     onUpgradeGoogleMailLease: () -> Unit = {},
     driveFocusRequest: Int? = null,
@@ -505,10 +506,13 @@ fun AccountBillingScreen(
                 }
                 item {
                     val isReconnecting = state.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING
-                    val canStart = !serving && state.agentStartReview != null
-                    val canReconnect = !canStart && state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY
+                    val decision = state.agentStartReview?.takeUnless { serving }
+                    val canStart = decision != null && !decision.restartRequired
+                    val canReconnect = decision == null && !serving && state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY
                     val ownerSummary = when {
                         isReconnecting -> "Reconnecting Alpha service..."
+                        decision?.restartRequired == true -> decision.label
+                        decision?.records == true -> "Alpha kept records after a storage failure."
                         canStart -> "Stopped. Start Alpha when you’re ready."
                         state.residentOwner != null ->
                             "Connected (${state.residentOwner.role.lowercase()})"
@@ -530,12 +534,16 @@ fun AccountBillingScreen(
                                 )
                             } else if (canStart || canReconnect) {
                                 OutlinedButton(
-                                    onClick = if (canStart) onStartResidentAgent else onReconnectResidentAgent,
+                                    onClick = when {
+                                        decision?.records == true -> onReviewRecords
+                                        canStart -> onStartResidentAgent
+                                        else -> onReconnectResidentAgent
+                                    },
                                     enabled = !anyBusy,
                                 ) {
-                                    Text(if (canStart) "Start agent" else "Reconnect")
+                                    Text(decision?.label ?: "Reconnect")
                                 }
-                            } else {
+                            } else if (decision?.restartRequired != true) {
                                 StatusPill(
                                     label = when {
                                         state.residentOwner != null -> "Verified"

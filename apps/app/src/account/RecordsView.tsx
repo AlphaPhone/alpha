@@ -34,7 +34,12 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
   // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
   const canStart = resident.can({ type: "start", found: false, origin: "ByOwner" }, "SignInChange");
   const canRetryStop = resident.can({ type: "retryStop" }, "SignInChange");
-  const canArchive = records.can({ type: "archive", review: recState.review.ticket, reviewing, held });
+  const archive = { type: "archive", review: recState.review.ticket, reviewing, held } as const;
+  const canArchive = records.can(archive);
+  const archiving = recState.attempt.outcome === "Sent";
+  const close = () => {
+    if (records.can({ type: "closeReview" })) void records.send({ type: "closeReview" });
+  };
 
   return (
     <div className="space-y-3">
@@ -84,22 +89,21 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
       </Card>
 
       <ConfirmDialog
-        open={recState.showing && reviewing}
+        open={recState.showing && reviewing && (canArchive || archiving)}
         title="Archive kept records?"
         confirmLabel="Archive and restart"
         data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"' data-quint="archive"
         cancelLabel="Close review"
-        loading={recState.attempt.outcome === "Sent"}
-        onConfirm={() => {
-          if (canArchive) void records.send({ type: "archive", review: recState.review.ticket, reviewing, held });
-        }}
-        onCancel={() => {
-          if (records.can({ type: "closeReview" })) void records.send({ type: "closeReview" });
-        }}
+        destructive
+        loading={archiving}
+        onConfirm={() => { if (canArchive) void records.send(archive); }}
+        onCancel={close}
       >
-        {recState.review.status === "Loaded"
-          ? `${recState.kept} ${recState.kept === 1 ? "record" : "records"} kept. Archive and restart.`
-          : "Reading records…"}
+        {`${recState.kept} ${recState.kept === 1 ? "record" : "records"} kept. Archive and restart.`}
+      </ConfirmDialog>
+      <ConfirmDialog open={recState.showing && reviewing && !canArchive && !archiving}
+        title="Review kept records" cancelLabel="Close review" onCancel={close}>
+        {recState.review.status === "Loading" ? "Reading records…" : "Couldn’t confirm the recovery. Close this review and try again."}
       </ConfirmDialog>
     </div>
   );

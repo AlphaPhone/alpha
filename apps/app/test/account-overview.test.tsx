@@ -111,6 +111,21 @@ describe("Account Overview polish", () => {
     expect(host.textContent).not.toContain("gemma-4-e2b-it-q4");
   });
 
+  it('offers a fresh read instead of archive after a failed review (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async () => {
+    const { scene, runtime } = await mountAccountPanel({
+      signedIn: true, agentState: "failed", agentFailure: "storage", retainedRecords: 0,
+    });
+    await awaitState(runtime, Records.Machine, (r) => r.showing && r.review.status === "Failed");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm the recovery"));
+    expect(button("Archive and restart")).toBeUndefined();
+    await pressOnTop("Close review");
+    scene.retainedRecords = 2;
+    await vi.waitFor(() => expect(button("Review kept records")).toBeTruthy());
+    await press("Review kept records");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("2 records kept. Archive and restart."));
+    expect(scene.recoveryArchives).toEqual([]);
+  });
+
   it("shows the Alpha assistant card only when recovery or archive action is needed (spec/app/account/index.md, \"Story: Come back after a failure\"; spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async () => {
     const { scene, runtime, host, stepClock } = await mountAccountPanel({
       signedIn: true,
@@ -139,6 +154,8 @@ describe("Account Overview polish", () => {
       .toBe('spec/app/account/records.md, "Story: Restart after a failure that kept records"');
     await pressOnTop("Archive and restart", "archive");
     await awaitState(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.recoveryReviews).toBe(2);
+    expect(scene.recoveryArchives).toEqual(["1.check-2"]);
 
     await vi.waitFor(() => {
       expect(host.textContent).not.toContain("Alpha assistant");

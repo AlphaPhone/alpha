@@ -2494,6 +2494,48 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    fun reviewKeptRecordsRequiresTheCurrentAccountScreenAndNeverStartsTheServiceDirectly() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        var credential = "first"
+        var ticket = AlphaIpcContract.RECORDS_REVIEW_PREFIX + "one"
+        bridge.signInHandler = { _, _ -> """{"signedIn":true,"credentialId":"$credential"}""" }
+        bridge.residentSession.value = null
+        bridge.agentStatusHandler = { """{"state":"failed","failure":"storage","epoch":7,"agentStartReview":"$ticket"}""" }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        val shown = controller.state.value
+        assertEquals("Review kept records", shown.agentStartReview?.label)
+        val opened = mutableListOf<String>()
+        var visible = true
+        controller.reviewRecords(shown, { visible }) { opened += it }
+        visible = false
+        advanceUntilIdle()
+        assertTrue(opened.isEmpty())
+        controller.startResidentAgent(shown) { true }
+        advanceUntilIdle()
+        assertTrue(bridge.recordedLifecycleCalls.all { it.startsWith("ensureAccount:") })
+        controller.reviewRecords(shown, { true }) { opened += it }
+        advanceUntilIdle()
+        assertEquals(listOf(ticket), opened)
+        credential = "next"
+        controller.reviewRecords(shown, { true }) { opened += it }
+        advanceUntilIdle()
+        ticket = AlphaIpcContract.RECORDS_RESTART_REQUIRED
+        controller.reviewRecords(controller.state.value, { true }) { opened += it }
+        advanceUntilIdle()
+        val unknown = controller.state.value
+        assertTrue(unknown.agentStartReview?.restartRequired == true)
+        controller.reviewRecords(unknown, { true }) { opened += it }
+        controller.startResidentAgent(unknown) { true }
+        advanceUntilIdle()
+        assertEquals(1, opened.size)
+        assertTrue(bridge.recordedLifecycleCalls.all { it.startsWith("ensureAccount:") })
+        controller.close()
+    }
+
     // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
     @Test
     fun ownerStartRequiresTheCurrentAccountScreenAndCredential() = runTest {

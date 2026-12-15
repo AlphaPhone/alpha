@@ -103,6 +103,8 @@ const SCENARIOS = [
   ["signed-out", "Signed Out"],
   ["no-plan", "Account / No plan"],
   ["agent-stopped", "Account / Agent stopped by owner"],
+  ["agent-kept", "Account / Storage failure with kept records"],
+  ["agent-lost-archive", "Account / Archive reply lost"],
   ...(P.nativeSuite ? [
     ["agent-local", "Account / Signed out, local agent retries exhausted"],
   ] : [

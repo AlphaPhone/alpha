@@ -1499,6 +1499,71 @@ public final class AlphaAgentServiceLocalHandoffTest {
         store.signOut();
     }
 
+    private String storageReview(long epoch) throws Exception {
+        var status = new JSONObject().put("state", "failed").put("failure", "storage").put("epoch", epoch);
+        return ReflectionHelpers.callStaticMethod(AlphaAgentService.class, "settingsStartReview",
+            ReflectionHelpers.ClassParameter.from(Context.class, app),
+            ReflectionHelpers.ClassParameter.from(JSONObject.class, status));
+    }
+
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    public void storageFailureBeforeSpawnBelongsOnlyToItsLaunchAndSignIn() throws Exception {
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        try {
+            signIn(store, "alice", "first");
+            var credentials = new AlphaAgentCredentials(app);
+            long epoch = AgentService.channel().policy().firstOpenable(1L);
+            // Directory checks can fail after the storage key was requested but before the channel opens.
+            try (var seal = credentials.storageKey(credentials.current().account(), epoch)) {
+                assertNull(storageReview(epoch + 1));
+                var original = AlphaAgentCredentials.owner(app);
+                var visit = AlphaAgentCredentials.preferenceVisit(app);
+                assertEquals(original, AlphaAgentCredentials.cloudOwner(epoch));
+                String ticket = storageReview(epoch);
+                assertTrue(ticket.startsWith(AlphaIpcContract.RECORDS_REVIEW_PREFIX));
+                assertEquals(new AlphaRecordsRecovery.Failure(visit, epoch), AlphaAgentService.takeSettingsFailure(app, ticket));
+                assertNull(AlphaAgentService.takeSettingsFailure(app, ticket));
+
+                String stale = storageReview(epoch);
+                store.signOut();
+                signIn(store, "alice", "first");
+                var replacement = AlphaAgentCredentials.owner(app);
+                assertEquals(original.scope(), replacement.scope());
+                assertNotEquals(original.generation(), replacement.generation());
+                assertNull(AlphaAgentService.takeSettingsFailure(app, stale));
+                assertNull(storageReview(epoch));
+
+                store.signOut();
+                assertNull(storageReview(epoch));
+                signIn(store, "bob", "second");
+                assertNull(storageReview(epoch));
+            }
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void localEpochWriteFailureNeverOffersToArchiveCloudRecords() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        long epoch = refuseLocalPayload(runner);
+        try {
+            ReflectionHelpers.callInstanceMethod(runner, "failLocked",
+                ReflectionHelpers.ClassParameter.from(long.class, epoch),
+                ReflectionHelpers.ClassParameter.from(String.class, "storage"),
+                ReflectionHelpers.ClassParameter.from(String.class, "Could not reserve local agent epoch"));
+            var status = AlphaAgentService.suiteStatus(app, "ai.alphacompute.os.settings");
+            assertEquals("storage", status.getString("failure"));
+            assertFalse(status.optString("agentStartReview").startsWith(AlphaIpcContract.RECORDS_REVIEW_PREFIX));
+            assertNull(AlphaAgentService.failedLaunch(app));
+        } finally {
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     private long refuseLocalPayload(AlphaLocalAgentRunner runner) throws Exception {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         assertTrue(runner.stopAndAwait(5_000L));

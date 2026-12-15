@@ -477,6 +477,41 @@ public final class AlphaHeadlessUpdateDispatchTest {
         }
     }
 
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    public void onlyCurrentSignedSettingsCanPresentTheProtectedRecordsReview() {
+        Shadows.shadowOf(app.getPackageManager()).installPackage(
+            variantPackage(app, LauncherApkVariant.CORE, BuildConfig.VERSION_CODE)
+        );
+        String caller = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        installSettingsIdentity(new Signature(new byte[] {0x56}));
+        try (var owner = recordsActivity(caller)) {
+            assertTrue(owner.get().isFinishing());
+        }
+        installSettingsIdentity(new Signature(new byte[] {0x12, 0x34}));
+        try (var owner = recordsActivity("ai.alphacompute.notes")) {
+            assertTrue(owner.get().isFinishing());
+        }
+        try (var owner = recordsActivity(caller)) {
+            assertFalse(owner.get().isFinishing());
+            assertTrue((owner.get().getWindow().getAttributes().flags &
+                android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            var confirm = owner.get().findViewById(R.id.alpha_records_confirm);
+            assertEquals(android.view.View.GONE, confirm.getVisibility());
+            assertTrue(confirm.getFilterTouchesWhenObscured());
+            owner.start().postCreate(null).resume().pause();
+            assertTrue(owner.get().isFinishing());
+        }
+    }
+
+    private ActivityController<AlphaRecordsActivity> recordsActivity(String caller) {
+        var intent = new Intent(app, AlphaRecordsActivity.class)
+            .putExtra(AlphaIpcContract.EXTRA_RECORDS_TICKET, "records-stale");
+        var owner = Robolectric.buildActivity(AlphaRecordsActivity.class, intent);
+        Shadows.shadowOf(owner.get()).setCallingPackage(caller);
+        return owner.create();
+    }
+
     private void installSettingsIdentity(Signature signature) {
         var settings = new PackageInfo();
         settings.packageName = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;

@@ -370,12 +370,11 @@ function createAccountState() {
     notice: null, // null | "Signed out" | "Sign-in ended" | "Earlier sign-in unconfirmed"
     trouble: null,
     records: {
-      agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline
+      agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline | Review
       agentReview: null,
       exhausting: false,
-      reviewOpen: false,
       archiveUnconfirmed: false,
-      count: 14,
+      count: 0,
     },
     billing: {
       standing: "Active", // Active | Credits | NoPlan | OfflineGrace | Expired | Unavailable | BillingNeeded
@@ -570,6 +569,12 @@ function signedOut(S) {
   S.account.google = { accounts: [], waitingBrowser: false, gmailChanges: false, calendarEdits: false };
 }
 
+function canReviewKept(S) {
+  const records = S.account.records;
+  return accountKnown(S) && !S.updateHolding && records.agentState === "Review"
+    && !records.agentReview && records.count > 0 && !records.archiveUnconfirmed;
+}
+
 function renderAccountOverview(S) {
   const A = S.account;
   const signedIn = A.signedIn && S.scenario !== "signed-out";
@@ -577,7 +582,7 @@ function renderAccountOverview(S) {
     : A.ai.modelMode === "key" ? (A.ai.keys.cerebras.saved ? "Your key (Cerebras)" : "Save a key to finish setup")
     : signedIn ? "Alpha Cloud" : "Sign in needed";
   const rec = A.records;
-  const reviewable = accountKnown(S) && !rec.agentReview && rec.count > 0 && !rec.archiveUnconfirmed;
+  const reviewable = canReviewKept(S);
   const decision = agentAction(S);
   const running = P.nativeSuite && !signedIn && rec.agentState === "Ready";
   const agentStatus = running ? "Running" : S.scenario === "offline" ? "Offline"
@@ -626,7 +631,7 @@ function renderAccountOverview(S) {
         ${ui.statusDot({ status: agentDot, label: agentStatus })}
       </div>
       ${running ? "<div>Alpha is running on this device</div>" : ""}
-      <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Kept on-device records: ${rec.count} items</div>
+      ${reviewable ? "<div>Alpha kept records after a storage failure.</div>" : ""}
       ${rec.archiveUnconfirmed ? ui.banner({ id: "account-archive-unconfirmed", variant: "warn", text: "Archive unconfirmed. Restart your phone." }) : ""}
       <div class="sys-inline-actions">
         ${decision === "start" ? ui.button({
@@ -637,15 +642,9 @@ function renderAccountOverview(S) {
           label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn",
           attrs: { "data-story": 'spec/app/account/index.md, "Story: Reopen Alpha"', "data-quint": "retryStop", "data-screen-observe-only": "", "data-review": rec.agentReview.id },
         }) : ""}
-        ${reviewable ? ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" }) : ""}
-      </div>
-      ${reviewable && rec.reviewOpen ? `<div style="display:flex;flex-direction:column;gap:0.5rem;padding-top:0.25rem" data-proto-id="account-records-review">
-        <div class="sys-kv-list">
-          <div class="sys-kv-row"><span class="sys-kv-key">Conversations</span><span class="sys-kv-val">9 threads</span></div>
-          <div class="sys-kv-row"><span class="sys-kv-key">Memories & drafts</span><span class="sys-kv-val">5 entries</span></div>
-        </div>
-        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn" })}
-      </div>` : ""}`,
+        ${reviewable ? ui.button({ label: "Review kept records", size: "sm", variant: "secondary",
+          act: "acct-ask-archive-records", id: "acct-review-records-btn", attrs: { "data-screen-observe-only": "" } }) : ""}
+      </div>`,
     })}
   </div>`;
 }
@@ -1889,6 +1888,14 @@ P.registerDomain("settings-account", {
       ctx.navTo("Settings", { settingsPage: "General" });
     },
     "signed-out": signedOut,
+    "agent-kept": (S, ctx) => {
+      Object.assign(S.account.records, { agentState: "Review", count: 14 });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+    },
+    "agent-lost-archive": (S, ctx) => {
+      Object.assign(S.account.records, { agentState: "Review", archiveUnconfirmed: true });
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: "overview" });
+    },
     "agent-stopped": (S, ctx) => {
       S.account.ai = createAccountState().ai;
       openAgentAccount(S, ctx, null, true);
@@ -1930,9 +1937,7 @@ P.registerDomain("settings-account", {
       S.sys.network.joinId = null;
       S.sys.passwords.adding = false;
       if (name !== "signed-out") {
-        S.account.records.agentState = "Ready";
-        S.account.records.agentReview = null;
-        S.account.records.exhausting = false;
+        S.account.records = createAccountState().records;
         S.account.signedIn = true;
         S.account.notice = null;
       }
@@ -1941,7 +1946,6 @@ P.registerDomain("settings-account", {
 
   onNavigate: (S, view, opts) => {
     if (["account-signout-dialog", "account-archive-records-dialog", "billing-switch-dialog", "billing-cancel-dialog"].includes(S.confirmDialog?.id)) S.confirmDialog = null;
-    S.account.records.reviewOpen = false;
     if (S.account.records.agentReview) S.account.records.agentReview.id = String(++nextVisit);
     closeBillingReview(S.account.billing);
     if (view === "Settings" && opts && opts.settingsPage) {
@@ -2363,27 +2367,27 @@ P.registerDomain("settings-account", {
       } else if (stop === "Cancelled" || ownerStopped) offerAgentDecision(S, null, true);
       else rec.agentState = "Starting";
     },
-    "acct-toggle-records": (S) => { S.account.records.reviewOpen = !S.account.records.reviewOpen; },
     "acct-ask-archive-records": (S, _el, ctx) => {
       const current = reviewOwner(S);
       const records = S.account.records;
       const count = records.count;
-      const available = () => current?.() && S.account.records === records && records.reviewOpen
-        && !records.archiveUnconfirmed && count > 0 && records.count === count;
+      const available = () => current?.() && canReviewKept(S) && S.account.records === records && records.count === count
+        && S.view === "Settings" && S.sys.page === "Account" && S.account.tab === "overview"
+        && S.assistantDetent === "Bar" && !S.shadeOpen && !S.confirmDialog && !S.sharePanel;
       if (!available()) return;
       ctx.openConfirm({
         id: "account-archive-records-dialog",
         title: "Archive kept records?",
-        description: `Archive the ${count} saved conversations, memories and drafts you reviewed?`,
+        description: `The agent kept ${count} records. Archiving moves them aside on this phone so the agent can start again.`,
         confirmId: "acct-archive-confirm",
-        confirmAttrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive" },
-        confirmLabel: "Archive",
-        cancelLabel: "Keep",
+        confirmAttrs: { "data-story": 'spec/app/account/records.md, "Story: Restart after a failure that kept records"', "data-quint": "archive", "data-screen-observe-only": "" },
+        confirmLabel: "Archive and restart",
+        cancelLabel: "Close review",
         danger: true,
         onConfirm: () => {
           if (!available()) return;
           records.count = 0;
-          records.reviewOpen = false;
+          records.agentState = "Starting";
           ctx.showToast("Kept records archived");
         },
       });

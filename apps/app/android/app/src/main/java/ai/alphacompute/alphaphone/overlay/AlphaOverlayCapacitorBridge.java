@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService.ClassicLifecycle;
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaRecordsRecovery;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
@@ -733,28 +734,9 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 resolveCall(callId, jsonObject("aborted", aborted));
             }
             case "subscribeEvents" -> handleAgentSubscribe(callId, options);
-            case "reviewRecovery" -> {
-                AgentService.Review review = AgentService.reviewRecovery(appContext);
-                JSONObject answer = new JSONObject();
-                try {
-                    if (review == null) answer.put("kind", "unavailable");
-                    else answer.put("kind", "reviewable")
-                        .put("reviewToken", review.token())
-                        .put("retainedCount", review.retainedCount());
-                } catch (JSONException ignored) {
-                }
-                resolveCall(callId, answer);
-            }
-            case "archiveRecovery" -> {
-                int archived = AgentService.archiveRecovery(appContext, options.optString("reviewToken", ""));
-                JSONObject answer = new JSONObject();
-                try {
-                    if (archived < 0) answer.put("kind", "unavailable");
-                    else answer.put("kind", "archived").put("archivedCount", archived);
-                } catch (JSONException ignored) {
-                }
-                resolveCall(callId, answer);
-            }
+            case "reviewRecovery" -> resolveCall(callId, AlphaRecordsRecovery.reviewForApp(appContext));
+            case "archiveRecovery" -> resolveCall(callId,
+                AlphaRecordsRecovery.archiveForApp(options.optString("reviewToken", "")));
             default -> rejectCall(callId, "UNIMPLEMENTED", "Unsupported ElizaAgent method: " + method);
         }
     }

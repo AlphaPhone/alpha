@@ -931,6 +931,51 @@ describe("Account story specifications", () => {
     expect(erased.state.work).toBe("Resting");
   });
 
+  it.each(["credential", "hold"] as const)('refuses archive after a change of %s (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async (change) => {
+    const { scene, runtime, wait } = await startAccountRuntime({ signedIn: true, agentState: "failed", agentFailure: "storage", retainedRecords: 3 });
+    const read = await wait(Records.Machine, (s) => s.showing && s.review.status === "Loaded");
+    const gate = deferred();
+    scene.holdAgentStatus = gate.promise;
+    try {
+      await runtime.runPromise(Records.Machine.use((m) => m.send({ type: "archive", review: read.review.ticket, reviewing: true, held: false })));
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      if (change === "credential") scene.credentialId = "new-credential";
+      else await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.updatePause)));
+    } finally {
+      gate.release();
+    }
+    const refused = await wait(Records.Machine, (s) => s.attempt.outcome === "Refused");
+    expect(refused.review.status).toBe("Failed");
+    expect(scene.recoveryArchives).toEqual([]);
+    expect(scene.retainedRecords).toBe(3);
+    expect((await runtime.runPromise(Resident.Machine.use((m) => m.get()))).phase).toBe("Review");
+  });
+
+  async function expectReviewedArchive(scene: AccountScene, runtime: Awaited<ReturnType<typeof startAccountRuntime>>["runtime"]) {
+    expect(scene.recoveryArchives).toEqual(["1.check-1"]);
+    expect((await runtime.runPromise(Resident.Machine.use((m) => m.get()))).phase).toBe("Review");
+  }
+
+  it('requires a fresh review of the remainder after a partial archive (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async () => {
+    const { scene, runtime, wait } = await startAccountRuntime({ agentState: "failed", agentFailure: "storage", retainedRecords: 3, archivedRecords: 1 });
+    const read = await wait(Records.Machine, (s) => s.showing && s.review.status === "Loaded");
+    await runtime.runPromise(Records.Machine.use((m) => m.send({ type: "archive", review: read.review.ticket, reviewing: true, held: false })));
+    const rest = await wait(Records.Machine, (s) => s.review.status === "Loaded" && s.kept === 2);
+    expect(Records.canArchive(rest, read.review.ticket, true, false)).toBe(false);
+    expect(scene.recoveryReviews).toBe(2);
+    await expectReviewedArchive(scene, runtime);
+  });
+
+  it('treats an archive count above the reviewed total as unconfirmed (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async () => {
+    const { scene, runtime, wait } = await startAccountRuntime({ agentState: "failed", agentFailure: "storage", retainedRecords: 3, archivedRecords: 4 });
+    const read = await wait(Records.Machine, (s) => s.showing && s.review.status === "Loaded");
+    await runtime.runPromise(Records.Machine.use((m) => m.send({ type: "archive", review: read.review.ticket, reviewing: true, held: false })));
+    const unresolved = await wait(Records.Machine, (s) => s.attempt.outcome === "Unknown");
+    expect(Records.phoneMustRestart(unresolved)).toBe(true);
+    expect(scene.recoveryReviews).toBe(1);
+    await expectReviewedArchive(scene, runtime);
+  });
+
   it('preserves unknown archive outcomes across app reopen and clears them only on a device reboot (spec/app/account/records.md, "Story: Reopen Alpha during a review")', async () => {
     const { runtime, wait } = await startAccountRuntime({
       agentState: "failed",
@@ -987,7 +1032,7 @@ describe("Account story specifications", () => {
     const code = await wait(SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
     expect(await runtime.runPromise(shelf.nativeAttempt(code.attempt))).toBeDefined();
     await runtime.runPromise(shelf.setPendingSignIn({ ...identity!, account: loaded.account, method: "Email", created: false }));
-    await runtime.runPromise(shelf.setRecordsToken("recovery"));
+    await runtime.runPromise(shelf.setRecordsReview({ check: 1, owner: loaded.authority, epoch: 1, count: 3, token: "recovery" }));
     await runtime.runPromise(shelf.setInvoiceUrl("https://example.test/invoice"));
 
     const erased = await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "erase" })));
@@ -999,7 +1044,7 @@ describe("Account story specifications", () => {
     expect(Session.onHome(erased.state)).toBe(false);
     expect(shelf.snapshot().identity).toBeUndefined();
     expect(await runtime.runPromise(shelf.pendingSignIn())).toBeUndefined();
-    expect(await runtime.runPromise(shelf.recordsToken())).toBeUndefined();
+    expect(await runtime.runPromise(shelf.takeRecordsReview(1))).toBeUndefined();
     expect(await runtime.runPromise(shelf.invoiceUrl())).toBeUndefined();
     expect(await runtime.runPromise(shelf.latestNativeAttempt())).toBeUndefined();
     expect(await runtime.runPromise(shelf.nativeAttempt(code.attempt))).toBeUndefined();

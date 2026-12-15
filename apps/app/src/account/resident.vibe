@@ -9,7 +9,7 @@ import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
 import { Agent, agentStartBlocked, type Cloud, Device, type Life, patience } from "../platform/index.vibe"
 import { type Job, answer, contained, due, following, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
-import { AccountShelf, readSignInStatus } from "./bridge.vibe"
+import { AccountShelf, authorityOf, readSignInStatus } from "./bridge.vibe"
 import { From } from "../runtime/index.vibe"
 
 const residentBy = From.signInChange
@@ -314,33 +314,52 @@ export const bindingMachine = together(
   syncBinding,
 )
 
-type RecordsPorts = Agent | AccountShelf | Resident.Machine
+type RecordsPorts = Agent | Cloud | Device | AccountShelf | Resident.Machine | Records.Machine
 
+effect function recordsOwner(): (string | undefined)!!Cloud {
+  const status = try readSignInStatus()
+  if (Option.isNone(status)) return undefined
+  const account = status.value.account
+  return account.kind === "signedIn" ? authorityOf(account) : "local"
+}
+
+// spec/app/account/records.md, "The owner restarts the agent by archiving what the failure kept, as last read, once, and only while nothing holds the agent"
 effect function readKeptRecords(check: number): Records.Event!!RecordsPorts {
   const life = (try Agent).life
-  const shelf = try AccountShelf
-  try shelf.setRecordsToken(undefined)
+  const records = try Records.Machine
+  const failed: Records.Event = { type: "recordsRead", ticket: check, ok: false, count: 0 }
+  const owner = try recordsOwner()
+  const before = try snapshot(life)
+  if (owner === undefined || before?.state !== "failed" || before.failure !== "storage"
+    || !Records.canRecordsRead(try records.get(), check)) return failed
   const result = timeout(life.review(), "10 seconds") catch () => undefined
-  if (result === undefined || result.kind !== "reviewable" || result.retainedCount <= 0 || result.reviewToken === "") {
-    return { type: "recordsRead", ticket: check, ok: false, count: 0 }
-  }
-  try shelf.setRecordsToken(result.reviewToken)
+  if (result?.kind !== "reviewable" || result.retainedCount <= 0 || !Number.isSafeInteger(result.retainedCount)
+    || result.reviewToken === "" || (try recordsOwner()) !== owner) return failed
+  const after = try snapshot(life)
+  if (after?.state !== "failed" || after.failure !== "storage" || after.epoch !== before.epoch
+    || !Records.canRecordsRead(try records.get(), check)) return failed
+  try (try AccountShelf).setRecordsReview({ check, owner, epoch: before.epoch, count: result.retainedCount, token: result.reviewToken })
   return { type: "recordsRead", ticket: check, ok: true, count: result.retainedCount }
 }
 
 effect function archiveKeptRecords(attempt: number): Records.Event!!RecordsPorts {
   const life = (try Agent).life
-  const shelf = try AccountShelf
-  const token = try shelf.recordsToken()
-  if (token === undefined) return { type: "archived", ticket: attempt, result: "NoneArchived" }
-  const before = life.review() catch () => undefined
-  const expected = before?.kind === "reviewable" ? before.retainedCount : 0
-  try shelf.setRecordsToken(undefined)
-  const receipt = timeout(life.archive(token), "30 seconds") catch () => undefined
-  if (receipt === undefined || receipt.kind !== "archived") return { type: "archived", ticket: attempt, result: "ArchiveUnknown" }
-  if (expected > 0 && receipt.archivedCount >= expected) return { type: "archived", ticket: attempt, result: "AllArchived" }
-  if (receipt.archivedCount > 0) return { type: "archived", ticket: attempt, result: "SomeArchived" }
-  return { type: "archived", ticket: attempt, result: "NoneArchived" }
+  const ended = (result: Records.Archived): Records.Event => ({ type: "archived", ticket: attempt, result })
+  const status = try snapshot(life)
+  const owner = try recordsOwner()
+  const visible = try (try Device).showing()
+  const resident = try (try Resident.Machine).get()
+  const now = try (try Records.Machine).get()
+  if (!Records.canArchived(now, attempt)) return ended("NoneArchived")
+  const review = try (try AccountShelf).takeRecordsReview(now.review.ticket)
+  if (!visible || review === undefined || !now.showing || review.count !== now.kept || review.owner !== owner
+    || !Resident.canCleared(resident) || Resident.held(resident)
+    || status?.state !== "failed" || status.failure !== "storage" || status.epoch !== review.epoch) return ended("NoneArchived")
+  const receipt = timeout(life.archive(review.token), "30 seconds") catch () => undefined
+  if (receipt?.kind !== "archived" || !Number.isSafeInteger(receipt.archivedCount)
+    || receipt.archivedCount < 0 || receipt.archivedCount > review.count) return ended("ArchiveUnknown")
+  if (receipt.archivedCount === review.count) return ended("AllArchived")
+  return ended(receipt.archivedCount > 0 ? "SomeArchived" : "NoneArchived")
 }
 
 effect function notifyCleared(): void!!Resident.Machine {

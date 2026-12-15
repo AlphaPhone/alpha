@@ -223,7 +223,13 @@ async function serve(worlds: Map<string, Served>, cache: string, asked: { answer
   const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
   const flowsChanged = () => newest(["test/capture/**/*"]);
   let loadedFrom = flowsChanged();
-  const load = async (): Promise<Fakes> => ({ ...(await runner.import<typeof ServeModule>("/test/fakes/serve.ts")), ...(await runner.import<typeof SceneModule>("/test/fakes/scene.ts")) });
+  /** Load the shared phone bridge before the service graph starts its concurrent module requests. */
+  const load = async (): Promise<Fakes> => {
+    await runner.import("/test/fakes/phone.ts");
+    const served = await runner.import<typeof ServeModule>("/test/fakes/serve.ts");
+    const scene = await runner.import<typeof SceneModule>("/test/fakes/scene.ts");
+    return { ...served, ...scene };
+  };
   let fakes = await load();
   let fallback = fakes.services(fakes.developed(fakes.scene()));
   let rebuilding: Promise<void> | undefined;

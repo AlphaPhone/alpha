@@ -1914,33 +1914,44 @@ it.each([
   ["launcher Home", "index", false],
   ["native Home", "index", true],
 ] as const)('Archives the %s records only from a fresh review (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async (_label, entry, native) => {
-  const { phone, page } = await preview(entry);
+  const { phone, page, scenario } = await preview(entry);
   if (native) await selectNativeBuild(page);
   const jump = page.getByRole("combobox", { name: "Jump to app" });
   if (entry === "index") {
     await jump.selectOption("Settings");
     await phone.getByRole("button", { name: /^Account\b/ }).click();
   }
+  const card = phone.locator('[data-proto-id="account-records-card"]');
   const review = phone.getByRole("button", { name: "Review kept records", exact: true });
-  const archive = phone.getByRole("button", { name: "Archive kept records", exact: true });
   const dialog = phone.getByRole("dialog", { name: "Archive kept records?" });
-  const confirm = dialog.getByRole("button", { name: "Archive", exact: true })
+  const confirm = dialog.getByRole("button", { name: "Archive and restart", exact: true })
     .and(phone.locator(`[data-story='spec/app/account/records.md, "Story: Restart after a failure that kept records"'][data-quint="archive"]`));
+  await card.waitFor();
+  expect(await review.count()).toBe(0);
+  await scenario("agent-kept");
+  expect(await review.getAttribute("data-screen-observe-only")).toBe("");
+  expect(await card.innerText()).not.toContain("14");
   await review.click();
-  expect(await phone.locator('[data-quint="archive"]').count()).toBe(0);
-  await archive.click();
-  expect(await confirm.isVisible()).toBe(true);
+  expect(await confirm.getAttribute("data-screen-observe-only")).toBe("");
+  expect(await dialog.innerText()).toContain("14 records");
   await jump.selectOption("Clock");
   expect(await dialog.count()).toBe(0);
   await jump.selectOption("Settings");
-  expect(await phone.locator('[data-proto-id="account-records-card"]').innerText()).toContain("14 items");
+  expect(await phone.locator('[data-quint="archive"]').count()).toBe(0);
   await review.click();
-  await archive.click();
-  expect(await dialog.innerText()).toContain("14");
+  await dialog.getByRole("button", { name: "Close review" }).click();
+  expect(await confirm.count()).toBe(0);
+  await review.click();
+  expect(await dialog.innerText()).toContain("14 records");
   await confirm.click();
-  expect(await phone.locator('[data-proto-id="account-records-card"]').innerText()).toContain("0 items");
+  await card.getByText(native ? "Connected" : "Ready", { exact: true }).waitFor();
   expect(await review.count()).toBe(0);
-  expect(await archive.count()).toBe(0);
+  expect(await confirm.count()).toBe(0);
+  await scenario("agent-lost-archive");
+  await card.getByText("Archive unconfirmed. Restart your phone.").waitFor();
+  expect(await review.count()).toBe(0);
+  expect(await confirm.count()).toBe(0);
+  expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
