@@ -107,10 +107,37 @@ internal fun PlanSwitchDialog(
     )
 }
 
+// spec/app/account/change.md, "Cancelling is reviewed with the date the plan stays until, and a plan set to end can be kept"
+internal class CancellationReview {
+    class Question
+
+    private var resumed = false
+    var shown by mutableStateOf<Question?>(null)
+        private set
+
+    fun enter() { resumed = true }
+
+    fun leave() {
+        resumed = false
+        shown = null
+    }
+
+    fun ask() {
+        if (resumed && shown == null) shown = Question()
+    }
+
+    fun take(question: Question): Boolean {
+        if (shown !== question) return false
+        shown = null
+        return true
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountBillingScreen(
     state: AccountBillingUiState,
+    ownerReviewReady: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSignIn: () -> Unit,
@@ -136,6 +163,7 @@ fun AccountBillingScreen(
     onUpdateGoogleConsent: (gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) -> Unit,
     serving: Boolean = false,
     onStartResidentAgent: () -> Unit = {},
+    onReviewRecords: () -> Unit = {},
     onReconnectResidentAgent: () -> Unit = {},
     onUpgradeGoogleMailLease: () -> Unit = {},
     driveFocusRequest: Int? = null,
@@ -151,7 +179,13 @@ fun AccountBillingScreen(
     }
     val anyBusy = state.loading || state.busyAction != null
     var showSignOutConfirm by remember(state.signIn, anyBusy) { mutableStateOf(false) }
-    var showCancelSubConfirm by remember(state.signIn, state.plan, anyBusy) { mutableStateOf(false) }
+    val cancellation = remember(state.signIn, state.plan, state.availableSubscriptionControl, state.planSwitch, anyBusy) {
+        CancellationReview()
+    }
+    LifecycleResumeEffect(cancellation) {
+        cancellation.enter()
+        onPauseOrDispose { cancellation.leave() }
+    }
     var disconnectTarget by remember(state.signIn, state.googleAccounts, anyBusy) { mutableStateOf<GoogleAccountLink?>(null) }
     var redeemInput by remember(state.signIn) { mutableStateOf("") }
     var referralInput by remember(state.signIn) { mutableStateOf("") }
@@ -191,9 +225,10 @@ fun AccountBillingScreen(
         )
     }
 
-    if (showCancelSubConfirm && state.availableSubscriptionControl == SubscriptionControl.CANCEL) {
+    val question = cancellation.shown
+    if (question != null && state.availableSubscriptionControl == SubscriptionControl.CANCEL) {
         AlertDialog(
-            onDismissRequest = { showCancelSubConfirm = false },
+            onDismissRequest = { cancellation.take(question) },
             title = { Text("Cancel subscription at period end?") },
             text = {
                 val end = formatShortDate(state.plan?.subscriptionPeriodEndMs)
@@ -202,15 +237,14 @@ fun AccountBillingScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showCancelSubConfirm = false
-                        onCancelSubscription()
+                        if (cancellation.take(question)) onCancelSubscription()
                     },
                 ) {
                     Text("Cancel subscription", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCancelSubConfirm = false }) {
+                TextButton(onClick = { cancellation.take(question) }) {
                     Text("Keep subscription")
                 }
             },
@@ -505,10 +539,13 @@ fun AccountBillingScreen(
                 }
                 item {
                     val isReconnecting = state.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING
-                    val canStart = !serving && state.agentStartReview != null
-                    val canReconnect = !canStart && state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY
+                    val decision = state.agentStartReview?.takeUnless { serving }
+                    val canStart = decision != null && !decision.restartRequired
+                    val canReconnect = decision == null && !serving && state.isSignedIn && state.agentRecoveryStatus == AgentRecoveryStatus.NEEDS_RETRY
                     val ownerSummary = when {
                         isReconnecting -> "Reconnecting Alpha service..."
+                        decision?.restartRequired == true -> decision.label
+                        decision?.records == true -> "Alpha kept records after a storage failure."
                         canStart -> "Stopped. Start Alpha when you’re ready."
                         state.residentOwner != null ->
                             "Connected (${state.residentOwner.role.lowercase()})"
@@ -530,12 +567,16 @@ fun AccountBillingScreen(
                                 )
                             } else if (canStart || canReconnect) {
                                 OutlinedButton(
-                                    onClick = if (canStart) onStartResidentAgent else onReconnectResidentAgent,
-                                    enabled = !anyBusy,
+                                    onClick = when {
+                                        decision?.records == true -> onReviewRecords
+                                        canStart -> onStartResidentAgent
+                                        else -> onReconnectResidentAgent
+                                    },
+                                    enabled = !anyBusy && (!canStart || ownerReviewReady),
                                 ) {
-                                    Text(if (canStart) "Start agent" else "Reconnect")
+                                    Text(decision?.label ?: "Reconnect")
                                 }
-                            } else {
+                            } else if (decision?.restartRequired != true) {
                                 StatusPill(
                                     label = when {
                                         state.residentOwner != null -> "Verified"
@@ -814,7 +855,7 @@ fun AccountBillingScreen(
                                 state.availableSubscriptionControl?.let { action ->
                                     val cancel = action == SubscriptionControl.CANCEL
                                     OutlinedButton(
-                                        onClick = { if (cancel) showCancelSubConfirm = true else onKeepSubscription() },
+                                        onClick = { if (cancel) cancellation.ask() else onKeepSubscription() },
                                         enabled = !anyBusy,
                                         modifier = Modifier.weight(1f),
                                     ) {

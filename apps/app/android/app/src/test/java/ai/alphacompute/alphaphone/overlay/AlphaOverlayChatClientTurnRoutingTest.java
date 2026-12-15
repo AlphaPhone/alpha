@@ -402,6 +402,100 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    // spec/app/assistant/index.md, "A restart or a reload ends the turn in flight as losing the agent does, and posts nothing again"
+    @Test public void ordinaryTurnsCannotMoveToAReplacementWhileQueuedOrStarting() throws Exception {
+        for (boolean queued : List.of(true, false)) {
+            for (String route : List.of("plain", "cached", "fork", "handoff")) {
+                var created = new AtomicInteger();
+                var posted = new CopyOnWriteArrayList<String>();
+                var channel = newMultiConversationChannel(created, new CopyOnWriteArrayList<>(), (path, text) -> {
+                    posted.add(text);
+                    return new StreamResponse(200, "data: {\"type\":\"done\",\"fullText\":\"Answered\"}\n\n", null);
+                });
+                var listener = new RecordingListener();
+                var socket = Path.of("/tmp/queued.sock");
+                assertTrue(channel.open(1, "initial", socket));
+                try (var client = new AlphaOverlayChatClient(app, listener)) {
+                    Runnable replace = () -> {
+                        assertTrue(channel.retire(1));
+                        assertTrue(channel.open(2, "replacement", socket));
+                    };
+                    client.configureAgentForTest(() -> channel, () -> {
+                        if (!queued) replace.run();
+                    }, ready -> () -> {}, 2_000L, 20L);
+                    if ("cached".equals(route)) client.activateConversation(
+                        new AlphaOverlayChatClient.ConversationSummary("conv-2", "room-2", "Previous", 1L), 1L);
+                    if ("fork".equals(route)) client.resetConversationForFork("Earlier private text");
+                    if ("handoff".equals(route)) client.adoptConversation("conv-2");
+                    ExecutorService worker = ReflectionHelpers.getField(client, "worker");
+                    var release = new CountDownLatch(1);
+                    var blocked = worker.submit(() -> { return release.await(5, TimeUnit.SECONDS); });
+                    var ended = listener.resetLatch();
+                    try {
+                        client.sendPrompt("Previous request", null, false, "handoff".equals(route), null, null);
+                        if (queued) replace.run();
+                    } finally {
+                        release.countDown();
+                    }
+                    assertTrue(blocked.get(5, TimeUnit.SECONDS));
+                    assertTrue(ended.await(5, TimeUnit.SECONDS));
+                    assertEquals(List.of("Agent session changed. Your message wasn’t sent."), listener.errors);
+                    assertFalse(listener.structuredErrors.get(0).retryable());
+                    assertFalse(client.draftRoute().forked());
+                    assertEquals("", client.draftRoute().handed());
+                    assertEquals(0, created.get());
+                    assertTrue(posted.isEmpty());
+
+                    assertTrue(channel.retire(2));
+                    client.configureAgentForTest(() -> channel, () -> assertTrue(channel.open(3, "cold", socket)),
+                        ready -> () -> {}, 2_000L, 20L);
+                    var cold = listener.resetLatch();
+                    client.sendPrompt("New request", null, false, false, null, null);
+                    assertTrue(cold.await(5, TimeUnit.SECONDS));
+                    assertEquals(List.of("New request"), posted);
+                    assertEquals(1, created.get());
+                    assertEquals(3L, client.draftRoute().epoch());
+                    assertEquals("conv-1", client.draftRoute().conversation());
+                    assertEquals(List.of("Answered"), listener.replies);
+                } finally {
+                    channel.retire(channel.policy().servingEpoch());
+                }
+            }
+        }
+    }
+
+    // spec/app/assistant/composer.md, "Another owner or agent session drops the editor, the attachments and any send in hand"
+    @Test public void retiringATurnCannotDiscardAReplacementSelection() throws Exception {
+        var channel = newMultiConversationChannel(new AtomicInteger(), new CopyOnWriteArrayList<>(),
+            (path, text) -> new StreamResponse(404, null, null));
+        var listener = new RecordingListener();
+        var socket = Path.of("/tmp/retired.sock");
+        assertTrue(channel.open(1, "first", socket));
+        try (var client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {
+                assertTrue(channel.retire(1));
+                assertTrue(channel.open(2, "next", socket));
+                client.adoptConversation("next-thread");
+            }, ready -> () -> {}, 2_000L, 20L);
+            client.resetConversationForFork("Retired context");
+            client.sendPrompt("Previous request", null, false, false, null, null);
+            assertTrue(listener.settled.get().await(5, TimeUnit.SECONDS));
+            assertEquals("next-thread", client.draftRoute().handed());
+            client.invalidateResident();
+            assertEquals("", client.draftRoute().handed());
+            client.resetConversationForFork("Another owner's context");
+            client.invalidateResident();
+            assertFalse(client.draftRoute().forked());
+            client.adoptConversation("retired-thread");
+            assertTrue(channel.retire(2));
+            assertTrue(channel.open(3, "third", socket));
+            client.onResidentReady();
+            assertEquals("", client.draftRoute().handed());
+        } finally {
+            channel.retire(channel.policy().servingEpoch());
+        }
+    }
+
     @Test
     public void servingEpochChangeInvalidatesCachedConversationBeforeStreaming() throws Exception {
         AtomicInteger createCount = new AtomicInteger();

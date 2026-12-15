@@ -346,6 +346,15 @@ button.cal-hour-line:is(:hover, :focus-visible) {
   background: var(--secondary);
 }
 
+.cal-invite-card > button {
+  min-height: 2.75rem;
+  text-align: start;
+}
+
+.cal-invite-card > button .prod-meta {
+  display: block;
+}
+
 .cal-person-row {
   display: flex;
   align-items: center;

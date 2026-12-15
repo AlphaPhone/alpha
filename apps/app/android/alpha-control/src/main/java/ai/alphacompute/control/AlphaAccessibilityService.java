@@ -4,6 +4,7 @@ package ai.alphacompute.control;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -43,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -69,6 +71,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             boolean bottomInteractiveControls,
             VolumeRail volumeRail
         ) {}
+        default void onOverlayEnvironmentChanged(
+            boolean systemOverlayHidden, boolean externalImeVisible, BottomControls controls, VolumeRail volumeRail
+        ) {
+            onOverlayEnvironmentChanged(systemOverlayHidden, externalImeVisible, controls != null, volumeRail);
+        }
     }
 
     /** Immutable normalized UI node snapshot exported to the resident agent. */
@@ -164,6 +171,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         public boolean isCurrent() { return service.preparedOwnerCurrent(this); }
 
         public boolean isFocusedCurrent() {
+            if (!service.matchesActivity(observation.packageName, observation.activityName)) return false;
             ActionWindow focused = service.focusedActionWindow(primaryRoot, observation.packageName);
             return focused != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || focused.window().getDisplayId() == Display.DEFAULT_DISPLAY);
         }
@@ -237,6 +245,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String SHEET_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     private static final String ANDROID_SYSTEM_PACKAGE = "android";
+    private static final String INTENT_RESOLVER_PACKAGE = "com.android.intentresolver";
+    private static final String GOOGLE_INTENT_RESOLVER_PACKAGE = "com.google.android.intentresolver";
     private static final int MAX_SYSTEM_SHEET_SCAN_NODES = 64;
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long OVERLAY_ENV_POLL_INTERVAL_MS = 150L;
@@ -337,13 +347,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private AccessibilityNodeInfo nodeCachePrimaryRoot;
     private volatile String activePackage = "";
     private volatile String activeActivity = "";
+    private volatile ActivityWindow restrictedWindow;
     private volatile String lastObservedPackage = "";
     private volatile boolean activeWindowFlagSecure;
     private volatile boolean lastEnvInitialized;
     private volatile boolean lastEnvSystemOverlayHidden;
     private volatile VolumeRail lastEnvVolumeRail;
     private volatile boolean lastEnvExternalImeVisible;
-    private volatile boolean lastEnvBottomInteractiveControls;
+    private volatile BottomControls lastEnvBottomControls;
 
     /** Return the currently connected accessibility service instance, or null if disabled. */
     public static AlphaAccessibilityService live() {
@@ -520,7 +531,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         String primaryPkg = (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot))
             ? primaryRoot.getPackageName().toString()
             : null;
-        return resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, activePackage, activeActivity);
+        String pkg = activePackage;
+        return resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, pkg,
+            activityOnWindow(pkg, activeActivity, restrictedWindow, primary == null ? -1 : primary.getId()));
     }
 
     static ForegroundTarget resolveLiveForegroundTarget(
@@ -583,6 +596,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         super.onServiceConnected();
         serviceDestroyed.set(false);
         ensureOverlayRunners();
+        restrictedWindow = null;
         LIVE.set(this);
         SCREENSHOT_WINDOW.retire();
         Log.i(TAG_SERVICE, "event=connected tier=TierAccessibility");
@@ -606,6 +620,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
         CharSequence rawEventPkg = event.getPackageName();
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            restrictedWindow = nextActivityWindow(restrictedWindow, type, null, null, event.getWindowId(),
+                event.getWindowChanges(), this::declaredActivity);
             if (LIVE.get() == this) {
                 int id = event.getWindowId();
                 SCREENSHOT_WINDOW.onWindow(id, event.getWindowChanges(),
@@ -632,6 +648,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                     overlayEnvHandler.postDelayed(overlayEnvTrailingCheck, OVERLAY_ENV_POLL_INTERVAL_MS);
                 }
                 return;
+            }
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                restrictedWindow = nextActivityWindow(restrictedWindow, type, nodeText(rawEventPkg),
+                    nodeText(event.getClassName()), event.getWindowId(), 0, this::declaredActivity);
             }
             String previousPackage = activePackage;
             String previousActivity = activeActivity;
@@ -750,6 +770,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         String previousPackage = activePackage;
         clearAssistWebUri();
         SCREENSHOT_WINDOW.retire();
+        restrictedWindow = null;
         activePackage = SYSTEM_UI_PACKAGE;
         activeActivity = resolveNextActivity(
             previousPackage,
@@ -898,7 +919,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             Log.d(TAG_SERVICE, "event=owner_screen_capture status=no_visible_nodes");
             return UnavailableOwnerWindow.EMPTY_TREE;
         }
-        String activity = pkg.equals(activePackage) ? activeActivity : "";
+        String activity = pkg.equals(activePackage) ? activityOnWindow(pkg, activeActivity, restrictedWindow, primary.getId()) : "";
+        if (AlphaControlPolicy.isBlockedObservation(pkg, activity)
+            || original != null && !AlphaControlPolicy.matchesObservedActivity(original.observation.activityName, activity)) {
+            return UnavailableOwnerWindow.REFUSED;
+        }
         var observation = new CapturedObservation(0, pkg, activity, null, AlphaControlPolicy.ScreenProtection.ScreenClear,
             windows.size(), primary.getId(), List.copyOf(visible));
         Log.d(TAG_SERVICE, "event=owner_screen_capture status=available");
@@ -910,9 +935,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return UnavailableOwnerWindow.REFUSED;
     }
 
+    boolean matchesActivity(String owner, String expected) {
+        return AlphaControlPolicy.matchesObservedActivity(expected, owner.equals(activePackage) ? activeActivity : "");
+    }
+
     boolean preparedOwnerCurrent(PreparedObservation prepared) {
         if (prepared.service != this || LIVE.get() != this) return false;
         var captured = prepared.observation;
+        if (!matchesActivity(captured.packageName, captured.activityName)) return false;
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
         if (primary == null) return captured.packageName.equals(activePackage) && !isProtectedOrBlocked(windows, null, null);
@@ -941,7 +971,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     public static void interruptForScreenOff() {
         clearAssistWebUri();
         AlphaAccessibilityService service = LIVE.get();
-        if (service != null) service.replaceNodeCache(service.localRevision.incrementAndGet(), null, Collections.emptyMap());
+        if (service != null) {
+            service.restrictedWindow = null;
+            service.replaceNodeCache(service.localRevision.incrementAndGet(), null, Collections.emptyMap());
+        }
         ControlListener listener = LISTENER.get();
         if (listener != null) listener.onScreenOff();
     }
@@ -1012,8 +1045,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             flagSecure, privateTab, sensitiveFocused
         );
 
-        String activity = pkg.equals(activePackage) ? activeActivity : "";
-        boolean blocked = !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
+        String activity = pkg.equals(activePackage) ? activityOnWindow(pkg, activeActivity, restrictedWindow, primaryWindowId) : "";
+        boolean blocked = !pkg.isEmpty() && AlphaControlPolicy.isBlockedObservation(pkg, activity);
         if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) clearAssistWebUri();
         if (captureTargetOnly) {
             int revision = localRevision.get();
@@ -1350,7 +1383,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return NamedControlOutcome.UNAVAILABLE;
         }
         if (obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear
-            || AlphaControlPolicy.isBlockedTarget(obs.packageName, obs.activityName)) {
+            || AlphaControlPolicy.isBlockedObservation(obs.packageName, obs.activityName)) {
             return NamedControlOutcome.PROTECTED;
         }
         ControlMatchResult match = matchControlByLabel(obs.nodes, label, false);
@@ -1375,7 +1408,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return NamedControlOutcome.UNAVAILABLE;
         }
         if (obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear
-            || AlphaControlPolicy.isBlockedTarget(obs.packageName, obs.activityName)) {
+            || AlphaControlPolicy.isBlockedObservation(obs.packageName, obs.activityName)) {
             return NamedControlOutcome.PROTECTED;
         }
         ControlMatchResult match = matchControlByLabel(obs.nodes, label, true);
@@ -1645,7 +1678,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (!calendarEventCompatible(eventPackage, activity, inputMethod) ||
                 !visibleOwnerCalendar(surfacePackage, surfaceActivity, protectedWindow(windows, primary, root, surfacePackage),
                     this::signedOwnerCalendar)) return -1;
-        } else if (!surfacePackage.equals(eventPackage) || isProtectedOrBlocked(windows, primary, root)) return -1;
+        } else {
+            String inputMethod = surfacePackage.equals(eventPackage) ? null : android.provider.Settings.Secure.getString(
+                getContentResolver(), android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+            if (!surfaceEventCompatible(surfacePackage, eventPackage, activity, inputMethod)
+                || isProtectedOrBlocked(windows, primary, root)) return -1;
+            for (var other : windows) {
+                if (other.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && other.getId() != primary.getId()
+                    && !isSelfOverlayWindow(other)) return -1;
+            }
+        }
         return LIVE.get() == this && eventPackage.equals(activePackage) && activity.equals(activeActivity)
             && interactiveOwner(this) ? primary.getId() : -1;
     }
@@ -1653,9 +1695,23 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
     static boolean calendarEventCompatible(String eventPackage, String activity, String inputMethod) {
         if (CALENDAR_PACKAGE.equals(eventPackage)) return calendarActivity(activity);
+        return isDefaultInputMethodEvent(eventPackage, activity, inputMethod);
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    static boolean surfaceEventCompatible(String surfacePackage, String eventPackage, String activity, String inputMethod) {
+        if (surfacePackage == null || surfacePackage.isBlank()) return false;
+        if (CALENDAR_PACKAGE.equals(surfacePackage)) return calendarEventCompatible(eventPackage, activity, inputMethod);
+        if (surfacePackage.equals(eventPackage)) {
+            return !isRecentsOrSystemUiActivity(eventPackage, activity) && !AlphaControlPolicy.isBlockedObservation(eventPackage, activity);
+        }
+        return isDefaultInputMethodEvent(eventPackage, activity, inputMethod);
+    }
+
+    private static boolean isDefaultInputMethodEvent(String eventPackage, String activity, String inputMethod) {
         return inputMethod != null && AlphaControlPolicy.isValidPackageName(eventPackage)
             && inputMethod.startsWith(eventPackage + "/") && inputMethod.length() > eventPackage.length() + 1
-            && !isRecentsOrSystemUiActivity(eventPackage, activity) && !AlphaControlPolicy.isBlockedTarget(eventPackage, activity);
+            && !isRecentsOrSystemUiActivity(eventPackage, activity) && !AlphaControlPolicy.isBlockedObservation(eventPackage, activity);
     }
 
     private static boolean calendarActivity(String activity) {
@@ -1694,8 +1750,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             pkg = primaryRoot.getPackageName().toString();
         }
         if (protectedWindow(windows, primary, primaryRoot, pkg)) return true;
-        String activity = pkg.equals(activePackage) ? activeActivity : "";
-        return !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
+        String activity = pkg.equals(activePackage)
+            ? activityOnWindow(pkg, activeActivity, restrictedWindow, primary == null ? -1 : primary.getId()) : "";
+        return !pkg.isEmpty() && AlphaControlPolicy.isBlockedObservation(pkg, activity);
     }
 
     private boolean protectedWindow(List<AccessibilityWindowInfo> windows, AccessibilityWindowInfo primary,
@@ -1810,7 +1867,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (check.requireWindow() && !securityOverlay && (primaryPkg == null || primaryPkg.isBlank())) return;
             ForegroundTarget target = resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, pkg, activity);
             String effectivePkg = target.packageName;
-            String effectiveActivity = target.activityName;
+            String effectiveActivity = activityOnWindow(effectivePkg, target.activityName, restrictedWindow,
+                primary == null ? -1 : primary.getId());
             if (activePackage.isEmpty() && !effectivePkg.isEmpty() && !securityOverlay && !SYSTEM_UI_PACKAGE.equals(effectivePkg)) {
                 activePackage = effectivePkg;
             }
@@ -1821,7 +1879,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             );
             boolean protectedScreen = locked || activeWindowFlagSecure || privateTab || sensitive || securityOverlay
                 || AlphaControlPolicy.isEmergencySurface(effectivePkg, effectiveActivity);
-            boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(effectivePkg, effectiveActivity);
+            boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedObservation(effectivePkg, effectiveActivity);
             overlayEnvHandler.post(() -> {
                 if (serviceDestroyed.get() || LIVE.get() != this || OVERLAY_LISTENER.get() != overlayListener
                     || (!protectedScreen && !blockedTarget && latestForegroundCheck.get() != check)) return;
@@ -1897,28 +1955,26 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         );
         VolumeRail rail = systemOverlayHidden ? null : findVolumeRail(windows, screenWidth, screenHeight);
         boolean externalImeVisible = isExternalImeWindowVisible(windows);
-        boolean bottomInteractiveControls = !systemOverlayHidden
-            && !externalImeVisible
-            && hasBottomInteractiveControls(primaryRoot, pkg, screenHeight, density);
+        BottomControls controls = systemOverlayHidden || externalImeVisible || primaryRoot == null ? null
+            : bottomControls(new AccessibilityBottomControlNode(primaryRoot), pkg, screenHeight, density);
         if (!force
             && lastEnvInitialized
             && lastEnvSystemOverlayHidden == systemOverlayHidden
             && java.util.Objects.equals(lastEnvVolumeRail, rail)
             && lastEnvExternalImeVisible == externalImeVisible
-            && lastEnvBottomInteractiveControls == bottomInteractiveControls) {
+            && java.util.Objects.equals(lastEnvBottomControls, controls)) {
             return;
         }
         lastEnvInitialized = true;
         lastEnvSystemOverlayHidden = systemOverlayHidden;
         lastEnvVolumeRail = rail;
         lastEnvExternalImeVisible = externalImeVisible;
-        lastEnvBottomInteractiveControls = bottomInteractiveControls;
+        lastEnvBottomControls = controls;
         final boolean finalSystemHidden = systemOverlayHidden;
         final boolean finalImeVisible = externalImeVisible;
-        final boolean finalBottomControls = bottomInteractiveControls;
         overlayEnvHandler.post(() -> {
             if (serviceDestroyed.get() || LIVE.get() != this || OVERLAY_LISTENER.get() != overlayListener) return;
-            overlayListener.onOverlayEnvironmentChanged(finalSystemHidden, finalImeVisible, finalBottomControls, rail);
+            overlayListener.onOverlayEnvironmentChanged(finalSystemHidden, finalImeVisible, controls, rail);
         });
     }
 
@@ -2181,6 +2237,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return ANDROID_SYSTEM_PACKAGE.equals(packageName.trim().toLowerCase(Locale.ROOT));
     }
 
+    /** Android 14+ unbundled Sharesheet and Intent Resolver system packages. */
+    public static boolean isIntentResolverPackage(String packageName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        String clean = packageName.trim().toLowerCase(Locale.ROOT);
+        return INTENT_RESOLVER_PACKAGE.equals(clean) || GOOGLE_INTENT_RESOLVER_PACKAGE.equals(clean);
+    }
+
     interface SystemSheetNode {
         boolean isVisibleToUser();
         String getViewIdResourceName();
@@ -2248,7 +2311,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int screenWidth,
         int screenHeight
     ) {
-        if (!isSystemBottomSheetPackage(packageName) || root == null) return false;
+        boolean intentResolver = isIntentResolverPackage(packageName);
+        if ((!intentResolver && !isSystemBottomSheetPackage(packageName)) || root == null) return false;
         java.util.ArrayDeque<SystemSheetNode> queue = new java.util.ArrayDeque<>();
         queue.addLast(root);
         int visited = 0;
@@ -2257,7 +2321,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             SystemSheetNode current = queue.pollFirst();
             if (current == null) continue;
             visited++;
-            if (current.isVisibleToUser() && isSystemBottomSheetMarker(current.getViewIdResourceName())) {
+            if (current.isVisibleToUser()
+                && (intentResolver || isSystemBottomSheetMarker(current.getViewIdResourceName()))) {
                 current.fillBoundsInScreen(ltrb);
                 if (isNodeBoundsVisibleInViewport(ltrb, screenWidth, screenHeight)) {
                     return true;
@@ -2278,7 +2343,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int screenWidth,
         int screenHeight
     ) {
-        if (!isSystemBottomSheetPackage(packageName) || root == null) return false;
+        if ((!isIntentResolverPackage(packageName) && !isSystemBottomSheetPackage(packageName)) || root == null) {
+            return false;
+        }
         return isSystemBottomSheetWindowActive(
             packageName,
             new AccessibilitySystemSheetNode(root),
@@ -2295,7 +2362,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int screenWidth,
         int screenHeight
     ) {
-        if (isRecentsOrSystemUiActivity(pkg, activity)) {
+        if (isRecentsOrSystemUiActivity(pkg, activity) || isIntentResolverPackage(pkg)) {
             return true;
         }
         if (windows != null) {
@@ -2470,63 +2537,47 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
-    private static boolean hasBottomInteractiveControls(
-        AccessibilityNodeInfo primaryRoot,
-        String pkg,
-        int screenHeight,
-        float density
-    ) {
-        if (primaryRoot == null) return false;
-        return hasBottomInteractiveControls(
-            new AccessibilityBottomControlNode(primaryRoot),
-            pkg,
-            screenHeight,
-            density
-        );
+    /** Distances above the display bottom. Never retain an app's node or its text. */
+    public record BottomControls(String owner, int topDepthPx, int bottomDepthPx) {}
+
+    static boolean hasBottomInteractiveControls(BottomControlNode root, String pkg, int height, float density) {
+        return bottomControls(root, pkg, height, density) != null;
     }
 
-    static boolean hasBottomInteractiveControls(
-        BottomControlNode primaryRoot,
-        String pkg,
-        int screenHeight,
-        float density
-    ) {
-        if (primaryRoot == null || isLauncherPackageName(pkg) || isBrowserPackageName(pkg)) {
-            return false;
+    static BottomControls bottomControls(BottomControlNode primaryRoot, String pkg, int screenHeight, float density) {
+        if (primaryRoot == null || pkg == null || pkg.isBlank() || isLauncherPackageName(pkg) || isBrowserPackageName(pkg)) {
+            return null;
         }
         List<BottomControlNode> stack = new ArrayList<>();
-        List<Boolean> insideScrollableStack = new ArrayList<>();
         stack.add(primaryRoot);
-        insideScrollableStack.add(Boolean.FALSE);
+        int topEdge = screenHeight;
+        int bottomEdge = 0;
         int visited = 0;
         int maxVisited = 120;
         int[] ltrb = new int[4];
         while (!stack.isEmpty() && visited < maxVisited) {
             int top = stack.size() - 1;
             BottomControlNode current = stack.remove(top);
-            boolean insideScrollable = insideScrollableStack.remove(top);
             if (current == null) continue;
             visited++;
-            if (insideScrollable || current.isScrollable()) {
+            if (current.isScrollable()) {
                 continue;
             }
             if (current.isVisibleToUser()
                 && (current.isClickable() || current.isEditable() || current.isCheckable() || current.isSelected())) {
                 current.fillBoundsInScreen(ltrb);
                 if (isBottomInteractiveBounds(ltrb[0], ltrb[1], ltrb[2], ltrb[3], screenHeight, density)) {
-                    return true;
+                    topEdge = Math.min(topEdge, ltrb[1]);
+                    bottomEdge = Math.max(bottomEdge, ltrb[3]);
                 }
             }
-            int childCount = current.getChildCount();
+            int childCount = Math.min(current.getChildCount(), maxVisited - visited - stack.size());
             for (int c = childCount - 1; c >= 0; c--) {
                 BottomControlNode child = current.getChild(c);
-                if (child != null) {
-                    stack.add(child);
-                    insideScrollableStack.add(Boolean.FALSE);
-                }
+                if (child != null) stack.add(child);
             }
         }
-        return false;
+        return bottomEdge <= topEdge ? null : new BottomControls(pkg, screenHeight - topEdge, screenHeight - bottomEdge);
     }
 
     static boolean isOverlayPackage(String pkg) {
@@ -2607,6 +2658,39 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    record ActivityWindow(String pkg, String activity, int id) {}
+
+    private boolean declaredActivity(String pkg, String cls) {
+        try {
+            var info = getPackageManager().getActivityInfo(new ComponentName(pkg, cls), 0);
+            return info != null && !AlphaControlPolicy.isBlockedTarget(pkg, info.targetActivity);
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** A widget or a window change cannot establish clearance for an activity-restricted app. */
+    static ActivityWindow nextActivityWindow(ActivityWindow previous, int type, String pkg, String cls,
+        int window, int changes, BiPredicate<String, String> declared) {
+        boolean sameWindow = previous != null && previous.id() == window;
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            return sameWindow && (changes & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0 ? null : previous;
+        }
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return previous;
+        if (pkg == null || pkg.isBlank()) return sameWindow ? null : previous;
+        if (window < 0 || !AlphaControlPolicy.BLOCKED_ACTIVITY_SUBSTRINGS.containsKey(pkg)
+            || AlphaControlPolicy.isBlockedObservation(pkg, cls)) return null;
+        if (sameWindow && previous.pkg().equals(pkg) && previous.activity().equals(cls)) return previous;
+        if (!AlphaControlPolicy.FILES_PACKAGE.equals(pkg) && !declared.test(pkg, cls)) return null;
+        return new ActivityWindow(pkg, cls, window);
+    }
+
+    static String activityOnWindow(String pkg, String activity, ActivityWindow bound, int window) {
+        if (!AlphaControlPolicy.BLOCKED_ACTIVITY_SUBSTRINGS.containsKey(pkg)) return activity;
+        return bound != null && bound.id() == window && bound.pkg().equals(pkg) && bound.activity().equals(activity)
+            ? activity : "";
+    }
+
     static String resolveNextActivity(
         String previousPackage,
         String nextPackage,
@@ -2640,7 +2724,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         long nowMs
     ) {
         if (activePkg == null || activePkg.isEmpty()) return false;
-        if (AlphaControlPolicy.isBlockedTarget(activePkg, activeAct)) return false;
+        if (AlphaControlPolicy.isBlockedObservation(activePkg, activeAct)) return false;
         boolean needsSnapshot = lastObsNodes <= 0 || !activePkg.equals(lastObsPkg == null ? "" : lastObsPkg);
         if (!needsSnapshot) return false;
         return lastRetryMs <= 0L || (nowMs - lastRetryMs) >= RETRY_OBSERVE_INTERVAL_MS;
@@ -2679,7 +2763,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     static boolean acceptsRoot(String rootPkg, String expectedPkg, String activity) {
         return rootPkg != null && !rootPkg.isBlank() && rootPkg.equals(expectedPkg) && !isOverlayPackage(rootPkg)
-            && !AlphaControlPolicy.isBlockedTarget(rootPkg, activity);
+            && !AlphaControlPolicy.isBlockedObservation(rootPkg, activity);
     }
 
     private boolean isSensitiveViewActive(List<AccessibilityWindowInfo> windows, AccessibilityNodeInfo primaryRoot) {

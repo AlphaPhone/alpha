@@ -168,6 +168,7 @@ async function startRecordingAndAskDiscard(
 ) {
   await press(startLabel);
   await until(alpha, runtime, Recorder, (state) => state.phase === "Recording" && state.capture > 0);
+  await rendered(() => expect(world.notes.tape.state).toBe("recording"));
   await drawn(() => { world.notes.tape.durationMs = 1000; world.notes.tapeChanged(); });
   await rendered(() => expect(button("Discard recording")?.disabled).toBe(false));
   await press("Discard recording");
@@ -287,7 +288,29 @@ describe("Notes", () => {
   it("See my notes (spec/app/notes/index.md, \"Story: See my notes\")", async () => {
     const world = scene();
     // spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+    const owner = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    world.notes.beforeOwnerAuth = () => owner.promise;
+    world.notes.stateGate = read.promise;
     const { alpha, runtime } = await openNotesFromHome(world);
+    const waiting = () => {
+      expect(button("Reconnect")).toBeUndefined();
+      expect(document.querySelector('[aria-label="Notes"] [role="status"][aria-busy="true"]')).not.toBeNull();
+      expect(listed()).toEqual([]);
+    };
+    try {
+      await rendered(() => expect(document.querySelector('[aria-label="Notes"] [role="status"]')).not.toBeNull());
+      waiting();
+      delete world.notes.beforeOwnerAuth;
+      await drawn(() => owner.resolve());
+      await until(alpha, runtime, List, (s) => s.read.status === "Loading");
+      waiting();
+    } finally {
+      delete world.notes.beforeOwnerAuth;
+      delete world.notes.stateGate;
+      owner.resolve();
+      read.resolve();
+    }
     await until(alpha, runtime, List, (s) => s.read.status === "Loaded" && s.rows.length === 6);
 
     // spec/app/notes/index.md, "Pinned notes come first, then the rest, narrowed to the chosen folder"
@@ -656,6 +679,8 @@ describe("Notes", () => {
     const { alpha, runtime } = await openLoadedNotes(world);
     const previous = world.notes.owner;
     const delayed = { notes: world.notes.notes, revision: world.notes.revision + 10 };
+    await chooseNotesOption("Notes options", "New folder", true);
+    await fill("Folder name", "Previous owner's unsaved folder");
     world.notes.owner = "owner-after-restart";
     world.notes.notes = [];
     const { life } = runtime.runSync(Agent);
@@ -667,6 +692,9 @@ describe("Notes", () => {
     expect(rejected._tag).toBe("Failure");
     expect(content.snapshot().collection).toMatchObject({ owner: world.notes.owner, rows: [] });
     expect(listed()).toEqual([]);
+    await rendered(() => expect(document.querySelector('input[aria-label="Folder name"]')).toBeNull());
+    await chooseNotesOption("Notes options", "New folder", true);
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Folder name"]')?.value).toBe("");
   });
 
   it('Leaves folder names in the vault and does not recover an erased list (spec/app/notes/index.md, "Story: Come back after a restart")', async () => {

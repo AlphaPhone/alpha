@@ -19,7 +19,7 @@ import { NATIVE_SUITE_APKS } from "../scripts/native-suite-apks.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Observed, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningRequest, pixelSigningSecrets, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, pixelSigningRequest, pixelSigningSecrets, prepareRetainedPackager, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -489,8 +489,10 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.android.internal.systemui.navbar.gestural"><overlay android:targetPackage="android" android:category="com.android.internal.navigation_bar_mode" /></manifest>',
       { "integer/config_navBarInteractionMode": mode });
     gestureMode("2");
+    const keyboardApk = "product/app/LatinIME/LatinIME.apk";
+    const systemUiApk = "system_ext/priv-app/SystemUI/SystemUI.apk";
     const writeLatinIme = (theme: string, darkBg: string, contactsNotice = "", showNotice = "false") =>
-      resourceApk("product/app/LatinIME/LatinIME.apk", `<manifest package="com.android.inputmethod.latin" />\n`, {
+      resourceApk(keyboardApk, '<manifest package="com.android.inputmethod.latin"><application /></manifest>', {
         "integer/config_default_keyboard_theme": theme,
         "color/key_background_lxx_dark": darkBg,
         "important_notice_suggest_contact_names": contactsNotice,
@@ -498,6 +500,24 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       });
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
+    resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {});
+    const dex = mkdtempSync(join(directory, "dex-"));
+    writeFileSync(join(dex, "Input.java"), [
+      'class Old { static String key() { return "old"; } }',
+      'class Keyboard { static String key() { return "alpha_keyboard_theme_v1"; } }',
+      'class Navigation { static String key() { return "alpha_gesture_navigation_v1"; } }',
+    ].join("\n"));
+    execFileSync(join(dirname(tools.keytool), "javac"), ["--release", "8", "Input.java"], { cwd: dex });
+    execFileSync(join(dirname(tools.aapt2), "d8"), ["--min-api", "30", "--file-per-class", "Old.class", "Keyboard.class", "Navigation.class"], { cwd: dex });
+    const includeDex = (apk: string, source: string, entry = "classes.dex") => {
+      mkdirSync(dirname(join(dex, entry)), { recursive: true });
+      copyFileSync(join(dex, source), join(dex, entry));
+      execFileSync("zip", ["-q", join(out, apk), entry], { cwd: dex });
+    };
+    includeDex(keyboardApk, "Keyboard.dex");
+    includeDex(keyboardApk, "Keyboard.dex", "assets/classes.dex");
+    includeDex(systemUiApk, "Old.dex");
+    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
     const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
@@ -517,8 +537,9 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
         "out, dest = map(Path, sys.argv[1:])",
         "with ZipFile(dest, 'w') as archive:",
         " archive.writestr('SYSTEM/build.prop', 'ro.build.date.utc=1796985458\\n')",
-        " for file in (out/'product').rglob('*'):",
-        "  if file.is_file(): archive.write(file, 'PRODUCT/' + file.relative_to(out/'product').as_posix())",
+        " for partition in ('product', 'system_ext'):",
+        "  for file in (out/partition).rglob('*'):",
+        "   if file.is_file(): archive.write(file, partition.upper() + '/' + file.relative_to(out/partition).as_posix())",
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
@@ -534,6 +555,21 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(await checkPilot()).toMatchObject(threeButtons);
     expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(threeButtons);
     gestureMode("2");
+    includeDex(keyboardApk, "Old.dex");
+    const staleKeyboard = { ok: false, problems: [expect.stringContaining("LatinIME is missing its settings migration")] };
+    expect(await checkPilot()).toMatchObject(staleKeyboard);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(staleKeyboard);
+    const request = write(directory, "request.json", {
+      targetFiles: pilotTargets, targetFilesSha256: digestOf(readFileSync(pilotTargets)),
+      out: join(directory, "signed"), keysDir: join(directory, "keys"), releasetools: join(directory, "tools"),
+      source: { profile: { name: "pixel10a", file: join(directory, "source.json"), sha256: digest("source") }, sourceRoot: directory },
+      keyMap: {},
+    });
+    expect(await run("sign", "--request", request, "--dry-run")).toMatchObject(staleKeyboard);
+    includeDex(keyboardApk, "Keyboard.dex");
+    includeDex(systemUiApk, "Keyboard.dex", "classes2.dex");
+    expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration")] });
+    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -545,6 +581,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");
     pilotUpdater(true);
     writeLatinIme("3", "#101010");
+    includeDex(keyboardApk, "Keyboard.dex");
     expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
     writeLatinIme("4", "#101010");
     const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
@@ -579,6 +616,11 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     };
     const initial = await built();
     expect(initial, initial.ok ? undefined : JSON.stringify(initial)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const product = write(held.root, "physical-product.json", {});
+    await refused("LatinIME is missing its settings migration");
+    includeDex(keyboardApk, "Keyboard.dex");
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    rmSync(product);
     const features = join(held.root, "brand/image-features");
     mkdirSync(features, { recursive: true });
     writeFileSync(join(features, "product.mk"), "");
@@ -733,6 +775,26 @@ describe("Update an Alpha Pixel by cable, and get back (spec/app/image/index.md,
       .toEqual([[true, false], [true, false], [false, false], [false, false], [true, true], [false, true], [true, false]]);
     expect(otaArguments(["check", "--channel", "other.json"])).toEqual(["check", "--channel", "other.json"]);
   });
+
+  it('hashes the last byte of a stock archive larger than 2 GiB before refusing the wrong image (spec/release/os.md, "Story: Recover an image")', async () => {
+    // spec/release/os.md, "A phone falls back, when steady or interrupted, to the pinned stock factory image or to the known-good release"
+    const directory = scratch();
+    const file = join(directory, "os.json");
+    const archive = join(directory, "factory.zip");
+    const os = (...argv: string[]) => run("os", "--ledger", file, ...argv);
+    expect(await os("stage")).toMatchObject({ ok: true });
+    const before = readFileSync(file, "utf8");
+    const fallback = () => os("fallback", "--to", "stock", "--image", archive);
+    expect(await fallback()).toMatchObject({ ok: false, tag: "InputUnreadable" });
+
+    writeFileSync(archive, "");
+    truncateSync(archive, 2 ** 31);
+    writeFileSync(archive, "x", { flag: "a" });
+    const refused = await fallback();
+    expect(refused).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+    expect(refused.ok ? "" : refused.said).toContain("4ec7c05249cde176c7277af25f400dc66e87fabf7158179a191562d4338c42d3");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  }, 120_000);
 
   it("keeps the image's updater off until every gate passed, and records a drill only once it was run (spec/release/os.md, \"Story: Enrol the image's updater\"; spec/release/os.md, \"Story: Run the drills\")", async () => {
     const directory = scratch();
@@ -2568,13 +2630,27 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   expect(restore(factoryRecovery).historical?.objects.map(o => o.object)).toContain("pixel-builds/48471311755/1/sign/fastboot-image.zip");
   expect(() => restore({...factoryRecovery,before:{...post,boot:pre.boot}})).toThrow("requires the verified public target boot");
   expect(() => restore({...factoryRecovery,flash:{...factoryRecovery.flash,signedTarget:{...floors,0:1791158399}}})).toThrow("lower an installed rollback floor");
-  const omitted = evidenceFile("partial-bridge-proof",{...verified,partitions:partitions.slice(1)});
-  const incompleteSigner = evidenceFile("partial-signer",{...signed,privateBridges:signed.privateBridges.map(entry =>
-    ({...entry,verification:{...entry.verification,sha256:omitted.sha256}}))});
-  const incomplete = evidenceFile("historical-incomplete",{...packet,verification:omitted,signer:{...packet.signer,receipt:{
-    review:incompleteSigner,stored:{...packet.signer.receipt.stored,sha256:incompleteSigner.sha256}}}});
-  write(directory, "aosp/pixel10a-qualification.json",{...config,historicalApply:incomplete});
-  expect(privateGate).toThrow("partition identities differ");
+  const checkBridgeProof = (
+    label: string,
+    nextPartitions: readonly (Omit<(typeof partitions)[number], "extents"> & { readonly extents: Record<string, { start: number; blocks: number }> })[],
+  ) => {
+    const nextProof = evidenceFile(label + "-proof", { ...verified, partitions: nextPartitions });
+    const nextSigner = evidenceFile(label + "-signer", { ...signed, privateBridges: signed.privateBridges.map(entry =>
+      ({ ...entry, verification: { ...entry.verification, sha256: nextProof.sha256 } })) });
+    const nextPacket = evidenceFile(label + "-packet", { ...packet, verification: nextProof, signer: { ...packet.signer, receipt: {
+      review: nextSigner, stored: { ...packet.signer.receipt.stored, sha256: nextSigner.sha256 } } } });
+    write(directory, "aosp/pixel10a-qualification.json", { ...config, historicalApply: nextPacket });
+    return privateGate();
+  };
+  expect(() => checkBridgeProof("partial-bridge", partitions.slice(1))).toThrow("partition identities differ");
+  const withExtents = (extents: Record<string, { start: number; blocks: number }>) => partitions.map(p => ({ ...p, extents }));
+  const vabcExtents = { hash_tree_data_extent: { start: 0, blocks: 1 }, hash_tree_extent: { start: 1, blocks: 1 } };
+  expect(checkBridgeProof("vabc-bridge", withExtents(vabcExtents)).historical?.objects).toHaveLength(4);
+  expect(() => checkBridgeProof("half-fec-data", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 } }))).toThrow("bounded canonical verity");
+  expect(() => checkBridgeProof("half-fec-only", withExtents({ ...vabcExtents, fec_extent: { start: 2, blocks: 1 } }))).toThrow("bounded canonical verity");
+  expect(() => checkBridgeProof("oob-fec", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 }, fec_extent: { start: 2, blocks: 1_000_000 } }))).toThrow("bounded canonical verity");
+  expect(() => checkBridgeProof("missing-hash-tree", withExtents({ hash_tree_data_extent: { start: 0, blocks: 1 } }))).toThrow("bounded canonical verity");
+  write(directory, "aosp/pixel10a-qualification.json", config);
   const substituted = journalFile("wrong-full-in-journal", { ...journal, binding: { ...journal.binding, ota: target.otaSha256 } });
   write(directory, "aosp/pixel10a-qualification.json", { ...config, evidence: { ...physical, "signed-update": dig("signed-update", { journal: substituted, device: {before:pre,after:post} }) } });
   expect(privateGate).toThrow("not bound to the verified archive");
@@ -2680,6 +2756,56 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     execFileSync("zip", ["-qrX", join(directory, `${name}.zip`), "."], { cwd: root });
     return join(directory, `${name}.zip`);
   };
+
+  it("requests device FEC once for a retained Pixel pair and refuses other invocations", () => {
+    // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
+    const work = join(realpathSync(scratch()), "space $(exit 1)");
+    const root = join(work, "tools");
+    const binary = join(root, "bin/ota_from_target_files");
+    const record = join(work, "calls");
+    mkdirSync(work, { mode: 0o700 });
+    mkdirSync(root, { mode: 0o700 });
+    mkdirSync(dirname(binary), { mode: 0o755 });
+    const recorder = '#!/bin/sh\nset -eu\ntest -z "${INHERITED_HINT-}"\nprintf "%s\\n" "$@" >>../calls\nexit 17\n';
+    writeFileSync(binary, recorder, { mode: 0o755 });
+    const enrolled = JSON.parse(readFileSync(place("../../infra/pixel-release/image/inputs.json"), "utf8")) as { tools: string };
+    const from = digest("retained");
+    const to = digest("target");
+    const source = join(work, `previous-${from}.zip`);
+    const destination = zipped(work, `previous-${to}`, { "SYSTEM/build.prop": "ro.build.version.sdk=37\nro.build.version.release=17\n" });
+    const older = zipped(work, "older", { "SYSTEM/build.prop": "ro.build.version.sdk=36\nro.build.version.release=16\n" });
+    const install = () => prepareRetainedPackager(root, enrolled.tools, [destination]);
+    expect(() => prepareRetainedPackager(root, digest("other"), [destination])).toThrow("protected signer image");
+    expect(() => prepareRetainedPackager(root, enrolled.tools, [destination, older])).toThrow("Android 17");
+    rmSync(binary);
+    symlinkSync(destination, binary);
+    expect(install).toThrow("executable");
+    rmSync(binary);
+    writeFileSync(binary, recorder, { mode: 0o600 });
+    expect(install).toThrow("executable");
+    rmSync(binary);
+    writeFileSync(binary, recorder, { mode: 0o755 });
+    const tool = join(install(), "ota_from_target_files");
+    expect(install).toThrow("EEXIST");
+    expect(statSync(tool).mode & 0o777).toBe(0o500);
+    const cwd = mkdtempSync(join(work, ".retained-ota-"));
+    const output = join(cwd, "package", `incremental-${from}-${to}.zip`);
+    const key = "/dev/shm/alpha-os-ota-0123456789abcdef/releasekey";
+    const args = ["-p", root, "-k", key, "-i", source, destination, output];
+    const invoke = (argv: string[]) => spawnSync(tool, argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      env: { INHERITED_HINT: "must not reach the signer" } });
+    for (const other of [args.slice(0, 4).concat([destination, output]), [...args, "--enable_fec_computation"],
+      args.with(1, work), args.with(3, key + ".pk8"), args.with(4, "--downgrade"), args.with(5, destination),
+      args.with(6, join(work, "other.zip")), args.with(7, output + ".tmp")]) {
+      const refused = invoke(other);
+      expect(refused.status, refused.stderr).toBe(64);
+    }
+    expect(existsSync(record)).toBe(false);
+    const result = invoke(args);
+    expect(result.status, result.stderr).toBe(17);
+    expect(readFileSync(record, "utf8").trimEnd().split("\n")).toEqual(["-p", root, "-k", key, "--enable_fec_computation", "-i", source, destination, output]);
+    expect(readFileSync(binary, "utf8")).toBe(recorder);
+  }, 30_000);
 
   it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing", async () => {
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"

@@ -49,6 +49,7 @@ function pickedFacts(grant: Pick<Grant, "selection" | "key" | "name" | "mimeType
 export interface Content {
   readonly viewer: number
   readonly text?: string
+  readonly listedText?: { readonly ticket: number; readonly grant: number }
   readonly uri?: string
   readonly page?: string
   readonly firstPage?: { readonly uri: string; readonly revision: number; readonly isolated: boolean; readonly readOnly: boolean }
@@ -264,21 +265,46 @@ export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: 
 
 type StoredView = "owner" | "known" | { readonly kind: "screen"; readonly current: boolean!!; readonly viewers: number }
 
-export type ListedPreviewKind = Extract<Kind, "Pdf" | "Image" | "Audio" | "Video">
+export type ListedPreviewKind = Extract<Kind, "Pdf" | "Image" | "Audio" | "Video"> | "Text"
 
-/** Whether this storage kind can open an exact on-device preview from a listed row. */
-export function isListedPreviewKind(kind: Kind): kind is ListedPreviewKind {
-  return kind === "Pdf" || kind === "Image" || kind === "Audio" || kind === "Video"
+/** A document needs the phone's plain text MIME from this exact listing. */
+export function listedPreviewKind(item: Item, plainText: ReadonlySet<number>): ListedPreviewKind | undefined {
+  const kind = item.kind
+  if (kind === "Document" && plainText.has(item.id)) return "Text"
+  return kind === "Pdf" || kind === "Image" || kind === "Audio" || kind === "Video" ? kind : undefined
 }
 
-/** Opens a listed PDF, image, audio or video while the exact owner row and unopened preview still stand. */
+/** Opens a local preview while the exact owner row and unopened preview still stand. */
 export effect function viewListedPreview(item: Item, current: boolean!!): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
   const before = try (try Browser.Machine).get()
   const shown = try (try Shown.Machine).get()
-  if (!isListedPreviewKind(item.kind) || shown.viewer !== 0 || !Browser.canView(before, item, "Owner") || !(try current)) return undefined
+  const kind = listedPreviewKind(item, try (try Handles).plainText(before.listing.ticket))
+  if (!kind || shown.viewer !== 0 || !Browser.canView(before, item, "Owner") || !(try current)) return undefined
   const planned = Browser.view(before, item, "Owner").out[0]
   if (planned?.tag !== "Show") return undefined
   return try viewStored(item, planned.siblings, { kind: "screen", current, viewers: shown.viewers })
+}
+
+/** Browser selections omit modification times. Their exact folder row still carries the revision. */
+effect function textRevision(item: Item, spot: Spot, modified: number | undefined): boolean!!Files {
+  if (modified !== undefined) return Math.trunc(modified) === item.revision
+  const folder = called("storageList", (plugin) => plugin.storageList({ volume: spot.volume, path: parentPath(spot.path) })) catch () => undefined
+  const row = folder?.status === "ready" && !folder.truncated ? folder.entries?.find((entry) => entry.path === spot.path) : undefined
+  return row !== undefined && !row.directory && row.name === item.name && row.mimeType === "text/plain"
+    && row.size === item.bytes && Math.trunc(row.modified) === item.revision
+}
+
+/** The local card uses only the bytes checked against the listed revision and the live selection. */
+effect function listedText(client: SelectedDocumentsClient, id: SelectionId, item: Item, spot: Spot, current: boolean!!): (string | undefined)!!Files {
+  return effect {
+    const before = try tryPromise(() => client.describe(id))
+    if (before.status !== "selected" || before.selectionId !== id || before.mimeType !== "text/plain"
+      || before.name !== item.name || before.size !== item.bytes || !(try textRevision(item, spot, before.modified)) || !(try current)) return undefined
+    const read = try tryPromise(() => client.read(id))
+    if (read.status !== "read" || typeof read.text !== "string" || sensitiveReadingText(read.text) || !(try current)) return undefined
+    const after = try tryPromise(() => client.describe(id))
+    return sameDocument(before, after) && (try textRevision(item, spot, after.modified)) && (try current) ? read.text : undefined
+  } catch () => undefined
 }
 
 effect function viewStored(item: Item, siblings: ReadonlyArray<string>, origin: StoredView): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
@@ -322,13 +348,19 @@ effect function viewStored(item: Item, siblings: ReadonlyArray<string>, origin: 
       if (!(try current)) return false
       if (screen !== undefined && (selected.name !== item.name || storageKind({ directory: false, mimeType: selected.mimeType }) !== item.kind)) return false
       if (throughAndroid && !previews(selected.mimeType)) return true
+      const localText = screen !== undefined && item.kind === "Document"
+      const text = localText && selected.mimeType === "text/plain"
+        ? try listedText(docs.value, selected.selectionId as SelectionId, item, spot, current) : undefined
+      if (localText && text === undefined) return false
       const recent = try Recent.Machine
       uninterruptible {
         const moved = try recent.send({ type: "remember", key: item.id }, From.phone)
         const grant = moved.state.shown.grant
         const label = Option.getOrElse(try handles.label(item.volume), () => spot.volume === "primary" ? "Internal storage" : "Storage")
-        try (try Opened).give(grant, { selection: selected.selectionId, key: item.id, name: selected.name, mimeType: selected.mimeType,
+        const holder = try Opened
+        try holder.give(grant, { selection: selected.selectionId, key: item.id, name: selected.name, mimeType: selected.mimeType,
           revision: item.revision, bytes: item.bytes, storage: { volume: spot.volume, path: spot.path, label } })
+        if (text !== undefined) try holder.hold({ viewer: 0, text, listedText: { grant, ticket: before.listing.ticket } })
         retained = true
         const opened = try preview.send({ type: "show", file: item.id, kind: kindOf(selected.mimeType), revision: item.revision, siblings: [...siblings] }, From.phone)
         openedViewer = opened.state.viewer
@@ -358,7 +390,8 @@ effect function read(ticket: number, item: number, revision: number): Shown.Even
       const state = try machine.get()
       return state.viewer === viewer.viewer && state.revision === revision && Shown.canContentRead(state, ticket, false, "Phone")
     }
-    const selection = try selectionOf(try grantOf(item))
+    const grant = try grantOf(item)
+    const selection = try selectionOf(grant)
     if (Option.isNone(selection)) return failed
     const client = try documents()
     const holder = try Opened
@@ -379,6 +412,12 @@ effect function read(ticket: number, item: number, revision: number): Shown.Even
       return { type: "contentRead", ticket, ok: true, pages, why: "Fine", secret: false }
     }
     if (viewer.kind === "Text") {
+      const pending = try holder.content()
+      if (pending.viewer === 0 && pending.listedText?.grant === grant && pending.text !== undefined) {
+        if (!(try current)) return failed
+        try holder.hold({ ...pending, viewer: viewer.viewer })
+        return { type: "contentRead", ticket, ok: true, pages: 0, why: "Fine", secret: false }
+      }
       const text = try tryPromise(() => client.read(selection.value))
       if (!(try current)) return failed
       if (text.status === "unavailable") try ignore(machine.send({ type: "lost" }, From.phone))
@@ -451,7 +490,8 @@ export effect function selectedTextContext(): (FileSelection | undefined)!!FileP
   const opened = try Opened
   const file = try opened.grant(grant)
   const current = try opened.content()
-  if (Option.isNone(file) || file.value.mimeType !== "text/plain" || current.viewer !== shown.viewer || !current.text?.trim()) return undefined
+  if (Option.isNone(file) || file.value.mimeType !== "text/plain" || current.viewer !== shown.viewer
+    || current.listedText !== undefined || !current.text?.trim()) return undefined
   return { viewer: shown.viewer, item: shown.item, revision: shown.revision, grant }
 }
 
@@ -916,9 +956,19 @@ const revisions = started(effect {
   const browser = try Browser.Machine
   const machine = try Shown.Machine
   const recent = try Recent.Machine
+  const opened = try Opened
   try Stream.runForEach(browser.changes, effect (shown) => {
     const viewer = try machine.get()
-    if (!Shown.usable(viewer) || (try recent.get()).shown.origin !== "InFolder") return
+    if (!Shown.usable(viewer)) return
+    const source = (try recent.get()).shown
+    if (source.origin !== "InFolder") return
+    const content = try opened.content()
+    if (content.listedText?.grant === source.grant && (content.viewer === viewer.viewer || content.viewer === 0)) {
+      if (shown.listing.ticket !== content.listedText.ticket) {
+        try ignore(machine.send({ type: "hidden" }, From.phone, (now) => now.viewer === viewer.viewer))
+      }
+      return
+    }
     const listed = shown.items.find((item) => item.id === viewer.item) ?? shown.search.hits.find((item) => item.id === viewer.item)
     if (listed !== undefined && Shown.canChanged(viewer, listed.revision, "Phone")) {
       try ignore(machine.send({ type: "changed", revision: listed.revision }, From.phone))

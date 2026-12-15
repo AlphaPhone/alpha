@@ -19,7 +19,7 @@ module held {
 
   interface Commands {
     start(options: { resident: true; explicit: boolean }): Promise<AgentStatus>
-    stop(options: { resident: true; temporary: boolean; erasing: boolean }): Promise<AgentStatus>
+    stop(options: { resident: true; temporary: boolean; erasing: boolean; cancelledJoin?: boolean }): Promise<AgentStatus>
     checkStop(options: { confirm: boolean; inspect: boolean }): Promise<unknown>
   }
 
@@ -33,13 +33,17 @@ module held {
       start: () => commands.start({ resident: true, explicit: false }),
       stop: () => commands.stop({ resident: true, temporary: true, erasing: false }),
     })
+    const joined = agentClient({
+      ...plugin,
+      stop: () => commands.stop({ resident: true, temporary: true, erasing: false, cancelledJoin: true }),
+    })
     const owner = agentClient({
       ...plugin,
       start: () => commands.start({ resident: true, explicit: true }),
       stop: () => commands.stop({ resident: true, temporary: false, erasing: false }),
     })
     const erase = agentClient({ ...plugin, stop: () => commands.stop({ resident: true, temporary: false, erasing: true }) })
-    return { plugin, automatic, owner, erase, checkStop: (confirm: boolean, inspect: boolean) => commands.checkStop({ confirm, inspect }) }
+    return { plugin, automatic, joined, owner, erase, checkStop: (confirm: boolean, inspect: boolean) => commands.checkStop({ confirm, inspect }) }
   }
 
   let made: ReturnType<typeof clients> | undefined
@@ -132,7 +136,7 @@ export interface Life {
   /** Each status the host reports from now on, until the reader stops. */
   readonly changes: Stream.Stream<AgentStatus, Unsent>
   start(intent: "resident" | "owner" | "recovery"): AgentStatus!(Unsent | Unreachable)
-  stop(temporary: boolean, erasing?: boolean): AgentStatus!(Unsent | Unreachable)
+  stop(temporary: boolean, erasing?: boolean, cancelledJoin?: boolean): AgentStatus!(Unsent | Unreachable)
   checkStop?(confirm: boolean, inspect?: boolean): string!!
   review(): AgentRecoveryReview!(Unsent | Unreachable)
   archive(reviewToken: string): AgentRecoveryArchive!(Unsent | Unreachable)
@@ -542,7 +546,7 @@ function pluginBridge(plugin: ElizaAgentPlugin, observe: Observe): RuntimeJsonBr
 }
 
 /** The agent the phone's host runs, through eliza's client of the `ElizaAgent` plugin. */
-function hosted({ plugin, automatic, owner, erase, checkStop }: ReturnType<typeof client>): Life {
+function hosted({ plugin, automatic, joined, owner, erase, checkStop }: ReturnType<typeof client>): Life {
   const asked = <A>(call: () => Promise<A>) => tryPromise({ try: call, catch: undelivered })
   // spec/app/account/index.md, "Story: Reopen Alpha"
   effect function readStop(confirm: boolean, inspect = false): string!! {
@@ -564,7 +568,8 @@ function hosted({ plugin, automatic, owner, erase, checkStop }: ReturnType<typeo
       }
     }),
     start: (intent) => asked(() => (intent === "owner" ? owner : intent === "resident" ? automatic : plugin).start()),
-    stop: (temporary, erasing) => asked(() => (temporary ? automatic : erasing === undefined ? plugin : erasing ? erase : owner).stop()),
+    stop: (temporary, erasing, cancelledJoin) => asked(() =>
+      (temporary ? (cancelledJoin ? joined : automatic) : erasing === undefined ? plugin : erasing ? erase : owner).stop()),
     ...(registered("ElizaAgent", "checkStop") ? { checkStop: readStop } : {}),
     review: () => asked(() => plugin.reviewRecovery()),
     archive: (reviewToken: string) => asked(() => plugin.archiveRecovery({ reviewToken })),

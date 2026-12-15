@@ -1682,6 +1682,36 @@ class AssistantStateTest {
     }
 
     @Test
+    fun agentOpenChatsOpensSavedThreadsDrawerAndConsumesNonceOnce() = runTest {
+        val store = createStore()
+        store.setAttachSheetOpen(true)
+        assertEquals(0L, store.uiState.value.openThreadsRequestNonce)
+
+        val replies = mutableListOf<Triple<Boolean, String?, String?>>()
+        val openChats = VerifiedAgentOpen(
+            uri = "alpha://assistant/chats",
+            claimId = "c-chats-1",
+            ticket = 1,
+            nonce = "n-chats-1",
+            payload = """{"view":"Assistant","chats":true}""",
+            replySink = AgentOpenReplySink { _, switched, resultJson, err ->
+                replies.add(Triple(switched, resultJson, err))
+            },
+        )
+        assertTrue(AssistantAgentOpenHandler.apply(store, openChats))
+        val nonce = store.uiState.value.openThreadsRequestNonce
+        assertTrue(nonce > 0L)
+        assertFalse(store.uiState.value.isAttachSheetOpen)
+        assertEquals(Triple(true, """{"view":"assistant","chats":true}""", null), replies.last())
+
+        // Consuming the nonce clears it once and ignores stale nonces
+        store.consumeOpenThreadsRequest(nonce + 1)
+        assertEquals(nonce, store.uiState.value.openThreadsRequestNonce)
+        store.consumeOpenThreadsRequest(nonce)
+        assertEquals(0L, store.uiState.value.openThreadsRequestNonce)
+    }
+
+    @Test
     fun reviewedReadAppendsOnceOnlyInTheOriginalVisibleChatAndPreservesTheNextDraft() = runTest {
         for (case in listOf("current", "voice-first", "answer-first", "leave", "switch-back", "fork", "owner", "disconnect")) {
             val first = session('a', 1)

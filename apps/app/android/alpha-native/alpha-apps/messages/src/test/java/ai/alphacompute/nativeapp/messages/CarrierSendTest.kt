@@ -32,6 +32,19 @@ class CarrierSendTest {
         assertEquals(listOf(first, mine, second), group.conversation(null))
         assertEquals(listOf(first), MmsAddresses(first, listOf(mine)).conversation(null))
         assertEquals(listOf(first, mine, second), group.conversation("5550197"))
+        for (id in listOf(-1, Int.MAX_VALUE)) {
+            assertNull(confirmedReceivingNumber(id, { error("No SIM lookup") }, { error("No number lookup") }))
+        }
+        assertNull(confirmedReceivingNumber(3, { null }, { error("Inactive SIM") }))
+        assertNull(confirmedReceivingNumber(3, { -1 }, { error("Unassigned slot") }))
+        var slot = 0
+        val changed = confirmedReceivingNumber(3, { slot }) {
+            slot = 1
+            mine
+        }
+        assertNull(changed)
+        assertEquals(listOf(first, mine, second), group.conversation(changed))
+        assertEquals(mine, confirmedReceivingNumber(3, { slot }) { id -> mine.takeIf { id == 3 } })
     }
 
     // spec/app/messages/composer.md, "An addressed send names the exact number, text and SIM before it can send"
@@ -208,5 +221,37 @@ class CarrierSendTest {
         assertTrue(confirmed)
         assertEquals(true, settledClear)
         assertFalse(errorCalled)
+    }
+
+    // spec/app/messages/composer.md, "The phone says how many SIMs it has, and with more than one the owner picks one, which needs SIM access"
+    @Test
+    fun simSelectorStaysHiddenOnSingleSimAndShowsOnlyWhenChoiceOrSelectionIsNeeded() {
+        val singleWithAccess = SmsLines(listOf(SmsLine(2, "SIM 2 · Verizon")), default = 2, hasAccess = true)
+        assertFalse(shouldShowInlineSimSelector(singleWithAccess, selectedId = null, linesLoaded = true))
+        assertFalse(shouldShowInlineSimSelector(singleWithAccess, selectedId = 2, linesLoaded = true))
+        assertFalse(shouldShowAttachmentSimOption(singleWithAccess, selectedId = null, linesLoaded = true))
+
+        // Before initial async subscription load finishes, avoid flashing an unresolved SIM control.
+        val unloaded = SmsLines(emptyList(), default = null, hasAccess = false)
+        assertFalse(shouldShowInlineSimSelector(unloaded, selectedId = null, linesLoaded = false))
+        assertFalse(shouldShowAttachmentSimOption(unloaded, selectedId = null, linesLoaded = false))
+
+        // Without READ_PHONE_STATE but with a valid default SMS line, keep the canvas clean and offer SIM selection in +.
+        val defaultOnlyNoAccess = SmsLines(emptyList(), default = 2, hasAccess = false)
+        assertFalse(shouldShowInlineSimSelector(defaultOnlyNoAccess, selectedId = null, linesLoaded = true))
+        assertTrue(shouldShowAttachmentSimOption(defaultOnlyNoAccess, selectedId = null, linesLoaded = true))
+
+        // Dual-SIM with access must surface the SIM selector cleanly.
+        val dualSim = SmsLines(listOf(line, SmsLine(4, "SIM 2 · Verizon")), default = 3, hasAccess = true)
+        assertTrue(shouldShowInlineSimSelector(dualSim, selectedId = null, linesLoaded = true))
+        assertTrue(shouldShowInlineSimSelector(dualSim, selectedId = 3, linesLoaded = true))
+        assertTrue(shouldShowAttachmentSimOption(dualSim, selectedId = 3, linesLoaded = true))
+
+        // When no line resolves (no default or previously selected SIM removed), surface Choose SIM.
+        val unresolvedDefault = SmsLines(emptyList(), default = null, hasAccess = false)
+        assertTrue(shouldShowInlineSimSelector(unresolvedDefault, selectedId = null, linesLoaded = true))
+        assertTrue(shouldShowAttachmentSimOption(unresolvedDefault, selectedId = null, linesLoaded = true))
+        assertTrue(shouldShowInlineSimSelector(singleWithAccess, selectedId = 99, linesLoaded = true))
+        assertTrue(shouldShowAttachmentSimOption(singleWithAccess, selectedId = 99, linesLoaded = true))
     }
 }

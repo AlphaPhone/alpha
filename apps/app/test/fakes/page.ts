@@ -145,6 +145,7 @@ async function auditControls(): Promise<ControlAudit> {
     return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : { kind: "absent", reason: "refused" };
   }
   const privateLayer = standalone ? privateCommsLayer(page, view) : null;
+  const checkDialog = !available && (!standalone || thin === null);
   const touched: AuditedTarget[] = [];
   for (const element of document.querySelectorAll<HTMLElement>(targets)) {
     const box = touchTarget(element);
@@ -153,7 +154,7 @@ async function auditControls(): Promise<ControlAudit> {
       const outcome = classify(element, fill);
       const kind = typeof outcome === "string" ? outcome : outcome.kind;
       counts[kind]++;
-      if (privateLayer || (!standalone && !available)) touched.push({ element, kind });
+      if (privateLayer || checkDialog) touched.push({ element, kind });
       if (initial?.place?.kind === "dom" && (kind === "direct" || kind === "answer" || kind === "review")
         && !initial.place.exposed.has(element)) result.namedOnly++;
       if (typeof outcome !== "string") {

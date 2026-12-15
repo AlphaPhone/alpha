@@ -36,7 +36,7 @@ import { button, choose as chooseMenu, closeAll, drawn, fill, hardware, later, o
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import { morningLoop, phoneSource } from "./fakes/digests.ts";
-import { editableStatement, nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
+import { editableStatement, type NativeDigestScene, nativeApprovalNotices, workflowNoteOffer, workflowPhoneOffer } from "./fakes/workflows.ts";
 
 underAct();
 afterEach(closeAll);
@@ -143,6 +143,31 @@ async function backToList(alpha: Alpha, area: ReturnType<typeof workflows.runtim
 }
 
 describe("Workflows", () => {
+  it('Reopens a retained result under the replacement resident before settling its tap (spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"; spec/app/workflows/list.md, "A digest notice opens the exact saved result and Back keeps the digest history in view")', async () => {
+    const at = new Date(3_600_000).toISOString();
+    const target = { cursor: 1, runId: "run-1", workflowId: "workflow", workflowVersionId: "version" };
+    const row = { ...target, templateVersion: "template", scheduledAt: at, startedAt: at, completedAt: at,
+      source: {}, status: "finished", output: "The exact retained brief", error: null };
+    const native: NativeDigestScene = {
+      snapshot: { rows: [row], backgroundEnabled: true, noticesAllowed: true, lease: "first", support: "nativeScheduled" },
+      incoming: undefined, manualLeases: [], restartBeforeSettlement: "second", settlementLeases: [],
+    };
+    const world = scene();
+    world.phone = true;
+    world.workflows.nativeDigests = native;
+    const { alpha, area } = await onList(world);
+    await press("Filter workflows");
+    await until(alpha, area, Listing, (state) => state.sheet);
+    native.notice = { ...target, token: "tap", mode: "open" };
+    await pressOnTop("Close filters");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingDigests" && state.place.result === target.cursor);
+    await vi.waitFor(() => {
+      expect(document.querySelector("[aria-label='Digest result']")?.textContent).toContain(row.output);
+      expect(native.notice).toBeUndefined();
+    });
+    expect(native.settlementLeases).toEqual(["first", "second"]);
+  });
+
   it('Filters the owner’s work and keeps removed history (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     const { world, alpha, area } = await launchWorkflows(undefined, true);
     expect(visible("Monthly statement", "Desk check", "Retired brief")).toEqual(["Monthly statement", "Desk check"]);

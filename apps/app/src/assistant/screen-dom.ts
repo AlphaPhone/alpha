@@ -154,6 +154,11 @@ function boxed(element: Element): boolean {
   return element.ownerDocument.defaultView?.getComputedStyle(element).display !== "none";
 }
 
+/** The WebView reports the viewport and the drawn rectangle as independently rounded float32 coordinates. */
+function viewportRoundingStep(edge: number): number {
+  return 2 ** (Math.floor(Math.log2(Math.abs(edge))) - 23);
+}
+
 function inViewport(element: Element, complete = false): boolean {
   const view = element.ownerDocument.defaultView;
   const box = element.getBoundingClientRect();
@@ -165,10 +170,11 @@ function inViewport(element: Element, complete = false): boolean {
     const top = viewport?.offsetTop ?? 0;
     const right = left + (viewport?.width ?? view.innerWidth);
     const bottom = top + (viewport?.height ?? view.innerHeight);
+    if (scroll && (box.top < scroll.top || box.left < scroll.left || box.bottom > scroll.bottom || box.right > scroll.right)) return false;
     return box.width > 0 && box.height > 0
-      && box.top >= Math.max(top, scroll?.top ?? top) && box.left >= Math.max(left, scroll?.left ?? left)
-      && box.bottom <= Math.min(bottom, scroll?.bottom ?? bottom)
-      && box.right <= Math.min(right, scroll?.right ?? right);
+      && box.top >= top - viewportRoundingStep(top) && box.left >= left - viewportRoundingStep(left)
+      && box.bottom <= bottom + viewportRoundingStep(bottom)
+      && box.right <= right + viewportRoundingStep(right);
   }
   if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
@@ -590,7 +596,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
       && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer));
   const overlay = floating.findLast((layer) => !page.contains(layer))
     ?? floating.findLast((layer) => layer.matches(`[data-state],[aria-modal='true'],[data-screen-asks],${driveCover}`));
-  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-image-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
+  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-local-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
   const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
   if (front !== undefined && secret(front)) return { controls: [], text: "" };
   const drive = page.querySelector("[data-alpha-drive]");

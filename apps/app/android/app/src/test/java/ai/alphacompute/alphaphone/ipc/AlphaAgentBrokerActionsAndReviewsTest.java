@@ -318,6 +318,213 @@ public final class AlphaAgentBrokerActionsAndReviewsTest {
         }
     }
 
+    @Test
+    public void unaryAssistantTurnBridgesToStreamForDriveReviewCardAndReturnsDoneJson() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(
+            policy.loadRouteTable(
+                CallerKind.RENDERER,
+                "["
+                    + "{\"method\":\"GET\",\"path\":\"/api/conversations\"},"
+                    + "{\"method\":\"POST\",\"path\":\"/api/conversations\"},"
+                    + "{\"method\":\"POST\",\"path\":\"/api/conversations/" + CONV_ID + "/messages\"},"
+                    + "{\"method\":\"POST\",\"path\":\"/api/conversations/" + CONV_ID + "/messages/stream\",\"stream\":true}"
+                    + "]"
+            )
+        );
+        assertTrue(
+            policy.loadRouteTable(
+                CallerKind.NATIVE,
+                "[{\"method\":\"POST\",\"path\":\"/api/alpha-runtime/drive-review\"}]"
+            )
+        );
+
+        List<String> seenPaths = new CopyOnWriteArrayList<>();
+        AtomicReference<JSONObject> seenStreamBody = new AtomicReference<>();
+        AtomicReference<JSONObject> seenUnaryBody = new AtomicReference<>();
+        CountDownLatch drivePrepareHit = new CountDownLatch(1);
+        AtomicReference<String> currentOwnerForList = new AtomicReference<>("owner-unary-drive-1");
+
+        AgentSocketClient socket = new AgentSocketClient(
+            path -> new AgentSocketClient.Link() {
+                private final ByteArrayOutputStream written = new ByteArrayOutputStream();
+
+                @Override public OutputStream output() {
+                    return written;
+                }
+
+                @Override public InputStream input() throws IOException {
+                    try {
+                        JSONObject frame = new JSONObject(written.toString(StandardCharsets.UTF_8));
+                        String id = frame.getString("id");
+                        JSONObject payload = frame.getJSONObject("payload");
+                        String routeMethod = payload.getString("method");
+                        String routePath = payload.getString("path");
+                        seenPaths.add(routeMethod + " " + routePath);
+                        if ("GET".equals(routeMethod) && "/api/conversations".equals(routePath)) {
+                            JSONArray list = new JSONArray();
+                            if ("owner-unary-drive-1".equals(currentOwnerForList.get())) {
+                                list.put(new JSONObject().put("id", CONV_ID).put("roomId", ROOM_ID));
+                            }
+                            return responseLine(id, 200, new JSONObject().put("conversations", list).toString());
+                        }
+                        if ("/api/conversations".equals(routePath)) {
+                            String body = new JSONObject()
+                                .put("conversation", new JSONObject().put("id", CONV_ID).put("roomId", ROOM_ID))
+                                .toString();
+                            return responseLine(id, 200, body);
+                        }
+                        if ("/api/alpha-runtime/drive-review".equals(routePath)) {
+                            drivePrepareHit.countDown();
+                            return responseLine(id, 409, "{\"error\":\"DRIVE_REVIEW_EXPIRED\"}");
+                        }
+                        String encodedBody = payload.optString("bodyBase64", "");
+                        String rawBody = encodedBody.isEmpty()
+                            ? payload.optString("body", "{}")
+                            : new String(Base64.getDecoder().decode(encodedBody), StandardCharsets.UTF_8);
+                        if (routePath.endsWith("/messages/stream")) {
+                            seenStreamBody.set(new JSONObject(rawBody));
+                            String sse = "data: " + new JSONObject().put("type", "tool").put("name", "DRIVE_LIST_FILES") + "\n\n"
+                                + "data: " + new JSONObject()
+                                    .put("type", "done")
+                                    .put("fullText", "Found 3 Drive files.")
+                                    .put("messageId", "msg-drive-1")
+                                    .put("actionResults", new JSONArray()) + "\n\n";
+                            String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200)
+                                .put("headers", new JSONObject().put("content-type", "text/event-stream")) + "\n"
+                                + new JSONObject()
+                                    .put("id", id)
+                                    .put("stream", "chunk")
+                                    .put("dataBase64", Base64.getEncoder().encodeToString(sse.getBytes(StandardCharsets.UTF_8))) + "\n"
+                                + new JSONObject().put("id", id).put("stream", "complete") + "\n";
+                            return new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8));
+                        }
+                        if (routePath.endsWith("/messages")) {
+                            seenUnaryBody.set(new JSONObject(rawBody));
+                            return responseLine(id, 200, new JSONObject().put("fullText", "Unary reply after switch.").toString());
+                        }
+                        return responseLine(id, 200, "{}");
+                    } catch (Exception failed) {
+                        throw new IOException(failed);
+                    }
+                }
+
+                @Override public void close() {}
+            },
+            System::nanoTime
+        );
+
+        AgentChannel channel = new AgentChannel(policy, socket);
+        assertTrue(channel.open(1L, "broker-unary-drive-token", Path.of("/tmp/alpha-broker-unary-drive-test.sock")));
+
+        ServiceController<AlphaAgentBrokerService> controller = Robolectric.buildService(AlphaAgentBrokerService.class);
+        AlphaAgentBrokerService service = controller.create().get();
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(service);
+        AlphaBrokerTurnBridge bridge = new AlphaBrokerTurnBridge(
+            null,
+            coordinator,
+            (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> choose.accept(Boolean.FALSE),
+            metadata -> false
+        );
+        service.setChannelSupplierForTest(() -> channel);
+        AtomicReference<AlphaAgentService.Session> liveSession = new AtomicReference<>(
+            new AlphaAgentService.Session(1L, "owner-unary-drive-1")
+        );
+        service.setSessionSupplierForTest(liveSession::get);
+        service.setMapsRelayOpenerForTest((ch, convId, headers) -> AlphaMapsNavigationRelay.noop());
+        service.setTurnBridgeForTest(bridge);
+
+        String assistantPkg = "ai.alphacompute.native.assistant";
+        String owner = "ipc-" + assistantPkg + "-1";
+        try {
+            // Cold-cache ConversationRoute.Existing: no prior GET/POST /api/conversations by this caller.
+            // Broker must populate rooms via GET /api/conversations, bridge to /messages/stream, and run Drive review.
+            CountDownLatch turnDone = new CountDownLatch(1);
+            AtomicReference<Integer> replyStatus = new AtomicReference<>();
+            AtomicReference<String> replyBody = new AtomicReference<>();
+            service.executeRequestForPackageForTest(
+                assistantPkg, owner, "call-drive-unary", "POST", "/api/conversations/" + CONV_ID + "/messages",
+                "{\"text\":\"List my Google Drive files\"}".getBytes(StandardCharsets.UTF_8), "{}",
+                new IAlphaRequestCallback.Stub() {
+                    @Override public void onResponse(String callId, int status, byte[] body, ParcelFileDescriptor fd) {
+                        replyStatus.set(status);
+                        replyBody.set(body != null ? new String(body, StandardCharsets.UTF_8) : "");
+                        turnDone.countDown();
+                    }
+                    @Override public void onError(String callId, String code, String message) {
+                        turnDone.countDown();
+                    }
+                }
+            );
+            assertTrue(turnDone.await(5, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(200), replyStatus.get());
+            JSONObject delivered = new JSONObject(replyBody.get());
+            assertEquals("Found 3 Drive files.", delivered.getString("fullText"));
+            assertEquals("msg-drive-1", delivered.getString("messageId"));
+            assertFalse(delivered.has("type"));
+            assertTrue(seenPaths.contains("GET /api/conversations"));
+            assertNotNull(seenStreamBody.get());
+            assertFalse(seenStreamBody.get().getJSONObject("metadata").optString("driveReviewTurn", "").isBlank());
+            assertTrue(drivePrepareHit.await(5, TimeUnit.SECONDS));
+
+            // After owner switch, owner-2's GET /api/conversations does not contain owner-1's CONV_ID:
+            // must stay unary and must NOT attach driveReviewTurn.
+            currentOwnerForList.set("owner-unary-drive-2");
+            liveSession.set(new AlphaAgentService.Session(1L, "owner-unary-drive-2"));
+            CountDownLatch switchedDone = new CountDownLatch(1);
+            service.executeRequestForPackageForTest(
+                assistantPkg, owner, "call-after-switch", "POST", "/api/conversations/" + CONV_ID + "/messages",
+                "{\"text\":\"List my Drive files after switch\"}".getBytes(StandardCharsets.UTF_8), "{}",
+                new IAlphaRequestCallback.Stub() {
+                    @Override public void onResponse(String callId, int status, byte[] body, ParcelFileDescriptor fd) {
+                        switchedDone.countDown();
+                    }
+                    @Override public void onError(String callId, String code, String message) {
+                        switchedDone.countDown();
+                    }
+                }
+            );
+            assertTrue(switchedDone.await(5, TimeUnit.SECONDS));
+            assertNotNull(seenUnaryBody.get());
+            JSONObject switchedMeta = seenUnaryBody.get().optJSONObject("metadata");
+            assertTrue(switchedMeta == null || !switchedMeta.has("driveReviewTurn"));
+
+            // If route table lacks /messages/stream, broker must NOT rewrite into ROUTE_REFUSED; must stay unary 200.
+            currentOwnerForList.set("owner-unary-drive-1");
+            liveSession.set(new AlphaAgentService.Session(1L, "owner-unary-drive-1"));
+            assertTrue(policy.loadRouteTable(
+                CallerKind.RENDERER,
+                "[{\"method\":\"GET\",\"path\":\"/api/conversations\"},{\"method\":\"POST\",\"path\":\"/api/conversations/" + CONV_ID + "/messages\"}]"
+            ));
+            seenUnaryBody.set(null);
+            CountDownLatch noStreamRouteDone = new CountDownLatch(1);
+            AtomicReference<Integer> noStreamStatus = new AtomicReference<>();
+            service.executeRequestForPackageForTest(
+                assistantPkg, owner, "call-no-stream-route", "POST", "/api/conversations/" + CONV_ID + "/messages",
+                "{\"text\":\"Plain turn without stream route\"}".getBytes(StandardCharsets.UTF_8), "{}",
+                new IAlphaRequestCallback.Stub() {
+                    @Override public void onResponse(String callId, int status, byte[] body, ParcelFileDescriptor fd) {
+                        noStreamStatus.set(status);
+                        noStreamRouteDone.countDown();
+                    }
+                    @Override public void onError(String callId, String code, String message) {
+                        noStreamRouteDone.countDown();
+                    }
+                }
+            );
+            assertTrue(noStreamRouteDone.await(5, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(200), noStreamStatus.get());
+            assertNotNull(seenUnaryBody.get());
+            JSONObject noStreamMeta = seenUnaryBody.get().optJSONObject("metadata");
+            assertTrue(noStreamMeta == null || !noStreamMeta.has("driveReviewTurn"));
+        } finally {
+            coordinator.close();
+            controller.destroy();
+            channel.retire(1L);
+        }
+    }
+
     private static void assertBrowserStream(
         AlphaAgentBrokerService service, String id, String prompt, AtomicReference<String> streamData
     ) throws Exception {

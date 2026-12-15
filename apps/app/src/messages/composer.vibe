@@ -604,8 +604,8 @@ effect function stageEdit<R = never>(thread: number, event: DraftEdit, change: P
   return try Semaphore.withPermit(store.edits, effect {
     if (!(try check)) return false
     const before = try machine.get()
-    if (before.thread !== thread || Composer.bound(before)) return false
-    if ((event.type === "agentDrafted" || event.type === "suggested") && (before.slot.author !== "Nobody" || before.pictures !== 0)) return false
+    const fromAlpha = event.type === "agentDrafted" || event.type === "suggested"
+    if (before.thread !== thread || (fromAlpha ? !Composer.emptyForAlpha(before) : Composer.bound(before))) return false
     const pending = store.conversations.stage(thread, before.slot.draft.edits + 1, change)
     if (pending === undefined) return false
     const result = machine.send(event, (current) => current.thread === thread && current.slot.draft.edits === before.slot.draft.edits) catch () => undefined

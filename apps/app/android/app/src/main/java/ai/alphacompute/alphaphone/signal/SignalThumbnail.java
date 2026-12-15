@@ -22,7 +22,11 @@ final class SignalThumbnail {
     }
 
     static SignalThumbnail decode(byte[] data) {
-        if (data.length < 8 || data.length > MAX_SOURCE_BYTES) return null;
+        return decode(data, MAX_SOURCE_BYTES);
+    }
+
+    static SignalThumbnail decode(byte[] data, int maxSourceBytes) {
+        if (data == null || maxSourceBytes <= 0 || data.length < 8 || data.length > maxSourceBytes) return null;
         boolean jpeg = data[0] == (byte) 0xff && data[1] == (byte) 0xd8
             && data[data.length - 2] == (byte) 0xff && data[data.length - 1] == (byte) 0xd9;
         boolean png = data[0] == (byte) 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G';

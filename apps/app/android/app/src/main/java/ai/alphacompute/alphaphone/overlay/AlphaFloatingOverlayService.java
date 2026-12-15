@@ -7,6 +7,8 @@ import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import ai.eliza.voice.SpeechAudioFocus;
+import ai.eliza.voice.SpeechAudioFocusPolicy;
 import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -16,6 +18,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -52,6 +55,7 @@ public final class AlphaFloatingOverlayService extends Service {
     private static volatile boolean microphoneRefused;
 
     private Handler mainHandler;
+    private Runnable stopWatchingCalls;
     private int activeForegroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
 
     /** Resolves the Android 14+ foreground service type bitmask for the current voice state. */
@@ -146,6 +150,31 @@ public final class AlphaFloatingOverlayService extends Service {
         activeInstance = this;
         promoteForeground();
         AlphaFloatingOverlayController.shared(this).attachFallbackService(this);
+        watchCallMode();
+    }
+
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    private void watchCallMode() {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        AudioManager audio = getSystemService(AudioManager.class);
+        if (audio == null) return;
+        AudioManager.OnModeChangedListener listener = this::onAudioMode;
+        int current;
+        try {
+            audio.addOnModeChangedListener(getMainExecutor(), listener);
+            stopWatchingCalls = () -> audio.removeOnModeChangedListener(listener);
+            current = audio.getMode();
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Audio mode unavailable");
+            return;
+        }
+        onAudioMode(current);
+    }
+
+    private void onAudioMode(int mode) {
+        if (activeInstance == this && SpeechAudioFocusPolicy.callActive(SpeechAudioFocus.mode(mode))) {
+            AlphaFloatingOverlayController.shared(this).onVoiceCallStarted();
+        }
     }
 
     private void postPromoteForeground() {
@@ -255,6 +284,14 @@ public final class AlphaFloatingOverlayService extends Service {
     }
 
     @Override public void onDestroy() {
+        if (stopWatchingCalls != null) {
+            try {
+                stopWatchingCalls.run();
+            } catch (RuntimeException unavailable) {
+                Log.w(TAG, "Audio mode observer unavailable");
+            }
+            stopWatchingCalls = null;
+        }
         if (activeInstance == this) {
             activeInstance = null;
             voiceHostGeneration++;

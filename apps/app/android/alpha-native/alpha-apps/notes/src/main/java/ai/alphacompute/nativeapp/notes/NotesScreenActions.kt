@@ -33,6 +33,8 @@ internal sealed interface NotesScreenControl {
     data object BACK : Fixed("Back")
     data object KEEP_RECORDING : Fixed("Keep")
     data object STOP_RECORDING : Fixed("Stop recording")
+    data object PAUSE_RECORDING : Fixed("Pause")
+    data object RESUME_RECORDING : Fixed("Resume")
     data object MORE_OPTIONS : Fixed("More options")
     data object MOVE_MENU : Fixed("Move to folder")
     data object MOVE_CHIP : Fixed(MOVE_MENU.label)
@@ -57,6 +59,10 @@ internal sealed class NotesScreenCover(val visit: NotesEditorVisit, val close: N
         override fun shows(editor: NotesEditor) = editor.menuOpen && editor.analysis == NotesAnalysis.Idle
     }
 
+    class Transcript(visit: NotesEditorVisit) : NotesScreenCover(visit, NotesScreenControl.CANCEL) {
+        override fun shows(editor: NotesEditor) = false
+    }
+
     class Analysis(visit: NotesEditorVisit, private val ready: NotesAnalysis.Ready) :
         NotesScreenCover(visit, NotesScreenControl.CLOSE_ANALYSIS) {
         override fun shows(editor: NotesEditor) = !editor.menuOpen && editor.readyAnalysis === ready
@@ -68,9 +74,11 @@ class NotesScreenFrame internal constructor(
     internal val visible: Set<NotesScreenControl>,
     internal val confirmsControl: suspend (NotesUiState, NotesScreenControl) -> Boolean,
     internal val search: DrawnSearchPill<NotesUiState>? = null,
+    internal val pressRecording: ((VoiceRecordingUiState, RecordingAction) -> Unit)? = null,
 )
 
 internal class NotesScreenFrames(
+    private val pressRecording: ((VoiceRecordingUiState, RecordingAction) -> Unit)? = null,
     private val confirmsControl: suspend (NotesUiState, NotesScreenControl) -> Boolean = { _, _ -> false },
 ) {
     private var current: NotesScreenFrame? = null
@@ -127,7 +135,7 @@ internal class NotesScreenFrames(
         if (state == null || controls == null) {
             current = null
         } else if (current?.state !== state || current?.visible != controls || current?.search !== search) {
-            current = NotesScreenFrame(state, controls, confirmsControl, search)
+            current = NotesScreenFrame(state, controls, confirmsControl, search, pressRecording)
         }
         return current
     }
@@ -170,14 +178,36 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         if (recording?.isRecording == true && recording.discardReview != null && recording.noteId == note.id &&
             NotesScreenControl.KEEP_RECORDING in visible && state.transcribingClipId == null
         ) {
-            return ScreenSurface("notes", "notes-keep-recording", listOf(
+            return ScreenSurface("notes", "notes-recording-discard-review", listOf(
                 ScreenControl.Button(NotesScreenControl.KEEP_RECORDING.label) {
                     if (uiState.value.editor !== state.editor || !reviewVoiceDiscard(recording, false)) return@Button false
                     if (frame.confirmsControl(uiState.value, NotesScreenControl.STOP_RECORDING)) true else null
                 },
             ))
         }
-        if (recording?.isRecording == true || state.transcribingClipId != null) return null
+        if (state.transcribingClipId != null) return null
+        // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
+        if (recording?.isRecording == true) {
+            val press = frame.pressRecording ?: return null
+            if (recording.noteId != note.id || recording.discardReview != null || recording.resumeBlocked ||
+                recording.recoveredClip != null || recording.damaged || !state.hasRecordAudioPermission
+            ) return null
+            val button = if (recording.paused) NotesScreenControl.RESUME_RECORDING else NotesScreenControl.PAUSE_RECORDING
+            val changed = if (recording.paused) NotesScreenControl.PAUSE_RECORDING else NotesScreenControl.RESUME_RECORDING
+            if (button !in visible || changed in visible) return null
+            return ScreenSurface("notes", "notes-recording-active", listOf(
+                ScreenControl.Button(button.label) {
+                    if (uiState.value !== state) return@Button false
+                    press(recording, if (recording.paused) RecordingAction.RESUME else RecordingAction.PAUSE)
+                    val updated = uiState.value
+                    val actual = updated.voiceRecording ?: return@Button false
+                    if (updated.editor !== state.editor || actual.take !== recording.take || actual.noteId != note.id ||
+                        actual.paused == recording.paused || actual.recoveredClip != null
+                    ) return@Button false
+                    if (frame.confirmsControl(updated, changed)) true else null
+                },
+            ))
+        }
         val ready = state.editor.readyAnalysis
         if (ready != null && NotesScreenControl.CLOSE_ANALYSIS in visible) {
             return ScreenSurface("notes", "notes-editor-analysis", listOf(

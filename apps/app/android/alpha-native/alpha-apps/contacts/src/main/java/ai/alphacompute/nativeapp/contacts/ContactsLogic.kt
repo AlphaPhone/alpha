@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.ipc.AlphaDialHandoff
+import ai.alphacompute.nativeapp.common.canonicalPhoneKey
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
@@ -202,6 +203,7 @@ data class ParsedContactsIntent(
         VIEW_CONTACT,
         PICK_CONTACT,
         INSERT_CONTACT,
+        SHOW_OR_CREATE_CONTACT,
     }
 }
 
@@ -209,6 +211,8 @@ object ContactsIntentParser {
     const val ACTION_VIEW = "android.intent.action.VIEW"
     const val ACTION_PICK = "android.intent.action.PICK"
     const val ACTION_INSERT = "android.intent.action.INSERT"
+    const val ACTION_SHOW_OR_CREATE = "com.android.contacts.action.SHOW_OR_CREATE_CONTACT"
+    const val EXTRA_FINISH_ON_SAVE_COMPLETED = "finishActivityOnSaveCompleted"
 
     fun parse(
         action: String?,
@@ -229,6 +233,21 @@ object ContactsIntentParser {
                 prefillCompany = companyExtra?.trim().orEmpty(),
                 prefillNotes = notesExtra?.trim().orEmpty(),
             )
+            ACTION_SHOW_OR_CREATE -> {
+                val phone = extractPhoneFromTelUri(dataUri) ?: phoneExtra?.trim()?.takeIf { it.isNotEmpty() }
+                if (phone != null) {
+                    ParsedContactsIntent(
+                        mode = ParsedContactsIntent.Mode.SHOW_OR_CREATE_CONTACT,
+                        prefillName = nameExtra?.trim().orEmpty(),
+                        prefillPhone = phone,
+                        prefillEmail = emailExtra?.trim().orEmpty(),
+                        prefillCompany = companyExtra?.trim().orEmpty(),
+                        prefillNotes = notesExtra?.trim().orEmpty(),
+                    )
+                } else {
+                    null
+                }
+            }
             ACTION_VIEW -> {
                 val id = extractContactIdFromUri(dataUri)
                 if (id != null) {
@@ -242,6 +261,38 @@ object ContactsIntentParser {
             }
             else -> null
         }
+    }
+
+    fun extractPhoneFromTelUri(rawUri: String?): String? {
+        val cleaned = rawUri?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        val sep = cleaned.indexOf(':')
+        if (sep <= 0 || !cleaned.substring(0, sep).equals("tel", ignoreCase = true)) return null
+        val encoded = cleaned.substring(sep + 1).substringBefore('?').substringBefore('#').trim()
+        if (encoded.isEmpty()) return null
+        val decoded = decodePercentUtf8(encoded).trim()
+        return decoded.takeIf { it.isNotEmpty() }
+    }
+
+    private fun decodePercentUtf8(raw: String): String {
+        if (!raw.contains('%')) return raw
+        val out = java.io.ByteArrayOutputStream(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '%' && i + 2 < raw.length) {
+                val hi = raw[i + 1].digitToIntOrNull(16)
+                val lo = raw[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(ch.toString().toByteArray(Charsets.UTF_8))
+            i += 1
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     fun extractContactIdFromUri(rawUri: String?): String? {
@@ -557,6 +608,13 @@ class ContactsStore(
             val after = if (before.searchQuery == query) before else before.copy(searchQuery = query)
             if (_uiState.compareAndSet(before, after)) return after
         }
+    }
+
+    fun findContactIdByPhone(phoneNumber: String): String? {
+        val key = canonicalPhoneKey(phoneNumber) ?: return null
+        return _uiState.value.contacts.firstOrNull { contact ->
+            contact.phones.any { canonicalPhoneKey(it.number) == key }
+        }?.id
     }
 
     fun openContact(contactId: String): Boolean {

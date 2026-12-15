@@ -574,18 +574,35 @@ export const messages: AreaFlows = {
         await bubble("The new flows").waitFor();
         await shot("back in the conversation: the message's actions still closed");
         await onPhone((world) => { world.telephony.holdMessageDeletion = true; });
+        await respond(capture, "ElizaActionJournal.telephonyDeletionReceipt", (_options, fake) => new Promise((done) => {
+          (globalThis as unknown as { releaseReceipt: () => void }).releaseReceipt = () => done(fake());
+        }));
+        await respond(capture, "ElizaActionJournal.undo", async ({ id }, fake, world) => {
+          const row = world.telephony.staged.find((one) => one.kind === "message" && one.id === id);
+          if (row?.phase !== "deleted") throw new Error("The late Undo did not target the deleted message");
+          const result = await fake();
+          (globalThis as unknown as { releaseReceipt: () => void }).releaseReceipt();
+          return result;
+        });
         await deleteStillOn(page);
         await button(page, "Undo").waitFor();
         await bubble("Design review is at 3").click();
         await menu.waitFor();
-        await page.waitForTimeout(500);
+        await menu.getByRole("menuitem", { name: "Copy", exact: true }).waitFor();
+        if (await menu.getByRole("menuitem", { name: "Delete" }).count()) throw new Error("A second deletion was offered");
         await shot("a deletion under way: another message offers Copy and no Delete");
         await onPhone((world) => {
-          for (const one of world.telephony.staged) Object.assign(one, { phase: "deleted" });
-          world.telephony.texts = world.telephony.texts.filter((one) => !one.body.startsWith("Still on for 3"));
+          const [item, extra] = world.telephony.staged;
+          if (!item || extra || item.kind !== "message" || item.phase !== "queued") throw new Error("Expected one pending message deletion");
+          const target = world.telephony.texts.find((one) => `sms:${one.id}` === item.target.id);
+          if (!target?.body.startsWith("Still on for 3")) throw new Error("The wrong message was queued");
+          item.phase = "deleted";
+          world.telephony.texts = world.telephony.texts.filter((one) => one !== target);
         });
-        if (await button(page, "Undo").isVisible()) await button(page, "Undo").click();
-        await page.waitForTimeout(2500);
+        await button(page, "Undo").click();
+        await button(page, "Undo").waitFor({ state: "hidden" });
+        await bubble("Still on for 3").waitFor({ state: "detached" });
+        await bubble("Design review is at 3").waitFor();
         await shot("Undo asked once Android had deleted it: the message stays gone");
       },
     },

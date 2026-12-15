@@ -52,6 +52,10 @@ class SignalAppTest {
         assertEquals(phone, numbered.safeLabel())
         assertEquals(phone, numbered.nameLookupNumber())
         assertEquals(phone, numbered.copy(title = "ACI:$id").safeLabel())
+        val legacy = numbered.copy(title = "ACI: $id")
+        assertEquals(phone, legacy.safeLabel())
+        assertEquals(phone, legacy.nameLookupNumber())
+        assertEquals("Signal contact", unknown.copy(title = "PNI: $id").safeLabel())
         assertEquals("aci:$id", numbered.id)
         assertEquals(id, numbered.title)
         assertEquals("Mina", numbered.copy(title = "Mina").safeLabel())
@@ -66,6 +70,7 @@ class SignalAppTest {
         assertNull(exactSignalName(phone, listOf(row, row.copy(name = "Someone else"))))
         assertNull(exactSignalName(phone, listOf(row.copy(number = "+44155550101"))))
         assertNull(exactSignalName(phone, listOf(row.copy(name = id))))
+        assertNull(exactSignalName(phone, listOf(row.copy(name = "UUID: $id"))))
         assertNull(exactSignalName(phone, emptyList()))
     }
 
@@ -120,6 +125,47 @@ class SignalAppTest {
         assertNull(chats.last().thumbnail)
         assertNull(SignalThumbnail.fromList("/9j/" + "A".repeat(4096)))
         client.disconnect()
+    }
+
+    @Test
+    fun listChatsSupportsRaisedThumbnailBudgetAboveLegacy32KiB() = runTest {
+        val image = "/9j/" + "A".repeat(2396) // 2400 chars valid base64 JPEG prefix (< 5464 cap)
+        val count = 18 // 18 * 2400 = 43,200 chars (> 32 KiB legacy cap, well under 192 KiB cap)
+        val rows = (0 until count).joinToString(",") { idx ->
+            """{"chat":"11111111-1111-4111-8111-${idx.toString().padStart(12, '0')}","title":"Contact $idx","kind":"DirectChat","nativeContactThumbnail":"$image"}"""
+        }
+        val fake = FakeSignalProbe()
+        fake.intercept = { frame ->
+            if (frame.path.substringBefore('?') == "/api/signal/account/chats") {
+                BrokerResponseFrame(frame.callId, 200, """{"chats":[$rows]}""")
+            } else {
+                null
+            }
+        }
+        val client = BinderResidentAgentClient(fake, "signal-thumbs")
+        client.connect()
+        val result = SignalApiClient(client).listChats()
+        check(result is SignalApiResult.Ok)
+        assertEquals(count, result.value.chats.size)
+        assertEquals(count, result.value.chats.count { it.thumbnail != null })
+        client.disconnect()
+    }
+
+    @Test
+    fun groupSenderLabelShowsBackendResolvedDirectoryNameWithoutDirectChatRow() = runTest {
+        val id = "cccccccc-1111-4222-8333-dddddddddddd"
+        val group = """{"chat":"group:fixture","title":"Alpha Team","kind":"GroupV2"}"""
+        val fixture = ListedSignal(group)
+        fixture.history = """{"chat":"group:fixture","messages":[
+            {"id":11,"text":"Ship it","senderId":"$id","senderName":"Devon Brooks","timestamp":11},
+            {"id":12,"text":"Anonymous","senderId":"$id","senderName":"$id","timestamp":12}
+        ]}"""
+        val store = fixture.store
+        store.refreshStatusAndData()
+        store.openChat("group:fixture")
+        val shown = store.uiState.value
+        assertEquals("Devon Brooks", shown.groupSenderLabel(shown.messages[0]))
+        assertEquals("Signal contact", shown.groupSenderLabel(shown.messages[1]))
     }
 
     private val digits60 = "272118869461206461925804777114775942157899894487988143090366"

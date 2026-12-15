@@ -284,6 +284,7 @@
 }
 
 .mw-browser-autofill-bar {
+  margin-bottom: max(var(--alpha-dock-overlap), var(--alpha-safe-bottom));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -293,6 +294,12 @@
   border-top: 1px solid var(--border);
   box-shadow: var(--shadow-bar);
   flex-shrink: 0;
+}
+
+.mw-browser-autofill-bar .btn {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .mw-browser-page {

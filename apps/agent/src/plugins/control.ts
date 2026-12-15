@@ -135,6 +135,7 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
 
 /** Sensitive activity substrings blocked within otherwise installable packages such as Play Store and GMS. */
 export const BLOCKED_ACTIVITY_SUBSTRINGS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["ai.alphacompute.native.files", ["DriveActivity"]],
   ["com.android.vending", ["PurchaseActivity", "BillingActivity", "FinskyBilling", "AuthActivity", "VerifyApps"]],
   ["com.google.android.gms", ["Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"]],
 ]);
@@ -390,10 +391,11 @@ export function isValidPackageName(value: string): boolean {
 /** Whether `packageName` (optionally with `activityName`) is hard-blocked from agent actuation. */
 export function isBlockedTarget(packageName: string, activityName?: string): boolean {
   const pkg = packageName.trim();
-  if (pkg === "" || BLOCKED_PACKAGES.has(pkg)) return true;
+  const activity = (activityName ?? "").trim().toLowerCase();
+  if (pkg === "" || BLOCKED_PACKAGES.has(pkg) || pkg === "com.android.emergency"
+    || pkg === "com.google.android.apps.safetyhub" || activity.includes("emergency")) return true;
   const restrictedActivities = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
   if (restrictedActivities === undefined) return false;
-  const activity = (activityName ?? "").trim().toLowerCase();
   if (activity === "") return false;
   return restrictedActivities.some((marker) => activity.includes(marker.toLowerCase()));
 }
@@ -1234,6 +1236,8 @@ export class AlphaControlCoordinator {
     const targetKind: TargetKind = packageName === ""
       ? "NoTarget"
       : isBlockedTarget(packageName, activityName)
+        || (BLOCKED_ACTIVITY_SUBSTRINGS.has(packageName) && (activityName === "" || activityName.startsWith("android.")))
+        || (packageName === "ai.alphacompute.native.files" && activityName !== "ai.alphacompute.nativeapp.files.FilesActivity")
         ? "BlockedApp"
         : "AllowedApp";
     const suppressContent = tier === "TierNone" || protection !== "ScreenClear" || targetKind !== "AllowedApp";
@@ -1406,7 +1410,8 @@ export class AlphaControlCoordinator {
     }
     const activeLeasePackage = this.lease.status === "LeaseActive" ? this.lease.packageName : "";
     const targetPackage = overrides?.expectedPackage ?? opTargetPackage(op, this.foreground.packageName, activeLeasePackage);
-    if (!isValidPackageName(targetPackage) || isBlockedTarget(targetPackage)) {
+    const activity = "activityName" in op ? op.activityName : undefined;
+    if (!isValidPackageName(targetPackage) || isBlockedTarget(targetPackage, activity)) {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
     if (this.lease.status !== "LeaseActive" || this.lease.packageName !== targetPackage) {
@@ -1603,11 +1608,13 @@ export class AlphaControlCoordinator {
     this.foreground = withoutScreenContent(this.foreground);
     this.takeover = null;
     this.killed = true;
-    if (packageName !== undefined && isValidPackageName(packageName) && isBlockedTarget(packageName)) {
+    if (packageName !== undefined && isValidPackageName(packageName)
+      && (reason === "blocked_package" || isBlockedTarget(packageName))) {
       this.foreground = {
         ...this.foreground,
         snapId: this.foreground.snapId + 1,
         packageName,
+        activityName: "",
         targetKind: "BlockedApp",
         nodes: [],
         webUri: null,

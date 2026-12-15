@@ -53,8 +53,7 @@ class AlphaThemeProvider : ContentProvider() {
         val ctx = context ?: return null
         val reader = settingsReader(ctx) ?: return null
         val mode = requestedMode(reader, arg) ?: return null
-        val packages = ctx.packageManager.getPackagesForUid(Binder.getCallingUid()) ?: return null
-        if (packages.singleOrNull() != AlphaIpcContract.CORE_PACKAGE || extras?.size() != 1) return null
+        if (extras?.size() != 1) return null
         return runCatching {
             val claim = IAlphaAppearanceClaim.Stub.asInterface(extras.getBinder(AlphaIpcContract.APPEARANCE_CLAIM))
                 ?: return null

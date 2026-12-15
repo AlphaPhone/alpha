@@ -4,7 +4,7 @@ import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { createBrowserUnifiedVoice, encodePcm16Base64, PcmFrameAssembler, VOICE_BINARY_AUDIO_TAG, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
-import { browserVoiceBridge, phoneVoiceBridge, type UnifiedTurnInput, type VoiceEvent, VoiceBridge } from "../src/platform/voice.vibe";
+import { browserVoiceBridge, classifyVoiceFault, phoneVoiceBridge, type UnifiedTurnInput, type VoiceEvent, VoiceBridge } from "../src/platform/voice.vibe";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -165,7 +165,7 @@ class PageUplink {
   }
 }
 
-const track = { stop: () => undefined, getSettings: () => ({ echoCancellation: true }) };
+const track = { readyState: "live", stop: () => undefined, getSettings: () => ({ echoCancellation: true }) };
 const devices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
 let fetchOverride: ((url: string, init?: RequestInit) => Promise<Response>) | undefined;
 
@@ -260,13 +260,18 @@ async function attachBridgeEvents<R, E>(runtime: ManagedRuntime.ManagedRuntime<R
 /** The page's voice bridge over its own relay, and every turn it sends from now on. */
 async function pageBridge() {
   const runtime = ManagedRuntime.make(browserVoiceBridge);
+  let sessionToStop = 1;
   opened.push(runtime);
   const { bridge, events, fiber } = await attachBridgeEvents(runtime);
   const run = <A>(work: Effect.Effect<A, unknown, unknown>) => runtime.runPromise(work as Effect.Effect<A>);
   return {
     events: () => events,
     sent: () => events.flatMap((event) => event.kind === "speechEnd" ? [event.text] : []),
-    openMic: (session: number) => run(bridge.openMic(session, true)),
+    openMic: (session: number) => {
+      sessionToStop = session;
+      return run(bridge.openMic(session, true));
+    },
+    shut: (session: number) => run(bridge.shut(session)),
     closeMic: (session: number, keep: boolean, immediate?: boolean) => run(bridge.closeMic(session, keep, immediate)),
     flushTurn: (session: number) => run(bridge.flushTurn?.(session) ?? Effect.void),
     hasBufferedAudio: (session: number) => bridge.hasBufferedAudio?.(session) ?? false,
@@ -276,7 +281,7 @@ async function pageBridge() {
     playCue: (session: number, turn: number, text: string) => run(bridge.playCue(session, turn, text, () => undefined)),
     hush: (turn: number) => run(bridge.hush(turn)),
     stop: async () => {
-      await run(bridge.shut(1));
+      await run(bridge.shut(sessionToStop));
       await runtime.runPromise(Fiber.interrupt(fiber));
     },
   };
@@ -284,6 +289,11 @@ async function pageBridge() {
 
 describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: Hold a spoken conversation\")", () => {
   const asked = "What is on my calendar tomorrow?";
+
+  async function expectErrorAndStop(page: Awaited<ReturnType<typeof pageBridge>>) {
+    expect(page.events().filter(event => event.kind === "ended")).toMatchObject([{ session: 1, reason: "error" }]);
+    await page.stop();
+  }
 
   async function expectSentOnce(page: Awaited<ReturnType<typeof pageBridge>>, extraWaitMs = 0) {
     expect(page.sent()).toEqual([]);
@@ -653,6 +663,52 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     }
   });
 
+  // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  it.each([true, false])("keeps the current page connection but retires callbacks on replacement (explicit Stop %s)", async (stop) => {
+    const page = await pageBridge();
+    await page.openMic(1);
+    const path = "/api/v1/alpha/voice/stream";
+    const old = await waitForSocket(path);
+    await pause(0);
+    await page.closeMic(1, false);
+    await page.openMic(1);
+    expect(RelaySocket.byUrl(path)).toBe(old);
+    expect(await page.armUnifiedContext(1, "reused")).toBe(true);
+    if (stop) expect(await page.shut(1)).toBe(true);
+    await page.openMic(2);
+    const next = await waitForSocket(path);
+    await pause(0);
+    expect(next).not.toBe(old);
+    expect(old.readyState).toBe(3);
+    expect(next.sentFrames.some((frame) => frame.t === "context")).toBe(false);
+    expect(await page.armUnifiedContext(2, "reused")).toBe(true);
+    const before = page.events().length;
+    old.frame({ t: "stt_final", turnId: "reused", text: "Old draft", endOfTurn: true, autoCommitted: true });
+    old.frame({ t: "error", code: "insufficient_credits" });
+    old.dropConnection();
+    PageUplink.last?.pushFrame(speechToneFrame(0.25));
+    expect(page.hasBufferedAudio(2)).toBe(true);
+    await page.closeMic(1, false);
+    expect(await page.shut(1)).toBe(true);
+    expect(page.hasBufferedAudio(2)).toBe(true);
+    await expect(page.streamUnifiedTurn({
+      session: 1, turnId: "reused", messages: [], tts: true, onTextDelta: () => undefined,
+    })).rejects.toBeDefined();
+    await pause(0);
+    expect(page.events().slice(before).some((event) => event.kind === "ended" || event.kind === "speechEnd")).toBe(false);
+    expect(next.readyState).toBe(RelaySocket.OPEN);
+    next.frame({ t: "stt_final", turnId: "reused", text: "Current draft", endOfTurn: true, autoCommitted: true });
+    await pause(0);
+    expect(page.sent()).toEqual(["Current draft"]);
+    next.frame({ t: "error", code: "insufficient_credits" });
+    await pause(0);
+    expect(page.events().filter((event) => event.kind === "ended")).toEqual([
+      expect.objectContaining({ session: 2, reason: "insufficient_credits" }),
+    ]);
+    await page.stop();
+    expect(next.readyState).toBe(3);
+  });
+
   it("adopts 0-RTT auto-committed browser turns without duplicate commit, survives rapid barge-in cascades, and surfaces idle insufficient_credits", async () => {
     PageAudio.autoFinishPlayback = false;
     const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
@@ -778,11 +834,200 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     await page.stop();
   });
 
+  // spec/app/voice/index.md, "The microphone opens for the current session only, and a microphone that cannot open fails the conversation"
+  it("releases the microphone if the capture context cannot open", async () => {
+    const stop = vi.fn();
+    const microphone = { ...track, stop };
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => {
+        vi.stubGlobal("AudioContext", class { constructor() { throw new Error("Audio context limit"); } });
+        return Promise.resolve({ getTracks: () => [microphone], getAudioTracks: () => [microphone] });
+      } },
+    });
+    const page = await pageBridge();
+    await expect(page.openMic(1)).rejects.toBeDefined();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(PageUplink.last).toBeUndefined();
+    await page.stop();
+  });
+
+  // spec/app/voice/index.md, "The microphone opens for the current session only, and a microphone that cannot open fails the conversation"
+  it("stops live microphone tracks and detaches the uplink when the runtime closes", async () => {
+    const stop = vi.fn();
+    const microphone = { ...track, stop };
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => Promise.resolve({ getTracks: () => [microphone], getAudioTracks: () => [microphone] }) },
+    });
+    const runtime = ManagedRuntime.make(Layer.provideMerge(browserVoiceBridge, fakeWorld(scene())));
+    try {
+      const bridge = await runtime.runPromise(VoiceBridge);
+      await runtime.runPromise(bridge.openMic(1, true));
+      expect(PageUplink.last?.port.onmessage).toBeTypeOf("function");
+    } finally {
+      await runtime.dispose();
+    }
+    expect(PageUplink.last?.port.onmessage).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  it.each(["missing", "ended", "during setup", "worklet failure"])("rejects a microphone that is %s before capture starts", async (loss) => {
+    const input = { ...track, readyState: loss === "ended" ? "ended" : "live", stop: vi.fn() };
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => Promise.resolve({ getTracks: () => [input], getAudioTracks: () => loss === "missing" ? [] : [input] }) },
+    });
+    vi.stubGlobal("AudioContext", class extends PageAudio {
+      override readonly audioWorklet = {
+        addModule: () => {
+          if (loss === "worklet failure") return Promise.reject(new Error("Cannot attach audio worklet"));
+          if (loss === "during setup") input.readyState = "ended";
+          return Promise.resolve();
+        },
+      };
+    });
+    const page = await pageBridge();
+    const opening = page.openMic(1);
+    await expect(opening).rejects.toBeDefined();
+    const failure = await opening.catch((cause: unknown) => cause);
+    expect(classifyVoiceFault(failure, true)).toEqual({ fault: "NotTheNetwork", waitMs: 0 });
+    expect(input.stop).toHaveBeenCalledTimes(1);
+    expect(PageUplink.last).toBeUndefined();
+    await page.stop();
+  });
+
+  // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  it.each(["track", "socket"])("ends only the affected microphone when the %s callback arrives first and rejects late callbacks", async (first) => {
+    const input: typeof track & { onended: (() => void) | null } = { ...track, onended: null };
+    const stop = vi.spyOn(input, "stop");
+    let selected = input;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => {
+        const next = selected;
+        return Promise.resolve({ getTracks: () => [next], getAudioTracks: () => [next] });
+      } },
+    });
+    const page = await pageBridge();
+    await page.openMic(1);
+    const retired = await waitForSocket("/api/v1/alpha/voice/stream");
+    const lost = input.onended;
+    if (lost === null) throw new Error("Missing microphone loss listener");
+    input.readyState = "ended";
+    if (first === "socket") retired.dropConnection();
+    lost();
+    retired.frame({ t: "stt_final", text: "Retired draft", endOfTurn: true });
+    await pause(0);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(input.onended).toBeNull();
+    expect(PageUplink.last?.port.onmessage).toBeNull();
+    expect(retired.readyState).toBe(3);
+    expect(page.events().filter(event => event.kind === "ended")).toMatchObject([
+      { session: 1, reason: "error", fault: "NotTheNetwork", waitMs: 0 },
+    ]);
+    selected = { ...track, onended: null };
+    await page.openMic(2);
+    lost();
+    PageUplink.last?.pushFrame(speechToneFrame());
+    await pause(0);
+    expect(page.hasBufferedAudio(2)).toBe(true);
+    expect(page.events().filter(event => event.kind === "ended")).toHaveLength(1);
+    expect(page.sent()).toEqual([]);
+    await page.stop();
+  });
+
+  // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  it("continues listening on the page relay once after an idle warm socket fails", async () => {
+    const page = await pageBridge();
+    await page.openMic(1);
+    const ws = await waitForSocket("/api/v1/alpha/voice/stream");
+    await pause(0);
+    expect(await page.armUnifiedContext(1, "idle")).toBe(true);
+    ws.onerror?.(new Event("error"));
+    ws.dropConnection();
+    const legacy = await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
+    ws.frame({ t: "stt_final", text: "Retired draft", endOfTurn: true });
+    PageUplink.last?.pushFrame(speechToneFrame());
+    expect(legacy.sentBinary).toHaveLength(1);
+    expect(RelaySocket.all).toHaveLength(2);
+    relay.speechStarts();
+    relay.speechEnds(asked);
+    await page.flushTurn(1);
+    await pause(0);
+    expect(page.sent()).toEqual([asked]);
+    expect(page.events().some(event => event.kind === "ended")).toBe(false);
+    vi.spyOn(legacy, "send").mockImplementationOnce(() => { throw new Error("Relay upload refused"); });
+    PageUplink.last?.pushFrame(speechToneFrame());
+    await pause(0);
+    expect(PageUplink.last?.port.onmessage).toBeNull();
+    await expectErrorAndStop(page);
+  });
+
+  // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  it.each(["close", "write", "buffered write"])("never forwards the tail of interrupted audio after a warm %s", async (loss) => {
+    RelaySocket.holdUnified = loss === "buffered write";
+    const page = await pageBridge();
+    await page.openMic(1);
+    const ws = await waitForSocket("/api/v1/alpha/voice/stream");
+    await pause(0);
+    if (loss === "close") {
+      PageUplink.last?.pushFrame(speechToneFrame());
+      expect(ws.sentBinary).toHaveLength(1);
+      ws.dropConnection();
+    } else {
+      ws.openNow();
+      vi.spyOn(ws, "send").mockImplementationOnce(() => { throw new Error("Upload refused"); });
+      PageUplink.last?.pushFrame(speechToneFrame());
+      if (loss === "buffered write") ws.markReady();
+    }
+    ws.dropConnection();
+    ws.frame({ t: "stt_final", text: "Incomplete words", endOfTurn: true });
+    await pause(0);
+    expect(PageUplink.last?.port.onmessage).toBeNull();
+    expect(page.hasBufferedAudio(1)).toBe(false);
+    expect(RelaySocket.byUrl("/api/v1/voice/speech/ws")).toBeUndefined();
+    expect(page.sent()).toEqual([]);
+    await expectErrorAndStop(page);
+  });
+
+  // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  it.each(["consent", "session"])("retires a fallback relay stopped during %s", async (stage) => {
+    RelaySocket.failUnifiedCold = true;
+    const entered = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    const requests: string[] = [];
+    const path = "/cloud/api/v1/voice/speech/";
+    fetchOverride = async (url) => {
+      requests.push(url);
+      if (url === path + stage) {
+        entered.resolve();
+        return response.promise;
+      }
+      return Response.json({ consentNonce: "nonce-1" });
+    };
+    const page = await pageBridge();
+    await page.openMic(1);
+    await entered.promise;
+    await page.stop();
+    response.resolve(Response.json(stage === "consent"
+      ? { consentNonce: "nonce-1" }
+      : { version: 1, token: "token-1", sessionId: "retired" }));
+    await pause(0);
+    expect(requests).toEqual(stage === "consent"
+      ? [path + "consent"]
+      : [path + "consent", path + "session", path + "session/retired/revoke"]);
+    expect(RelaySocket.byUrl("/api/v1/voice/speech/ws")).toBeUndefined();
+  });
+
   // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
   it("cleans up Stop while getUserMedia is pending and gates hasBufferedAudio on speech energy peak", async () => {
     const gumGate = Promise.withResolvers<{ getTracks: () => (typeof track)[]; getAudioTracks: () => (typeof track)[] }>();
     let trackStopped = 0;
     const pendingTrack = {
+      readyState: "live",
       stop: () => {
         trackStopped += 1;
         return undefined;

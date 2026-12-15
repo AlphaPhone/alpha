@@ -215,6 +215,25 @@ class CalendarMutationTest {
         }
     }
 
+    // spec/app/calendar/editor.md, "A save in doubt holds its form until a read or the receipts show what happened"
+    @Test
+    fun conflictingErrorsCannotConfirmEvenAMatchingCreate() = runTest {
+        for (field in listOf("frame", "receipt", "source", "event")) {
+            val store = store(Agent { request ->
+                val event = CalendarReceipts.original().put("id", "created")
+                val body = CalendarReceipts.checked("schedule_event", null, event)
+                val receipt = body.getJSONObject("receipt")
+                if (field == "receipt") receipt.put("error", "unknown")
+                if (field == "source") receipt.getJSONObject("source").put("error", "revoked")
+                if (field == "event") body.getJSONObject("event").put("error", "changed")
+                BrokerResponseFrame(request.callId, 200, body.toString(), errorMessage = "unconfirmed".takeIf { field == "frame" })
+            })
+            val visit = store.createVisit()
+            assertNull(field, store.saveDraft(visit))
+            assertTrue(field, store.uiState.value.draft?.errorMessage?.contains("confirm") == true)
+        }
+    }
+
     @Test
     fun receiptCannotUseFeedFallbacksOrDropTheSelectedCalendar() {
         val original = CalendarReceipts.original()

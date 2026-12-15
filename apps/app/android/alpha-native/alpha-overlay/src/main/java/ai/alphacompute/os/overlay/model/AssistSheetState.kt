@@ -430,7 +430,6 @@ object AssistSheetReducer {
         return state.copy(
             readingAloudTurnId = turnId,
             voicePhase = OverlayVoiceUiPhase.SPEAKING,
-            selectedActionMessageKey = null,
         )
     }
 

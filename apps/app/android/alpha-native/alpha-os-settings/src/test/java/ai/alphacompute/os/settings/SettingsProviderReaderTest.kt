@@ -22,6 +22,7 @@ class SettingsProviderReaderTest {
         sameUser: Boolean = true,
         uid: Int = 10123,
         signed: Boolean = true,
+        solePackage: Boolean = true,
         primary: Boolean = false,
         preinstalled: Boolean = false,
         platform: Boolean = false,
@@ -31,6 +32,7 @@ class SettingsProviderReaderTest {
         packageName = name,
         packageUid = uid,
         suiteSigned = signed,
+        solePackage = solePackage,
         systemUser = primary,
         preinstalled = preinstalled,
         platformSigned = platform,
@@ -64,6 +66,7 @@ class SettingsProviderReaderTest {
         )) {
             assertNull(reader(name, signed = false, primary = true, preinstalled = true, platform = true))
             assertNull(reader(name, sameUser = false))
+            assertNull(reader(name, solePackage = false))
             assertNull(reader(name, uid = 10124))
         }
     }
@@ -164,7 +167,9 @@ class SettingsProviderReaderTest {
         assertNull(reader(name, platform = true, primary = true, preinstalled = true, sameUser = false))
         assertNull(reader(name, platform = true, primary = true, preinstalled = true, uid = 10124))
 
-        val caller = requireNotNull(reader(name, signed = false, platform = true, primary = true, preinstalled = true))
+        val caller = requireNotNull(reader(
+            name, signed = false, solePackage = false, platform = true, primary = true, preinstalled = true,
+        ))
         assertNull(AlphaThemeProvider.readableProjection(caller, null))
         assertArrayEquals(arrayOf(completed), AlphaOobeStatusProvider.readableProjection(caller, null))
         assertArrayEquals(arrayOf(completed), AlphaOobeStatusProvider.readableProjection(caller, emptyArray()))

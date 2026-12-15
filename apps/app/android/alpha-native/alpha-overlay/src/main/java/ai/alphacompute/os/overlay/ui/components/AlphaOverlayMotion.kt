@@ -1,5 +1,9 @@
 package ai.alphacompute.os.overlay.ui.components
 
+import android.content.ContentResolver
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -17,7 +21,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -25,10 +32,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
@@ -42,7 +51,7 @@ object AlphaOverlayMotion {
     const val DURATION_BASE_MS: Int = 250
     const val DURATION_SHEET_SETTLE_MS: Int = 420
     const val DURATION_RISE_MS: Int = 460
-    const val SWEEP_DURATION_MS: Int = 1_000
+    const val SWEEP_DURATION_MS: Int = 1_800
     const val BLINK_DURATION_MS: Int = 1_200
     const val BREATHING_RING_MS: Int = 1_400
 
@@ -62,6 +71,22 @@ object AlphaOverlayMotion {
         val pulse = ((sin(shifted * 2.0 * PI - PI / 2.0) + 1.0) * 0.5).toFloat()
         return 0.2f + 0.8f * pulse
     }
+
+    /**
+     * OG web AssistantTurnNote shimmer geometry: 4x-width period with a 0.6x highlight band
+     * so the label rests calmly dimmed for most of each cycle instead of strobing back-to-back.
+     */
+    fun computeShimmerSweepSpan(measuredWidthPx: Float, progress: Float): Pair<Float, Float> {
+        val width = max(measuredWidthPx, 120f)
+        val bandHalf = width * 0.30f
+        val period = width * 4.0f
+        val center = -bandHalf - width * 0.8f + progress * period
+        return (center - bandHalf) to (center + bandHalf)
+    }
+
+    /** Softens the resting veil (~46% dim toward baseColor, matching OG popover/46 over foreground). */
+    fun computeShimmerBaseColor(baseColor: Color, highlightColor: Color): Color =
+        lerp(highlightColor, baseColor, 0.46f)
 }
 
 enum class ChatSheetDetent {
@@ -196,19 +221,29 @@ object ChatSheetDragPhysics {
     }
 }
 
+private fun ContentResolver.reducedMotion() = AlphaOverlayMotion.isReducedMotionScale(
+    runCatching { Settings.Global.getFloat(this, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(0f),
+)
+
 @Composable
 fun rememberReducedMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        val scale = runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            )
-        }.getOrDefault(1f)
-        AlphaOverlayMotion.isReducedMotionScale(scale)
+    val resolver = LocalContext.current.contentResolver
+    var reduced by remember(resolver) { mutableStateOf(resolver.reducedMotion()) }
+    LifecycleStartEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduced = resolver.reducedMotion()
+            }
+        }
+        val registered = runCatching {
+            resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        }.isSuccess
+        reduced = resolver.reducedMotion()
+        onStopOrDispose {
+            if (registered) resolver.unregisterContentObserver(observer)
+        }
     }
+    return reduced
 }
 
 /** OG animate-sweep horizontal shimmer highlight across Thinking / Processing labels. */
@@ -218,8 +253,8 @@ fun AlphaShimmerText(
     baseColor: Color,
     highlightColor: Color,
     style: TextStyle,
-    reducedMotion: Boolean = rememberReducedMotion(),
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = rememberReducedMotion(),
 ) {
     if (reducedMotion) {
         Text(
@@ -232,10 +267,11 @@ fun AlphaShimmerText(
         )
         return
     }
+    var measuredWidthPx by remember { mutableFloatStateOf(0f) }
     val transition = rememberInfiniteTransition(label = "alpha_sweep_text")
     val progress by transition.animateFloat(
-        initialValue = -0.4f,
-        targetValue = 1.4f,
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = AlphaOverlayMotion.SWEEP_DURATION_MS,
@@ -245,10 +281,10 @@ fun AlphaShimmerText(
         ),
         label = "sweep_progress",
     )
-    val startX = (progress - 0.35f) * 320f
-    val endX = (progress + 0.35f) * 320f
+    val (startX, endX) = AlphaOverlayMotion.computeShimmerSweepSpan(measuredWidthPx, progress)
+    val dimmedBase = AlphaOverlayMotion.computeShimmerBaseColor(baseColor, highlightColor)
     val brush = Brush.linearGradient(
-        colors = listOf(baseColor, highlightColor, baseColor),
+        colors = listOf(dimmedBase, highlightColor, dimmedBase),
         start = Offset(startX, 0f),
         end = Offset(endX, 0f),
     )
@@ -257,6 +293,13 @@ fun AlphaShimmerText(
         style = style.copy(brush = brush),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layout ->
+            measuredWidthPx = if (layout.lineCount > 0) {
+                (layout.getLineRight(0) - layout.getLineLeft(0)).coerceAtLeast(0f)
+            } else {
+                layout.size.width.toFloat()
+            }
+        },
         modifier = modifier,
     )
 }
@@ -265,8 +308,8 @@ fun AlphaShimmerText(
 @Composable
 fun AlphaThinkingDots(
     color: Color,
-    reducedMotion: Boolean = rememberReducedMotion(),
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = rememberReducedMotion(),
 ) {
     val progress = if (reducedMotion) {
         0f

@@ -36,6 +36,8 @@
    <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
    <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="false" />
   </service>
+  <activity android:name=".AlphaRecordsActivity" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC"
+   android:excludeFromRecents="true" android:noHistory="true" android:theme="@style/Theme.AppCompat.DayNight.Dialog" android:label="@string/alpha_records_title" />
   <activity android:name=".AlphaUpdateConfirmationActivity" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name=".MainActivity" android:exported="false" android:excludeFromRecents="true" tools:replace="android:exported" />
   <activity android:name=".overlay.AlphaScreenContextActivity" android:exported="false" android:excludeFromRecents="true"

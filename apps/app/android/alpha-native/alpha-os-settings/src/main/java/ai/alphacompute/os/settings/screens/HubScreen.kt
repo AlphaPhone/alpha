@@ -59,6 +59,8 @@ internal fun residentAgentSummary(serving: Boolean, mode: LocalAiMode?, account:
     mode == LocalAiMode.CLOUD && !account.isSignedIn -> "Sign in under Account for Alpha Cloud"
     account.agentRecoveryStatus == AgentRecoveryStatus.RECONNECTING -> "Reconnecting…"
     serving -> "Connected"
+    account.agentStartReview?.restartRequired == true -> account.agentStartReview.label
+    account.agentStartReview?.records == true -> "Review kept records in Account"
     account.agentStartReview != null -> "Start agent in Account"
     mode == LocalAiMode.OWN_KEY -> "Check AI engine & API keys"
     mode == LocalAiMode.LOCAL -> "Check Local AI"
@@ -82,13 +84,20 @@ internal fun HubScreen(
     onNavigate: (SettingsHubLink) -> Unit,
     onLinkPlaced: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
     onLinkRemoved: (MountedSettingsHubLink) -> Unit,
+    onOpenCarrierSetup: () -> Unit,
     onOpenWelcomeSetup: () -> Unit = {},
     onOpenAndroidSettings: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
         if (activeProfile != null) {
-            append("${activeProfile.displayName} active")
+            val change = state.phoneUse.profileChange
+            append(activeProfile.displayName)
+            append(when {
+                change is ai.alphacompute.nativeipc.ProfileRestoreSummary -> " restore pending"
+                change?.failedKeys?.isNotEmpty() == true -> " partially applied"
+                else -> " active"
+            })
         } else if (state.phoneUse.executionMode == PhoneUseExecutionMode.VIRTUAL_DISPLAY) {
             append("Background sandbox")
         } else {
@@ -129,7 +138,7 @@ internal fun HubScreen(
         else -> StatusTone.Ok
     }
     val byokTone = when {
-        providerKeysState.activeMode == LocalAiMode.OWN_KEY && providerKeysState.hasSavedLlmKey -> StatusTone.Ok
+        providerKeysState.activeMode == LocalAiMode.OWN_KEY && providerKeysState.hasSavedLlmKey && providerKeysState.coreBridgeSynced -> StatusTone.Ok
         providerKeysState.activeMode == LocalAiMode.OWN_KEY -> StatusTone.Warn
         else -> StatusTone.Active
     }
@@ -141,7 +150,7 @@ internal fun HubScreen(
                     SettingsActionRow(
                         title = SettingsHubLink.ACCOUNT.label,
                         modifier = Modifier.trackLink(SettingsHubLink.ACCOUNT, onLinkPlaced, onLinkRemoved),
-                        summary = if (!serving && accountState.agentStartReview != null) "Start agent" else accountState.hubSummaryLine,
+                        summary = accountState.agentStartReview?.takeUnless { serving }?.label ?: accountState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.AccountCircle,
                         iconTint = MaterialTheme.colorScheme.onSurface,
                         showChevron = true,
@@ -317,6 +326,15 @@ internal fun HubScreen(
                         leadingIcon = Icons.Rounded.Settings,
                         showChevron = true,
                         onClick = onOpenAndroidSettings,
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = "Carrier & SIM setup",
+                        summary = "Find the IMEI or SIM details your carrier needs",
+                        leadingIcon = Icons.Rounded.PhonelinkSetup,
+                        showChevron = true,
+                        onClick = onOpenCarrierSetup,
                     )
                 }
                 item {

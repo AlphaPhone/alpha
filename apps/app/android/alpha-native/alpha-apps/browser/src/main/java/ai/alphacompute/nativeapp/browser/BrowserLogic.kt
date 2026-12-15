@@ -69,6 +69,7 @@ data class BrowserTab(
     internal val pendingSearch: BrowserNavAction.AgentSearch? = null,
     internal val failedLoadGeneration: Long? = null,
     internal val requestGeneration: Long = navigationGeneration,
+    internal val ownerScope: String? = null,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -79,12 +80,13 @@ data class BrowserTab(
     val stopped: Boolean
         get() = lastCommand?.action == BrowserNavAction.Stop
 
-    internal fun issue(command: BrowserNavCommand): BrowserTab = when (command.action) {
+    internal fun issue(command: BrowserNavCommand, ownerScope: String? = this.ownerScope): BrowserTab = when (command.action) {
         BrowserNavAction.FindInPage, BrowserNavAction.ClearFind, is BrowserNavAction.FindNext -> copy(lastCommand = command)
         else -> copy(
             lastCommand = command,
             navigationGeneration = navigationGeneration + 1L,
             requestGeneration = navigationGeneration + 1L,
+            ownerScope = if (isPrivate) null else ownerScope,
             committed = false,
             isSecure = false,
             isLoading = command.action != BrowserNavAction.Stop,
@@ -249,6 +251,7 @@ class BrowserStore(
                 isLoading = safeUrl.isNotBlank(),
                 lastCommand = if (safeUrl.isNotBlank()) BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl)) else null,
                 updatedEpochMs = entry.updatedEpochMs,
+                ownerScope = entry.ownerScope,
             )
         }
         val initialTabs = restoredTabs.filter { it.id.isNotBlank() }.distinctBy { it.id }.ifEmpty {
@@ -409,6 +412,9 @@ class BrowserStore(
 
     fun navigateActiveTab(rawUrl: String): Boolean = navigateActiveTab(rawUrl, null)
 
+    internal fun matchesLiveOwner(owner: ResidentSession?): Boolean =
+        owner != null && owner === ownerSession.value
+
     internal suspend fun awaitSearchOwner(matches: (ResidentSession) -> Boolean): ResidentSession? =
         withTimeoutOrNull(2_500L) { ownerSession.first { it != null } }
             ?.takeIf { matches(it) && it === ownerSession.value }
@@ -473,12 +479,32 @@ class BrowserStore(
             val port = if (parsed.port in setOf(-1, 443)) "" else ":${parsed.port}"
             return parsed.host.lowercase(java.util.Locale.ROOT) + port
         }
+        fun sameCanonicalSite(requestedOrigin: String, actualOrigin: String): Boolean {
+            if (requestedOrigin == actualOrigin) return true
+            fun splitOrigin(origin: String): Pair<String, String>? {
+                if (origin.startsWith("[")) return null
+                val colon = origin.lastIndexOf(':')
+                val host = if (colon >= 0) origin.substring(0, colon) else origin
+                val port = if (colon >= 0) origin.substring(colon) else ""
+                if ('.' !in host || host.all { it.isDigit() || it == '.' }) return null
+                return host to port
+            }
+            val (reqHost, reqPort) = splitOrigin(requestedOrigin) ?: return false
+            val (actHost, actPort) = splitOrigin(actualOrigin) ?: return false
+            if (reqPort != actPort) return false
+            val apex = when {
+                actHost == "www.$reqHost" -> reqHost
+                reqHost == "www.$actHost" -> actHost
+                else -> return false
+            }
+            return '.' in apex.trimEnd('.') && !apex.startsWith("www.")
+        }
         val requested = origin(action.url) ?: return
         val shown = origin(tab.url) ?: return
         if (!tab.isSecure || !tab.committed || tab.isLoading || tab.pageTextSensitive || tab.errorMessage != null) return
 
         val engine = _uiState.value.searchEngine
-        val fallback = form == null && field == null && requested == shown
+        val fallback = form == null && field == null && sameCanonicalSite(requested, shown)
         val words = if (fallback) "$query $requested" else query
         val destination = when {
             fallback -> engine.buildSearchUrl(words)
@@ -503,7 +529,7 @@ class BrowserStore(
                 !current.isLoading && !current.pageTextSensitive && current.errorMessage == null
             ) navigateActiveTab(destination, BrowserNavAction.AgentSearch(request.owner))
         }
-        if (requested == recipient) search()
+        if (sameCanonicalSite(requested, recipient)) search()
         else if (isCurrentSearch(tabId, seq)) reviewRedirect(requested, recipient, words, ::search)
     }
 
@@ -519,11 +545,12 @@ class BrowserStore(
         val activeId = _uiState.value.activeTab?.id ?: openNewTab(isPrivate = false) ?: return false
         val cmd = BrowserNavCommand(nextCommandSeq(), BrowserNavAction.LoadUrl(safeUrl, search))
         val stamp = nowMs()
+        val tabOwner = search?.owner?.ownerScope ?: ownerSession.value?.ownerScope
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == activeId) {
-                        tab.issue(cmd).copy(
+                        tab.issue(cmd, tabOwner).copy(
                             pendingSearch = search?.takeIf { it.siteQuery == null },
                             url = safeUrl,
                             homeQuery = "",
@@ -688,6 +715,14 @@ class BrowserStore(
         return true
     }
 
+    fun stopActiveTab(): Boolean {
+        if (revokeStaleSearches()) return false
+        val active = _uiState.value.activeTab ?: return false
+        if (active.isPrivate || !active.isLoading) return false
+        dispatchActiveCommand(BrowserNavAction.Stop)
+        return true
+    }
+
     // spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one"
     internal fun retryFailedPage(expected: BrowserUiState) {
         if (_uiState.value !== expected || expected.activeTab?.errorMessage == null ||
@@ -715,11 +750,12 @@ class BrowserStore(
         } else {
             active.lastCommand
         }
+        val activeOwner = ownerSession.value?.ownerScope
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == active.id) {
-                        (reloadCmd?.let(tab::issue) ?: tab).copy(isDesktopMode = nextDesktop)
+                        (reloadCmd?.let { tab.issue(it, activeOwner) } ?: tab).copy(isDesktopMode = nextDesktop)
                     } else {
                         tab
                     }
@@ -751,6 +787,7 @@ class BrowserStore(
                         committed = false,
                         navigationGeneration = tab.navigationGeneration + 1L,
                         requestGeneration = if (tab.isLoading) tab.requestGeneration else tab.navigationGeneration + 1L,
+                        ownerScope = if (tab.isLoading) tab.ownerScope else if (tab.isPrivate) null else ownerSession.value?.ownerScope,
                         progress = 15,
                         isSecure = false,
                         title = BrowserUrlEngine.displayHost(safeUrl),
@@ -1348,6 +1385,7 @@ class BrowserStore(
     private fun dispatchActiveCommand(action: BrowserNavAction, findState: FindInPageState = FindInPageState()) {
         val activeId = _uiState.value.activeTab?.id ?: return
         val cmd = BrowserNavCommand(nextCommandSeq(), action)
+        val activeOwner = ownerSession.value?.ownerScope
         _uiState.update { state ->
             state.copy(
                 findState = findState,
@@ -1357,7 +1395,7 @@ class BrowserStore(
                     else -> state.statusBanner
                 },
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == activeId) tab.issue(cmd) else tab
+                    if (tab.id == activeId) tab.issue(cmd, activeOwner) else tab
                 },
             )
         }
@@ -1383,6 +1421,7 @@ class BrowserStore(
                     position = index,
                     selected = tab.id == selected,
                     updatedEpochMs = tab.updatedEpochMs,
+                    ownerScope = if (pending || callback) previous?.ownerScope else tab.ownerScope,
                 )
             }
         if (normal == savedTabs) return
@@ -1401,6 +1440,7 @@ class BrowserStore(
             title = if (isPrivate) "Private Tab" else "New Tab",
             isPrivate = isPrivate,
             updatedEpochMs = stamp,
+            ownerScope = if (isPrivate) null else ownerSession.value?.ownerScope,
         )
     }
 
@@ -1521,12 +1561,16 @@ internal fun AgentOpenTarget.isBrowserSearch(): Boolean = when (firstSegment()?.
     else -> false
 }
 
+internal fun AgentOpenTarget.requiresLiveOwner(): Boolean =
+    isBrowserSearch() || firstSegment()?.lowercase(Locale.ROOT) in setOf("back", "forward", "reload", "refresh", "stop", "find")
+
 object BrowserAgentOpenHandler {
     fun apply(
         store: BrowserStore,
         verified: VerifiedAgentOpen,
         searchOwner: ResidentSession? = null,
         existingWindow: Boolean = false,
+        ownerMatches: (ResidentSession) -> Boolean = verified::matchesSession,
     ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "browser")) {
@@ -1582,9 +1626,12 @@ object BrowserAgentOpenHandler {
                 verified.reply(true, """{"view":"browser","sheet":"history"}""", null)
                 return true
             }
-            "back", "forward", "reload", "refresh" -> {
+            "back", "forward", "reload", "refresh", "stop" -> {
+                val owner = searchOwner?.takeIf { store.matchesLiveOwner(it) && ownerMatches(it) }
                 val active = store.uiState.value.activeTab
-                if (active == null || active.isPrivate) {
+                if (owner == null || active == null || active.isPrivate ||
+                    active.ownerScope == null || active.ownerScope != owner.ownerScope
+                ) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
@@ -1592,7 +1639,11 @@ object BrowserAgentOpenHandler {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                     return false
                 }
-                if ((segment == "back" && !active.canGoBack) || (segment == "forward" && !active.canGoForward)) {
+                if (active.pageTextSensitive || BrowserUrlEngine.isSensitivePageUrl(active.url) ||
+                    (segment == "back" && !active.canGoBack) ||
+                    (segment == "forward" && !active.canGoForward) ||
+                    (segment == "stop" && !active.isLoading)
+                ) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return false
                 }
@@ -1606,6 +1657,13 @@ object BrowserAgentOpenHandler {
                         store.goForward()
                         "forward"
                     }
+                    "stop" -> {
+                        if (!store.stopActiveTab()) {
+                            verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                            return false
+                        }
+                        "stop"
+                    }
                     else -> {
                         if (!store.reloadActiveTab()) {
                             verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
@@ -1615,6 +1673,34 @@ object BrowserAgentOpenHandler {
                     }
                 }
                 verified.reply(true, """{"view":"browser","action":"$canonicalAction","dispatched":true}""", null)
+                return true
+            }
+            "find" -> {
+                val owner = searchOwner?.takeIf { store.matchesLiveOwner(it) && ownerMatches(it) }
+                val active = store.uiState.value.activeTab
+                if (owner == null || active == null || active.isPrivate ||
+                    active.ownerScope == null || active.ownerScope != owner.ownerScope ||
+                    active.pageTextSensitive || BrowserUrlEngine.isSensitivePageUrl(active.url)
+                ) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                if (!active.shareable || !active.isSecure || !BrowserUrlEngine.isEligibleForPageTextExtraction(active.url)) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
+                }
+                val rawText = target.queryOrPayload("q", "query", "text")?.trim().orEmpty()
+                if (rawText.isEmpty() || rawText.length > 256 ||
+                    rawText.any { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() } ||
+                    BrowserPageTextSanitizer.sensitiveDraft(rawText)
+                ) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                store.openFindInPage()
+                store.updateFindQuery(rawText)
+                val answer = JSONObject().put("view", "browser").put("action", "find").put("text", rawText)
+                verified.reply(true, answer.toString(), null)
                 return true
             }
             "open", "go", null -> {

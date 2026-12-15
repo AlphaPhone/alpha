@@ -523,7 +523,7 @@ esac
       run("transport.sh", ["create"], { TEST_BOOT_ID: "102" });
       const instance = fs.readFileSync(path.join(root, "instance"), "utf8").trim().split("\n");
       expect(instance).toEqual(expect.arrayContaining(["--image=alpha-pixel-signer-" + tool,
-        "--machine-type=n2-standard-32", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd",
+        "--machine-type=n2-highmem-32", "--min-cpu-platform=Intel Ice Lake", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd",
         "--service-account=alpha-pixel-sign@alpha-aosp-lab-20261024.iam.gserviceaccount.com", "--no-address"]));
 
       fs.writeFileSync(path.join(bin, "ssh"), `#!/usr/bin/env python3
@@ -562,7 +562,7 @@ sys.exit(2)
         const compiler = { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: attempt, RUNNER_TEMP: runner, GITHUB_OUTPUT: path.join(runner, "output"), TEST_BOOT_ID: "102" };
         run("transport.sh", ["create"], compiler);
         const buildInstance = fs.readFileSync(path.join(runner, "instance"), "utf8").trim().split("\n");
-        expect(buildInstance).toEqual(expect.arrayContaining(["--machine-type=n2-highmem-64", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd"]));
+        expect(buildInstance).toEqual(expect.arrayContaining(["--machine-type=n2-highmem-80", "--min-cpu-platform=Intel Ice Lake", "--boot-disk-size=1500GB", "--boot-disk-type=pd-ssd"]));
         fs.writeFileSync(path.join(runner, "pixel-build/user"), "operator\n");
         run("transport.sh", ["build"], compiler);
         const buildArgs = fs.readFileSync(path.join(runner, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
@@ -1499,14 +1499,15 @@ sys.exit(2)
 
   test('Pixel admits the inspected keyboard and gesture overlay for signing (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-input-packages-"));
-    const files = ["SYSTEM/app/LatinIME/LatinIME.apk", "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk", "PRODUCT/etc/build.prop"];
+    const apps = ["SYSTEM/app/LatinIME/LatinIME.apk", "SYSTEM_EXT/priv-app/SystemUI/SystemUI.apk"];
+    const files = [...apps, "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk", "PRODUCT/etc/build.prop"];
     const out = path.join(directory, "inspected");
+    const installedPath = (name: string) => path.join(out, name.replace(/^[A-Z_]+/, partition => partition.toLowerCase()));
     const archive = path.join(directory, "targets.zip");
     try {
       for (const name of files) {
         const member = path.join(directory, name);
-        const installed = path.join(out, name.replace(/^[A-Z_]+/, partition => partition.toLowerCase()));
-        for (const file of [member, installed]) {
+        for (const file of [member, installedPath(name)]) {
           fs.mkdirSync(path.dirname(file), { recursive: true });
           fs.writeFileSync(file, name);
         }
@@ -1527,8 +1528,20 @@ sys.exit(2)
       fs.copyFileSync(built, path.join(directory, overlay));
       execFileSync("zip", ["-q", archive, overlay], { cwd: directory });
       await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
-      fs.writeFileSync(path.join(out, "system/app/LatinIME/LatinIME.apk"), "different keyboard");
-      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
+      for (const apk of apps) {
+        fs.writeFileSync(installedPath(apk), "different build");
+        await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
+        fs.copyFileSync(path.join(directory, apk), installedPath(apk));
+        execFileSync("zip", ["-qd", archive, apk], { cwd: directory });
+        await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/require one packaged/);
+        const duplicate = apk.replace(/^[A-Z_]+/, "PRODUCT");
+        fs.mkdirSync(path.dirname(path.join(directory, duplicate)), { recursive: true });
+        fs.copyFileSync(path.join(directory, apk), path.join(directory, duplicate));
+        execFileSync("zip", ["-q", archive, apk, duplicate], { cwd: directory });
+        await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/require one packaged/);
+        execFileSync("zip", ["-qd", archive, duplicate], { cwd: directory });
+      }
+      await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
       fs.writeFileSync(path.join(directory, "PRODUCT/HeliBoard.apk"), "competing first-boot keyboard");
       execFileSync("zip", ["-q", archive, "PRODUCT/HeliBoard.apk"], { cwd: directory });
       await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/competing first-boot keyboard/);

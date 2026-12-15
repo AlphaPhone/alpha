@@ -234,6 +234,58 @@ class MessagesNotificationsTest {
 
     // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
     @Test
+    fun aLabelAndValueInSeparateFieldsCannotEscapeThroughMessages() {
+        val phone = "+14155550142"
+        val target = MessageNotice(false, 42, 2L)
+        fun post(sender: String, vararg bodies: String): IncomingSmsNotificationPayload {
+            val helper = MessagesNotificationHelper(RecordingNotificationSink(), { true }, { sender }, { 1 })
+            return helper.notifyIncomingMessages(bodies.mapIndexed { index, body ->
+                SmsPersistenceRecord(phone, body, target.atMs - bodies.lastIndex + index, 1, 0, 0,
+                    if (index == bodies.lastIndex) target else null)
+            }).single()
+        }
+        for (notice in listOf(
+            post("Verification code", "A1B2C3"),
+            post("Verification code", "An update", "A1B2C3"),
+            post("A1B2C3", "is your login code"),
+            post("Maya", "Verification code", "A1B2C3"),
+            post("Balance", "-$14.20"),
+        )) {
+            assertEquals("New message", notice.title)
+            assertEquals("Private message", notice.body)
+            assertEquals(target, notice.notice)
+        }
+        assertEquals("A1B2C3", post("Discount code", "A1B2C3").body)
+        val ordinary = MessageThread(
+            id = "sys-thread-42", senderName = "Maya", phoneNumber = phone,
+            transport = MessageTransportKind.SMS, lastUpdatedEpochSec = 20L, timeLabel = "Now", unreadCount = 0,
+            messages = listOf(MessageBubble("value", false, "A1B2C3", "Now")),
+        )
+        val labeled = ordinary.copy(senderName = "Verification code")
+        for (thread in listOf(
+            labeled,
+            labeled.copy(messages = emptyList(), notificationDigestHint = "A1B2C3"),
+            ordinary.copy(messages = listOf(MessageBubble("label", false, "Verification code", "Earlier")) + ordinary.messages),
+        )) {
+            assertTrue(MessagesOrganizer.looksLikeSensitiveOtp(thread))
+            assertFalse(MessagesReplyDraftCodec.canDraftForThread(thread))
+            assertFalse(thread.canOpenReadConversation())
+            val summary = MessagesOrganizer.buildGroupedNotificationSummary(listOf(thread.copy(unreadCount = 1)))
+            assertEquals("1 unread · 1 verification code redacted", summary)
+        }
+        val label = " Verification code"
+        val clipped = "x".repeat(MessagesReplyDraftCodec.PARTICIPANT_MAX_UNITS - label.length) + label
+        val changedByClipping = ordinary.copy(senderName = "$clipped updates")
+        assertFalse(changedByClipping.privateContent)
+        assertFalse(MessagesReplyDraftCodec.canDraftForThread(changedByClipping))
+        val balance = ordinary.copy(senderName = "Balance", messages = listOf(MessageBubble("value", false, "-$14.20", "Now")))
+        assertFalse(MessagesOrganizer.looksLikeSensitiveOtp(balance))
+        assertTrue(balance.privateContent)
+        assertFalse(ordinary.copy(senderName = "Discount code").privateContent)
+    }
+
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
+    @Test
     fun financialAlertsStayPrivateWithoutBecomingVerificationCodesOrDisablingNormalConversations() {
         val phone = "+14155550142"
         val alert = "Charged $84.13"

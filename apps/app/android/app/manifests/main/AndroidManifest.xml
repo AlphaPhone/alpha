@@ -97,6 +97,7 @@
   <package android:name="ai.alphacompute.os.overlay" />
   <package android:name="ai.alphacompute.os.settings" />
   <provider android:authorities="ai.alphacompute.os.settings.theme" />
+  <provider android:authorities="ai.alphacompute.native.notes.folders" />
   <package android:name="ai.alphacompute.files" />
   <package android:name="ai.alphacompute.workflows" />
   <package android:name="ai.alphacompute.wallet" />

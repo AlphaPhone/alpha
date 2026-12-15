@@ -6,6 +6,7 @@ import ai.alphacompute.os.settings.bridge.CorePluginReply
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
+import ai.alphacompute.os.settings.screens.CancellationReview
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +36,11 @@ class AccountBillingControllerTest {
         }
         val pauses = mutableMapOf<String, String>()
         override suspend fun calendarPause(owner: String) = pauses[owner]
-        override suspend fun keepCalendarPause(owner: String, receipt: String?) {
+        var savePause: (String, String?) -> Boolean = { _, _ -> true }
+        override suspend fun keepCalendarPause(owner: String, receipt: String?): Boolean {
+            if (!savePause(owner, receipt)) return false
             if (receipt == null) pauses.remove(owner) else pauses[owner] = receipt
+            return true
         }
         override val agentStartReview = MutableStateFlow<String?>(null)
         var beforeLifecycle: () -> Unit = {}
@@ -1505,6 +1509,8 @@ class AccountBillingControllerTest {
     fun disconnectPausesOnlyTheReviewedCalendarAndRestoresOnlyItsOwnConfirmedPause() = runTest {
         for (scenario in listOf("still linked", "removed", "unconfirmed", "relinked", "other grant", "other owner",
             "already paused", "no grant", "stale pause", "control unavailable", "manual change",
+            "missing permissions", "malformed permissions", "unverified permissions",
+            "save failed", "save threw", "save delayed", "clear delayed", "failed save still linked",
         )) {
             val bridge = populatedAccountBridge()
             val owner = "d97be5173ae9fea8919c98f7fd0fc27ed9b92e0d02abc34b458f35a60a2a1f41"
@@ -1515,9 +1521,21 @@ class AccountBillingControllerTest {
             }
             val account = """[{"connectionId":"grant-1","identity":{"email":"a@example.org"},"connected":true,
                 "linkedAt":"original","grantedCapabilities":["google.calendar.write"]}]"""
-            var listing = account
+            val malformed = account.replace("""["google.calendar.write"]""", """["google.calendar.write",false]""")
+            var listing = if (scenario == "unverified permissions") malformed else account
             var revision = 7L
             var paused = scenario == "already paused"
+            val writes = mutableListOf<Pair<String, String?>>()
+            bridge.savePause = { key, receipt ->
+                writes += key to receipt
+                when (scenario) {
+                    "save failed", "failed save still linked" -> writes.size > 1
+                    "save threw" -> if (writes.size == 1) error("Storage unavailable") else true
+                    "save delayed" -> writes.size > 2
+                    "clear delayed" -> writes.size !in 2..3
+                    else -> true
+                }
+            }
             val calls = mutableListOf<String>()
             val agent = bridge.agentHandler
             bridge.agentHandler = { method, path, body ->
@@ -1547,9 +1565,15 @@ class AccountBillingControllerTest {
                     AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(200, listing)
                     AccountBillingController.PATH_GOOGLE_DISCONNECT -> {
                         calls += "disconnect"
+                        if (scenario in setOf("save failed", "save threw", "save delayed", "failed save still linked")) {
+                            assertEquals(1, writes.size)
+                            assertTrue(bridge.pauses.isEmpty())
+                        }
                         when (scenario) {
-                            "removed" -> listing = "[]"
-                            "unconfirmed" -> listing = "{}"
+                            "removed", "clear delayed" -> listing = "[]"
+                            "unconfirmed", "save failed", "save threw", "save delayed" -> listing = "{}"
+                            "missing permissions" -> listing = account.replace("grantedCapabilities", "unknown")
+                            "malformed permissions" -> listing = malformed
                             "relinked" -> listing = account.replace("original", "replacement")
                             "manual change" -> revision++
                         }
@@ -1565,13 +1589,62 @@ class AccountBillingControllerTest {
             first.disconnectGoogleAccount("grant-1")
             advanceUntilIdle()
             val expected = when (scenario) {
-                "still linked" -> listOf("pause", "disconnect", "resume")
-                "removed", "unconfirmed", "relinked", "manual change", "stale pause" -> listOf("pause", "disconnect")
+                "still linked", "failed save still linked" -> listOf("pause", "disconnect", "resume")
+                "save failed", "save threw", "save delayed", "clear delayed",
+                "removed", "unconfirmed", "relinked", "manual change", "stale pause",
+                "missing permissions", "malformed permissions" -> listOf("pause", "disconnect")
                 else -> listOf("disconnect")
             }
             assertEquals(scenario, expected, calls)
             first.close()
-            if (scenario == "unconfirmed") {
+            if (scenario == "failed save still linked") {
+                assertEquals(2, writes.size)
+                assertNotNull(writes.first().second)
+                assertNull(writes.last().second)
+                assertFalse(paused)
+            }
+            if (scenario == "save delayed") {
+                assertTrue(bridge.pauses.isEmpty())
+                val signIn = bridge.signInHandler
+                bridge.signInHandler = { method, args -> signIn(method, args)?.replace("cred-1", "replacement") }
+                val replacement = controller()
+                replacement.refresh()
+                advanceUntilIdle()
+                assertEquals("replacement", replacement.state.value.signIn.credentialId)
+                replacement.close()
+                assertEquals(2, writes.size)
+                assertTrue(bridge.pauses.isEmpty())
+                bridge.signInHandler = signIn
+                val retry = controller()
+                retry.refresh()
+                advanceUntilIdle()
+                retry.close()
+                assertEquals(3, writes.size)
+                assertEquals(expected, calls)
+            }
+            if (scenario == "clear delayed") {
+                assertTrue(bridge.pauses.isNotEmpty())
+                assertEquals(3, writes.size)
+                assertTrue(writes.drop(1).all { it.second == null })
+                listing = account
+                val reopened = controller()
+                reopened.refresh()
+                advanceUntilIdle()
+                reopened.close()
+                assertEquals(4, writes.size)
+                assertNull(writes.last().second)
+                assertEquals(expected, calls)
+                assertTrue(paused)
+            }
+            val lostWrite = scenario in setOf("save failed", "save threw", "save delayed")
+            if (lostWrite) {
+                assertEquals(if (scenario == "save delayed") 3 else 2, writes.size)
+                assertEquals(1, writes.distinct().size)
+                assertTrue(writes.first().first.matches(Regex("[a-f0-9]{64}")))
+                assertTrue(requireNotNull(writes.first().second).matches(Regex("[a-f0-9]{64}:[a-f0-9]{64}:8")))
+                assertEquals(writes.first().second, bridge.pauses[writes.first().first])
+            }
+            if (lostWrite || scenario in setOf("unconfirmed", "missing permissions", "malformed permissions")) {
                 assertTrue(paused)
                 assertFalse(bridge.pauses.values.single().contains("grant-1"))
                 listing = account
@@ -2060,11 +2133,9 @@ class AccountBillingControllerTest {
             "cred-b",
             bridge.recordedCloudCredPairs.last { !it.first.startsWith("/api/v1/eliza/google/") }.second,
         )
-        assertTrue(
-            bridge.recordedCloudCredPairs
-                .filter { it.first.startsWith("/api/v1/eliza/google/") }
-                .all { it.second == null },
-        )
+        val googleReads = bridge.recordedCloudCredPairs.filter { it.first.startsWith("/api/v1/eliza/google/") }
+        assertEquals(listOf("cred-a", "cred-b"), googleReads.map { it.second }.distinct())
+        assertEquals("cred-b", googleReads.last().second)
         controller.close()
     }
 
@@ -2494,6 +2565,48 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    fun reviewKeptRecordsRequiresTheCurrentAccountScreenAndNeverStartsTheServiceDirectly() = runTest {
+        val bridge = FakeSettingsPlatformBridge()
+        var credential = "first"
+        var ticket = AlphaIpcContract.RECORDS_REVIEW_PREFIX + "one"
+        bridge.signInHandler = { _, _ -> """{"signedIn":true,"credentialId":"$credential"}""" }
+        bridge.residentSession.value = null
+        bridge.agentStatusHandler = { """{"state":"failed","failure":"storage","epoch":7,"agentStartReview":"$ticket"}""" }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler))
+        controller.start()
+        advanceUntilIdle()
+        val shown = controller.state.value
+        assertEquals("Review kept records", shown.agentStartReview?.label)
+        val opened = mutableListOf<String>()
+        var visible = true
+        controller.reviewRecords(shown, { visible }) { opened += it }
+        visible = false
+        advanceUntilIdle()
+        assertTrue(opened.isEmpty())
+        controller.startResidentAgent(shown) { true }
+        advanceUntilIdle()
+        assertTrue(bridge.recordedLifecycleCalls.all { it.startsWith("ensureAccount:") })
+        controller.reviewRecords(shown, { true }) { opened += it }
+        advanceUntilIdle()
+        assertEquals(listOf(ticket), opened)
+        credential = "next"
+        controller.reviewRecords(shown, { true }) { opened += it }
+        advanceUntilIdle()
+        ticket = AlphaIpcContract.RECORDS_RESTART_REQUIRED
+        controller.reviewRecords(controller.state.value, { true }) { opened += it }
+        advanceUntilIdle()
+        val unknown = controller.state.value
+        assertTrue(unknown.agentStartReview?.restartRequired == true)
+        controller.reviewRecords(unknown, { true }) { opened += it }
+        controller.startResidentAgent(unknown) { true }
+        advanceUntilIdle()
+        assertEquals(1, opened.size)
+        assertTrue(bridge.recordedLifecycleCalls.all { it.startsWith("ensureAccount:") })
+        controller.close()
+    }
+
     // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
     @Test
     fun ownerStartRequiresTheCurrentAccountScreenAndCredential() = runTest {
@@ -2869,6 +2982,145 @@ class AccountBillingControllerTest {
             assertTrue(bridge.recordedCloudCredPairs.filter { it.first.startsWith(path) }.all { it.second == "cred-1" })
             assertTrue(bridge.recordedCloudCalls.none { it.second.startsWith(AccountBillingController.PATH_SUBSCRIPTION_CHECKOUT) })
             controller.close()
+        }
+    }
+
+    // spec/app/account/change.md, "Cancelling is reviewed with the date the plan stays until, and a plan set to end can be kept"
+    @Test
+    fun aPreviousCancellationCannotAcceptOrDismissTheNextQuestion() {
+        val review = CancellationReview()
+        review.enter()
+        review.ask()
+        val first = requireNotNull(review.shown)
+        assertTrue(review.take(first))
+        review.ask()
+        val next = requireNotNull(review.shown)
+        assertFalse(review.take(first))
+        assertTrue(review.shown === next)
+        assertTrue(review.take(next))
+        assertFalse(review.take(next))
+
+        review.ask()
+        val left = requireNotNull(review.shown)
+        review.leave()
+        review.ask()
+        assertNull(review.shown)
+        assertFalse(review.take(left))
+        review.enter()
+        review.ask()
+        assertFalse(review.take(left))
+        assertTrue(review.take(requireNotNull(review.shown)))
+    }
+
+    // spec/app/account/change.md, "Cancelling is reviewed with the date the plan stays until, and a plan set to end can be kept"
+    @Test
+    fun leavingAccountOrChangingOwnerDuringVerificationRetiresTheCancellation() = runTest {
+        for (replaceOwner in listOf(false, true)) {
+            val bridge = populatedAccountBridge()
+            val original = bridge.cloudHandler
+            val control = """{"eligible":true,"action":"cancel","expectedSubscriptionRevision":3}"""
+            var posted = 0
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                if (path == AccountBillingController.PATH_SUBSCRIPTION_CANCEL) {
+                    posted++
+                    SettingsBrokerReply(status = 500, body = "{}")
+                } else {
+                    val reply = original(method, path, query, headers, body)
+                    if (path != AccountBillingController.PATH_BILLING_LIMITS) reply else reply.copy(
+                        body = reply.body.replace("\"cancelAtPeriodEnd\":false", "\"cancelAtPeriodEnd\":false,\"control\":$control"),
+                    )
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { 1000L })
+            val verify = CompletableDeferred<Unit>()
+            try {
+                controller.start()
+                advanceUntilIdle()
+                val review = controller.state.value
+                assertEquals(SubscriptionControl.CANCEL, review.availableSubscriptionControl)
+                var waiting = false
+                bridge.beforeSignIn = {
+                    waiting = true
+                    verify.await()
+                }
+                controller.cancelSubscription(review)
+                runCurrent()
+                assertTrue(waiting)
+                if (replaceOwner) {
+                    bridge.signInHandler = { _, _ -> """{"account":{"signedIn":true,"credentialId":"replacement"}}""" }
+                } else {
+                    controller.leaveBilling()
+                    controller.enterBilling()
+                }
+                verify.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(0, posted)
+                assertNull(controller.state.value.busyAction)
+            } finally {
+                verify.complete(Unit)
+                controller.close()
+            }
+        }
+    }
+
+    // spec/app/account/change.md, "Cancelling is reviewed with the date the plan stays until, and a plan set to end can be kept"
+    @Test
+    fun aRenewalQuoteCannotRestartBillingAfterLeavingAndReopeningTheSameAccount() = runTest {
+        for (pause in listOf("sign-in", "quote", "none")) {
+            val bridge = populatedAccountBridge()
+            val original = bridge.cloudHandler
+            val control = """{"eligible":true,"action":"undo","expectedSubscriptionRevision":3}"""
+            val quote = """{"kind":"renewal_estimate","quoteId":"q1","subscriptionId":"sub-1","expectedSubscriptionRevision":3,"planKey":"plus_monthly","renewalAt":1800000000000,"expiresAt":2000}"""
+            val release = CompletableDeferred<Unit>()
+            var quoted = 0
+            var posted = 0
+            bridge.cloudHandler = { method, path, query, headers, body ->
+                when (path) {
+                    AccountBillingController.PATH_BILLING_LIMITS -> {
+                        val reply = original(method, path, query, headers, body)
+                        reply.copy(body = reply.body.replace("\"cancelAtPeriodEnd\":false", "\"cancelAtPeriodEnd\":true,\"control\":$control"))
+                    }
+                    AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW -> {
+                        quoted++
+                        if (pause == "quote") release.await()
+                        SettingsBrokerReply(status = 200, body = quote)
+                    }
+                    AccountBillingController.PATH_SUBSCRIPTION_CANCEL_UNDO -> {
+                        posted++
+                        SettingsBrokerReply(status = 500, body = "{}")
+                    }
+                    else -> original(method, path, query, headers, body)
+                }
+            }
+            val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), clockMs = { 1000L })
+            try {
+                controller.start()
+                controller.enterBilling()
+                advanceUntilIdle()
+                val review = controller.state.value
+                assertEquals(SubscriptionControl.KEEP, review.availableSubscriptionControl)
+                var checkingSignIn = false
+                if (pause == "sign-in") bridge.beforeSignIn = {
+                    checkingSignIn = true
+                    release.await()
+                }
+                controller.keepSubscription(review)
+                runCurrent()
+                if (pause != "none") {
+                    if (pause == "sign-in") assertTrue(checkingSignIn) else assertEquals(1, quoted)
+                    assertEquals(0, posted)
+                    controller.leaveBilling()
+                    controller.enterBilling()
+                }
+                release.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(if (pause == "sign-in") 0 else 1, quoted)
+                assertEquals(if (pause == "none") 1 else 0, posted)
+                assertNull(controller.state.value.busyAction)
+            } finally {
+                release.complete(Unit)
+                controller.close()
+            }
         }
     }
 
@@ -4785,8 +5037,25 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
     @Test
-    fun googleMailLeaseRoutesOmitDeviceCredentialAndParseFallbackShapes() = runTest {
+    fun googleAccountReadsRequireAConfirmedCredential() = runTest {
+        val bridge = populatedAccountBridge()
+        bridge.signInHandler = { _, _ ->
+            """{"ok":true,"signedIn":true,"account":{"signedIn":true,"userId":"user-1","organizationId":"org-1"}}"""
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        assertTrue(bridge.recordedCloudCredPairs.none { it.first.startsWith("/api/v1/eliza/google/") })
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+        assertFalse(controller.state.value.googleAccountsKnown)
+        controller.close()
+    }
+
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+    @Test
+    fun googleAccountReadsPinTheSignInForBothListAndFallbackShapes() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val bridge = FakeSettingsPlatformBridge().apply {
             signInHandler = { method, _ ->
@@ -4859,7 +5128,7 @@ class AccountBillingControllerTest {
             ),
         ))
         assertTrue(googleCreds.all { (path, credential) ->
-            if (path == AccountBillingController.PATH_GOOGLE_DISCONNECT) credential == "cred-device-only" else credential == null
+            if (path == AccountBillingController.PATH_GOOGLE_CONNECT_INITIATE) credential == null else credential == "cred-device-only"
         })
         val userCred = bridge.recordedCloudCredPairs.first { it.first == "/api/v1/user" }.second
         assertEquals("cred-device-only", userCred)
