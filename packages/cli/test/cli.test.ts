@@ -695,10 +695,12 @@ sys.exit(2)
         runs: [{ ...base, id: 12, run_number: 9, path: ".github/workflows/release.yml", head_sha: source },
           { ...base, id: 41, path: ".github/workflows/ci.yml", head_sha: source }, { ...base, id: 42, path: ".github/workflows/ci.yml", head_sha: pixel }] });
       const start = "2026-12-03T19:13:05Z", end = "2026-12-03T19:55:23Z", earlier = "2026-12-03T19:08:40Z";
-      const actions = ["download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0", "download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0",
-        "upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4"];
-      put("sign-job.json", { id: 88, run_id: 77, head_sha: pixel, started_at: start, completed_at: end,
-        steps: actions.map((action, i) => ({ number: i + 1, status: "completed", conclusion: "success", name: "Run actions/" + action })) });
+      const signJob = (download: string, upload: string) => put("sign-job.json", {
+        id: 88, run_id: 77, head_sha: pixel, started_at: start, completed_at: end,
+        steps: [`download-artifact@${download}`, `download-artifact@${download}`, `upload-artifact@${upload}`]
+          .map((action, i) => ({ number: i + 1, status: "completed", conclusion: "success", name: "Run actions/" + action })),
+      });
+      signJob("634f93cb2916e3fdff6788551b99b062d0335ce0", "330a01c490aca151604b8cf639adc76d48f6c5d4");
       const artifact = (kind: string, id: number, created_at: string) => ({ id, name: "pixel-" + kind + "-1", created_at,
         digest: "sha256:" + digest(Buffer.from(String(id))), size_in_bytes: 90, expired: false,
         workflow_run: { id: 77, head_sha: pixel, head_branch: "main", repository_id: owner.id, head_repository_id: owner.id } });
@@ -725,8 +727,18 @@ sys.exit(2)
           `${start} SHA256 digest of downloaded artifact is ${item.digest.slice(7)}`,
         ].join("\n"));
       }
-      const uploadLog = `${end} SHA256 digest of uploaded artifact zip is ${signedReceipt.digest.slice(7)}\n${end} Artifact pixel-sign-1.zip successfully finalized. Artifact ID ${signedReceipt.id}\n`;
       const uploadStep = path.join(dir, "job-88-step-3.log");
+      const legacyLog = `${end} SHA256 digest of uploaded artifact zip is ${signedReceipt.digest.slice(7)}\n${end} Artifact pixel-sign-1.zip successfully finalized. Artifact ID ${signedReceipt.id}\n`;
+      fs.writeFileSync(uploadStep, legacyLog);
+      expect([select("build"), select("delivery"), select("sign")]).toEqual([42, 41, 45]);
+      const uploadLog = `${end} SHA256 digest of uploaded artifact is ${signedReceipt.digest.slice(7)}\n${end} Artifact pixel-sign-1 successfully finalized. Artifact ID ${signedReceipt.id}\n`;
+      signJob("a".repeat(40), "v7");
+      fs.writeFileSync(uploadStep, uploadLog);
+      expect(() => select("build")).toThrow();
+      expect(() => select("sign")).toThrow();
+      signJob("9000827ccba6bdab643e8b6fd33ac0654aef8333", "cf430e030ddbb5b0abf93d22962f4752f3646cd9");
+      fs.writeFileSync(uploadStep, uploadLog.replace("pixel-sign-1 ", "pixel-sign-1.zip "));
+      expect(() => select("sign")).toThrow();
       fs.writeFileSync(uploadStep, uploadLog);
       expect([select("build"), select("delivery"), select("sign")]).toEqual([42, 41, 45]);
       const readStep = path.join(dir, "job-88-step-2.log");

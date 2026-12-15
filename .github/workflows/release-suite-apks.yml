@@ -83,14 +83,14 @@ jobs:
           set -euo pipefail
           test "$NATIVE_ONLY" = true
           python3 scripts/ci/native_update.py authorize
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
         with:
           cache-disabled: true
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: ${{ inputs.include_headless_core && 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1' || 'platform-tools platforms;android-36 build-tools;36.0.0' }}
           log-accepted-android-sdk-licenses: false
@@ -98,7 +98,7 @@ jobs:
         if: inputs.include_headless_core
         shell: bash
         run: printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         if: inputs.include_headless_core
         with:
           python-version: "3.12"
@@ -345,7 +345,7 @@ jobs:
               exit 1
             fi
           done
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: suite-apks-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/unsigned-apks
@@ -367,15 +367,15 @@ jobs:
           sparse-checkout: |
             apps/app/aosp/signing/release-signer.json
           persist-credentials: false
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: suite-apks-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/unsigned-apks
@@ -491,7 +491,7 @@ jobs:
           cp "$unsigned/build-manifest.json" "$signed/build-manifest.json"
           (cd "$signed" && LC_ALL=C sha256sum "${outputs[@]}" > SHA256SUMS.txt)
           (cd "$signed" && sha256sum -c SHA256SUMS.txt)
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: suite-apks-signed-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-apks
@@ -514,15 +514,15 @@ jobs:
             scripts/ci
             apps/app/aosp/signing/release-signer.json
           persist-credentials: false
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: suite-apks-signed-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-apks
