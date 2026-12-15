@@ -552,8 +552,7 @@ describe("Account story specifications", () => {
     expect(scene.agentResidentStarts).toEqual([false, false]);
   });
 
-  // spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds"
-  it("counts an in-flight check toward the ten-second recheck gap across a clock rollback", async () => {
+  it('counts a pending check across a clock rollback (spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds")', async () => {
     const { scene, runtime, wait, stepClock } = await startAccountRuntime();
     await wait(Binding.Machine, (s) => s.status === "Bound");
     const read = deferred();
@@ -624,7 +623,6 @@ describe("Account story specifications", () => {
     expect(clearedWhileHeld.state.why).toBe("ForChange");
   });
 
-  // spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it"
   async function cancelJoin() {
     const run = await startAccountRuntime({ agentState: "unavailable" });
     const { scene, runtime, wait } = run;
@@ -646,6 +644,22 @@ describe("Account story specifications", () => {
       read.release();
     }
   }
+
+  it('rejoins the running agent after a cancelled join (spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it")', async () => {
+    const { runtime, scene, wait, stepClock } = await cancelJoin();
+    await stepClock(Resident.livenessGap);
+    const left = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(left).toMatchObject({ phase: "Down", why: "LeftRunning" });
+    expect(scene.agentState).toBe("running");
+    expect(scene.agentStopCalls).toBe(0);
+    const joined = await runtime.runPromise(Resident.Machine.use((m) =>
+      m.send({ type: "start", found: true, origin: "ByOwner" }, From.signInChange)));
+    const up = await wait(Resident.Machine, (s) => s.phase === "Up");
+    expect(up.launch).toBe(left.launch + 1);
+    expect(up.launch).toBe(joined.state.launch);
+    expect(scene.agentResidentStarts).toEqual([]);
+    expect(scene.agentStopCalls).toBe(0);
+  });
 
   const holders: Resident.Changer[] = ["SignInChange", "KeyChange", "UpdatePause"];
   it.each(holders)('waits for a cancelled join to stop before acknowledging %s (spec/app/account/index.md, "Story: Change what the agent runs on")', async (by) => {
