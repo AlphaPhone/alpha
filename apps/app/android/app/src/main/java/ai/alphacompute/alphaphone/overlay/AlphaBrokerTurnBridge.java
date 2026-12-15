@@ -192,6 +192,10 @@ public final class AlphaBrokerTurnBridge {
         );
     }
 
+    public boolean hasCachedRoom(TurnScope scope, String conversationId) {
+        return !cachedRoomId(scope, conversationId).isEmpty();
+    }
+
     String cachedRoomId(TurnScope scope, String conversationId) {
         if (scope == null || !scope.isValid() || conversationId == null || conversationId.isBlank()) return "";
         synchronized (roomLock) {
@@ -261,6 +265,29 @@ public final class AlphaBrokerTurnBridge {
         if (presenter == null) return null;
         return (title, detail, approveLabel, cancelLabel, choose) ->
             presenter.showReview(null, "browser", title, detail, approveLabel, cancelLabel, choose);
+    }
+
+    /** Returns whether a conversation turn can host a live phone-only Drive review card. */
+    public boolean canOfferDriveReview(
+        TurnScope scope,
+        AgentChannel channel,
+        String method,
+        String path,
+        byte[] body
+    ) {
+        if (reviewCoordinator == null || channel == null || reviewPresenter == null || body == null || body.length == 0) {
+            return false;
+        }
+        if (!AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) return false;
+        String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
+        if (convId == null || convId.isBlank() || cachedRoomId(scope, convId).isEmpty()) return false;
+        try {
+            JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            JSONObject metadata = payload.optJSONObject("metadata");
+            return !isMetadataSensitive(metadata) && !sensitiveCheck.test(metadata);
+        } catch (JSONException ignored) {
+            return false;
+        }
     }
 
     /** Enriches a conversation turn with device-action enrollment headers, pre-turn pending reviews, and streaming Drive review. */
@@ -519,7 +546,16 @@ public final class AlphaBrokerTurnBridge {
         private BoundRead read;
 
         public void bindReadReply(String request, String chat, long epoch, BooleanSupplier current, Consumer<String> publish) {
-            if (!streamed && !completed && read == null) read = new BoundRead(request, chat, epoch, current, publish);
+            if (!completed && read == null) read = new BoundRead(request, chat, epoch, current, publish);
+        }
+
+        public boolean hasDriveReview() {
+            return driveReview != null;
+        }
+
+        public JSONObject terminalEvent() {
+            flushSseLine();
+            return terminalEvent;
         }
 
         private PreparedTurn(
@@ -666,8 +702,7 @@ public final class AlphaBrokerTurnBridge {
             BooleanSupplier stillCurrent = () -> (current == null || current.getAsBoolean()) && visit.current().getAsBoolean();
             if (channel == null || !stillCurrent.getAsBoolean()) return;
             JSONObject root = terminalEvent;
-            if (!streamed) {
-                if (unaryReplyBody == null || unaryReplyBody.length == 0) return;
+            if (root == null && unaryReplyBody != null && unaryReplyBody.length > 0) {
                 try {
                     root = new JSONObject(new String(unaryReplyBody, StandardCharsets.UTF_8));
                 } catch (JSONException ignored) {

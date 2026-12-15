@@ -91,6 +91,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("`NOTES_GET`");
     expect(character.system).toContain("`new-reminder`");
     expect(character.system).toContain("open `google` with `VIEWS`");
+    expect(character.system).toContain("DRIVE_STORAGE_QUOTA");
   });
 
   it("declares the GUI back view via withBackNavigationView on a plugin loaded before @elizaos/agent/views", () => {
