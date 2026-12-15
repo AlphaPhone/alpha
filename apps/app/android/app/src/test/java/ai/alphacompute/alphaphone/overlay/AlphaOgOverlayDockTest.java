@@ -329,6 +329,7 @@ public final class AlphaOgOverlayDockTest {
         List<String> calls = new ArrayList<>();
         VoiceStateRecorder listener = new VoiceStateRecorder();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             if ("startRecording".equals(method)) {
                 try {
@@ -525,6 +526,7 @@ public final class AlphaOgOverlayDockTest {
         var controller = AlphaFloatingOverlayController.shared(app);
         var client = controller.chatClientForTest();
         controller.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             if ("startRecording".equals(method)) resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
             else if ("cancelRecording".equals(method) || "stopPlayback".equals(method)) resolve.accept(new JSONObject());
             return true;
@@ -1242,6 +1244,7 @@ public final class AlphaOgOverlayDockTest {
         var words = new ArrayList<String>();
         var result = new java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<JSONObject>>();
         controller.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             switch (method) {
                 case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));

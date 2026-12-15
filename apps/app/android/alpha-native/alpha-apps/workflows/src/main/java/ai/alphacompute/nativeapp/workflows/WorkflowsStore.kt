@@ -485,6 +485,50 @@ class WorkflowsStore(
         return reply.stopConfirmed
     }
 
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    internal suspend fun canOfferApproval(item: PendingApprovalItem, current: () -> Boolean): Boolean {
+        if (item.source != ApprovalSource.WORKFLOW_EXECUTION) return false
+        fun live() = current() && agentClient.isLive && item.waiting(nowProvider()) &&
+            uiState.value.approvals.any { it === item }
+        val pending = agentClient.readNoticeApprovals(
+            item.workflowId ?: return false, item.runId ?: return false, item.workflowVersionId ?: return false,
+            offering = true, current = ::live,
+        )
+        return pending?.contains(item) == true
+    }
+
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    internal suspend fun openApprovalNotice(
+        tap: ApprovalTap,
+        current: () -> Boolean,
+        matches: suspend (PendingApprovalItem) -> Boolean?,
+    ): TapOpening {
+        val shown = uiState.value
+        fun live() = current() && agentClient.isLive && uiState.value === shown
+        if (!shown.readyForNotice() || !live()) return TapOpening.DEFERRED
+        val latest = agentClient.readNoticeApprovals(
+            tap.workflowId, tap.runId, tap.versionId, offering = false, current = ::live,
+        ) ?: return TapOpening.DEFERRED
+        for (row in latest) {
+            if (!row.waiting(nowProvider())) continue
+            val exact = matches(row) ?: return TapOpening.DEFERRED
+            if (!live()) return TapOpening.DEFERRED
+            if (!exact) continue
+            val item = shown.approvals.singleOrNull { it == row } ?: return TapOpening.DEFERRED
+            val now = nowProvider()
+            if (!item.waiting(now)) break
+            val review = ApprovalReview(item, now, tap.token)
+            val next = shown.copy(review = review, filters = WorkflowFilters(tab = WorkflowsTab.APPROVALS), statusNotice = null)
+            return if (_uiState.compareAndSet(shown, next)) TapOpening.OPENED else TapOpening.DEFERRED
+        }
+        return TapOpening.GONE
+    }
+
+    internal fun noticeUnavailable(ended: Boolean) {
+        _uiState.update { it.copy(statusNotice = if (ended) "This workflow approval is no longer available."
+            else "Couldn’t verify this approval. Refresh Workflows to try again.") }
+    }
+
     fun openReview(item: PendingApprovalItem): Boolean {
         val state = uiState.value
         val now = nowProvider()

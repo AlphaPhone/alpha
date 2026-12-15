@@ -3,6 +3,8 @@ package ai.alphacompute.nativeapp.workflows
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.WorkflowNoticeChannel
+import ai.alphacompute.nativeapp.common.ipc.isWorkflowTap
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
@@ -51,6 +53,7 @@ internal class WorkflowsTask(application: Application) : AndroidViewModel(applic
 
     inner class Account(val session: ResidentSession) {
         val scope = CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job]))
+        val notices = WorkflowApprovalNotices()
         private val database = AlphaWorkflowsCacheDatabase(getApplication<Application>(), session)
         val store = WorkflowsStore(
             WorkflowsAgentClient(probe.forSession(session)),
@@ -91,6 +94,9 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private val account get() = task.account.value?.takeIf { it.session === transport.ownerSession.value }
     private var isActivityResumed by mutableStateOf(false)
     private var topResumed by mutableStateOf(false)
+    private var noticeLaunch by mutableStateOf<Intent?>(null)
+    private var windowFocused by mutableStateOf(false)
+    private var noticeReview by mutableStateOf<ApprovalReview?>(null)
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
     private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
@@ -107,7 +113,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "workflows")
-        if (savedInstanceState == null) task.pendingIntent = intent
+        if (intent?.isWorkflowTap() == true) noticeLaunch = intent
+        else if (savedInstanceState == null) task.pendingIntent = intent
         lifecycleScope.launch {
             task.account.collect { current ->
                 screenFrames.leave()
@@ -138,6 +145,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         AlphaAppTheme(themeMode = activeThemeMode) {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { WorkflowsContextBuilder.fromState(uiState) }
+            NoticeDelivery(store, uiState)
 
             LaunchedEffect(uiState.approvals, isActivityResumed) {
                 if (!isActivityResumed) return@LaunchedEffect
@@ -208,6 +216,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                     onUpdateDraft = store::updateEditorDraft,
                     onCloseEditor = store::closeEditor,
                     onClearNotice = store::clearStatusNotice,
+                    onNoticeReview = { noticeReview = it },
                 )
             }
 
@@ -218,12 +227,52 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
         }
     }
 
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    @Composable
+    private fun NoticeDelivery(store: WorkflowsStore, state: WorkflowsUiState) {
+        val current = account?.takeIf { it.store === store } ?: return
+        val review = noticeReview?.takeIf { it === state.review }
+        val launch = noticeLaunch
+        val foreground = isActivityResumed && topResumed
+        val ready = foreground && windowFocused && state.readyForNotice()
+        LaunchedEffect(current, foreground, review) {
+            if (!foreground || review == null) return@LaunchedEffect
+            WorkflowNoticeChannel.visit(this@WorkflowsActivity, current.session, {
+                isActivityResumed && topResumed && account === current && noticeReview === review &&
+                    store.uiState.value.review === review
+            }) { current.notices.seen(it, review) }
+        }
+        LaunchedEffect(current, ready, launch, state.approvals, state.incomplete) {
+            if (!ready || (launch == null && !current.notices.needsSync(state))) return@LaunchedEffect
+            fun active() = isActivityResumed && topResumed && hasWindowFocus() && account === current &&
+                store.uiState.value.readyForNotice() && noticeLaunch === launch
+            val connected = WorkflowNoticeChannel.visit(this@WorkflowsActivity, current.session, ::active) { channel ->
+                if (launch != null) {
+                    if (current.notices.open(channel, store, launch, ::active)) {
+                        if (noticeLaunch === launch) {
+                            launch.data = null
+                            noticeLaunch = null
+                        }
+                    } else if (active()) store.noticeUnavailable(false)
+                } else {
+                    current.notices.sync(channel, store, state) { active() && store.uiState.value.approvals == state.approvals }
+                }
+            }
+            if (!connected && launch != null && active()) store.noticeUnavailable(false)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         screenFrames.leave()
         screenFrames.pills.foregroundChanged(isActivityResumed && topResumed)
         screenRendered(null)
         setIntent(intent)
+        noticeLaunch = intent.takeIf { it.isWorkflowTap() }
+        if (noticeLaunch != null) {
+            task.pendingIntent = null
+            return
+        }
         account?.store?.dismissReview()
         task.pendingIntent = intent
         if (isActivityResumed) refreshSession()
@@ -287,6 +336,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        windowFocused = hasFocus
         currentScreen()
     }
 

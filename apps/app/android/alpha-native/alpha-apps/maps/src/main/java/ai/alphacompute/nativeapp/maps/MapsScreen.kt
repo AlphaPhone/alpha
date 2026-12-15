@@ -50,20 +50,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DirectionsTransit
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Place
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -158,8 +154,6 @@ internal fun MapsScreen(
     onClearSearch: () -> Unit,
     onPanAndZoom: (dx: Float, dy: Float, zoomFactor: Float, tileSize: Double) -> Unit,
     onZoomIn: () -> Unit,
-    onZoomOut: () -> Unit,
-    onSetMapStyle: (MapTileStyle) -> Unit,
     onRecenterGps: () -> Unit,
     onLongPressMap: (GeoPoint) -> Unit,
     onSelectPlace: (MapPlace) -> Unit,
@@ -183,11 +177,13 @@ internal fun MapsScreen(
     val colors = MaterialTheme.colorScheme
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val floatingSurface = if (isDark) FloatingDarkSurface else Color.White
-    val tileStyle = uiState.mapStyle ?: if (isDark) MapTileStyle.DARK else MapTileStyle.LIGHT
+    val tileStyle = if (isDark) MapTileStyle.DARK else MapTileStyle.LIGHT
     SideEffect { onScreenRendered(tileStyle) }
     val pane = uiState.searchPane?.takeIf { uiState.activeSheet == MapsSheet.NONE }
     val plane = remember(tileStyle, uiState.cameraCenter, uiState.zoom, uiState.googleMapMissing, uiState.selectedPlace) { Any() }
     var drawn by remember(plane) { mutableStateOf(false) }
+    val canvasVisit = remember(placements, uiState.googleMapMissing, uiState.selectedPlace) { Any() }
+    var centered by remember(plane, uiState.userFix) { mutableStateOf(false) }
     val info = if (drawn && uiState.activeSheet == MapsSheet.NONE) MapsPlacement.Credits(plane) else null
     if (credits != null) {
         if (credits.button != info || credits.from.state !== uiState) {
@@ -221,13 +217,16 @@ internal fun MapsScreen(
             uiState = uiState,
             tileStyle = tileStyle,
             tileLoader = tileLoader,
-            onDrawn = { drawn = it },
+            onDrawn = { complete, dot ->
+                drawn = complete
+                centered = complete && dot
+            },
             renderTileSize = renderTileSize,
             onPanAndZoom = { dx, dy, zoomFactor -> onPanAndZoom(dx, dy, zoomFactor, renderTileSize) },
             onZoomIn = onZoomIn,
             onLongPressMap = onLongPressMap,
             // Resize the canvas itself so drawing and long presses agree about the visible center.
-            modifier = Modifier.fillMaxSize().padding(bottom = bottomInset),
+            modifier = Modifier.fillMaxSize().padding(bottom = bottomInset).trackMapsPlacement(placements, MapsPlacement.Canvas),
         )
 
         Box(
@@ -330,7 +329,7 @@ internal fun MapsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Surface(
-                        modifier = Modifier.weight(1f, fill = false).then(
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp).then(
                             if (info == null) Modifier else Modifier
                                 .trackMapsPlacement(placements, info)
                                 .heightIn(min = 48.dp)
@@ -339,6 +338,7 @@ internal fun MapsScreen(
                         ),
                         shape = RoundedCornerShape(14.dp),
                         color = floatingSurface.copy(alpha = 0.92f),
+                        contentColor = colors.onSurface,
                         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
                         shadowElevation = 2.dp,
                     ) {
@@ -353,41 +353,13 @@ internal fun MapsScreen(
                         )
                     }
 
-                    if (!uiState.isNavigating) {
-                        Surface(
-                            shape = CircleShape,
-                            color = floatingSurface,
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                        ) {
-                            Row {
-                                val zoomIn = MapsPlacement.Button.ZOOM_IN
-                                IconButton(
-                                    onClick = onZoomIn,
-                                    enabled = uiState.zoom < MapsProjection.MAX_ZOOM,
-                                    modifier = Modifier.trackMapsPlacement(placements, zoomIn).size(40.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = zoomIn.label)
-                                }
-                                val zoomOut = MapsPlacement.Button.ZOOM_OUT
-                                IconButton(
-                                    onClick = onZoomOut,
-                                    enabled = uiState.zoom > MapsProjection.MIN_ZOOM,
-                                    modifier = Modifier.trackMapsPlacement(placements, zoomOut).size(40.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Remove, contentDescription = zoomOut.label)
-                                }
-                                val otherStyle = tileStyle.alternate()
-                                IconButton(
-                                    onClick = { onSetMapStyle(otherStyle) },
-                                    modifier = Modifier.trackMapsPlacement(placements, MapsPlacement.Button.STYLE).size(40.dp),
-                                ) {
-                                    val icon = if (otherStyle == MapTileStyle.DARK) Icons.Rounded.DarkMode else Icons.Rounded.LightMode
-                                    Icon(icon, contentDescription = otherStyle.buttonLabel())
-                                }
-                            }
-                        }
-                    }
+                    val recenter = info != null && uiState.locationPermissionGranted && !uiState.isLocatingUser &&
+                        uiState.emptyMapSearch && (pane == null || pane.size == MapsPlacement.Resize.PEEK)
                     FloatingLocateButton(
+                        modifier = if (recenter) Modifier.trackMapsPlacement(
+                            placements, MapsPlacement.Recenter(canvasVisit, uiState.userFix.takeIf { centered }),
+                        ) else Modifier,
+                        description = if (recenter) RECENTER_LABEL else "Center on my location",
                         isFollowing = uiState.isFollowingUser,
                         isLocating = uiState.isLocatingUser,
                         surfaceColor = floatingSurface,
@@ -533,7 +505,7 @@ private fun MapsSlippyCanvas(
     uiState: MapsUiState,
     tileStyle: MapTileStyle,
     tileLoader: AndroidMapsTileLoader,
-    onDrawn: (Boolean) -> Unit,
+    onDrawn: (Boolean, Boolean) -> Unit,
     renderTileSize: Double,
     onPanAndZoom: (dx: Float, dy: Float, zoomFactor: Float) -> Unit,
     onZoomIn: () -> Unit,
@@ -631,7 +603,7 @@ private fun MapsSlippyCanvas(
             }
         }
 
-        onDrawn(placements.isNotEmpty() && missing.isEmpty())
+        val complete = placements.isNotEmpty() && missing.isEmpty()
         tileLoader.requestVisible(missing)
         val route = uiState.activeRoute
         if (route != null && route.geometry.size >= 2) {
@@ -713,6 +685,7 @@ private fun MapsSlippyCanvas(
             drawCircle(color = Color.White, radius = 3.5f, center = Offset(sx, sy))
         }
 
+        var centered = false
         val userLoc = uiState.userLocation
         if (userLoc != null) {
             val (ux, uy) = MapsProjection.latLngToScreenOffset(
@@ -723,10 +696,12 @@ private fun MapsSlippyCanvas(
                 viewportHeightPx = size.height,
                 tileSize = renderTileSize,
             )
-            drawCircle(color = gpsHaloColor.copy(alpha = 0.24f), radius = 30f, center = Offset(ux, uy))
+            drawCircle(color = gpsHaloColor.copy(alpha = 0.24f), radius = MAP_DOT_RADIUS, center = Offset(ux, uy))
             drawCircle(color = Color.White, radius = 12f, center = Offset(ux, uy))
             drawCircle(color = gpsDotColor, radius = 8.5f, center = Offset(ux, uy))
+            centered = (Offset(ux, uy) - center).getDistance() <= 1f
         }
+        onDrawn(complete, centered)
     }
 }
 
@@ -820,6 +795,7 @@ internal fun FloatingSearchBar(
             .height(52.dp),
         shape = CircleShape,
         color = surfaceColor,
+        contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outlineVariant),
         shadowElevation = 4.dp,
     ) {
@@ -839,7 +815,7 @@ internal fun FloatingSearchBar(
             } else if (onOpen != null) {
                 val open = MapsPlacement.Button.OPEN_SEARCH
                 IconButton(onClick = onOpen, modifier = Modifier.trackMapsPlacement(placements, open)) {
-                    Icon(Icons.Rounded.Search, contentDescription = open.label)
+                    Icon(Icons.Rounded.Search, contentDescription = open.label, tint = colors.onSurface)
                 }
             } else {
                 Icon(
@@ -931,6 +907,7 @@ private fun SavedPlacesChipRow(
                 modifier = Modifier.widthIn(min = 48.dp, max = 240.dp).heightIn(min = 48.dp),
                 shape = CircleShape,
                 color = surfaceColor,
+                contentColor = colors.onSurface,
                 border = BorderStroke(1.dp, colors.outlineVariant),
                 shadowElevation = 2.dp,
             ) {
@@ -975,6 +952,7 @@ internal fun MapsStatusCard(
             .padding(horizontal = 6.dp),
         shape = RoundedCornerShape(18.dp),
         color = surfaceColor,
+        contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outlineVariant),
         shadowElevation = 4.dp,
     ) {
@@ -1027,14 +1005,17 @@ private fun FloatingLocateButton(
     isLocating: Boolean,
     surfaceColor: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    description: String = "Center on my location",
 ) {
     val colors = MaterialTheme.colorScheme
     val active = isFollowing || isLocating
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(50.dp),
+        modifier = modifier.size(50.dp),
         shape = CircleShape,
         color = if (active) AlphaElectricBlue else surfaceColor,
+        contentColor = if (active) Color.White else colors.onSurface,
         border = if (active) null else BorderStroke(1.dp, colors.outlineVariant),
         shadowElevation = 4.dp,
     ) {
@@ -1048,7 +1029,7 @@ private fun FloatingLocateButton(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.MyLocation,
-                    contentDescription = "Center on my location",
+                    contentDescription = description,
                     tint = if (active) Color.White else colors.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1071,6 +1052,7 @@ private fun ActiveNavigationBanner(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = AlphaElectricBlue,
+        contentColor = Color.White,
         shadowElevation = 4.dp,
     ) {
         Column(

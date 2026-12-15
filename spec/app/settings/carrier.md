@@ -78,7 +78,44 @@ with the identifier read idle under its last ticket. Only while the phone
 shows that untouched guidance can standalone Settings offer Back to General
 to Ask Alpha. Asking for identifiers ends the offer even if the read fails.
 
+For a separate Settings app, Core accepts a private read only from the
+signed standalone or native Settings app in the same Android user. Core checks the
+same focused, unlocked visit before reading and before returning the
+answer. Losing focus or leaving the visit retires the request even after
+Settings comes back. The launcher uses its own foreground read. Opening
+Android's SIM, access point or voicemail settings needs no private read.
+
+In native Settings the owner opens Carrier & SIM setup under System.
+Opening the page reads nothing. It offers no Ask Alpha controls or screen
+capture. Only the owner can show or refresh the identifiers, request the
+EID separately, or copy a displayed identifier. The page forgets every
+value on leaving the foreground, including during an Android handoff.
+
 ```quint
+pure val callerValues = Set("ai.alphacompute.settings", "ai.alphacompute.os.settings",
+  "ai.alphacompute.alphaphone", "ai.alphacompute.phone", "")
+pure val requestedVisitValues = Set(-1, 0, 1)
+pure val currentVisitValues = requestedVisitValues
+
+pure def settingsReader(caller: str): bool =
+  caller == "ai.alphacompute.settings" or caller == "ai.alphacompute.os.settings"
+
+pure def carrierBridgeAdmits(caller: str, signedAlone: bool, sameUser: bool, unlocked: bool,
+    requestedVisit: int, currentVisit: int): bool =
+  settingsReader(caller) and signedAlone and sameUser and unlocked and
+    requestedVisit >= 0 and currentVisit == requestedVisit
+
+pure def lawPrivateReadsNeedTheCurrentSettingsVisit(caller: str, signedAlone: bool, sameUser: bool,
+    unlocked: bool, requestedVisit: int, currentVisit: int): bool =
+  carrierBridgeAdmits(caller, signedAlone, sameUser, unlocked, requestedVisit, currentVisit) implies
+    ((caller == "ai.alphacompute.settings" or caller == "ai.alphacompute.os.settings") and
+      signedAlone and sameUser and unlocked and currentVisit >= 0 and currentVisit == requestedVisit)
+
+pure def lawTheSameUnlockedSettingsVisitCanRead(requestedVisit: int): bool =
+  requestedVisit >= 0 implies
+    (carrierBridgeAdmits("ai.alphacompute.settings", true, true, true, requestedVisit, requestedVisit) and
+      carrierBridgeAdmits("ai.alphacompute.os.settings", true, true, true, requestedVisit, requestedVisit))
+
 pure def canShow(s: Carrier, by: Sender): bool = answers(by) and not(s.showing)
 
 pure def show(s: Carrier, by: Sender): Carrier = forgotten(true, s)

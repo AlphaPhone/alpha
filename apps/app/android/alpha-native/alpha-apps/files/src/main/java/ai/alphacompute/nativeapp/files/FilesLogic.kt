@@ -131,6 +131,7 @@ sealed interface QuickPreviewState {
         override val entry: FileEntry,
         val text: String,
         val truncated: Boolean,
+        internal val fromListing: Boolean = false,
     ) : QuickPreviewState
 
     data class Image(
@@ -650,6 +651,7 @@ class FilesStore(
     }
 
     fun setLoading(loading: Boolean) {
+        if (loading) retireListedText()
         _uiState.update {
             it.copy(
                 listing = if (loading) FilesListing.LOADING else FilesListing.READY,
@@ -773,6 +775,7 @@ class FilesStore(
     }
 
     fun replaceEntries(entries: List<FileEntry>) {
+        retireListedText()
         _uiState.update {
             it.copy(entries = entries, listing = FilesListing.READY, selection = null, selectionOperation = null,
                 trashMarked = emptySet(), reviewingErase = false)
@@ -983,6 +986,10 @@ class FilesStore(
 
     internal fun setPreviewState(preview: QuickPreviewState) {
         _uiState.update { it.copy(previewState = preview, resolvingDocument = false, selectedInfoEntry = null, menu = null, selection = null, selectionOperation = null) }
+    }
+
+    private fun retireListedText() {
+        if ((_uiState.value.previewState as? QuickPreviewState.Text)?.fromListing == true) closePreview()
     }
 
     fun closePreview() {

@@ -2132,7 +2132,8 @@ public final class AlphaSuitePolicyTest {
             "com.example.files", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
             ThinNotesObservation.APP_ACTION);
         for (String label : List.of("Open volume in position 2", "Open folder in position 2", "Open PDF in position 2",
-            "Open image in position 2", "Open audio in position 2", "Open video in position 2", "Go to folder in path position 2")) {
+            "Open image in position 2", "Open audio in position 2", "Open video in position 2", "Open text in position 2",
+            "Go to folder in path position 2")) {
             String position = retry.replace("Retry", label);
             var positionOffer = ThinNotesObservation.offer(files, position);
             assertNotNull(positionOffer);
@@ -2158,6 +2159,7 @@ public final class AlphaSuitePolicyTest {
         }
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open pdf in position 2")));
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open Image in position 2")));
+        assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open Text in position 2")));
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open Audio in position 2")));
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open Video in position 2")));
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "go to folder in path position 2")));
@@ -2971,6 +2973,15 @@ public final class AlphaSuitePolicyTest {
             {"protocol":"ai.alphacompute.screen.v1","view":"camera","layer":"camera-mode","revision":8,
              "controls":[{"role":"button","label":"%s","id":"%s"}]}
             """;
+        var app = camera.app();
+        var wrongPackage = new ThinNotesObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
+            photos.app().applicationId(), app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), false),
+            ThinNotesObservation.APP_ACTION);
+        String focus = template.formatted("Focus at center", handle);
+        assertNull(ThinNotesObservation.offer(camera, focus.replace("Focus at center", "focus at center")));
+        assertNull(ThinNotesObservation.offer(camera, focus.replace("Focus at center", "Focus at center ")));
+        String notice = "{\"role\":\"button\",\"label\":\"Dismiss camera message\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"}";
+        assertNull(ThinNotesObservation.offer(camera, focus.replace("]}", "," + notice + "]}")));
         for (String label : List.of("Dismiss camera message", "Focus at center")) {
             String offer = template.formatted(label, handle);
             assertEquals(List.of(new ThinNotesObservation.Control(handle, "button", label, null, false)),
@@ -2981,6 +2992,7 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(camera, offer.replace(",\"id\":\"" + handle + "\"", "")));
             assertNull(ThinNotesObservation.offer(camera, offer.replace("\"role\":\"button\"", "\"role\":\"button\",\"disabled\":true")));
             assertNull(ThinNotesObservation.offer(camera, offer.replace("\"role\":\"button\"", "\"role\":\"button\",\"value\":\"private\"")));
+            assertNull(ThinNotesObservation.offer(wrongPackage, offer));
             assertNull(ThinNotesObservation.offer(wrongCarrier, offer));
             assertNull(ThinNotesObservation.offer(photos, offer.replace("\"view\":\"camera\"", "\"view\":\"photos\"")));
         }
@@ -4122,8 +4134,11 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Search Maps", "Back", "Coffee", "Raise the search", "Map credits", "Food", "Gas", "Pharmacy", "Groceries", "Gym"),
             empty.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(otherCarrier, categories));
-        var recenter = categories.replace("Coffee", "Recenter");
+        var recenter = categories.replace("Coffee", "Recenter").replace("Raise the search", "Show half the search");
         assertNotNull(ThinNotesObservation.offer(maps, recenter));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Recenter", "recenter")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Show half the search", "Raise the search")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Show half the search", "Lower the search")));
         assertNull(ThinNotesObservation.offer(otherCarrier, recenter));
         assertNull(ThinNotesObservation.offer(maps, recenter.replace("Recenter", "Recenter on home")));
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace("Map credits", "Recenter")));
@@ -5257,6 +5272,22 @@ public final class AlphaSuitePolicyTest {
             {"role":"button","label":"Attach media","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}
             """;
         String full = composer.formatted(String.join(",", field, back.replace("Back to chats", "Back to conversations"), options, attach));
+        String info = options.replace("Conversation options", "Conversation info").replace("644ec0a6", "644ec0a7");
+        String withInfo = full.replace(options, options + "," + info);
+        var infoOffer = ThinNotesObservation.offer(slack, withInfo);
+        assertNotNull(infoOffer);
+        assertEquals(5, infoOffer.controls().size());
+        assertNull(ThinNotesObservation.offer(telegram, withInfo.replace("slack", "telegram")));
+        String closeInfo = composer.replace("slack-composer", "slack-info").formatted(info.replace("Conversation info", "Close channel info"));
+        var details = ThinNotesObservation.offer(slack, closeInfo);
+        assertNotNull(details);
+        assertEquals("Conversation info", details.publicTitle());
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("Close channel info", "View profile")));
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("\"button\"", "\"field\"")));
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("\"controls\":[", "\"controls\":[" + field + ",")));
+        assertNull(ThinNotesObservation.offer(slack, closeInfo.replace("\"controls\":", "\"title\":\"Private channel\",\"controls\":")));
+        assertNull(ThinNotesObservation.offer(telegram, closeInfo.replace("\"view\":\"slack\"", "\"view\":\"telegram\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION), closeInfo));
         String chooser = composer.replace("slack-composer", "slack-attachments").formatted(attach.replace("Attach media", "Close attachments"));
         for (var profile : List.of(slack, telegram)) {
             String view = profile.app().id();

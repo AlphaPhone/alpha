@@ -53,7 +53,7 @@ import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search
 import { type ReactNode, type Ref, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { bindScreenControlVisit, bindScreenFill, screenControlVisit } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenMenu, useChatAttachments } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenMenu, useChatSheet } from "../assistant/thin-web-screen.ts";
 import { sized } from "../files/entries.vibe";
 import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
@@ -1565,7 +1565,7 @@ function ChatFooter({
   editing: { readonly id: number; readonly text: string } | undefined;
   replying: TelegramMessage | undefined;
   thinDraft: boolean;
-  thinAttach: ReturnType<typeof useChatAttachments>["trigger"];
+  thinAttach: ReturnType<typeof useChatSheet>["trigger"];
   botCommands: readonly TelegramBotCommand[];
   replyKeyboard: Extract<TelegramReplyMarkup, { readonly kind: "keyboard" }> | undefined;
   replyPlaceholder: string | undefined;
@@ -1714,7 +1714,7 @@ function ChatOverlays({
   canMessageProfile: boolean;
   forwarding: TelegramMessage | undefined;
   attaching: boolean;
-  thinClose: ReturnType<typeof useChatAttachments>["close"];
+  thinClose: ReturnType<typeof useChatSheet>["close"];
   replying: TelegramMessage | undefined;
   toast: string | undefined;
   photoPreview: { readonly src: string; readonly name: string } | undefined;
@@ -2321,7 +2321,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   const visit = standalone && cleanChat && profile === undefined && openedDocument === undefined && composable
     && state.kind !== "BroadcastChannel" && draft === "" && !searchingInChat && !shown.chatSearching && !pinBusy
     ? telegramChatVisit(shown) : undefined;
-  const attachments = useChatAttachments("telegram", visit, () => {
+  const attachments = useChatSheet("telegram-attachments", visit, () => {
     const latest = desk.shown.get();
     return visit !== undefined && !latest.chatSearching && telegramChatVisit(latest) === visit
       && ConversationMachine.composable(latest.conversation.state);

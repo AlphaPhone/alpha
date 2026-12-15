@@ -81,6 +81,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AlphaOsSettings">
 
+        <activity
+            android:name=".carrier.CarrierSetupActivity"
+            android:exported="false" />
+
         <!--
             Real Seeker / GrapheneOS-style AOSP System Settings homepage injection (IA_SETTINGS)
             plus direct launcher entry ("Alpha Settings") and deep-link route support.

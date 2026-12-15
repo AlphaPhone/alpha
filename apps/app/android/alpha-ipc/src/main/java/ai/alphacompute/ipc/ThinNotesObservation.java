@@ -77,12 +77,13 @@ public final class ThinNotesObservation {
     private static final String FILES_VOLUME_POSITION = "Open volume in position";
     private static final String FILES_PDF_POSITION = "Open PDF in position";
     private static final String FILES_IMAGE_POSITION = "Open image in position";
+    private static final String FILES_TEXT_POSITION = "Open text in position";
     private static final String FILES_AUDIO_POSITION = "Open audio in position";
     private static final String FILES_VIDEO_POSITION = "Open video in position";
     private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
     private static final List<String> FILES_LIBRARY_POSITION_PREFIXES = List.of(
         FILES_VOLUME_POSITION, FILES_FOLDER_POSITION, FILES_PDF_POSITION, FILES_IMAGE_POSITION, FILES_AUDIO_POSITION,
-        FILES_VIDEO_POSITION, FILES_ANCESTOR_POSITION);
+        FILES_VIDEO_POSITION, FILES_TEXT_POSITION, FILES_ANCESTOR_POSITION);
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
         "(?:" + String.join("|", FILES_LIBRARY_POSITION_PREFIXES) + ") [1-9][0-9]{0,8}");
     private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
@@ -912,6 +913,7 @@ public final class ThinNotesObservation {
             boolean slackSections = "slack-sections".equals(layer);
             boolean slackNewDm = SLACK_NEW_DM.equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
+            boolean slackInfo = "slack-info".equals(layer);
             boolean chatAttachments = "slack-attachments".equals(layer) || "telegram-attachments".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
             boolean mapsCredits = "maps-credits".equals(layer);
@@ -998,9 +1000,9 @@ public final class ThinNotesObservation {
             if (inboxSearch && (!inbox || controls.length() < 2)) return null;
             if (slackSections && (!slack || controls.length() > SLACK_LIST_FILTERS.size() + 3)) return null;
             if (slackNewDm && (!slack || controls.length() != SLACK_NEW_DM_ROLES.size())) return null;
-            if (slackThread && (!slack || controls.length() != 1)) return null;
+            if ((slackThread || slackInfo) && (!slack || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
-            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 4)) return null;
+            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > (slack ? 5 : 4))) return null;
             if (chatAttachments && (!(slack || telegram) || !layer.equals(profile.app().id() + "-attachments")
                 || controls.length() != 1)) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
@@ -1116,6 +1118,7 @@ public final class ThinNotesObservation {
                 case "messages-attachments" -> "Add to message";
                 case "slack-thread" -> "Thread";
                 case "slack-attachments", "telegram-attachments" -> "Attachments";
+                case "slack-info" -> "Conversation info";
                 case "telegram-chat" -> "Chat";
                 case "telegram-chat-options" -> "Chat options";
                 case "telegram-chat-search" -> "Search in chat";
@@ -1184,7 +1187,9 @@ public final class ThinNotesObservation {
                     if (id == null || control.length() != 3 || !role.equals(SLACK_NEW_DM_ROLES.get(label))) return null;
                 } else if (slackApp && SLACK_NEW_DM_ROLES.containsKey(label)) return null;
                 if ("Telegram options".equals(label) && !(telegramList && namedButton)) return null;
-                if ("Conversation options".equals(label) && !(slackApp && "slack-composer".equals(layer) && namedButton)) return null;
+                boolean slackTool = "Conversation options".equals(label) || "Conversation info".equals(label);
+                if (slackTool && !(slack && "slack-composer".equals(layer) && namedButton)) return null;
+                if (slackInfo != "Close channel info".equals(label) || (slackInfo && !namedButton)) return null;
                 if ("Attach media".equals(label) && !(composerBack != null && namedButton)) return null;
                 if (chatAttachments != "Close attachments".equals(label) || (chatAttachments && !namedButton)) return null;
                 if ("Message attachments".equals(label) && !(messageConversation && namedButton)) return null;
@@ -1354,8 +1359,10 @@ public final class ThinNotesObservation {
                 }
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
+                if ("Focus at center".equalsIgnoreCase(label.strip()) && !"Focus at center".equals(label)) return null;
                 if (("Dismiss camera message".equals(label) || "Focus at center".equals(label))
                     && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                        || !AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(profile.app().applicationId())
                         || !"camera-mode".equals(layer) || !namedButton)) return null;
                 if ("Open last photo".equalsIgnoreCase(label) || "Open last video".equalsIgnoreCase(label)) {
                     if (hasCameraCapture || AlphaCameraCaptureHandoff.kindFor(profile, layer, role, label) == null
@@ -1396,7 +1403,7 @@ public final class ThinNotesObservation {
                 String wireValue = repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = (telegram && id != null && "button".equals(role) && telegramChatTools(layer, label))
-                    || (slackApp && "Conversation options".equals(label)) || "Attach media".equals(label);
+                    || slackTool || "Attach media".equals(label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 boolean notesDone = finishesNotesEditor(profile, layer, role, label);
@@ -1494,7 +1501,8 @@ public final class ThinNotesObservation {
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
-                    || ("Recenter".equals(label) && (!canRecenter(profile, layer) || !namedButton))
+                    || ("Recenter".equalsIgnoreCase(label.strip())
+                        && (!"Recenter".equals(label) || !canRecenter(profile, layer) || !namedButton))
                     || ((mapsShare || mapsPlace && ("Back".equals(label) || "Share".equals(label))) && !namedButton)
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsPlace || mapsCredits)
                         || ((mapsSearch || mapsPlace) && control.length() != 3)
@@ -1659,7 +1667,11 @@ public final class ThinNotesObservation {
             if (mapsSearch && allowed.stream().filter(control -> MAPS_SEARCH_RESIZES.contains(control.label())).count() > 1) return null;
             if (mapsSearch && (lastMapResult > 0 || labels.contains("press Clear search"))
                 && (labels.contains("press Recenter") || allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label())))) return null;
-            if (labels.contains("press Recenter") && labels.contains("press Retry map")) return null;
+            // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
+            if (labels.contains("press Focus at center") && labels.contains("press Dismiss camera message")) return null;
+            // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+            if (labels.contains("press Recenter") && (labels.contains("press Retry map")
+                || labels.contains("press Raise the search") || labels.contains("press Lower the search"))) return null;
             if (mapsPlace && (labels.contains("press Map credits") || labels.contains("press Back") || labels.contains("press Share"))
                 && allowed.stream().noneMatch(control -> "Close place".equals(control.label()) && control.id() != null)) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;

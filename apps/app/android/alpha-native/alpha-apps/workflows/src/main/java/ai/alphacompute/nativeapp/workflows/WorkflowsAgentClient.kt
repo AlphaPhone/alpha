@@ -16,6 +16,7 @@ object WorkflowsApiRoutes {
     const val SCHEDULED_TASKS = "/api/scheduled-tasks?ownerVisibleOnly=1"
     const val APPROVALS_PENDING = "/api/approvals?state=pending&limit=50"
 
+    fun workflowDetail(id: String): String = "$WORKFLOWS/${enc(id)}"
     fun workflowActivate(id: String): String = "$WORKFLOWS/${enc(id)}/activate"
     fun workflowDeactivate(id: String): String = "$WORKFLOWS/${enc(id)}/deactivate"
     fun workflowRun(id: String): String = "$WORKFLOWS/${enc(id)}/run"
@@ -170,6 +171,28 @@ class WorkflowsAgentClient(
         WorkflowsJsonCodec.parseExecutionApprovals(
             read(WorkflowsApiRoutes.executionApprovals(run.id)), run.id, run.automationId, run.workflowVersionId,
         )
+
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    internal suspend fun readNoticeApprovals(
+        workflowId: String,
+        runId: String,
+        versionId: String,
+        offering: Boolean,
+        current: () -> Boolean,
+    ): List<PendingApprovalItem>? {
+        if (!current()) return null
+        val workflow = WorkflowsJsonCodec.parseSingleWorkflow(read(WorkflowsApiRoutes.workflowDetail(workflowId)))
+            ?: return null
+        if (!current() || workflow.id != workflowId) return null
+        if (workflow.removed || offering && workflow.versionId != versionId) return emptyList()
+        val run = WorkflowsJsonCodec.parseSingleExecution(
+            read(WorkflowsApiRoutes.executionDetail(runId)), workflowId, workflow.name,
+        ) ?: return null
+        if (!current() || run.id != runId || run.workflowVersionId != versionId) return null
+        if (!run.canStop) return emptyList()
+        val pending = fetchExecutionApprovals(run) ?: return null
+        return pending.takeIf { current() && it.all { item -> item.expiresAtMs != null } }
+    }
 
     suspend fun toggleTrigger(trigger: RoutineItem, enable: Boolean): RoutineItem? {
         if (!probe.isConnected) return null

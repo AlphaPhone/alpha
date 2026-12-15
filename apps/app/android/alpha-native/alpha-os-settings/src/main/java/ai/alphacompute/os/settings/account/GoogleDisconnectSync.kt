@@ -53,7 +53,7 @@ internal class GoogleDisconnectSync(private val bridge: SettingsPlatformBridge) 
     }
 
     suspend fun pause(owner: SignInAccountInfo, link: GoogleAccountLink, current: suspend () -> Boolean) {
-        if (!link.canUseCalendar) return
+        if (!link.capabilitiesKnown || !link.canUseCalendar) return
         val scope = owner.scope() ?: return
         val session = bridge.residentSession.value?.takeIf { it.ownerScope == scope } ?: return
         val before = control(session) ?: return
@@ -73,12 +73,11 @@ internal class GoogleDisconnectSync(private val bridge: SettingsPlatformBridge) 
         current: suspend () -> Boolean,
     ) {
         val scope = owner.scope() ?: return
-        if (links.all { it.capabilitiesKnown }) {
-            val readable = links.filter { it.canReadMail }.mapTo(mutableSetOf()) {
-                MailRevocation.link(scope, it.grantId, it.linkedAt, it.email)
-            }
-            bridge.reconcileMail(scope, readable, current)
+        if (links.any { !it.capabilitiesKnown }) return
+        val readable = links.filter { it.canReadMail }.mapTo(mutableSetOf()) {
+            MailRevocation.link(scope, it.grantId, it.linkedAt, it.email)
         }
+        bridge.reconcileMail(scope, readable, current)
         val key = digest("$scope:${owner.credentialId}")
         val receipt = bridge.calendarPause(key)?.split(':')?.takeIf { it.size == 3 } ?: return
         if (!current()) return

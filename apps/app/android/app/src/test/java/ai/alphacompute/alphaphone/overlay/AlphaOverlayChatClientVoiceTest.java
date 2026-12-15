@@ -1412,6 +1412,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         for (String refused : List.of("startRecording", "stopRecording", "transcribeLocalRecording")) {
             RecordingListener listener = new RecordingListener();
             AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 if (method.equals(refused)) return false;
                 if (method.equals("stopRecording")) resolve.accept(new JSONObject(java.util.Map.of("recordingId", "r")));
                 return true;
@@ -1433,6 +1434,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     private AlphaOverlayChatClient continuingClient(RecordingListener listener) {
         return new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             switch (method) {
                 case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
                     "recordingId", "second-part", "status", "recording")));
@@ -1522,6 +1524,31 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals(List.of("my calendar"), listener.transcripts);
             assertTrue(listener.drafts.isEmpty());
             assertTrue(client.recorderReleased());
+        }
+    }
+
+    // spec/app/voice/index.md, "The floating pill respects the sheet's draft and the active reading"
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void unresolvedAudioWithoutAPreviewKeepsLaterWordsUnsentInEitherOrder() {
+        for (boolean finished : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var prefix = new AlphaVoiceContinuation.Sender(() -> {});
+            try (var client = continuingClient(listener)) {
+                client.continueHandedOffVoice("", "", listener.transcripts::add, prefix.transport(), () -> true);
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(client.handoffPending());
+                if (finished) assertTrue(client.finishAmbientRecording());
+                prefix.complete(null);
+                ShadowLooper.shadowMainLooper().idle();
+                assertFalse(client.handoffConfirmed());
+                assertFalse(client.handoffPending());
+                if (!finished) assertTrue(client.finishAmbientRecording());
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(listener.transcripts.isEmpty());
+                assertEquals(List.of("my calendar"), listener.drafts);
+                assertTrue(client.recorderReleased());
+            }
         }
     }
 
@@ -1644,6 +1671,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var stop = new AtomicReference<Consumer<JSONObject>>();
             var starts = new AtomicInteger();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> {
                         starts.incrementAndGet();
@@ -1734,6 +1762,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var drain = new AtomicReference<Consumer<JSONObject>>();
         var prefix = new AlphaVoiceContinuation.Sender(() -> {});
         try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             switch (method) {
                 case "startRecording" -> starts.incrementAndGet();
                 case "cancelRecording" -> drain.set(resolve);
@@ -1763,6 +1792,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var acquired = new AtomicReference<Consumer<JSONObject>>();
         var finalWords = new AtomicReference<Consumer<JSONObject>>();
         try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             methods.add(method);
             switch (method) {
                 case "startRecording" -> acquired.set(resolve);
@@ -1793,6 +1823,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var starts = new ArrayList<Consumer<JSONObject>>();
         var stops = new ArrayList<Consumer<JSONObject>>();
         try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             if ("startRecording".equals(method)) starts.add(resolve);
             if ("cancelRecording".equals(method)) stops.add(resolve);
             return true;
@@ -1830,6 +1861,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var released = new ArrayList<String>();
         var attempt = new AtomicInteger();
         try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             switch (method) {
                 case "startRecording" -> {
                     String next = "draft-" + attempt.incrementAndGet();
@@ -1874,6 +1906,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var starts = new ArrayList<Consumer<JSONObject>>();
             var cancels = new ArrayList<Consumer<JSONObject>>();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> starts.add(resolve);
                     case "stopRecording" -> reject.accept("unavailable", "No recording is active");
@@ -1915,6 +1948,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         RecordingListener listener = new RecordingListener();
         var starts = new AtomicInteger();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             if (method.equals("startRecording")) starts.incrementAndGet();
             if (method.equals("cancelRecording")) resolve.accept(new JSONObject());
             if (method.equals("stopRecording")) resolve.accept(new JSONObject(java.util.Map.of("recordingId", "r")));
@@ -1991,6 +2025,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var opened = new AtomicReference<Consumer<JSONObject>>();
             var calls = new ArrayList<String>();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 calls.add(method);
                 if ("startRecording".equals(method)) opened.set(resolve);
                 else if ("cancelRecording".equals(method)) resolve.accept(new JSONObject());
@@ -2016,6 +2051,67 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    static boolean answerDeviceDecoder(String method, Consumer<JSONObject> resolve) {
+        if (!"localSpeechStatus".equals(method)) return false;
+        resolve.accept(new JSONObject(java.util.Map.of("ready", true, "execution", "device")));
+        return true;
+    }
+
+    // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer"
+    @Test
+    public void offlineRecorderWaitsForItsOwnFullDecoderAndNeverStartsAfterRetirement() {
+        for (var test : List.of("ready", "tts", "foreign", "coerced", "missing", "refused", "late", "timeout", "owner")) {
+            var listener = new RecordingListener();
+            var allowed = new AtomicBoolean(true);
+            var pending = new AtomicReference<Consumer<JSONObject>>();
+            var probe = new AtomicReference<String>();
+            var starts = new AtomicInteger();
+            var cancellations = new AtomicInteger();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                assertEquals("AlphaVoiceCloud", plugin);
+                switch (method) {
+                    case "localSpeechStatus" -> {
+                        assertEquals(id, options.opt("requestId"));
+                        assertEquals(false, options.opt("ttsOnly"));
+                        assertEquals(false, options.opt("replace"));
+                        probe.set(id);
+                        pending.set(resolve);
+                        if (test.equals("refused")) return false;
+                    }
+                    case "cancel" -> {
+                        assertEquals(probe.get(), options.opt("requestId"));
+                        cancellations.incrementAndGet();
+                        resolve.accept(new JSONObject());
+                    }
+                    case "startRecording" -> {
+                        starts.incrementAndGet();
+                        resolve.accept(new JSONObject(java.util.Map.of("status", "recording", "recordingId", id)));
+                    }
+                    case "cancelRecording" -> resolve.accept(new JSONObject());
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("conversation", "", listener.transcripts::add, null, allowed::get);
+                assertNotNull(test, pending.get());
+                assertEquals(test, 0, starts.get());
+                if (test.equals("late")) client.stopActiveVoiceSession();
+                if (test.equals("timeout")) ShadowLooper.shadowMainLooper().idleFor(java.time.Duration.ofSeconds(16));
+                if (test.equals("owner")) allowed.set(false);
+                JSONObject answer = new JSONObject(java.util.Map.of(
+                    "ready", test.equals("coerced") ? "true" : Boolean.TRUE,
+                    "execution", test.equals("foreign") ? "remote" : "device", "ttsOnly", test.equals("tts")));
+                pending.get().accept(test.equals("missing") ? new JSONObject() : answer);
+                answerDeviceDecoder("localSpeechStatus", pending.get());
+                assertEquals(test, test.equals("ready") ? 1 : 0, starts.get());
+                if (test.equals("late") || test.equals("timeout")) assertEquals(1, cancellations.get());
+                client.stopActiveVoiceSession();
+                assertTrue(test, client.recorderReleased());
+                assertTrue(test, listener.transcripts.isEmpty());
+            }
+        }
+    }
+
     @Test
     public void offlineVoiceBindsOnResumeAndReleasesOnlyWhenThatLaunchIsReplaced() {
         var channel = voiceChannel();
@@ -2024,6 +2120,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         var starts = new AtomicInteger();
         var cancels = new AtomicInteger();
         try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             switch (method) {
                 case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
                     "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
@@ -2073,6 +2170,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var recognition = new AtomicReference<Consumer<JSONObject>>();
             var discarded = new ArrayList<String>();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
                     case "stopRecording" -> resolve.accept(new JSONObject());
@@ -2134,6 +2232,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var released = new AtomicReference<Consumer<JSONObject>>();
             var recognized = new AtomicReference<Consumer<JSONObject>>();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
                         "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
@@ -2207,6 +2306,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var synth = new AtomicReference<Consumer<JSONObject>>();
             var release = new AtomicReference<Consumer<JSONObject>>();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
                         "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
@@ -2262,6 +2362,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var changed = new AtomicBoolean();
             var starts = new AtomicInteger();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
                         "recordingId", "mic-" + starts.incrementAndGet(), "status", "recording")));
@@ -2300,6 +2401,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void failedHandoffRecognitionKeepsOnlyADraftAndDoesNotSendPartialSpeech() {
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             if ("stopRecording".equals(method)) resolve.accept(new JSONObject());
             return true;
         });
@@ -2323,6 +2425,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         RecordingListener listener = new RecordingListener();
 
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             calls.add(plugin + "." + method);
             if ("startRecording".equals(method)) {
                 deferredStartResolve.set(resolve);
@@ -2384,6 +2487,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         AtomicReference<String> nextTranscript = new AtomicReference<>("Can you open alphacompute. AI in the browser, please?");
 
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             if ("startRecording".equals(method)) {
                 try {
                     resolve.accept(new JSONObject().put("recordingId", "rec-1"));
@@ -2440,6 +2544,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         List<String> carried = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             calls.add(plugin + "." + method);
             switch (method) {
                 case "startRecording" -> recordingStarts.add(resolve);
@@ -2790,6 +2895,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         List<Consumer<JSONObject>> recognition = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (answerDeviceDecoder(method, resolve)) return true;
             calls.add(plugin + "." + method);
             if ("startRecording".equals(method) || "stopRecording".equals(method)) {
                 try {
@@ -3958,6 +4064,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         for (String action : List.of("mute", "mute-again", "record")) {
             var calls = new CopyOnWriteArrayList<String>();
             try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", "mic", "status", "recording")));
                     case "cancelRecording" -> resolve.accept(new JSONObject());
@@ -4031,6 +4138,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var attempts = new AtomicInteger();
             var listener = new RecordingListener();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "synthesizeLocal" -> {
                         attempts.incrementAndGet();
@@ -4245,6 +4353,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             var played = new AtomicInteger();
             var starts = new AtomicInteger();
             try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "synthesizeLocal" -> {
                         assertTrue(read.compareAndSet(null, id));
@@ -4325,7 +4434,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     // spec/app/voice/index.md, "Story: Hold a spoken conversation"
     @Test
     public void localRecognitionKeepsOnlyAnOwnedFinalAfterConfirmedClose() throws Exception {
-        for (String test : List.of("auto", "manual", "cancel", "stale", "replaced", "failed-close", "fallback", "barge", "resume",
+        for (String test : List.of("auto", "manual", "cancel", "stale", "replaced", "failed-close", "fallback", "permission-denied", "barge", "resume",
             "empty-then-speech", "empty-on-finish", "released-locally", "wrong-close-id", "zero-duration", "bad-duration",
             "call-on-start", "call-active")) {
             var channel = voiceChannel();
@@ -4342,7 +4451,8 @@ public final class AlphaOverlayChatClientVoiceTest {
                 events.add(method);
                 switch (method) {
                     case "liveCaptureStatus" -> resolve.accept(new JSONObject(java.util.Map.of(
-                        "available", !test.equals("fallback"), "nativeTransport", true, "permission", true)));
+                        "available", !test.equals("fallback"), "nativeTransport", true, "permission", !test.equals("permission-denied"))));
+                    case "localSpeechStatus" -> answerDeviceDecoder(method, resolve);
                     case "startLiveCapture" -> {
                         token.set(options.optString("captureId"));
                         assertTrue(options.optBoolean("nativeAsr"));
@@ -4367,6 +4477,12 @@ public final class AlphaOverlayChatClientVoiceTest {
                 client.configureAgentForTest(() -> channel, null, null, 500L, 20L);
                 client.toggleVoiceInput(listener.transcripts::add);
                 assertEquals("Starting microphone...", listener.statusTexts.get(0));
+                if (test.equals("permission-denied")) {
+                    assertEquals(List.of("liveCaptureStatus"), events);
+                    assertFalse(client.isVoiceActivityActive());
+                    assertTrue(client.recorderReleased());
+                    continue;
+                }
                 if (test.equals("call-on-start")) {
                     assertEquals(List.of("Starting microphone...", ""), listener.statusTexts);
                     assertEquals(List.of("liveCaptureStatus", "startLiveCapture", "stopLiveCapture"), events);
@@ -4380,7 +4496,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                 assertTrue(client.recorderStarted());
                 assertFalse(client.readMessageAloud("Do not play while capturing"));
                 if (test.equals("fallback")) {
-                    assertEquals(List.of("liveCaptureStatus", "startRecording"), events);
+                    assertEquals(List.of("liveCaptureStatus", "localSpeechStatus", "startRecording"), events);
                     client.stopActiveVoiceSession();
                     assertTrue(client.recorderReleased());
                     continue;

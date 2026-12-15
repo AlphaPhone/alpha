@@ -179,7 +179,7 @@ pure def onNetwork(r: R::Route, now: int): bool =
 
 ### On-device Talk audio stays in the current owner's native capture and resident recognizer
 
-When Talk asks to open the microphone on the phone's speech route, Android
+When Talk asks to stream microphone audio to the resident on this phone, Android
 checks that its native speech engine and resident route are available.
 An unavailable route ends the start quietly without opening the microphone.
 The native worker binds the capture to the calling phone's signed-in owner
@@ -193,6 +193,18 @@ is sent to the agent as a text turn using its configured backend, or, in
 Local Voice + Cloud LLM mode when no resident-agent tool, review or screen
 context is needed, streamed directly through the unified Cloud LLM turn
 endpoint (`tts: false`) and spoken by the phone's own speech output.
+
+The native overlay can also record one clip for recognition on this
+phone, including when continuing a recording from another app or when
+the resident stream is unavailable. This is a separate local decoder.
+Before opening that microphone, the overlay requires a fresh confirmation
+that this phone can transcribe. A playback-only response, a timeout,
+a refusal or a missing receipt leaves the recorder closed. Only the
+current request for the same unlocked owner may use the confirmation.
+A recording bound to a resident launch still requires that launch.
+Stopping, losing microphone permission or changing owner cancels the
+start. The phone never sends the clip to a different service. A fresh
+recording uses the resident stream again when eligible and ready.
 
 ```quint
 pure def alwaysIdleVoiceHoldsNoMicrophone(v: Voice): bool =
@@ -211,6 +223,20 @@ pure def lawNativeTalkRequiresCurrentOwnerEpochAndReadiness(
 ): bool =
   (not(engineReady) or not(residentRouteReady) or not(sameOwner) or not(sameEpoch) or not(captureActive))
     implies not(nativeCaptureAdmitted(engineReady, residentRouteReady, sameOwner, sameEpoch, captureActive))
+
+pure def nativeClipAdmitted(
+  deviceDecoderReady: bool, microphoneGranted: bool, sameOwner: bool, launchBound: bool, sameEpoch: bool, requestCurrent: bool
+): bool =
+  deviceDecoderReady and microphoneGranted and sameOwner and (not(launchBound) or sameEpoch) and requestCurrent
+
+pure def lawNativeClipsRequireDeviceRecognitionAndCurrentAuthority(
+  deviceDecoderReady: bool, microphoneGranted: bool, sameOwner: bool, launchBound: bool, sameEpoch: bool, requestCurrent: bool
+): bool =
+  val allowed = nativeClipAdmitted(deviceDecoderReady, microphoneGranted, sameOwner, launchBound, sameEpoch, requestCurrent)
+  (allowed implies (deviceDecoderReady and microphoneGranted and sameOwner and requestCurrent))
+    and ((launchBound and not(sameEpoch)) implies not(allowed))
+    and nativeClipAdmitted(true, true, true, false, false, true)
+    and not(nativeCaptureAdmitted(true, false, true, false, true))
 ```
 
 ### The floating pill respects the sheet's draft and the active reading
@@ -266,7 +292,10 @@ typed one does, is
 warmed by Ask Alpha's warm-up alone ([assistant](../assistant/index.md)),
 with this phone's headers and only while the agent can answer, so speech
 never asks the agent for a warm-up of its own. Once warm, redundant prewarm requests are refused until Alpha
-returns to the foreground or the account changes. A local reply waits up
+returns to the foreground or the account changes. Warming belongs to the
+account and speech choice that requested it. A late preference read cannot
+restore the previous choice or let an old request warm a new account.
+A local reply waits up
 to ten seconds for any speech readiness probe already in flight, so
 warming cannot win the speaker request slot from its first sentence.
 Microphone capture and Cloud playback do not wait for the local probe.
@@ -429,12 +458,17 @@ voice: the phone's echo canceller is on for it, on the phone's own
 recognizer and on the Cloud speech relay alike. On the network route,
 local microphone capture opens immediately and ring-buffers captured audio until
 the cloud speech connection settles, so Talk enters Listening without
-waiting on network readiness; any subsequent connection failure is handled
-by `speechFailed`, discarding buffered pre-connection audio while Talk falls
-back to on-device speech or retries quietly. A microphone that opens
+waiting on network readiness. On Android a connection failure then reaches
+`speechFailed`, which can move Talk to on-device speech or retry quietly
+after dropping the buffered audio. A page can recover an idle connection
+through its own relay as described below. A microphone that opens
 without echo cancellation while Alpha thinks or speaks is closed again until Alpha has finished.
 A microphone that cannot open while Alpha thinks fails only itself: Alpha's
 reply to the turn already sent still comes.
+
+On Android the Cloud microphone belongs to the session and sign-in that
+requested it. If either changes while Alpha reads a credential or attaches a
+listener, the old request cannot start capture or close the new microphone.
 
 ```quint
 pure def canMicOpened(v: Voice, session: int, duplex: bool): bool = v.mic == Opening and session == v.session and talking(v)
@@ -465,13 +499,27 @@ In the open conversation, the listening microphone can show the current
 capture's interim words as “Heard so far, not sent”. The words come from
 that capture's admitted relay or resident stream. On-device previews are
 displayed only for the current utterance and follow its event sequence.
-The final reported by the microphone still controls sending. The preview
-stays out of drafts and history. It clears when the capture, owner, chat
-or screen context changes, the microphone is muted, or Talk leaves
-Listening.
+The final reported by the microphone still controls sending. While Talk
+listens, the preview stays out of drafts and history. It clears when the
+capture, owner, chat or screen context changes, the microphone is muted,
+or Talk leaves Listening. Only the guarded Android handoff recovery
+described above may keep unverified words as an unsent draft. Those
+words never trigger a send.
 
 Android's native capture reports when speech starts, before the final
-words arrive. A completed utterance without words clears what was heard,
+words arrive. In Assistant and the overlay, a local stream may return
+blank final words even after showing a preview. If the recording passed
+the microphone signal check, Android closes that stream and tries the
+complete recording once on the phone, just as when streaming is
+unavailable. This needs the original capture and owner to remain current.
+It neither reopens the microphone nor promotes a preview to a final.
+If a preview is still queued or running when recording ends, Android
+cancels that preview and uses the same whole recording path without
+waiting for preview text. The private decoder releases its resources
+after the pending work returns. This does not extend the handoff
+deadline or allow a late result to reach the conversation.
+
+A completed utterance without words clears what was heard,
 returns to Listening if the owner had pressed Send before saying anything,
 and leaves the number of sent turns unchanged.
 
@@ -1563,7 +1611,8 @@ pure def canSpeechFailed(v: Voice, session: int, fault: R::Fault, wait: int, dev
     and now >= 0
 
 pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, deviceReady: bool, now: int): Change =
-  val route = if (deviceReady) R::noteFailure(v.route, fault, wait, now) else R::clearHold(v.route)
+  val route = if (not(v.network)) v.route
+    else if (deviceReady) R::noteFailure(v.route, fault, wait, now) else R::clearHold(v.route)
   val transient = fault == R::Brief or fault == R::RateLimited
   val base = { ...v, route: route, queued: 0, played: 0, replied: false, playing: 0, claim: 0, claimRoute: 0, speaker: SpeakerUnknown }
   val shut = List(Shut({ session: v.session, keyboard: false }))
@@ -1749,9 +1798,32 @@ words do not follow the owner through recreation or reconnection.
 
 A local PCM16 recording spanning at most 16 sample steps is treated as
 silence before loading recognition. A short quiet ending above that range
-still goes to the recognizer.
+still goes to the recognizer. If that recording yields no final words,
+the first part of the handoff remains unverified even when the recognizer
+reported no speech onset or preview. Core keeps any continuation as an
+unsent draft. Confirmed silence without an earlier preview still allows
+new speech to be sent under the usual handoff rules.
 
 ```quint
+pure val signalSpanValues = Set(0, 1, 16, 17, 65535)
+
+type FirstClip = VerifiedWords | VerifiedQuiet | UnresolvedAudio
+
+pure def firstClip(signalSpan: int, previewOrOnset: bool, answered: bool, wordsReturned: bool): FirstClip =
+  if (not(answered) or signalSpan < 0) UnresolvedAudio
+  else if (signalSpan > 16) (if (wordsReturned) VerifiedWords else UnresolvedAudio)
+  else if (previewOrOnset) UnresolvedAudio else VerifiedQuiet
+
+pure def handoffDraftOnly(liveClaim: bool, signalSpan: int, previewOrOnset: bool, answered: bool, wordsReturned: bool): bool =
+  liveClaim and firstClip(signalSpan, previewOrOnset, answered, wordsReturned) == UnresolvedAudio
+
+pure def lawASignalWithoutFinalWordsKeepsTheContinuationInReview(signalSpan: int, previewOrOnset: bool, answered: bool): bool =
+  (signalSpan > 16 or previewOrOnset or not(answered)) implies
+    handoffDraftOnly(true, signalSpan, previewOrOnset, answered, false)
+
+pure def lawConfirmedSilenceEndsAtSixteenSteps(signalSpan: int): bool =
+  (firstClip(signalSpan, false, true, false) == VerifiedQuiet) iff (0 <= signalSpan and signalSpan <= 16)
+
 pure def speakerMutedAfterHandoff(coreMuted: bool, sourceMuted: bool, accepted: bool): bool =
   coreMuted or (accepted and sourceMuted)
 
@@ -1845,19 +1917,45 @@ pure def stepChangingAccountsDiscardsDictation(before: Voice, via: str, after: V
 
 ### Cloud's plan and rate limits are recorded on the route
 
-```quint
-pure def canLimitChanged(v: Voice, limited: bool): bool = v.route.limited != limited
+The current speech request supplies the refusal. A plan name or balance
+alone cannot tell whether Cloud will serve speech. A refused account
+holds the relay for ten minutes and a rate limit for the server's wait,
+up to an hour, with a minute as the default. Those holds apply when
+the phone can take over, as in [Route](./route.md). A sign-in refusal
+has no hold. A funding refusal ends the turn as Stop does. A failure
+on the phone leaves the route alone.
 
-pure def limitChanged(v: Voice, limited: bool): Voice = { ...v, route: R::limit(v.route, limited) }
+```quint
+pure def stepSpeechLimitsFollowTheCurrentRelay(before: Voice, via: str, after: Voice): bool =
+  via == "speechFailed" implies
+    ((not(before.network) implies after.route == before.route)
+      and ((after.route.holdUntil > 0 and after.route.holdUntil != before.route.holdUntil) implies
+        (before.network and after.route.holdKey == before.route.key and after.route.key == before.route.key
+          and not(onNetwork(after.route, after.route.holdUntil - 1)))))
 ```
 
 ### The owner can agree to network speech, or withdraw, in Settings while no conversation runs
 
+The Voice picker waits until Talk has released the microphone and the
+recorder has closed, so changing routes cannot discard a dictation clip.
+Choosing the phone withdraws Cloud speech. Choosing Cloud saves a preference,
+including while signed out. Only a matching, verified Cloud sign-in can
+authorize that relay. A saved preference cannot turn a provider key into
+a Cloud grant. A spoken command during Talk follows the separate voice
+command path.
+
 ```quint
 pure def canChooseNetworkSpeech(v: Voice, agree: bool): bool =
-  not(talking(v)) and (not(agree) or (v.route.account == R::CloudAccount and v.route.key > 0))
+  quiet(v) and not(v.latched) and not(v.prompting) and v.recorder.stage == D::Closed
+    and (not(agree) or (v.route.account == R::CloudAccount and v.route.key > 0))
 
-pure def chooseNetworkSpeech(v: Voice, agree: bool): Voice = { ...v, route: R::decide(v.route, agree) }
+pure def chooseNetworkSpeech(v: Voice, agree: bool): Voice = { ...v, warmed: false, route: R::decide(v.route, agree) }
+
+pure def stepSettingsCannotGrantAnotherRoute(before: Voice, via: str, after: Voice): bool =
+  via == "chooseNetworkSpeech" implies
+    (quiet(before) and not(before.latched) and not(before.prompting) and before.recorder.stage == D::Closed
+      and before.route.key == after.route.key and before.route.account == after.route.account
+      and (after.route.consent implies relayConsent(after.route)))
 ```
 
 ### Audio leaves the phone only on a route the owner agreed to
@@ -1888,12 +1986,44 @@ server's own /cloud path, whose server holds the account's key: the page
 never holds one. A page that names no relay, or any path but /cloud, offers
 no Talk.
 
+The page can keep the connection while Talk listens again in the same
+session. Stopping or replacing the session retires its connection, pending
+turn, buffered audio and context. A late transcript, refusal or close from
+the old session cannot affect the next one, even when a message carries
+no turn identifier or the next session uses the same identifier.
+
+Closing the page runtime stops capture. If the microphone arrives late or
+audio setup fails, the page releases every track it acquired. A stopped
+request cannot start a relay session after consent returns. If the server
+has already created one, the page requests revocation of that session
+without connecting it.
+
+The page requires a live audio track when capture starts and after audio
+setup. If that track ends, Talk releases the microphone and reports the
+interruption. A microphone that fails to open or is lost while listening
+ends that capture without a network retry or a route change. Only the
+owner can start Talk again. An event from an old track cannot stop a
+new recording.
+If the streaming connection fails before it is ready or between turns,
+the page can continue listening through the same server's speech relay.
+A failed audio write or a break during speech or an unfinished turn
+ends capture instead. Talk never joins a partial recording to speech
+on the replacement connection.
+
 ```quint
 pure val pageSpeechPath = "/cloud"
 
 pure def relaysPageSpeech(named: str): bool = named == pageSpeechPath
 
 pure def lawOnlyTheOwnRelayCarriesPageSpeech(named: str): bool = relaysPageSpeech(named) iff named == "/cloud"
+
+pure def pageCanResumeListening(trackLive: bool, interrupted: bool, speechSent: bool): bool =
+  trackLive and not(interrupted) and not(speechSent)
+
+pure def lawPageNeverSplitsSpeech(trackLive: bool, interrupted: bool, speechSent: bool): bool =
+  val resumes = pageCanResumeListening(trackLive, interrupted, speechSent)
+  (resumes implies trackLive) and ((interrupted or speechSent) implies not(resumes))
+    and ((trackLive and not(interrupted) and not(speechSent)) implies resumes)
 ```
 
 ### After a restart only the account and the owner's answer to the disclosure remain
@@ -1917,7 +2047,13 @@ pure def stepARestartKeepsOnlyWhatIsStored(before: Voice, via: str, after: Voice
 ## Story: Dictate into a field
 
 > As the owner, I want to dictate into Notes, the composer or a messaging
-> bar with the same recorder, and get text I edit and send myself.
+> bar and get text I can review and edit myself.
+
+The Ask Alpha composer and Messages share a recorder. Native Notes
+binds its own local review to the original note and editor visit.
+Only the editor that supplied the fill action receives text. A dedicated
+Phone or Contacts bar has its own field identifier. Opening the composer
+or Messages from another app uses the destination's identifier.
 
 ### The recorder opens only while no conversation is running, and a conversation starts only while the recorder is closed
 
@@ -2048,7 +2184,47 @@ In a Messages conversation, stopping a recording puts a successful transcript
 straight into that conversation's editable draft. Leaving the conversation
 before it arrives discards it.
 
+In native Notes the owner can dictate into the body of an ordinary note.
+The owner chooses Dictate text, then starts the phone's local recognizer.
+A private review shows the final words. Only Add to note appends them to
+the unchanged body, as an ordinary edit. The owner can edit that text.
+No transcript goes to Ask Alpha, a message or a saved audio recording on
+completion. Leaving the editor, changing the account or the note, a call
+or a locked phone discards the result. An imported private note, a
+checklist and a saved voice note do not offer this action.
+
+Dictate text is available only while the running resident confirms the
+owner, including for a note stored on this phone. Leaving that session
+discards capture and review. Reconnecting as the same owner requires a
+fresh start. A visit identifies one live connection. Zero means none.
+Transcription stays on this phone. Reading and editing a
+device note by hand remain available while the resident is stopped.
+
+Notes and the signed Alpha Core recognizer both need microphone access.
+Notes requests temporary audio focus before capture. Losing focus during
+capture, muting the microphone or losing microphone access discards the
+dictation. Focus returns when speech ends, even if decoding continues.
+Only the final result of one live request reaches review. There is no clip
+to retry after a failure. The owner can start over.
+[Saved voice notes](../notes/recording.md) keep their separate controls.
+
 ```quint
+pure val startVisitValues = Set(0, 1, 2)
+pure val currentVisitValues = startVisitValues
+
+pure def mayAppendNote(startVisit: int, currentVisit: int, sameEditor: bool, unchangedNote: bool,
+    stillEligible: bool, reviewed: bool, finalWords: bool): bool =
+  startVisit > 0 and startVisit == currentVisit and sameEditor and unchangedNote and stillEligible and reviewed and finalWords
+
+pure def lawReconnectingCannotReviveADictation(startVisit: int, currentVisit: int): bool =
+  mayAppendNote(startVisit, currentVisit, true, true, true, true, true) iff
+    (startVisit > 0 and currentVisit == startVisit)
+
+pure def lawOnlyFinalReviewedWordsCanChangeTheOriginalNote(
+    sameEditor: bool, unchangedNote: bool, stillEligible: bool, reviewed: bool, finalWords: bool): bool =
+  mayAppendNote(1, 1, sameEditor, unchangedNote, stillEligible, reviewed, finalWords) implies
+    (sameEditor and unchangedNote and stillEligible and reviewed and finalWords)
+
 pure def canFill(v: Voice): bool = D::canFill(v.recorder)
 
 pure def fill(v: Voice): Change =

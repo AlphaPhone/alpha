@@ -341,6 +341,93 @@ it.each([
 }, 30_000);
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+// spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
+it.each(["Launcher", "standalone Files"] as const)('Opens and closes a local plain text preview in %s (spec/app/files/preview.md, "Story: Look at a file")', async (surface) => {
+  const path = "Documents/notes.txt";
+  const words = "local text";
+  const privateDetails = /notes\.txt|local text|Documents\/|text\/plain/u;
+  const seed = (world: FilesScene) => {
+    world.ask.spokenFiles = [];
+    world.files.texts[path] = words;
+    world.files.stored.push({ volume: "primary", path: "Documents/word.txt", directory: false, mimeType: "application/msword", size: 23, modified: 1 });
+  };
+  try {
+    const launcher = surface === "Launcher" ? await openLauncherFiles("open-listed-text", { type: "screen_press", label: "Open text in position 2" }, seed) : undefined;
+    const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
+    const listing = await openFilesDocuments(launcher, world, seed);
+    const row = listing.getByRole("button", { name: "notes.txt", exact: true });
+    await expect.element(row).toBeVisible();
+    const retained = listing.element();
+    const position = Array.from(retained.children).findIndex((entry) => entry.contains(row.element())) + 1;
+    const open = `Open text in position ${position}`;
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const preview = page.getByRole("dialog", { name: "Preview", exact: true });
+    const offered = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label)?.id;
+    const press = async (label: string, operation: string) => {
+      if (launcher) {
+        const metadata = await launcher.press(label, operation);
+        const controls: unknown = expect.arrayContaining([{ role: "button", label }]);
+        expect(metadata).toMatchObject({ screen: { view: "files", controls } });
+        expect(JSON.stringify(metadata)).not.toMatch(privateDetails);
+        return;
+      }
+      await expect.poll(() => offered(label)).toBeDefined();
+      const offer = bridge?.read()?.offer;
+      const id = offer?.controls.find((control) => control.label === label)?.id;
+      if (!bridge || !id) throw new Error("Missing Files action");
+      expect(JSON.stringify(offer)).not.toMatch(privateDetails);
+      const result = bridge.perform(id);
+      await expect.poll(() => result === "pending" ? bridge.status(id) : result).toBe("applied");
+      expect(bridge.perform(id)).toBe("refused");
+    };
+    if (bridge) {
+      await expect.poll(() => bridge.read()?.offer?.controls.filter(({ label }) => label.startsWith("Open text in position ")).map(({ label }) => label)).toEqual([open]);
+    }
+    await press(open, "open-listed-text");
+    await expect.element(preview.getByText(words, { exact: true })).toBeVisible();
+    const seen = seeScreen(document);
+    expect(seen?.root).toBe(preview.element());
+    expect(JSON.stringify([seen?.heading, seen?.text, seen?.controls.map(({ control }) => control)])).not.toMatch(privateDetails);
+    await press("Close", "close-listed-text");
+    await expect.element(preview).not.toBeInTheDocument();
+    await expect.element(row).toBeVisible();
+    expect(listing.element()).toBe(retained);
+    if (launcher) expect(world.ask.spokenFiles?.map(({ images }) => images)).toEqual([undefined, undefined]);
+    if (bridge) {
+      const item = world.files.stored.find((file) => file.path === path);
+      if (!item) throw new Error("Missing plain text fixture");
+      for (const changed of ["revision", "secret"]) {
+        const id = offered(open);
+        if (!id) throw new Error("Missing visible text row");
+        if (changed === "revision") item.modified += 1;
+        else { item.modified -= 1; world.files.texts[path] = "Your verification code is 482913"; }
+        const forgotten = world.files.forgotten.length;
+        expect(bridge.perform(id)).toBe("pending");
+        await expect.poll(() => world.files.forgotten.length).toBe(forgotten + 1);
+        await expect.element(preview).not.toBeInTheDocument();
+        expect(listing.element()).toBe(retained);
+      }
+      world.files.texts[path] = words;
+      await press(open, "reopen-listed-text");
+      await expect.element(preview.getByText(words, { exact: true })).toBeVisible();
+      const staleClose = offered("Close");
+      if (!staleClose) throw new Error("Missing text preview close");
+      item.modified += 1;
+      world.files.texts[path] = "New draft.";
+      world.files.changed();
+      await expect.element(preview).not.toBeInTheDocument();
+      await expect.element(row).toBeVisible();
+      expect(bridge.perform(staleClose)).toBe("refused");
+      const after = seeScreen(document);
+      expect(JSON.stringify([after?.text, after?.controls.map(({ control }) => control)])).not.toMatch(/notes\.txt|New draft\./u);
+    }
+    expect([world.files.opened, world.files.shared]).toEqual([[], []]);
+  } finally {
+    await closeAll();
+  }
+}, 30_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it.each(["Launcher", "standalone Files"] as const)('Opens a visible stored image in %s (spec/app/files/preview.md, "Story: Look at a file")', async (surface) => {
   const name = "Private preview fixture.png";
   const brokenName = "Private unreadable fixture.png";

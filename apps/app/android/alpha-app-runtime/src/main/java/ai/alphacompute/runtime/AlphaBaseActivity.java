@@ -99,8 +99,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
     private volatile boolean windowFocused;
+    private volatile long foregroundVisit;
     private volatile BorrowedCameraCapture borrowedCapture;
-    private volatile boolean capturePageLocal;
+    private volatile boolean localPage;
     private volatile boolean captureSourceRead;
     private CameraReturn cameraReturn;
 
@@ -205,6 +206,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         topResumed = top;
         if (foregroundAppBar != null) foregroundAppBar.setTopResumed(top);
         leaveScreenVisit();
+        workflowFocused();
         deliverPendingCaptureIntent();
     }
 
@@ -215,6 +217,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private void leaveScreenVisit() {
         documentVisit += 1;
+        foregroundVisit += 1;
         thinScreenOffer = null;
         thinScreenReview = null;
         finishScreenFocus(false);
@@ -776,12 +779,32 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         leaveScreenVisit();
         captureAgentIntent(intent);
         captureViewIntent(intent);
+        workflowFocused();
         logLaunchDiagnostics(intent);
+    }
+
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    long workflowVisit() {
+        return "workflows".equals(alphaAppId()) && topResumed && isForegroundFocused() ? foregroundVisit : -1;
+    }
+
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    long carrierVisit() {
+        return "settings".equals(alphaAppId()) && pageLoaded && localPage && topResumed && isForegroundFocused()
+            ? foregroundVisit : -1;
+    }
+
+    private void workflowFocused() {
+        if (workflowVisit() < 0 || getBridge() == null) return;
+        PluginHandle handle = getBridge().getPlugin("ElizaNotifications");
+        if (handle != null && handle.getInstance() instanceof RemoteNotificationsPlugin plugin) plugin.workflowFocused();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         windowFocused = hasFocus;
+        if (!hasFocus) foregroundVisit += 1;
+        else workflowFocused();
         if (hasFocus) finishScreenFocus(true);
         if (!hasFocus || !pageLoaded) return;
         deliverPendingCaptureIntent();
@@ -880,7 +903,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     private boolean cameraCaptureCurrent(BorrowedCameraCapture capture) {
-        if (capture == null || borrowedCapture != capture || !capturePageLocal || !topResumed || !resumed
+        if (capture == null || borrowedCapture != capture || !localPage || !topResumed || !resumed
             || isFinishing() || isDestroyed()) {
             return false;
         }
@@ -960,19 +983,19 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         bridge.addWebViewListener(new WebViewListener() {
             @Override public void onPageStarted(WebView page) {
                 pageLoaded = false;
-                if (isCameraCaptureTask() && capturePageLocal) {
-                    capturePageLocal = false;
+                if (isCameraCaptureTask() && localPage) {
+                    localPage = false;
                     finishCameraCapture();
                 }
                 leaveScreenVisit();
             }
 
             @Override public void onPageLoaded(WebView page) {
-                if (isCameraCaptureTask()) {
+                if (isCameraCaptureTask() || "settings".equals(alphaAppId())) {
                     String url = page.getUrl();
                     Uri origin = url == null ? Uri.EMPTY : Uri.parse(url);
-                    capturePageLocal = bridge.getServerUrl() == null && webIsLocal(origin);
-                    if (!capturePageLocal) {
+                    localPage = bridge.getServerUrl() == null && webIsLocal(origin);
+                    if (!localPage && isCameraCaptureTask()) {
                         finishCameraCapture();
                         return;
                     }

@@ -80,6 +80,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private var displayedState: FilesUiState? = null
     private var displayedBitmap: Bitmap? = null
     private var drawnBitmap: Bitmap? = null
+    private var drawnText: QuickPreviewState.Text? = null
     private val placements = ScreenPlacements(FilesControlGroup.MAIN) { currentScreen() }
     private val mounted = MutableStateFlow<FilesScreenFrame?>(null)
     private var listingJob: Deferred<FilesUiState?>? = null
@@ -115,6 +116,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         },
         readPreviewSource = { frame, path ->
             AndroidFilesRepository.requestedEntry(path)?.takeIf { filesFrame() === frame }
+        },
+        readListedText = { frame, entry ->
+            AndroidFilesRepository.readListedText(entry)?.takeIf { filesFrame() === frame }
         },
         openPreview = ::openBuiltInPreview,
         closePreview = ::closePreview,
@@ -218,6 +222,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         store = FilesStore(place ?: FilesUiState(rootPath = root, currentDirectoryPath = root)) {
             previewBitmap = null
             drawnBitmap = null
+            drawnText = null
         }
         syncPermissions()
         if (place == null) handleIncomingIntent(intent)
@@ -328,6 +333,12 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                         onPreviewDrawn = { image ->
                             if (image === previewBitmap && image !== drawnBitmap) {
                                 drawnBitmap = image
+                                currentScreen()
+                            }
+                        },
+                        onTextPreviewDrawn = { card ->
+                            if (card === store.uiState.value.previewState && card !== drawnText) {
+                                drawnText = card
                                 currentScreen()
                             }
                         },
@@ -472,7 +483,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             }
             val ready = when (state.previewState) {
                 is QuickPreviewState.Pdf, is QuickPreviewState.Image -> displayedBitmap != null && drawnBitmap === displayedBitmap
-                is QuickPreviewState.Text -> true
+                is QuickPreviewState.Text -> drawnText === state.previewState
                 else -> false
             }
             mounted.value?.takeIf {

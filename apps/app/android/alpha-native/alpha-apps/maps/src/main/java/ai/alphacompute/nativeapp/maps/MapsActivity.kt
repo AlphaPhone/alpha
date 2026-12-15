@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.maps
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
@@ -74,7 +75,8 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         elapsedMs = SystemClock::elapsedRealtime, cancelFinder = ::cancelFinder,
     )
     val tiles = AndroidMapsTileLoader(application)
-    private val tracker = AndroidMapsLocationTracker(application, ::acceptFix, ::locationLost)
+    val reviewedRecenter = ReviewedRecenter()
+    private val tracker = AndroidMapsLocationTracker(application, { acceptFix(it, null) }, ::locationLost, ::acceptFix)
     private var scope: CoroutineScope? = null
     private var expiry: Job? = null
     private var waiting: Job? = null
@@ -174,14 +176,24 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
         return true
     }
 
-    private fun acceptFix(fix: MapsLocationFix) {
+    fun watchedPrecision(visit: MapsVisits.Visit): Boolean? = fine.takeIf {
+        scope != null && window.resumed && !permissionPending && visit.session != null && visits.accepts(visit) &&
+            tracker.watching(it)
+    }
+
+    private fun acceptFix(fix: MapsLocationFix, liveNanos: Long?) {
         if (!current()) return
         val current = scope ?: return
         waiting?.cancel()
-        val offRoute = store.onUserLocationUpdated(fix.point, fix.accuracyMeters, fix.isApproximate, fix.capturedAtMs) { place ->
+        val recenter = reviewedRecenter.take(liveNanos, SystemClock.elapsedRealtimeNanos())
+        val offRoute = store.onUserLocationUpdated(
+            fix.point, fix.accuracyMeters, fix.isApproximate, fix.capturedAtMs, recenterOnce = recenter != null,
+        ) { place ->
             journey?.let { if (it.arrive(place.name)) arrival = it }
         }
-        if (scope !== current || store.uiState.value.userFix != fix) return
+        val accepted = store.uiState.value.takeIf { scope === current && it.userFix == fix }
+        recenter?.complete(accepted)
+        if (accepted == null) return
         expiry?.cancel()
         expiry = current.launch {
             delay((fix.capturedAtMs + MAPS_MAX_FIX_AGE_MS + 1 - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
@@ -195,6 +207,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     private fun locationLost() {
+        reviewedRecenter.cancel()
         val guiding = store.uiState.value.isNavigating
         retireJourney()
         expiry?.cancel()
@@ -210,6 +223,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     fun hasPermission() = tracker.hasLocationPermission()
 
     fun recenter() {
+        reviewedRecenter.cancel()
         if (!syncLocation()) {
             if (!hasPermission()) store.onLocationPermissionDenied() else store.onDeviceLocationDisabled()
             return
@@ -422,6 +436,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     fun pause() {
+        reviewedRecenter.cancel()
         window.resumed = false
         speechFocus(false)
         if (journey == null && store.uiState.value.isNavigating) tracker.stop()
@@ -445,6 +460,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     private fun stopWork(keepDirections: Boolean = false) {
+        reviewedRecenter.cancel()
         speech.close()
         retireJourney()
         if (scope == null) return
@@ -496,6 +512,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private val searchPills = SearchPillFrames<MapsUiState> { it.searchQuery }
     private val placements = MapsPlacements { currentScreen() }
     private val mounted = MutableStateFlow<MapsScreenFrame?>(null)
+    private val focused = MutableStateFlow<Any?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -664,8 +681,6 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         if (active()) store.panAndZoom(dx, dy, zoomFactor, tileSize)
                     },
                     onZoomIn = { if (active()) store.zoomBy(1.0) },
-                    onZoomOut = { if (active()) store.zoomBy(-1.0) },
-                    onSetMapStyle = { if (active()) store.setMapStyle(it) },
                     onRecenterGps = { if (active()) handleGpsRecenterTap(visit) },
                     onLongPressMap = { if (active()) store.dropPin(it) },
                     onSelectPlace = { place ->
@@ -716,6 +731,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        task.reviewedRecenter.cancel()
         screenFrames.credits?.let { screenFrames.closeCredits(it) }
         disclosure = null
         task.offer(intent)
@@ -769,6 +785,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        focused.value = if (hasFocus) focused.value ?: Any() else null
         task.speechFocus(hasFocus && isActivityResumed && foregroundVisit != null)
     }
 
@@ -787,7 +804,12 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 (it.canOfferMapControls() || it.isSearching && it.searchPane != null)
         }
         val search = searchPills.capture(state?.takeIf { placements.searchVisible() })
-        val targets = placements.visibleTargets(rowViewportBottom())
+        val visible = placements.visibleTargets(rowViewportBottom())
+        val button = visible.keys.filterIsInstance<MapsPlacement.Recenter>().singleOrNull()
+        val targets = if (button == null || state == null) visible else {
+            val precise = displayedVisit?.let(task::watchedPrecision)
+            visible.mapKeys { (key, _) -> if (key === button) button.copy(precise = precise) else key }
+        }
         val frame = screenFrames.capture(
             state, displayedStyle, search, targets, displayedVisit, placements.drawnName, displayedProvider, task.cloudWait.value != null,
         )
@@ -798,8 +820,23 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun describeScreen(state: MapsScreenFrame) = store.mapsScreenSurface(
         state, screenFrames, { before, category -> currentScreen() === before && task.searchCategory(before, category) },
-        ::confirmMountedScreen,
+        ::reviewedRecenter, ::confirmMountedScreen,
     )
+
+    private suspend fun reviewedRecenter(frame: MapsScreenFrame, button: MapsPlacement.Recenter): Boolean? {
+        val top = foregroundVisit ?: return false
+        val owner = frame.visit ?: return false
+        val precise = button.precise ?: return false
+        val focus = focused.first { it != null } ?: return false
+        fun current() = foregroundVisit === top && focused.value === focus && hasWindowFocus() && isActivityResumed &&
+            AlphaIpcContract.isInteractiveAndUnlocked(this) && task.watchedPrecision(owner) == precise
+        if (!current() || currentScreen() !== frame) return false
+        val moved = task.reviewedRecenter.next(SystemClock.elapsedRealtimeNanos()) {
+            current() && currentScreen() === frame
+        } ?: return null
+        if (!current()) return null
+        return confirmMountedScreen(moved) { current() && it.centeredFrom(frame, button) }
+    }
 
     private suspend fun confirmMountedScreen(
         expected: MapsUiState,

@@ -1,0 +1,33 @@
+// spec/agent/index.md, "Only the signed-in native launch can derive a workflow approval notice identity"; spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+import type { LocalRoute } from "@elizaos/agent"
+import type { ModuleContext } from "@elizaos/agent-host"
+import { noticeOwnerOf } from "@elizaos/os-bridges"
+import { workflowApprovalNoticeIdentity, workflowApprovalProposalId, workflowSha } from "@elizaos/plugin-workflow-client"
+import { nativeWorkflowNotice, nativeWorkflowNoticeLimit, workflowNoticeIdentityAdmitted } from "../../gen/agent.effect.vibe"
+
+const identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u))
+const request = Schema.Struct({
+  epoch: Schema.Int, workflowId: identifier, versionId: identifier, runId: identifier,
+  nodeId: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+  iteration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+})
+const decode = Schema.decodeUnknownOption(request, { onExcessProperty: "error" })
+
+export function workflowNoticeIdentityRoute(context: ModuleContext): LocalRoute {
+  return {
+    method: "POST", path: nativeWorkflowNotice, maxBodyBytes: nativeWorkflowNoticeLimit,
+    handler: ({ body, signal }) => runPromise(effect {
+      const input = Option.getOrUndefined(decode(body))
+      if (input === undefined || input.nodeId.trim() === "") return { status: 400, body: { status: "invalid" } }
+      const account = context.launch.account
+      const owner = account === undefined ? null : noticeOwnerOf(account, context.runtime.agentId)
+      if (!workflowNoticeIdentityAdmitted(account !== undefined, context.epoch, input.epoch) || owner === null) {
+        return { status: 403, body: { status: "wrong-scope" } }
+      }
+      const scope = try workflowSha(["alpha-phone/workflow-notices", owner.origin, owner.ownerId, owner.agentId])
+      const { workflowId, versionId, runId } = input
+      const identity = try workflowApprovalNoticeIdentity({ ...owner, scope, workflowId, versionId, runId }, workflowApprovalProposalId(input))
+      return { status: 200, body: { scope, id: identity.id, bindingHash: identity.bindingHash } }
+    }, { signal }),
+  }
+}

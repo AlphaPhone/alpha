@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import androidx.compose.ui.geometry.Rect
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -28,6 +29,138 @@ import org.junit.Test
 class MapsTransportTest {
     private val origin = GeoPoint(36.0, -122.0)
     private val target = GeoPoint(37.0, -121.0)
+
+    // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+    @Test
+    fun reviewedRecenterTakesOneLiveFixOrCancelsAndCanRecover() = runTest {
+        val requests = ReviewedRecenter()
+        var current = true
+        fun waitForFix() = async(start = CoroutineStart.UNDISPATCHED) { requests.next(100L) { current } }
+        val first = waitForFix()
+        assertNull(requests.next(100L) { true })
+        assertNull(requests.take(null, 110L))
+        assertNull(requests.take(100L, 110L))
+        assertNull(requests.take(120L, 110L))
+        assertFalse(first.isCompleted)
+        current = false
+        assertNull(requests.take(105L, 110L))
+        assertNull(first.await())
+        assertNull(waitForFix().await())
+        current = true
+        val paused = waitForFix()
+        requests.cancel()
+        assertNull(paused.await())
+        assertNull(requests.take(110L, 112L))
+        val timedOut = waitForFix()
+        assertNull(requests.take(110L, 3_000_000_101L))
+        assertNull(timedOut.await())
+        val cancelled = waitForFix()
+        cancelled.cancel()
+        assertNull(requests.take(110L, 112L))
+        cancelled.join()
+        val boundary = waitForFix()
+        val last = requireNotNull(requests.take(3_000_000_100L, 3_000_000_100L))
+        assertTrue(last.complete(null))
+        assertNull(boundary.await())
+        val resumed = waitForFix()
+        val reading = requireNotNull(requests.take(110L, 112L))
+        assertNull(requests.take(111L, 112L))
+        val centered = MapsUiState(cameraCenter = target)
+        assertTrue(reading.complete(centered))
+        assertTrue(resumed.await() === centered)
+    }
+
+    // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+    @Test
+    fun recenterRequiresTheVisibleDotAndTheSameGrantedMapEvenAfterReview() = runTest {
+        val canvas = Rect(0f, 0f, 400f, 800f)
+        val top = Rect(0f, 0f, 400f, 370f)
+        val bottom = Rect(0f, 430f, 400f, 800f)
+        assertTrue(visibleCenter(canvas, top, bottom, 430f))
+        assertFalse(visibleCenter(canvas, null, bottom, 430f))
+        assertFalse(visibleCenter(canvas, Rect(0f, 0f, 400f, 371f), bottom, 430f))
+        assertFalse(visibleCenter(canvas, top, Rect(0f, 429f, 400f, 800f), 430f))
+        assertFalse(visibleCenter(canvas, top, bottom, 429f))
+
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), elapsedMs = { 1_000L })
+        val pills = SearchPillFrames<MapsUiState> { it.searchQuery }
+        pills.foregroundChanged(true)
+        pills.placed(MountedSearchPill {
+            SearchPillDrawing("", clearVisible = false, emptyHintVisible = true)
+        }, true)
+        val screens = MapsScreenFrames()
+        var visit = categoryOwner()
+        var map = Any()
+        var granted: Boolean? = false
+        var complete = true
+        var visible = true
+        var held = false
+        var dot: MapsLocationFix? = null
+        fun draw(): MapsScreenFrame {
+            val state = store.uiState.value
+            val targets = buildSet<MapsPlacement.Target> {
+                add(state.searchPane?.size?.next ?: MapsPlacement.Button.OPEN_SEARCH)
+                if (complete) add(MapsPlacement.Credits(map))
+                if (visible) add(MapsPlacement.Recenter(map, dot, granted))
+            }
+            return requireNotNull(screens.capture(state, MapTileStyle.LIGHT, pills.capture(state),
+                targets.associateWith { it }, visit, held = held))
+        }
+        var presses = 0
+        val caller = Any()
+        val actions = ScreenActions<Any, MapsScreenFrame> { before ->
+            store.mapsScreenSurface(before, screens, recenter = { frame, button ->
+                presses++
+                store.onUserLocationUpdated(target, 16f, true, 999L, recenterOnce = true)
+                val moved = store.uiState.value
+                assertEquals(target, moved.cameraCenter)
+                assertFalse(moved.isFollowingUser)
+                assertFalse(draw().centeredFrom(frame, button))
+                dot = moved.userFix?.copy()
+                assertFalse(draw().centeredFrom(frame, button))
+                dot = moved.userFix
+                val same = map
+                map = Any()
+                assertFalse(draw().centeredFrom(frame, button))
+                map = same
+                granted = null
+                assertFalse(draw().centeredFrom(frame, button))
+                granted = false
+                true.takeIf { draw().centeredFrom(frame, button) }
+            }) { _, _ -> null }
+        }
+        fun recenter() = actions.offer(caller, draw())?.targets?.singleOrNull { it.label == RECENTER_LABEL }
+        assertNull(recenter())
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(origin, 4f, true, 500L)
+        val stale = requireNotNull(recenter())
+        granted = null
+        assertEquals(false, actions.perform(caller, draw(), stale.id, ScreenInput.Press))
+        assertNull(recenter())
+        granted = false
+        complete = false
+        assertNull(recenter())
+        complete = true
+        visible = false
+        assertNull(recenter())
+        visible = true
+        held = true
+        assertNull(recenter())
+        held = false
+        val old = requireNotNull(recenter())
+        visit = categoryOwner()
+        assertEquals(false, actions.perform(caller, draw(), old.id, ScreenInput.Press))
+        assertEquals(0, presses)
+        requireNotNull(store.openSearchPane(store.uiState.value))
+        assertNull(recenter())
+        requireNotNull(store.resizeSearch(store.uiState.value, MapsPlacement.Resize.FULL))
+        assertNull(recenter())
+        requireNotNull(store.resizeSearch(store.uiState.value, MapsPlacement.Resize.PEEK))
+        val action = requireNotNull(recenter())
+        assertEquals(true, actions.perform(caller, draw(), action.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(caller, draw(), action.id, ScreenInput.Press))
+        assertEquals(1, presses)
+    }
 
     // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
     @Test

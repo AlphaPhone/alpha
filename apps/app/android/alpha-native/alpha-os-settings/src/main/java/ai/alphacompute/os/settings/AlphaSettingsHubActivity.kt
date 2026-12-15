@@ -8,6 +8,7 @@ import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
+import ai.alphacompute.os.settings.carrier.CarrierSetupActivity
 import ai.alphacompute.os.settings.device.AndroidDevicePrivacyAdapter
 import ai.alphacompute.os.settings.device.DevicePrivacyController
 import ai.alphacompute.os.settings.device.DevicePrivacyRoute
@@ -324,6 +325,7 @@ private fun AlphaSettingsNavApp(
                 if (navController.currentBackStackEntry === entry) onRouteRendered(entry, visit::frame)
             }
             val resident by viewModel.residentSession.collectAsStateWithLifecycle()
+            val hubView = androidx.compose.ui.platform.LocalView.current
             HubScreen(
                 state = state,
                 serving = resident != null,
@@ -340,6 +342,11 @@ private fun AlphaSettingsNavApp(
                 onLinkRemoved = { mounted ->
                     visit.removed(mounted)
                     reportHub()
+                },
+                onOpenCarrierSetup = {
+                    if (navController.presents(entry) && foregroundVisit() != null && hubView.hasWindowFocus()) {
+                        hubView.context.startActivity(Intent(hubView.context, CarrierSetupActivity::class.java))
+                    }
                 },
                 onOpenWelcomeSetup = viewModel::openWelcomeSetup,
                 onOpenAndroidSettings = { viewModel.openAndroidSettings() },

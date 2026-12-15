@@ -401,14 +401,15 @@ pure def lawATurnWithoutTheModeIsNeverResent(answer: TurnAnswer): bool = not(res
 
 ### A turn asked while Files shows a readable document attaches it for that turn
 
-When Files is showing a readable text document, each turn the owner asks,
+When Files is showing a readable text document the owner opened, each turn the owner asks,
 typed or spoken, takes with it the text that Files confirmed for that same
 preview and send, and the agent decides whether the question is about it;
 the owner's words are never matched to decide it. Secret text, an
 unreadable file, a file larger than a chat attachment may be, and a file
 whose selection or contents changed supply no attachment, and a sensitive
 screen sends none. The file belongs only to that turn and does not enter
-the typed draft.
+the typed draft. A text preview opened by a screen press stays local
+until the owner explicitly attaches it or opens the file themselves.
 
 ```quint
 type OpenDocumentTurn = { filesShowing: bool, readable: bool, sensitive: bool, currentTurn: bool }
@@ -804,6 +805,12 @@ options in a loaded conversation with an empty draft. The button must still
 belong to that workspace and visit, and the open menu must belong to that
 button. The offer reports only the menu title. Workspace and conversation
 names, menu items and controls behind the menu stay private.
+In a loaded standalone Slack conversation with an empty draft, the
+header offers **Conversation info**. It opens the local details panel.
+Only **Close channel info** is offered there. Closing returns to the
+same conversation and empty composer. The title, topic, members and
+workspace stay out of the offer. Opening the panel from the owner's
+menu gives the agent no control of it.
 From the unfiltered, loaded Slack list in the launcher or app, Ask Alpha can
 open New message, fill Find a person and close the same sheet. The
 field searches the workspace directory. A fill confirms the local
@@ -975,6 +982,10 @@ HUD activity and the exact other activity identifier from the same Assist
 request, with both still visible. No content or controls come from that
 other activity. An activity leaving the pair withdraws the offer. All
 other split app offers continue to require a single visible activity.
+For a paired view, the HUD waits for Android to confirm both activities
+are visible. Until then the pair offers nothing. The first departure
+or a different pair retires that offer even if both original activities
+later return.
 In native Messages, Attach opens the options on the current ordinary
 conversation. The options offer Close attachments. Alpha waits for the
 sheet to appear or for the same composer to return, with the unsent
@@ -1079,6 +1090,9 @@ On a drawn map in standalone Maps, **Recenter** is available while
 browsing or on empty Search if the phone already grants location.
 Ask Alpha checks the grant again without prompting. Only a fresh fix
 shown on the same map confirms the press. The offer includes no location.
+In native Maps the owner reviews each press. It requires an existing
+foreground location watch, a fully visible button and the visible centre
+of the map. It cannot start a watch, ask for permission or open Settings.
 On the empty Search sheet in standalone Maps, a ready provider lets
 Ask Alpha press a fully visible Coffee, Food, Gas, Pharmacy, Groceries
 or Gym button. The same sheet must show that category's search starting
@@ -1125,7 +1139,9 @@ About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
 search. In standalone Settings, Carrier & SIM setup reports its fixed title
 and Back to General until the owner requests identifiers. That request
-withholds the page until a fresh visit. On their General route, the standalone Sound, Battery,
+withholds the page until a fresh visit. In native Settings the owner alone
+can open the setup page, which never offers controls or context.
+On their General route, the standalone Sound, Battery,
 Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
@@ -1318,9 +1334,10 @@ In the native viewer, **Video position** takes seconds to one decimal
 place on a paused, ready video. The slider and player must confirm the
 same seek. Playing, changing videos or hiding the slider retires the field.
 Files can move between categories and the library, use the tools and
-filter panels, and navigate a preview. A visible PDF or image in a
-native folder can open by position in the built-in viewer. Only the
-first page or image drawn for that file confirms the press. Private
+filter panels, and navigate a preview. A visible PDF, image or eligible
+[plain text file](../files/preview.md) in a native folder can open by
+position in the built-in viewer. Only the first page, image or text card
+drawn for that file confirms the press. Private
 paths, filenames, contents and drafts stay off the offer.
 Wallet offers the section, manual pass and
 close controls described below. It withholds account details, balances
@@ -1879,6 +1896,37 @@ pure def lawOnlyTheCurrentSoleActivityIsAdmitted(visit: AssistVisit, currentVisi
 pure def lawLeavingTheForegroundEndsTheVisit(currentVisit: bool, soleActivity: bool): bool =
   observeActivity(observeActivity(VisibleActivity, true, false), currentVisit, soleActivity) == RetiredVisit
 
+type HudPair = { request: int, focused: int, underlay: int }
+pure val requestedPairValues = Set({ request: 1, focused: 1, underlay: 2 }, { request: 1, focused: 1, underlay: 1 })
+pure val reportedPairValues = Set({ request: 1, focused: 1, underlay: 2 },
+  { request: 2, focused: 1, underlay: 2 }, { request: 1, focused: 2, underlay: 1 },
+  { request: 1, focused: 1, underlay: 3 }, { request: 1, focused: 1, underlay: 1 })
+pure val visibleCountValues = Set(0, 1, 2, 3)
+
+pure def observeHudPair(
+  visit: AssistVisit, currentVisit: bool, signedFocusedHud: bool,
+  requestedPair: HudPair, reportedPair: HudPair, visibleCount: int
+): AssistVisit =
+  if (visit == RetiredVisit or not(currentVisit) or not(signedFocusedHud) or requestedPair != reportedPair or
+      requestedPair.focused == requestedPair.underlay) RetiredVisit
+  else if (visibleCount == 2) VisibleActivity
+  else if (visit == WaitingForWindow and visibleCount >= 0 and visibleCount < 2) WaitingForWindow
+  else RetiredVisit
+
+pure def lawOnlyTheExactSignedHudPairIsAdmitted(
+  visit: AssistVisit, currentVisit: bool, signedFocusedHud: bool,
+  requestedPair: HudPair, reportedPair: HudPair, visibleCount: int
+): bool =
+  (observeHudPair(visit, currentVisit, signedFocusedHud, requestedPair, reportedPair, visibleCount) == VisibleActivity)
+    iff (visit != RetiredVisit and currentVisit and signedFocusedHud and visibleCount == 2 and
+      requestedPair.request == reportedPair.request and requestedPair.focused == reportedPair.focused and
+      requestedPair.underlay == reportedPair.underlay and reportedPair.focused != reportedPair.underlay)
+
+pure def lawAChangedHudPairCannotReturn(requestedPair: HudPair, reportedPair: HudPair, visibleCount: int): bool =
+  val seen = observeHudPair(VisibleActivity, true, true, requestedPair, reportedPair, visibleCount)
+  (visibleCount != 2 or requestedPair != reportedPair) implies
+    observeHudPair(seen, true, true, requestedPair, requestedPair, 2) == RetiredVisit
+
 type ContextUpdate = KeepContext | WithdrawContext | ReportView
 pure val topVisitValues = Set(0, 1, 2)
 pure val reportingVisitValues = Set(1, 2)
@@ -1942,6 +1990,13 @@ pure def lawAnUntoldTurnDescribesNothing(sensitive: bool, shown: ScreenView, pee
 pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive or shown == WithheldView
 
 pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
+
+pure def carrierSetupView(nativeSettings: bool, guidanceOnly: bool): ScreenView =
+  if (nativeSettings or not(guidanceOnly)) WithheldView else OrdinaryView
+
+pure def lawOnlyStandaloneCarrierGuidanceCanBeDescribed(nativeSettings: bool, guidanceOnly: bool, peer: Peer): bool =
+  val page = carrierSetupView(nativeSettings, guidanceOnly)
+  describesScreen(true, false, page, peer) iff (peer.takes and not(nativeSettings) and guidanceOnly)
 ```
 
 ### The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear

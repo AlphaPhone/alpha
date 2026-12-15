@@ -525,6 +525,66 @@ describe("Account story specifications", () => {
     expect(erased.state.links).toEqual([]);
   });
 
+  // spec/app/account/index.md, "A down agent that failed is started again after 3, 10, 30 and then 60 seconds, four times at most"
+  it.each([false, true])("keeps the retry deadline across a clock rollback unless held (%s)", async (hold) => {
+    const { scene, runtime, wait, stepClock } = await startAccountRuntime({ agentState: "stopped", agentStartFailuresLeft: 1 });
+    const first = await wait(Resident.Machine, (s) => s.phase === "Down" && s.why === "StartFailed");
+    expect(scene.agentResidentStarts).toEqual([false]);
+    await stepClock(1);
+    scene.now -= 60_000;
+    await runtime.runPromise(TestClock.setTime(scene.now));
+    if (hold) await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange)));
+    await stepClock(Resident.wait(0) - 2);
+    await seen(false, true);
+    expect(scene.agentResidentStarts).toEqual([false]);
+    await stepClock(1);
+    await seen(false, true);
+    if (hold) {
+      await stepClock(60_000);
+      expect(await runtime.runPromise(Resident.Machine.use((m) => m.get()))).toMatchObject({
+        phase: "Down", forSignIn: true, why: "ForChange", launch: first.launch,
+      });
+      expect(scene.agentResidentStarts).toEqual([false]);
+      await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange)));
+    }
+    const up = await wait(Resident.Machine, (s) => s.phase === "Up");
+    expect(up.launch).toBe(first.launch + 1);
+    expect(scene.agentResidentStarts).toEqual([false, false]);
+  });
+
+  it('counts a pending check across a clock rollback (spec/app/account/index.md, "A request the agent did not answer makes Alpha check that it is alive, at most once every ten seconds")', async () => {
+    const { scene, runtime, wait, stepClock } = await startAccountRuntime();
+    await wait(Binding.Machine, (s) => s.status === "Bound");
+    const read = deferred();
+    scene.holdAgentStatus = read.promise;
+    const doubt = () => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "doubt", now: untimed }, From.signInChange)));
+    try {
+      const first = await doubt();
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      await stepClock(3_000);
+      scene.now -= 60_000;
+      await runtime.runPromise(TestClock.setTime(scene.now));
+      scene.agentState = "failed";
+      expect((await doubt()).state.checkPending).toBe(true);
+      await stepClock(4_000);
+      read.release();
+      await wait(Resident.Machine, Resident.waitsForCheck);
+      await stepClock(2_999);
+      await seen(false, true);
+      expect(await runtime.runPromise(Resident.Machine.use((m) => m.get()))).toMatchObject({
+        phase: "Up", checkPending: true, liveness: { ticket: first.state.liveness.ticket },
+      });
+      await stepClock(1);
+      await seen(false, true);
+      const down = await wait(Resident.Machine, (s) => s.why === "FoundDead");
+      expect(down.checkedAt - first.state.checkedAt).toBe(Resident.livenessGap);
+      expect(down.liveness.ticket).toBe(first.state.liveness.ticket + 1);
+      expect(down.checkPending).toBe(false);
+    } finally {
+      read.release();
+    }
+  });
+
   it('keeps the resident agent in review until kept records are archived or Alpha is erased (spec/app/account/index.md, "Story: Restart after a failure that kept records")', async () => {
     const { runtime, wait } = await startAccountRuntime({
       agentState: "failed",
@@ -563,7 +623,6 @@ describe("Account story specifications", () => {
     expect(clearedWhileHeld.state.why).toBe("ForChange");
   });
 
-  // spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it"
   async function cancelJoin() {
     const run = await startAccountRuntime({ agentState: "unavailable" });
     const { scene, runtime, wait } = run;
@@ -585,6 +644,22 @@ describe("Account story specifications", () => {
       read.release();
     }
   }
+
+  it('rejoins the running agent after a cancelled join (spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it")', async () => {
+    const { runtime, scene, wait, stepClock } = await cancelJoin();
+    await stepClock(Resident.livenessGap);
+    const left = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(left).toMatchObject({ phase: "Down", why: "LeftRunning" });
+    expect(scene.agentState).toBe("running");
+    expect(scene.agentStopCalls).toBe(0);
+    const joined = await runtime.runPromise(Resident.Machine.use((m) =>
+      m.send({ type: "start", found: true, origin: "ByOwner" }, From.signInChange)));
+    const up = await wait(Resident.Machine, (s) => s.phase === "Up");
+    expect(up.launch).toBe(left.launch + 1);
+    expect(up.launch).toBe(joined.state.launch);
+    expect(scene.agentResidentStarts).toEqual([]);
+    expect(scene.agentStopCalls).toBe(0);
+  });
 
   const holders: Resident.Changer[] = ["SignInChange", "KeyChange", "UpdatePause"];
   it.each(holders)('waits for a cancelled join to stop before acknowledging %s (spec/app/account/index.md, "Story: Change what the agent runs on")', async (by) => {

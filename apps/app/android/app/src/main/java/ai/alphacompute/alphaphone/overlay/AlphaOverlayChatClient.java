@@ -219,6 +219,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean recording = true;
         boolean waitingForPlayback;
         boolean checkingLive;
+        String decoderRequest;
         String liveId;
         String liveTurn;
         final Set<String> emptyTurns = new HashSet<>();
@@ -4267,7 +4268,47 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         else startDraftRecording(capture, dispatcher);
     }
 
+    // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer"
     private void startDraftRecording(VoiceCapture capture, SpeechDispatch dispatcher) {
+        String id = "overlay-decoder-" + UUID.randomUUID();
+        capture.decoderRequest = id;
+        Consumer<JSONObject> checked = response -> onVoiceThread(() -> {
+            if (!currentVoiceCapture(capture) || !id.equals(capture.decoderRequest)) return;
+            voiceHandler.removeCallbacksAndMessages(id);
+            if (!capture.recording || !voiceOwnerCurrent(capture) || liveRelease != null || drainingCapture != null) {
+                retireVoiceCapture();
+                return;
+            }
+            capture.decoderRequest = null;
+            // The device bridge reports ready even after a playback-only preparation.
+            if (response == null || !Boolean.TRUE.equals(response.opt("ready"))
+                || !"device".equals(response.opt("execution"))
+                || (response.has("ttsOnly") && !Boolean.FALSE.equals(response.opt("ttsOnly")))) {
+                finishVoiceCapture(capture, "Voice unavailable", null);
+                return;
+            }
+            openDraftRecorder(capture, dispatcher);
+        });
+        if (!dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "localSpeechStatus", id,
+            new JSONObject(Map.of("requestId", id, "ttsOnly", false, "replace", false)),
+            checked, (code, message) -> checked.accept(null))) checked.accept(null);
+        if (id.equals(capture.decoderRequest)) {
+            Runnable expire = () -> {
+                if (!currentVoiceCapture(capture) || !id.equals(capture.decoderRequest)) return;
+                capture.decoderRequest = null;
+                cancelDecoderRequest(dispatcher, id);
+                finishVoiceCapture(capture, "Voice unavailable", null);
+            };
+            if (!voiceHandler.postAtTime(expire, id, SystemClock.uptimeMillis() + 15_000L)) expire.run();
+        }
+    }
+
+    private static void cancelDecoderRequest(SpeechDispatch dispatcher, String id) {
+        if (dispatcher != null) dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "cancel", "cancel-" + id,
+            new JSONObject(Map.of("requestId", id)), ignored -> {}, (code, message) -> {});
+    }
+
+    private void openDraftRecorder(VoiceCapture capture, SpeechDispatch dispatcher) {
         boolean accepted = dispatcher.dispatch(
             VOICE_CAPTURE_PLUGIN,
             "startRecording",
@@ -4308,6 +4349,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             capture.checkingLive = false;
             if (!capture.recording || !voiceOwnerCurrent(capture)) {
                 finishVoiceCapture(capture, "", null);
+                return;
+            }
+            if (status != null && status.has("permission") && !Boolean.TRUE.equals(status.opt("permission"))) {
+                finishVoiceCapture(capture, "Voice unavailable", null);
                 return;
             }
             if (status == null || !Boolean.TRUE.equals(status.opt("available"))
@@ -4528,7 +4573,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void stopVoiceCapture(VoiceCapture capture) {
-        if (capture.waitingForPlayback || capture.checkingLive) {
+        if (capture.waitingForPlayback || capture.checkingLive || capture.decoderRequest != null) {
             retireVoiceCapture();
             return;
         }
@@ -4575,6 +4620,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (capture == null) return;
         if (capture.prefix != null) capture.prefix.close();
         listener.onVoiceState(false, "");
+        if (capture.decoderRequest != null) {
+            voiceHandler.removeCallbacksAndMessages(capture.decoderRequest);
+            cancelDecoderRequest(existingSpeechDispatch(), capture.decoderRequest);
+            capture.decoderRequest = null;
+            return;
+        }
         if (drainingCapture != null || capture.pendingCompletion != null || capture.waitingForPlayback || capture.checkingLive) return;
         if (capture.liveId != null) {
             stopLocalStream(capture, true);

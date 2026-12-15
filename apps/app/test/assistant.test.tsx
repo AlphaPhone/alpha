@@ -1577,6 +1577,35 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 
   // spec/app/assistant/index.md, "Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it"
+  it("drops a late status response instead of warming through the next runtime", async () => {
+    const world = { ...scene(), phone };
+    const first = await openAssistant(world);
+    const raise = ({ alpha }: Opened) => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" })));
+    await settled(first.alpha, () => world.ask.warmUps.length === 1, () => world.ask.warmUps.length);
+    const answer = Promise.withResolvers<void>();
+    const reads = world.ask.statusReads;
+    world.ask.beforeStatus = () => answer.promise;
+    try {
+      await raise(first);
+      await settled(first.alpha, () => world.ask.statusReads > reads, () => world.ask.statusReads);
+      await first.close();
+
+      const fresh = { ...scene(), phone };
+      const second = await openAssistant(fresh);
+      const counts = () => [world.ask.warmUps.length, fresh.ask.warmUps.length];
+      await settled(second.alpha, () => fresh.ask.warmUps.length === 1, counts);
+      await drawn(() => answer.resolve());
+      await raise(second);
+      await settled(second.alpha, () => fresh.ask.warmUps.length >= 2, counts);
+      await sendTurn(second, "Still here");
+      expect(counts()).toEqual([1, 2]);
+    } finally {
+      delete world.ask.beforeStatus;
+      answer.resolve();
+    }
+  });
+
+  // spec/app/assistant/index.md, "Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it"
   it("Warm the agent before my first message: at launch, on return, after a sign-in and when Ask Alpha is raised, never while it cannot answer, and without a word (spec/app/assistant/index.md, \"Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it\")", async () => {
     const world = { ...scene(), phone };
     const { alpha, runtime } = await openAssistant(world);
