@@ -1484,6 +1484,416 @@ public final class AlphaBrokerTurnBridgeTest {
         }
     }
 
+    // Bug 3A / D26: leaving a thread immediately dismisses visible standalone review cards.
+    @Test
+    public void retireChatTurnImmediatelyDismissesVisibleStandaloneReviewCard() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        Application app = RuntimeEnvironment.getApplication();
+        ShadowKeyguardManager keyguard = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+        Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+        AlphaAccessibilityService.setOverlayLifecycleListener(null);
+        ServiceController<AlphaAccessibilityService> serviceController =
+            Robolectric.buildService(AlphaAccessibilityService.class).create();
+        AlphaAccessibilityService accessibilityService = serviceController.get();
+        ReflectionHelpers.callInstanceMethod(accessibilityService, "onServiceConnected");
+        Constructor<AlphaFloatingOverlayController> ctor =
+            AlphaFloatingOverlayController.class.getDeclaredConstructor(Context.class);
+        ctor.setAccessible(true);
+        AlphaFloatingOverlayController overlay = ctor.newInstance(app);
+        try {
+            keyguard.setIsDeviceLocked(false);
+            keyguard.setKeyguardLocked(false);
+            ExecutorService envExec = ReflectionHelpers.getField(accessibilityService, "overlayEnvExecutor");
+            if (envExec != null) envExec.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, true);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+
+            var bridge = new AlphaBrokerTurnBridge(null, null, overlay.externalReviewPresenter(), metadata -> false);
+            List<Boolean> answers = new ArrayList<>();
+            String path = "/api/conversations/" + CONV_ID + "/messages";
+            var chatTurn = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", path, "call-d31");
+            try (var first = bridge.prepareTurn(DEFAULT_SCOPE, null, "POST", path,
+                "{\"text\":\"Open example\"}".getBytes(StandardCharsets.UTF_8), Map.of(), "assistant", false, () -> true, chatTurn)) {
+                first.browserReviewer().review("Open?", "https://example.com/d31", "Open", "Cancel", answers::add);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                assertTrue(overlay.hasStandaloneReviewWindowForTest());
+
+                bridge.retireChatTurn(ASSISTANT_CALLER, "call-d31", true);
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+                assertFalse(overlay.hasStandaloneReviewWindowForTest());
+                assertEquals(1, answers.size());
+                assertNull(answers.get(0));
+            }
+        } finally {
+            overlay.onAccessibilityDisconnected();
+            serviceController.destroy();
+            AlphaAccessibilityService.setOverlayLifecycleListener(null);
+            ShadowChoreographer.setPaused(false);
+        }
+    }
+
+    // Bug 3B / D26: unanswered proposal from Thread 1 never resurfaces when polling after Thread 2 completes.
+    @Test
+    public void staleCalendarCreateProposalFromEarlierThreadDoesNotResurfaceInNewThread() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        String convTwo = "22222222-3333-4444-8555-666666666666";
+        var exec = Executors.newSingleThreadExecutor();
+        String rendererRoutes = "["
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/capabilities\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/context\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/register\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/proposals\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/decision\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/claim\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/result\"}"
+            + "]";
+        AgentChannel channel = channelWithRoutes(rendererRoutes, null, (routePath, payload) -> {
+            try {
+                if (routePath.equals("/api/client-devices/capabilities")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", "identity-d26")
+                        .put("deviceActions", new JSONObject()
+                            .put("protocol", 1)
+                            .put("capabilities", new JSONArray()
+                                .put(AlphaHeadlessDeviceActionClient.CAP_CALENDAR_DRAFT_V1)))
+                        .toString());
+                }
+                if (routePath.equals("/api/client-devices/context")) {
+                    return new JSONObject().put("status", 401).put("body", "{\"error\":\"device_unauthorized\"}");
+                }
+                if (routePath.equals("/api/client-devices/register")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID)
+                        .toString());
+                }
+                if (routePath.startsWith("/api/client-devices/proposals")) {
+                    JSONObject calOp = new JSONObject()
+                        .put("type", "calendar_create_local")
+                        .put("fields", new JSONObject()
+                            .put("title", "Old Thread Event")
+                            .put("start", "2099-01-01T15:00:00Z")
+                            .put("end", "2099-01-01T16:00:00Z"));
+                    JSONObject proposal = new JSONObject()
+                        .put("id", "prop-d31-stale")
+                        .put("digest", "d".repeat(64))
+                        .put("state", "pending")
+                        .put("expiresAt", "2099-01-01T00:00:00Z")
+                        .put("readReplyOrigin", new JSONObject()
+                            .put("version", 1)
+                            .put("requestId", "req-d31")
+                            .put("conversationId", CONV_ID)
+                            .put("inReplyTo", "msg-d31"))
+                        .put("payload", new JSONObject()
+                            .put("action", "device_action")
+                            .put("version", 1)
+                            .put("installationId", TEST_AGENT_ID)
+                            .put("enrollmentId", TEST_ENROLLMENT_ID)
+                            .put("requestMessageId", "msg-d31")
+                            .put("operation", calOp));
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("proposals", new JSONArray().put(proposal))
+                        .toString());
+                }
+                return new JSONObject().put("status", 200).put("body", "{\"ok\":true}");
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        });
+        AlphaHeadlessDeviceActionClient deviceClient = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> null,
+            new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
+                @Override public boolean isAppInstalled(String appKey) { return "calendar".equals(appKey); }
+                @Override public boolean supportsCalendarReads() { return true; }
+                @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) { return false; }
+            },
+            exec,
+            () -> true
+        );
+        AtomicInteger shownCount = new AtomicInteger();
+        AtomicReference<Consumer<Boolean>> pendingChoose = new AtomicReference<>();
+        CountDownLatch firstShown = new CountDownLatch(1);
+        AlphaHeadlessReviewCoordinator.ReviewPresenter presenter = new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
+            @Override public void showReview(
+                String reviewId, String kind, String title, String detail,
+                String approveLabel, String cancelLabel, Consumer<Boolean> choose
+            ) {
+                shownCount.incrementAndGet();
+                pendingChoose.set(choose);
+                firstShown.countDown();
+            }
+
+            @Override public void pruneInactiveReviews() {
+                Consumer<Boolean> active = pendingChoose.get();
+                if (active != null && !AlphaBrokerTurnBridge.reviewCurrent(active) && pendingChoose.compareAndSet(active, null)) {
+                    active.accept(null);
+                }
+            }
+        };
+        try {
+            var bridge = new AlphaBrokerTurnBridge(deviceClient, null, presenter, metadata -> false);
+            byte[] askBody = "{\"text\":\"Add event\"}".getBytes(StandardCharsets.UTF_8);
+            var turn1 = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", "/api/conversations/" + CONV_ID + "/messages", "call-1");
+            try (var first = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                "/api/conversations/" + CONV_ID + "/messages", askBody, Map.of(), "assistant", false, () -> true, turn1)) {
+                first.onTurnComplete(channel, 200, directCalendarReply("msg-d31", "prop-d31-stale"), () -> true);
+                assertTrue(firstShown.await(5, TimeUnit.SECONDS));
+                assertEquals(1, shownCount.get());
+            }
+
+            // Leave Thread 1 without answering the card -> card is dismissed (UNREVIEWED) and proposal remains pending on server.
+            bridge.retireChatTurn(ASSISTANT_CALLER, "call-1", true);
+            exec.submit(() -> {}).get(5, TimeUnit.SECONDS);
+
+            // Thread 2 completes a normal turn; stale Thread 1 proposal MUST NOT resurface.
+            var turn2 = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", "/api/conversations/" + convTwo + "/messages", "call-2");
+            try (var second = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                "/api/conversations/" + convTwo + "/messages", "{\"text\":\"Hello\"}".getBytes(StandardCharsets.UTF_8),
+                Map.of(), "assistant", false, () -> true, turn2)) {
+                byte[] plainReply = new JSONObject()
+                    .put("userMessageId", "msg-thread-2")
+                    .put("messageId", "reply-thread-2")
+                    .put("text", "Hi there")
+                    .put("actionResults", new JSONArray())
+                    .toString()
+                    .getBytes(StandardCharsets.UTF_8);
+                second.onTurnComplete(channel, 200, plainReply, () -> true);
+                exec.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                assertEquals(1, shownCount.get());
+            }
+        } finally {
+            deviceClient.close();
+            exec.shutdownNow();
+            channel.retire(1L);
+        }
+    }
+
+    // Bug 3C: repeated blocked-app callbacks on AssistantActivity must not invalidate calendar read / direct-open capture.
+    @Test
+    public void assistantBlockedTargetWindowCallbacksKeepCalendarReadSourceLiveUntilLeavingAssistant() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        Application app = RuntimeEnvironment.getApplication();
+        ShadowKeyguardManager keyguard = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+        Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+        Constructor<AlphaFloatingOverlayController> ctor =
+            AlphaFloatingOverlayController.class.getDeclaredConstructor(Context.class);
+        ctor.setAccessible(true);
+        AlphaFloatingOverlayController overlay = ctor.newInstance(app);
+        try {
+            keyguard.setIsDeviceLocked(false);
+            keyguard.setKeyguardLocked(false);
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, true);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+
+            var source = overlay.captureBrokerCalendarRead("ai.alphacompute.native.assistant");
+            assertNotNull(source);
+            assertTrue(source.current().getAsBoolean());
+
+            // Simulate repeated Accessibility callbacks (IME/layout churn) while staying in AssistantActivity.
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.assistant", "", false, true);
+            overlay.onForegroundWindowChanged("ai.alphacompute.native.assistant", "AssistantActivity", false, true);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            assertTrue(source.current().getAsBoolean());
+
+            // Leaving AssistantActivity MUST immediately invalidate the captured source.
+            overlay.onForegroundWindowChanged("com.android.settings", "SettingsActivity", false, false);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            assertFalse(source.current().getAsBoolean());
+        } finally {
+            overlay.onAccessibilityDisconnected();
+            ShadowChoreographer.setPaused(false);
+        }
+    }
+
+    @Test
+    public void deviceProposalCardSurfacesInNextTurnPendingReviewsAndDeclinesViaDecidePendingReview() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        String proposalId = "prop-dev01-contact";
+        String reviewId = AlphaHeadlessDeviceActionClient.reviewIdForProposal(proposalId);
+        AtomicBoolean pendingOnServer = new AtomicBoolean(true);
+        AtomicInteger rejectCount = new AtomicInteger();
+        String rendererRoutes = "["
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/capabilities\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/context\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/register\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/client-devices/proposals\"},"
+            + "{\"method\":\"POST\",\"path\":\"/api/client-devices/proposals/{id}/decision\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/approvals\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/slack/drafts\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/telegram/account/proposals\"},"
+            + "{\"method\":\"GET\",\"path\":\"/api/signal/account/proposals\"}"
+            + "]";
+        AgentChannel channel = channelWithRoutes(rendererRoutes, null, (routePath, payload) -> {
+            try {
+                if (routePath.equals("/api/client-devices/capabilities")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", "identity-dev01")
+                        .put("deviceActions", new JSONObject()
+                            .put("protocol", 1)
+                            .put("capabilities", new JSONArray()
+                                .put(AlphaHeadlessDeviceActionClient.CAP_CONTACTS_WRITE_V1)))
+                        .toString());
+                }
+                if (routePath.equals("/api/client-devices/context")) {
+                    return new JSONObject().put("status", 401).put("body", "{\"error\":\"device_unauthorized\"}");
+                }
+                if (routePath.equals("/api/client-devices/register")) {
+                    return new JSONObject().put("status", 200).put("body", new JSONObject()
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID)
+                        .toString());
+                }
+                if (routePath.equals("/api/client-devices/proposals/" + proposalId + "/decision")) {
+                    String encoded = payload.optString("bodyBase64", "");
+                    String decoded = encoded.isEmpty() ? "{}" : new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
+                    JSONObject decisionBody = new JSONObject(decoded);
+                    if ("reject".equals(decisionBody.optString("decision"))) {
+                        pendingOnServer.set(false);
+                        rejectCount.incrementAndGet();
+                    }
+                    return new JSONObject().put("status", 200).put("body", "{\"state\":\"rejected\"}");
+                }
+                if (routePath.startsWith("/api/client-devices/proposals")) {
+                    JSONArray list = new JSONArray();
+                    if (pendingOnServer.get()) {
+                        list.put(new JSONObject()
+                            .put("id", proposalId)
+                            .put("digest", "a".repeat(64))
+                            .put("state", "pending")
+                            .put("expiresAt", "2099-01-01T00:00:00Z")
+                            .put("payload", new JSONObject()
+                                .put("action", "device_action")
+                                .put("version", 1)
+                                .put("installationId", TEST_AGENT_ID)
+                                .put("enrollmentId", TEST_ENROLLMENT_ID)
+                                .put("requestMessageId", "msg-dev01-1")
+                                .put("operation", new JSONObject()
+                                    .put("type", "contact_create")
+                                    .put("contact", new JSONObject()
+                                        .put("displayName", "QA Decline Test")
+                                        .put("phoneNumbers", new JSONArray().put("555-0199"))))));
+                    }
+                    return new JSONObject().put("status", 200).put("body", new JSONObject().put("proposals", list).toString());
+                }
+                return new JSONObject().put("status", 200).put("body", "{}");
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        });
+        AlphaHeadlessDeviceActionClient deviceClient = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> null,
+            new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
+                @Override public boolean isAppInstalled(String appKey) { return "contacts".equals(appKey); }
+                @Override public boolean supportsContactWrites() { return true; }
+                @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) { return false; }
+            },
+            exec,
+            () -> true
+        );
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(true, null, null, exec);
+        List<String> shownIds = new CopyOnWriteArrayList<>();
+        List<String> dismissedIds = new CopyOnWriteArrayList<>();
+        CountDownLatch shownLatch = new CountDownLatch(1);
+        AlphaHeadlessReviewCoordinator.ReviewPresenter presenter = new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
+            @Override public void showReview(
+                String id, String kind, String title, String detail,
+                String approveLabel, String cancelLabel, Consumer<Boolean> choose
+            ) {
+                shownIds.add(id);
+                shownLatch.countDown();
+            }
+
+            @Override public void dismissReview(String id) {
+                dismissedIds.add(id);
+            }
+        };
+        try {
+            var bridge = new AlphaBrokerTurnBridge(deviceClient, coordinator, presenter, metadata -> false);
+
+            // Turn 1 proposes contact_create -> card presented & registered in coordinator.
+            var turn1 = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", "/api/conversations/" + CONV_ID + "/messages", "call-dev01-1");
+            try (var first = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                "/api/conversations/" + CONV_ID + "/messages", "{\"text\":\"Save contact QA Decline Test\"}".getBytes(StandardCharsets.UTF_8),
+                Map.of(), "assistant", false, () -> true, turn1)) {
+                byte[] reply1 = new JSONObject()
+                    .put("userMessageId", "msg-dev01-1")
+                    .put("messageId", "reply-dev01-1")
+                    .put("text", "Please review the contact card.")
+                    .put("actionResults", new JSONArray().put(new JSONObject()
+                        .put("action", "PROPOSE_DEVICE_ACTION")
+                        .put("data", new JSONObject()
+                            .put("proposalId", proposalId)
+                            .put("state", "pending")
+                            .put("executed", false)
+                            .put("approvalRequired", true)
+                            .put("awaitingDeviceExecution", true)
+                            .put("awaitingUserInput", false))))
+                    .toString()
+                    .getBytes(StandardCharsets.UTF_8);
+                first.onTurnComplete(channel, 200, reply1, () -> true);
+                assertTrue(shownLatch.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(reviewId), shownIds);
+            }
+
+            // Turn 2 says "Decline it" -> metadata.pendingReviews carries device-proposal:prop-dev01-contact,
+            // and DECIDE_PENDING_REVIEW dismisses the card and rejects the server proposal.
+            var turn2 = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", "/api/conversations/" + CONV_ID + "/messages", "call-dev01-2");
+            try (var second = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                "/api/conversations/" + CONV_ID + "/messages", "{\"text\":\"Decline it\"}".getBytes(StandardCharsets.UTF_8),
+                Map.of(), "assistant", false, () -> true, turn2)) {
+                JSONObject preparedBody = new JSONObject(new String(second.body(), StandardCharsets.UTF_8));
+                JSONArray pendingReviews = preparedBody.getJSONObject("metadata").getJSONArray("pendingReviews");
+                assertEquals(1, pendingReviews.length());
+                assertEquals(reviewId, pendingReviews.getJSONObject(0).getString("id"));
+                assertEquals("device_action", pendingReviews.getJSONObject(0).getString("kind"));
+
+                JSONArray actions = new JSONArray().put(new JSONObject()
+                    .put("action", "DECIDE_PENDING_REVIEW")
+                    .put("success", true)
+                    .put("data", new JSONObject().put("reviewId", reviewId).put("decision", "decline")));
+                byte[] reply2 = new JSONObject()
+                    .put("userMessageId", "msg-dev01-2")
+                    .put("messageId", "reply-dev01-2")
+                    .put("text", "Declined.")
+                    .put("actionResults", actions)
+                    .toString()
+                    .getBytes(StandardCharsets.UTF_8);
+                second.onTurnComplete(channel, 200, reply2, () -> true);
+                exec.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                assertTrue(dismissedIds.contains(reviewId));
+                assertEquals(1, rejectCount.get());
+                assertFalse(pendingOnServer.get());
+            }
+
+            // Turn 3 no longer advertises the declined card in metadata.pendingReviews.
+            var turn3 = bridge.beginChatTurn(DEFAULT_SCOPE, "POST", "/api/conversations/" + CONV_ID + "/messages", "call-dev01-3");
+            try (var third = bridge.prepareTurn(DEFAULT_SCOPE, channel, "POST",
+                "/api/conversations/" + CONV_ID + "/messages", "{\"text\":\"Thanks\"}".getBytes(StandardCharsets.UTF_8),
+                Map.of(), "assistant", false, () -> true, turn3)) {
+                JSONObject body3 = new JSONObject(new String(third.body(), StandardCharsets.UTF_8));
+                JSONObject meta3 = body3.optJSONObject("metadata");
+                assertTrue(meta3 == null || !meta3.has("pendingReviews"));
+            }
+        } finally {
+            coordinator.close();
+            deviceClient.close();
+            exec.shutdownNow();
+            channel.retire(1L);
+        }
+    }
+
     private static byte[] directCalendarReply(String userMessageId, String proposalId) throws Exception {
         JSONObject proposalResult = new JSONObject()
             .put("action", "PROPOSE_DEVICE_ACTION")

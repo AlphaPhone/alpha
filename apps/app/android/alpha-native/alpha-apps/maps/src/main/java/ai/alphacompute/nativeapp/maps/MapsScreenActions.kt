@@ -11,10 +11,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 
 internal const val MAPS_SEARCH_LABEL = "Search"
 
 internal sealed interface MapsPlacement {
+    data object Canvas : MapsPlacement
     data object ResultsViewport : MapsPlacement
     data object Top : MapsPlacement
     data object Bottom : MapsPlacement
@@ -41,6 +45,7 @@ internal sealed interface MapsPlacement {
         PHARMACY("Pharmacy", "pharmacy"), GROCERIES("Groceries", "groceries"), GYM("Gym", "gym"),
     }
 
+    data class Recenter(val canvas: Any, val centered: MapsLocationFix?, val precise: Boolean? = null) : Target
     data class Credits(val plane: Any) : Target
     data class CloseCredits(val panel: MapsCredits) : Target
 
@@ -95,12 +100,19 @@ internal class MapsPlacements(private val changed: () -> Unit) {
                 (target !is MapsPlacement.Category && target !is MapsPlacement.Resize &&
                     target !is MapsPlacement.Credits || bounds.bottom <= rowBottom) &&
                 (target != MapsPlacement.Button.RENAME || bounds.bottom <= rowBottom) &&
+                (target !is MapsPlacement.Recenter || bounds.bottom <= rowBottom &&
+                    visibleCenter(visibleBounds(MapsPlacement.Canvas), top, visibleBounds(MapsPlacement.Bottom), rowBottom)) &&
                 (target !is MapsPlacement.Result || viewport?.containsScreenRow(bounds, rowBottom) == true)
         }.associateWith { placed.getValue(it).visit }
     }
 
-    private fun visibleBounds(key: MapsPlacement): Rect? =
-        placed[key]?.coordinates?.takeIf { it.isAttached }?.boundsInWindow()?.takeUnless { it.isEmpty }
+    private fun visibleBounds(key: MapsPlacement): Rect? {
+        val coordinates = placed[key]?.coordinates?.takeIf { it.isAttached } ?: return null
+        val bounds = coordinates.boundsInWindow()
+        if (key == MapsPlacement.Canvas &&
+            (bounds.width + 1 < coordinates.size.width || bounds.height + 1 < coordinates.size.height)) return null
+        return bounds.takeUnless { it.isEmpty }
+    }
 }
 
 class MapsScreenFrame internal constructor(
@@ -114,6 +126,63 @@ class MapsScreenFrame internal constructor(
     internal val credits: MapsCredits? = null,
     internal val ordinary: Boolean = true,
 )
+
+// spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+internal const val RECENTER_LABEL = "Recenter"
+internal const val MAP_DOT_RADIUS = 30f
+
+internal fun visibleCenter(canvas: Rect?, top: Rect?, bottom: Rect?, rowBottom: Float): Boolean =
+    canvas != null && top != null && bottom != null && canvas.width >= MAP_DOT_RADIUS * 2 &&
+        canvas.center.y - MAP_DOT_RADIUS >= maxOf(canvas.top, top.bottom) &&
+        canvas.center.y + MAP_DOT_RADIUS <= minOf(canvas.bottom, bottom.top, rowBottom)
+
+internal class ReviewedRecenter {
+    private class Reading(val after: Long, val current: () -> Boolean, val result: CompletableDeferred<MapsUiState?>)
+    private var pending: Reading? = null
+
+    suspend fun next(after: Long, current: () -> Boolean): MapsUiState? {
+        if (pending != null || !current()) return null
+        val request = Reading(after, current, CompletableDeferred(currentCoroutineContext().job))
+        pending = request
+        return try {
+            request.result.await()
+        } finally {
+            if (pending === request) pending = null
+        }
+    }
+
+    fun take(captured: Long?, now: Long): CompletableDeferred<MapsUiState?>? {
+        val request = pending ?: return null
+        if (captured == null || captured <= request.after || captured > now) return null
+        pending = null
+        if (request.result.isActive && now - request.after <= 3_000_000_000L && runCatching { request.current() }.getOrDefault(false)) return request.result
+        request.result.complete(null)
+        return null
+    }
+
+    fun cancel() {
+        val request = pending
+        pending = null
+        request?.result?.complete(null)
+    }
+}
+
+internal fun MapsScreenFrame.recenterButton(): MapsPlacement.Recenter? {
+    if (!ordinary || visit?.session == null || !state.locationPermissionGranted || !state.emptyMapSearch ||
+        search == null || targets.keys.none { it is MapsPlacement.Credits }) return null
+    val pane = state.searchPane
+    if (pane == null) {
+        if (MapsPlacement.Button.OPEN_SEARCH !in targets) return null
+    } else if (pane.size != MapsPlacement.Resize.PEEK || MapsPlacement.Resize.HALF !in targets) return null
+    return targets.keys.filterIsInstance<MapsPlacement.Recenter>().singleOrNull()?.takeIf { it.precise != null }
+}
+
+internal fun MapsScreenFrame.centeredFrom(before: MapsScreenFrame, button: MapsPlacement.Recenter): Boolean {
+    val drawn = recenterButton() ?: return false
+    return drawn.canvas === button.canvas && drawn.precise == button.precise && drawn.centered != null && drawn.centered === state.userFix &&
+        visit === before.visit && style == before.style && state.searchPane === before.state.searchPane &&
+        before.search?.let { search?.sameFieldAs(it) } == true && state.cameraFromFix && state.userLocation == state.cameraCenter
+}
 
 internal class MapsCredits(val from: MapsScreenFrame, val button: MapsPlacement.Credits)
 
@@ -237,6 +306,7 @@ internal fun MapsStore.mapsScreenSurface(
     frame: MapsScreenFrame,
     screens: MapsScreenFrames,
     startCategory: ((MapsScreenFrame, MapsPlacement.Category) -> Boolean)? = null,
+    recenter: (suspend (MapsScreenFrame, MapsPlacement.Recenter) -> Boolean?)? = null,
     confirm: suspend (MapsUiState, (MapsScreenFrame) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
@@ -300,6 +370,10 @@ internal fun MapsStore.mapsScreenSurface(
                         if (uiState.value !== state) return@Button false
                         val opened = screens.openCredits(frame, info) ?: return@Button false
                         confirmChange { it.credits === opened && sameField(it) }
+                    })
+                    val button = frame.recenterButton()
+                    if (button != null && recenter != null) add(ScreenControl.Button(RECENTER_LABEL) {
+                        if (uiState.value !== state) false else recenter(frame, button)
                     })
                     val open = MapsPlacement.Button.OPEN_SEARCH
                     if (state.emptyMapSearch && pane == null && open in frame.targets) {

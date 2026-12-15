@@ -226,9 +226,19 @@ and to the resident's verified user, organization, agent and serving epoch.
 Signing out, reaching credential expiry or changing accounts retires the
 old scheduled activation and pending notice taps. The app waits for that
 cleanup before admitting another view, even when the same owner signs
-back in immediately. A routine credential renewal for the same account
-keeps the activation. The owner's confirmed preference and retained
-results stay available on the next verified visit.
+back in immediately. A renewal announced before the earlier key's
+deadline keeps the activation. A later announcement cannot rescue an
+expired activation or pending tap. The owner's confirmed preference and
+retained results stay available on the next verified visit.
+
+Core reads the current sign-in again when it starts and when an account
+callback arrives. It saves a fingerprint of the organization, user and
+sign-in with the digest delivery state. A late sign-out or expiry for an
+earlier visit cannot cancel the current one's checks or spend its tap.
+If the sign-in or the saved fingerprint cannot be read, access waits
+while Core retries. The first verified sign-in can adopt an earlier
+build's unmarked delivery state. Opening a result still requires the
+owner, agent and receipt to match.
 
 Digest notifications are offered separately when the native snapshot says
 they are disabled. Only the owner's action in the panel can ask Android
@@ -272,6 +282,19 @@ pure val startedValues = visitValues
 pure val observedValues = visitValues
 pure val callerValues = Set("ai.alphacompute.alphaphone", "ai.alphacompute.workflows",
   "ai.alphacompute.native.workflows", "ai.alphacompute.native.notes", "")
+
+pure def retireDigestDelivery(savedVisit: int, signedVisit: int, expiredVisit: int, readable: bool): bool =
+  readable and (signedVisit == 0 or (savedVisit > 0 and savedVisit != signedVisit) or expiredVisit == signedVisit)
+
+pure def lawDigestKeepsCurrentDeliveryAfterALateCallback(signedVisit: int, expiredVisit: int): bool =
+  signedVisit > 0 and signedVisit != expiredVisit implies
+    not(retireDigestDelivery(signedVisit, signedVisit, expiredVisit, true))
+
+pure def lawDigestRetiresOnRenewalAfterExpiry(signedVisit: int): bool =
+  signedVisit > 0 implies retireDigestDelivery(signedVisit, signedVisit, signedVisit, true)
+
+pure def lawDigestRetiresOnAFreshSignIn(savedVisit: int, signedVisit: int, expiredVisit: int): bool =
+  savedVisit > 0 and savedVisit != signedVisit implies retireDigestDelivery(savedVisit, signedVisit, expiredVisit, true)
 
 pure def digestBridgeAdmits(caller: str, started: DigestVisit, observed: DigestVisit): bool =
   (caller == "ai.alphacompute.alphaphone" or caller == "ai.alphacompute.workflows" or

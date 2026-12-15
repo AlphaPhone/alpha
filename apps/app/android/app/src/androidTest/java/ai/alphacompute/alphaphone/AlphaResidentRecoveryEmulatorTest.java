@@ -9,12 +9,15 @@ import static org.junit.Assume.assumeTrue;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.os.agent.AgentService;
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -111,8 +114,12 @@ public final class AlphaResidentRecoveryEmulatorTest {
     assertFalse(AlphaAgentService.isOwnerStopped(context));
     AlphaAgentService.ensureAgentStarted(context);
     long first = awaitServing(runner, 0L);
+    var service = ui.getServiceInfo();
+    int flags = service.flags;
     try {
-      AlphaAgentService.stopForOwner(context);
+      service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+      ui.setServiceInfo(service);
+      assertTrue(AlphaAgentService.stopForOwner(context));
       assertTrue(runner.settledForSignOut().get(15, TimeUnit.SECONDS));
       String previous = startReview(context);
       openAccount(ui, false);
@@ -123,31 +130,36 @@ public final class AlphaResidentRecoveryEmulatorTest {
       assertTrue(AlphaAgentService.isOwnerStopped(context));
       assertFalse(runner.isActive());
 
-      assertTrue(awaitAccount(ui, "Refresh account status", true).performAction(AccessibilityNodeInfo.ACTION_CLICK));
+      assertTrue(awaitAccount(ui, "Refresh account status", true).target().performAction(AccessibilityNodeInfo.ACTION_CLICK));
       assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME));
-      AlphaAgentService.stopForOwner(context);
+      assertTrue(AlphaAgentService.stopForOwner(context));
       String current = startReview(context);
       assertFalse(previous.equals(current));
       assertFalse(AlphaAgentService.startSettingsAgent(context, previous, ""));
       assertTrue(AlphaAgentService.isOwnerStopped(context));
       assertFalse(runner.isActive());
       openAccount(ui, true);
-      var start = awaitAccount(ui, "Start agent", true);
+      var start = awaitAccount(ui, "Start agent", true).target();
       assertTrue(AlphaAgentService.isOwnerStopped(context));
       assertTrue(start.performAction(AccessibilityNodeInfo.ACTION_CLICK));
       long next = awaitServing(runner, first);
       assertFalse(AlphaAgentService.isOwnerStopped(context));
       assertTrue(visit.equals(AlphaAgentCredentials.preferenceVisit(context)));
       assertTrue(runner.matchesOwner(AlphaAgentCredentials.owner(context)));
-      awaitAccount(ui, "Alpha is running on this device", false);
-      assertTrue(find(ui.getRootInActiveWindow(), "Start agent") == null);
+      var running = awaitAccount(ui, "Alpha is running on this device", false);
+      assertTrue(find(running.root(), "Start agent") == null);
       assertFalse(AlphaAgentService.startSettingsAgent(context, current, ""));
       assertEquals(next, AgentService.channel().policy().servingEpoch());
     } finally {
-      ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
-      if (visit.equals(AlphaAgentCredentials.preferenceVisit(context)) && AlphaAgentService.isOwnerStopped(context)) {
-        AlphaAgentService.clearOwnerStopped(context);
-        AlphaAgentService.ensureAgentStarted(context);
+      try {
+        ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+        if (visit.equals(AlphaAgentCredentials.preferenceVisit(context)) && AlphaAgentService.isOwnerStopped(context)) {
+          AlphaAgentService.clearOwnerStopped(context);
+          AlphaAgentService.ensureAgentStarted(context);
+        }
+      } finally {
+        service.flags = flags;
+        ui.setServiceInfo(service);
       }
     }
   }
@@ -186,19 +198,30 @@ public final class AlphaResidentRecoveryEmulatorTest {
     }
   }
 
-  private static AccessibilityNodeInfo awaitAccount(UiAutomation ui, String text, boolean button) {
+  private record AccountMatch(AccessibilityNodeInfo root, AccessibilityNodeInfo target) {}
+
+  private static AccountMatch awaitAccount(UiAutomation ui, String text, boolean button) {
     long deadline = SystemClock.elapsedRealtime() + 30_000L;
+    String waiting;
     do {
+      if (Build.VERSION.SDK_INT >= 34) ui.clearCache();
       var root = ui.getRootInActiveWindow();
-      if (root != null && SETTINGS.equals(root.getPackageName()) && find(root, "Signed out") != null
-          && find(root, "Alpha service") != null) {
+      var window = root == null ? null : root.getWindow();
+      if (window == null || !window.isFocused() || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+          || !SETTINGS.equals(root.getPackageName())) waiting = "focused Settings window";
+      else if (find(root, "Signed out") == null) waiting = "signed-out account";
+      else if (find(root, "Alpha service") == null) waiting = "service row";
+      else {
         var target = find(root, text);
         while (button && target != null && !target.isClickable()) target = target.getParent();
-        if (target != null && target.refresh() && target.isEnabled() && target.isVisibleToUser()) return target;
+        if (target == null) waiting = "target";
+        else if (!target.refresh()) waiting = "fresh node";
+        else if (!target.isEnabled() || !target.isVisibleToUser() || (button && !target.isClickable())) waiting = "enabled control";
+        else return new AccountMatch(root, target);
       }
       SystemClock.sleep(200L);
     } while (SystemClock.elapsedRealtime() < deadline);
-    throw new AssertionError("Signed-out Settings did not show " + text);
+    throw new AssertionError("Settings timed out waiting for " + text + " (" + waiting + ")");
   }
 
   private static AccessibilityNodeInfo find(AccessibilityNodeInfo node, String text) {

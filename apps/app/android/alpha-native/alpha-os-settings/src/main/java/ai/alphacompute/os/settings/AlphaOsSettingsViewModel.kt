@@ -270,8 +270,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun applyProfile(profileId: String) = client.applyProfile(profileId)
 
-    fun simulateManualProfileEdit() = client.applyManualProfileEdit()
-
     fun restoreActiveProfile() = client.restoreActiveProfile()
 
     fun refreshNotificationApps() = client.refreshNotificationApps()

@@ -462,6 +462,41 @@ public final class AlphaPlatformBrokerConsentTest {
         assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> false, id, null));
     }
 
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+    @Test
+    public void settingsGoogleReadsCheckTheReviewedCredentialWithoutSendingItsKey() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        String settings = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        var mail = CloudRequestPolicy.Auth.MAIL;
+        for (String path : new String[] {"/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status"}) {
+            var cloud = emptyCloud();
+            String id = activate(cloud, "first");
+            var unbound = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+            var session = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, id);
+            var reviewed = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, id, null);
+            assertThrows(SecurityException.class, () -> unbound.requestBinding(settings, "GET", path, mail));
+            assertThrows(SecurityException.class, () -> unbound.requestBinding(settings, "GET", path + "?side=owner", mail));
+            assertThrows(SecurityException.class, () -> session.requestBinding(settings, "GET", path, mail));
+            assertThrows(SecurityException.class, () -> reviewed.requestBinding(settings, "GET", path, CloudRequestPolicy.Auth.KEY_OR_SESSION));
+            assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), reviewed.requestBinding(settings, "GET", path, mail));
+            assertEquals(new AlphaPlatformBrokerService.CloudBinding(id, false),
+                reviewed.requestBinding(settings, "POST", "/api/v1/eliza/google/disconnect", CloudRequestPolicy.Auth.KEY_OR_SESSION));
+            var delayed = new CloudReply();
+            broker.executeCloud("list", "GET", path, null, null, reviewed, delayed, body -> {
+                cloud.credentials().signOut();
+                activate(cloud, "first");
+                return reply("old account links");
+            });
+            delayed.assertRejected();
+            assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, id, null));
+            var queued = new CloudReply();
+            broker.executeCloud("stale", "GET", path, null, null, reviewed, queued, body -> {
+                throw new AssertionError("Queued read crossed a new sign-in");
+            });
+            queued.assertRejected();
+        }
+    }
+
     @Test
     public void signedOutPublicCallWorksButCannotAcquireANewOwnerWhileQueued() {
         var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
@@ -624,6 +659,78 @@ public final class AlphaPlatformBrokerConsentTest {
             AlphaPlatformBrokerService.normalizeCloudRequestBody(new byte[0])
         );
         assertTrue(normalizedLimits.plan() instanceof CloudRequestPolicy.Send);
+    }
+
+    @Test
+    public void mapsCloudTileAndViewportRoutesAdmitExpectedHeadersAndEncodeCacheControl() throws Exception {
+        CloudRequestPolicy policy = new CloudRequestPolicy(
+            "[{\"prefixes\":[\"/api\"],\"id\":\"[A-Za-z0-9._:@+-]{1,512}\",\"routes\":["
+                + "{\"method\":\"GET\",\"path\":\"/api/v1/maps/capabilities\"},"
+                + "{\"method\":\"GET\",\"path\":\"/api/v1/maps/tiles/{z}/{x}/{y}\"},"
+                + "{\"method\":\"POST\",\"path\":\"/api/v1/maps/tiles/viewport\"}"
+                + "]}]"
+        );
+        assertTrue(policy.loaded());
+        CloudRequestPolicy.Holding signedInKey = new CloudRequestPolicy.Holding(1, false, false, false, false);
+        CloudRequestPolicy.Origin origin = CloudRequestPolicy.originOf("https://cloud.alphaphone.dev");
+
+        assertTrue(policy.plan(
+            signedInKey,
+            origin,
+            "GET",
+            "/api/v1/maps/capabilities",
+            Map.of("content-type", "application/json"),
+            null
+        ).plan() instanceof CloudRequestPolicy.Send);
+
+        assertTrue(policy.plan(
+            signedInKey,
+            origin,
+            "GET",
+            "/api/v1/maps/tiles/12/654/1582",
+            Map.of("Idempotency-Key", "tile-k1"),
+            null
+        ).plan() instanceof CloudRequestPolicy.Send);
+
+        byte[] viewportBody = "{\"zoom\":12,\"north\":37.8,\"south\":37.7,\"east\":-122.3,\"west\":-122.5}"
+            .getBytes(StandardCharsets.UTF_8);
+        assertTrue(policy.plan(
+            signedInKey,
+            origin,
+            "POST",
+            "/api/v1/maps/tiles/viewport",
+            Map.of("content-type", "application/json"),
+            viewportBody
+        ).plan() instanceof CloudRequestPolicy.Send);
+
+        CloudRequestPolicy.Planned viewportWithIdempotency = policy.plan(
+            signedInKey,
+            origin,
+            "POST",
+            "/api/v1/maps/tiles/viewport",
+            Map.of("content-type", "application/json", "Idempotency-Key", "k1"),
+            viewportBody
+        );
+        assertTrue(viewportWithIdempotency.plan() instanceof CloudRequestPolicy.Refuse);
+        assertEquals(
+            CloudRequestPolicy.Refusal.HEADER_REFUSED,
+            ((CloudRequestPolicy.Refuse) viewportWithIdempotency.plan()).why()
+        );
+
+        CloudRequests.Answered answered = new CloudRequests.Answered(
+            200,
+            "\"etag-1\"",
+            "image/png",
+            null,
+            "private, max-age=120",
+            new byte[] { 1, 2, 3 },
+            null
+        );
+        JSONObject headers = new JSONObject(AlphaPlatformBrokerService.encodeCloudHeaders(answered));
+        assertEquals("\"etag-1\"", headers.getString("etag"));
+        assertEquals("image/png", headers.getString("contentType"));
+        assertEquals("private, max-age=120", headers.getString("cacheControl"));
+        assertFalse(headers.has("retryAfter"));
     }
 
     @Test

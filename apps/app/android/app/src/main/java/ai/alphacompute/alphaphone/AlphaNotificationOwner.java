@@ -1,4 +1,4 @@
-// spec/app/notices/collection.md, "Changing owner forgets everything collected, the consent, which is the new owner's to give, and the own rows of the owner before"
+// spec/app/notices/collection.md, "Changing owner forgets everything collected, the consent, which is the new owner's to give, and the own rows of the owner before"; spec/app/workflows/approvals.md, "When another owner signs in, the previous owner's approval and its notice are gone"
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.plugins.notifications.NotificationMirror;
@@ -20,9 +20,8 @@ final class AlphaNotificationOwner {
  }
 
  private record Observation(long serial, long retirement, Scope scope) {
-  Observation saw(boolean signedOut) {
-   long next=serial+1;
-   return new Observation(next,signedOut?next:retirement,null);
+  Observation saw() {
+   return new Observation(serial+1,retirement,null);
   }
 
   Observation withScope(Scope next) {
@@ -32,6 +31,7 @@ final class AlphaNotificationOwner {
 
  private static final AtomicReference<Observation> current=new AtomicReference<>(new Observation(0,0,null));
  private static long retired;
+ private static final AlphaAgentNoticesPlugin.Retry retries=new AlphaAgentNoticesPlugin.Retry();
 
  static java.util.function.BooleanSupplier currentVisit() {
   Observation visit=current.get();
@@ -43,22 +43,37 @@ final class AlphaNotificationOwner {
   return scope!=null && scope.live()?scope.key():null;
  }
 
- static void observe(Context context, CredentialReader reader, Notice notice) {
+ static void observe(Context context, CredentialReader reader, Notice notice, String expired) {
   boolean signedOut=notice instanceof Notice.SignedOutNotice;
   if (notice!=null && !signedOut && !(notice instanceof Notice.Announce) && !(notice instanceof Notice.ExpiredNotice))
    return;
-  Observation asked=current.updateAndGet(previous->previous.saw(signedOut));
-  Scope offered=signedOut?null:readScope(reader);
+  Observation asked=current.updateAndGet(Observation::saw);
+  if (BuildConfig.ALPHA_CORE_HEADLESS) AlphaWorkflowNotices.observe(context,expired);
+  Scope offered;
+  try {
+   offered=readScope(reader);
+  } catch (Exception unavailable) {
+   if (current.get()==asked) {
+    retries.schedule(()->{
+     if (current.get()==asked) observe(context,reader,notice,null);
+    });
+   }
+   return;
+  }
   NotificationMirror mirror=AlphaNotificationsPlugin.MIRROR;
   synchronized(mirror.lock) {
    Observation awaiting=current.get();
+   if (awaiting!=asked) return;
+   retries.recovered();
+   if (signedOut && offered==null) {
+    awaiting=new Observation(asked.serial(),asked.serial(),null);
+    if (!current.compareAndSet(asked,awaiting)) return;
+   }
    try {
     if (awaiting.retirement()>retired) {
      mirror.retireOwner(context);
      retired=awaiting.retirement();
     }
-    if (awaiting.serial()!=asked.serial())
-     return;
     Observation published=awaiting.withScope(offered);
     if (current.compareAndSet(awaiting,published) && !mirror.reconcileOwner(context))
      current.compareAndSet(published,published.withScope(null));
@@ -68,21 +83,17 @@ final class AlphaNotificationOwner {
   }
  }
 
- private static Scope readScope(CredentialReader reader) {
-  try {
-   CredentialReader.Credential credential=reader.current();
-   if (credential==null || credential.account()==null || !credential.account().complete())
-    return null;
-   long remaining=credential.keyExpiresAt()-System.currentTimeMillis();
-   if (remaining<=0)
-    return null;
-   byte[] identity=new JSONArray().put("alpha-notification-collection:v1")
-    .put(credential.account().organizationId()).put(credential.account().userId()).toString().getBytes(StandardCharsets.UTF_8);
-   byte[] digest=MessageDigest.getInstance("SHA-256").digest(identity);
-   String key=Base64.encodeToString(digest,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);
-   return new Scope(key,credential.keyExpiresAt(),SystemClock.elapsedRealtime()+remaining);
-  } catch (Exception unavailable) {
+ private static Scope readScope(CredentialReader reader) throws Exception {
+  CredentialReader.Credential credential=reader.current();
+  if (credential==null || credential.account()==null || !credential.account().complete())
    return null;
-  }
+  long remaining=credential.keyExpiresAt()-System.currentTimeMillis();
+  if (remaining<=0)
+   return null;
+  byte[] identity=new JSONArray().put("alpha-notification-collection:v1")
+   .put(credential.account().organizationId()).put(credential.account().userId()).toString().getBytes(StandardCharsets.UTF_8);
+  byte[] digest=MessageDigest.getInstance("SHA-256").digest(identity);
+  String key=Base64.encodeToString(digest,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);
+  return new Scope(key,credential.keyExpiresAt(),SystemClock.elapsedRealtime()+remaining);
  }
 }

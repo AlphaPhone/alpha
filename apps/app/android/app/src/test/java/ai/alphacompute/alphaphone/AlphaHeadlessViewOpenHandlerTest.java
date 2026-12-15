@@ -900,7 +900,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         );
         assertEquals(List.of("home", "back", "assistant", "chats"), onlyAssistant);
 
-        assertEquals("alpha://assistant/", AlphaHeadlessViewOpenHandler.resolveViewRoute("chats").buildAlphaUri());
+        assertEquals("alpha://assistant/chats", AlphaHeadlessViewOpenHandler.resolveViewRoute("chats").buildAlphaUri());
         assertEquals("assistant", AlphaHeadlessViewOpenHandler.resolveAppKeyForView("chats"));
         assertEquals("alpha://files/trash", AlphaHeadlessViewOpenHandler.resolveViewRoute("files-trash").buildAlphaUri());
         assertEquals("alpha://files/trash", AlphaHeadlessViewOpenHandler.resolveViewRoute("trash").buildAlphaUri());
@@ -913,7 +913,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "chats", null, false, null));
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "files-trash", null, false, null));
         assertEquals(List.of("ai.alphacompute.native.assistant", "ai.alphacompute.native.files"), sysExec.agentOpenPackages);
-        assertEquals(List.of("alpha://assistant/", "alpha://files/trash"), sysExec.agentOpenUris);
+        assertEquals(List.of("alpha://assistant/chats", "alpha://files/trash"), sysExec.agentOpenUris);
 
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "general", null, false, null));
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "sound", null, false, null));
@@ -2048,6 +2048,141 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             scanner.acceptChunk(sseEvent.getBytes(StandardCharsets.UTF_8));
         assertNotNull(scanned);
         assertTrue(scanned.isTelegramSavedMessages());
+    }
+
+    @Test public void notesFoldersEnrichmentValidatesDeduplicatesRespectsSensitivityAndDoesNotClobber() throws Exception {
+        assertTrue(AlphaHeadlessViewOpenHandler.wantsNotesFolders("notes", "What is the weather?"));
+        assertTrue(AlphaHeadlessViewOpenHandler.wantsNotesFolders("home", "Move test note to main notes folder"));
+        assertTrue(AlphaHeadlessViewOpenHandler.wantsNotesFolders("home", "Save that down"));
+        assertTrue(AlphaHeadlessViewOpenHandler.wantsNotesFolders("home", null));
+        assertFalse(AlphaHeadlessViewOpenHandler.wantsNotesFolders("home", "What is the weather?"));
+
+        JSONArray dirty = new JSONArray()
+            .put(new JSONObject().put("id", "folder-main").put("name", "  main   notes folder "))
+            .put(new JSONObject().put("id", "folder-main").put("name", "Duplicate ID"))
+            .put(new JSONObject().put("id", "folder-dup").put("name", "MAIN NOTES FOLDER"))
+            .put(new JSONObject().put("id", "bad/id").put("name", "Invalid ID"))
+            .put(new JSONObject().put("id", "folder-nul").put("name", "bad\u0000name"))
+            .put(new JSONObject().put("id", "folder-ctrl").put("name", "bad\u0007bell"))
+            .put(new JSONObject().put("id", "folder-long").put("name", "a".repeat(41)))
+            .put(new JSONObject().put("id", "folder-work").put("name", "Work"));
+        JSONArray clean = AlphaHeadlessViewOpenHandler.sanitizeNotesFolders(dirty);
+        assertNotNull(clean);
+        assertEquals(2, clean.length());
+        assertEquals("folder-main", clean.getJSONObject(0).getString("id"));
+        assertEquals("main notes folder", clean.getJSONObject(0).getString("name"));
+        assertEquals("folder-work", clean.getJSONObject(1).getString("id"));
+        assertEquals("Work", clean.getJSONObject(1).getString("name"));
+
+        byte[] raw = "{\"text\":\"Move test note to main notes folder\"}".getBytes(StandardCharsets.UTF_8);
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            "POST",
+            "/api/conversations/conv-notes/messages",
+            raw,
+            "alpha-headless-nf1",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes",
+            false,
+            null,
+            dirty
+        );
+        JSONObject enrichedJson = new JSONObject(new String(enriched.body(), StandardCharsets.UTF_8));
+        JSONArray attached = enrichedJson.getJSONObject("metadata").getJSONArray("notesFolders");
+        assertEquals(2, attached.length());
+        assertEquals("folder-main", attached.getJSONObject(0).getString("id"));
+
+        // Empty folder list is preserved so the agent knows the phone sent its list (0 folders).
+        JSONObject emptyPayload = new JSONObject().put("text", "Show my notes folders");
+        AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            emptyPayload,
+            "alpha-headless-nf2",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes",
+            false,
+            null,
+            new JSONArray()
+        );
+        assertEquals(0, emptyPayload.getJSONObject("metadata").getJSONArray("notesFolders").length());
+
+        // Sensitive screen never attaches notesFolders.
+        JSONObject sensitivePayload = new JSONObject().put("text", "Move test note to main notes folder");
+        AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            sensitivePayload,
+            "alpha-headless-nf3",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            true,
+            "notes",
+            false,
+            null,
+            dirty
+        );
+        assertFalse(sensitivePayload.getJSONObject("metadata").has("notesFolders"));
+
+        // Caller-supplied notesFolders is never clobbered.
+        JSONArray existing = new JSONArray().put(new JSONObject().put("id", "caller-1").put("name", "Caller"));
+        JSONObject callerPayload = new JSONObject()
+            .put("text", "Move test note")
+            .put("metadata", new JSONObject().put("notesFolders", existing));
+        AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            callerPayload,
+            "alpha-headless-nf4",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes",
+            false,
+            null,
+            dirty
+        );
+        JSONArray kept = callerPayload.getJSONObject("metadata").getJSONArray("notesFolders");
+        assertEquals(1, kept.length());
+        assertEquals("caller-1", kept.getJSONObject(0).getString("id"));
+    }
+
+    @Test public void telegramSavedMessagesDedicatedViewResolvesExtractsAndLaunchesSavedUri() throws Exception {
+        var directRoute = AlphaHeadlessViewOpenHandler.resolveViewRoute("telegram-saved-messages");
+        assertNotNull(directRoute);
+        assertEquals("telegram-saved-messages", directRoute.canonicalViewId());
+        assertEquals("telegram", directRoute.appKey());
+        assertEquals("alpha://telegram/saved", AlphaHeadlessViewOpenHandler.buildLaunchUri(directRoute, null));
+        assertEquals(directRoute, AlphaHeadlessViewOpenHandler.resolveViewRoute("saved messages"));
+        assertEquals(directRoute, AlphaHeadlessViewOpenHandler.resolveViewRoute("saved-messages"));
+
+        String clientId = "alpha-headless-tg-dedicated";
+        JSONArray actionResults = new JSONArray()
+            .put(viewsResult("req-tg-dedicated", clientId, "telegram-saved-messages", null));
+        AlphaHeadlessViewOpenHandler.PreparedView prepared = AlphaHeadlessViewOpenHandler.extractPreparedView(
+            actionResults,
+            clientId,
+            "turn-tg-dedicated",
+            "Take me there"
+        );
+        assertNotNull(prepared);
+        assertTrue(prepared.isTelegramSavedMessages());
+        assertEquals("telegram", prepared.viewId());
+
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor tgExec = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
+        AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> CompletableFuture.completedFuture(
+            new AgentChannel.Response(200, "{\"claimId\":\"claim-tg-dedicated\"}".getBytes(StandardCharsets.UTF_8))
+        );
+        tgExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true, "{\"view\":\"telegram\",\"target\":\"saved-messages\"}", null);
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(prepared, policy, tgExec, rpc));
+        assertEquals(List.of("alpha://telegram/saved"), tgExec.agentOpenUris);
     }
 
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {

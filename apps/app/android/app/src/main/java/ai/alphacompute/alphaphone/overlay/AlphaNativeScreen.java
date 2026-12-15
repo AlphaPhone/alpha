@@ -218,14 +218,17 @@ final class AlphaNativeScreen {
     private static final String MAPS_CREDITS = "maps-credits";
     private static final Control MAPS_OPEN = new Control("button", "Search Maps");
     private static final Control MAPS_INFO = new Control("button", "Map credits");
+    private static final Control MAPS_RECENTER = new Control("button", "Recenter");
     private static final Control MAPS_HALF = new Control("button", "Show half the search");
     private static final Set<Control> MAPS_RESIZE = withButtons(Set.of(MAPS_HALF), "Raise the search", "Lower the search");
     private static final Set<Control> MAPS_CATEGORIES = withButtons(Set.of(), "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym");
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
         "ai.alphacompute.nativeapp.camera.CameraActivity");
-    private static final Set<Control> CAMERA_PREVIEW = withButtons(Set.of(), "Switch camera", "0.5x", "1x", "2x",
-        "Timer: Off", "Timer: 3s", "Timer: 10s");
+    private static final Set<String> CAMERA_PHOTO_FLASH = Set.of("Flash off", "Flash auto", "Flash on");
+    private static final Set<String> CAMERA_VIDEO_LIGHTS = Set.of("Light off", "Light on");
+    private static final Set<Control> CAMERA_PREVIEW = withButtons(Set.of(), "Switch to front camera",
+        "Switch to back camera", "0.5x", "1x", "2x", "Timer: Off", "Timer: 3s", "Timer: 10s");
     private static final ComponentName NATIVE_FILES = new ComponentName("ai.alphacompute.native.files",
         "ai.alphacompute.nativeapp.files.FilesActivity");
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
@@ -552,7 +555,7 @@ final class AlphaNativeScreen {
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
                 new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
-            "maps-main", Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO),
+            "maps-main", Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO, MAPS_RECENTER),
             MAPS_PANE, mapsSearchControls(),
             MAPS_CREDITS, Set.of(MAPS_INFO),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
@@ -562,8 +565,8 @@ final class AlphaNativeScreen {
             "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
         new App(NATIVE_CAMERA, "Camera", Map.of(
             "camera-permission", Set.of(new Control("heading", "Allow camera access")),
-            "camera-photo", withButtons(CAMERA_PREVIEW, "Video", "Flash: Auto", "Flash: On", "Flash: Off"),
-            "camera-video", withButtons(CAMERA_PREVIEW, "Photo", "Light on", "Light off"))),
+            "camera-photo", withButtons(CAMERA_PREVIEW, "Video"),
+            "camera-video", withButtons(CAMERA_PREVIEW, "Photo"))),
         new App(NATIVE_FILES, "Files", Map.of(
             "files-home", withButtons(FILES_CATEGORIES, "Search files"),
             "files-library", FILES_LIBRARY,
@@ -673,6 +676,7 @@ final class AlphaNativeScreen {
     private static Set<Control> mapsSearchControls() {
         var controls = new HashSet<>(MAPS_SEARCH);
         controls.add(MAPS_INFO);
+        controls.add(MAPS_RECENTER);
         controls.addAll(MAPS_RESIZE);
         controls.addAll(MAPS_CATEGORIES);
         return Set.copyOf(controls);
@@ -761,10 +765,11 @@ final class AlphaNativeScreen {
 
     private static boolean requiresNativeReview(App app, String layer, Control control) {
         if (NATIVE_NOTES.equals(app.activity().getPackageName())) return NATIVE_NOTES_FOLDER.equals(layer);
-        if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer);
+        if (NATIVE_MAPS.equals(app.activity())) return MAPS_PLACE_NAME.equals(layer) || MAPS_RECENTER.equals(control);
         if (NATIVE_CAMERA.equals(app.activity())) {
             return ("camera-photo".equals(layer) && "Video".equals(control.label()))
-                || ("camera-video".equals(layer) && Set.of("Light on", "Switch camera").contains(control.label()));
+                || ("camera-video".equals(layer)
+                    && Set.of("Light on", "Switch to front camera", "Switch to back camera").contains(control.label()));
         }
         if (NATIVE_FILES.equals(app.activity())) {
             return FILES_NAME_DRAFTS.contains(layer) || Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
@@ -956,6 +961,10 @@ final class AlphaNativeScreen {
                 } else if (NATIVE_PHONE.equals(activity.getPackageName()) && NATIVE_PHONE_RECENTS.equals(place)
                         && PHONE_FILTERS.contains(label)) {
                     group = PHONE_FILTERS;
+                } else if (NATIVE_CAMERA.equals(activity) && "camera-photo".equals(place) && CAMERA_PHOTO_FLASH.contains(label)) {
+                    group = CAMERA_PHOTO_FLASH;
+                } else if (NATIVE_CAMERA.equals(activity) && "camera-video".equals(place) && CAMERA_VIDEO_LIGHTS.contains(label)) {
+                    group = CAMERA_VIDEO_LIGHTS;
                 }
                 boolean workflowChoice = NATIVE_WORKFLOWS.equals(activity) && WORKFLOWS_FILTERS.equals(place)
                     && (WORKFLOW_TYPES.contains(label) || WORKFLOW_TABS.contains(label) || WORKFLOW_STATUS.contains(label));
@@ -1049,6 +1058,16 @@ final class AlphaNativeScreen {
                 boolean missed = byControl.containsKey(new Control("option", "Missed"));
                 if (all != missed || all != selectedGroups.contains(PHONE_FILTERS)) return null;
             }
+            if (NATIVE_CAMERA.equals(activity)) {
+                if (byControl.containsKey(new Control("button", "Switch to front camera"))
+                    && byControl.containsKey(new Control("button", "Switch to back camera"))) return null;
+                Set<String> flashGroup = "camera-photo".equals(layer) ? CAMERA_PHOTO_FLASH
+                    : "camera-video".equals(layer) ? CAMERA_VIDEO_LIGHTS : null;
+                if (flashGroup != null) {
+                    long flashCount = flashGroup.stream().filter(label -> byControl.containsKey(new Control("option", label))).count();
+                    if (flashCount > 0 && (flashCount != flashGroup.size() || !selectedGroups.contains(flashGroup))) return null;
+                }
+            }
             if (NATIVE_CLOCK.equals(activity)) {
                 if (!clockAlarmDraft(layer) && actions.size() > 16) return null;
                 if (byControl.containsKey(new Control("button", "AM")) && byControl.containsKey(new Control("button", "PM"))) return null;
@@ -1063,6 +1082,9 @@ final class AlphaNativeScreen {
                 if ((MAPS_PANE.equals(layer) || byControl.containsKey(MAPS_OPEN)
                     || ("maps-main".equals(layer) && byControl.containsKey(MAPS_INFO))) && !byControl.containsKey(MAPS_FIELD)) return null;
                 if (byControl.containsKey(MAPS_OPEN) && byControl.containsKey(CLEAR_SEARCH)) return null;
+                if (byControl.containsKey(MAPS_RECENTER) && (!byControl.containsKey(MAPS_INFO)
+                    || !byControl.containsKey(MAPS_PANE.equals(layer) ? MAPS_HALF : MAPS_OPEN)
+                    || byControl.containsKey(CLEAR_SEARCH))) return null;
                 if (MAPS_PANE.equals(layer)) {
                     long resize = MAPS_RESIZE.stream().filter(byControl::containsKey).count();
                     if (resize > 1 || (MAPS_CATEGORIES.stream().anyMatch(byControl::containsKey)
@@ -1286,6 +1308,7 @@ final class AlphaNativeScreen {
             String owner = app.activity().getPackageName();
             if (requiresNativeReview(app, layer, control)) {
                 return NATIVE_CAMERA.equals(app.activity()) || NATIVE_PHOTOS.equals(app.activity())
+                    || (NATIVE_MAPS.equals(app.activity()) && MAPS_RECENTER.equals(control))
                     || (NATIVE_INBOX.equals(app.activity()) && !INBOX_COMPOSE.equals(layer))
                     || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
                     ? "outward" : "destructive";
@@ -1479,6 +1502,9 @@ final class AlphaNativeScreen {
                 return change + "\n\n" + owner + "\n\nThis edits the draft only. It won’t create a folder.";
             }
             if (value == null) {
+                if ("maps".equals(app) && MAPS_RECENTER.equals(control)) {
+                    return "Maps\n\nCenter the map on the next location from Android. Map providers may receive requests for this area. Ask Alpha receives no coordinates.";
+                }
                 if ("maps".equals(app) && MAPS_PLACE_NAME.equals(layer)) {
                     return "Maps\n\nCancel closes Rename place and discards the unsaved name.";
                 }
@@ -2125,7 +2151,9 @@ final class AlphaNativeScreen {
         }
         String captureKind = AlphaCameraCaptureHandoff.kindFor(profile, offered.offer().layer(), control.role(), control.label());
         boolean cameraReturn = ThinNotesObservation.returnsToCamera(profile, offered.offer().layer(), control.role(), control.label());
-        boolean needsFocus = captureKind != null || cameraReturn || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
+        boolean needsFocus = captureKind != null || cameraReturn
+            || (NATIVE_MAPS.equals(offered.target().app().activity()) && MAPS_RECENTER.equals(control))
+            || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
         Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
         if (restoreFocus == null) {
             reply.accept(false);

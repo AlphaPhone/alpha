@@ -22,6 +22,7 @@ function initialNotesState() {
     selectedIds: [],
     openNoteId: null,
     editorPanel: null,
+    dictationCurrent: null,
     newItemText: "",
     unsavedDraft: null, // null | { title, body }
     transcriptReviewNoteId: null,
@@ -316,7 +317,7 @@ function noteHasContent(note) {
 function closeNote(nt) {
   if (P.nativeSuite) nt.notes = nt.notes.filter(note => note.id !== nt.openNoteId || noteHasContent(note));
   nt.openNoteId = null;
-  nt.editorPanel = null;
+  closeNotePanel(nt);
   nt.voicePlaying = false;
 }
 
@@ -341,7 +342,7 @@ const noteTints = {
 };
 let checklistSerial = 0;
 
-function renderNoteDetail(nt, note) {
+function renderNoteDetail(nt, note, canDictate) {
   const editor = P.nativeSuite && !nt.editorPanel && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
   const title = editor ? ' data-native-title="Note editor"' : "";
   const folder = P.nativeSuite && nt.folders.includes(note.folder)
@@ -363,7 +364,7 @@ function renderNoteDetail(nt, note) {
       })}
       <div class="screen-scroll">
         <div class="prod-stack">
-          ${renderNoteMoreMenu(nt, note)}
+          ${renderNoteMoreMenu(nt, note, canDictate)}
           <div class="note-voice-bar" data-proto-id="note-voice-player">
             <div class="prod-row-between">
               <div class="prod-row">
@@ -419,7 +420,7 @@ function renderNoteDetail(nt, note) {
       })}
       <div class="screen-scroll">
         <div class="prod-stack">
-          ${renderNoteMoreMenu(nt, note)}
+          ${renderNoteMoreMenu(nt, note, canDictate)}
           ${ui.listGroup({
             id: "note-link-source",
             rows: [
@@ -466,7 +467,7 @@ function renderNoteDetail(nt, note) {
     })}
     <div class="screen-scroll">
       <div class="prod-stack">
-        ${renderNoteMoreMenu(nt, note)}
+        ${renderNoteMoreMenu(nt, note, canDictate)}
 
         ${note.conflict ? ui.banner({
           id: "note-ed-conflict",
@@ -553,12 +554,55 @@ function noteDestinations(nt, note) {
   })).join("");
 }
 
-function renderNoteMoreMenu(nt, note) {
+// spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+const sampleNoteWords = "Pick up the prints on Saturday morning.";
+
+function closeNotePanel(nt) {
+  nt.dictationCurrent = null;
+  nt.editorPanel = null;
+}
+
+function noteDictationVisit(S, note) {
+  const nt = S.nt;
+  if (!P.nativeSuite || !note || note.id !== nt.openNoteId || note.type !== "text" || note.conflict ||
+      (nt.proposal?.noteId === note.id && nt.proposal.status === "Waiting") ||
+      nt.transcriptReviewNoteId || nt.loadError || nt.voicePlaying || S.account.records.agentState !== "Ready") return null;
+  if (nt.editorPanel !== "options") return nt.dictationCurrent?.() ? nt.dictationCurrent : null;
+  const owner = P.reviewOwner(S);
+  const records = S.account.records;
+  const body = note.body;
+  return owner && (() => owner() && S.account.records === records && note.body === body &&
+    nt.notes.find(n => n.id === nt.openNoteId) === note);
+}
+
+function renderNoteDictation(nt, note, canDictate) {
+  if (!canDictate) return "";
+  const step = {
+    "dictate-ready": ["Start", "This phone transcribes your words. Review them before adding them to the end of this note."],
+    "dictate-listening": ["Stop", "Listening…"],
+    "dictate-review": ["Add to note", sampleNoteWords],
+  }[nt.editorPanel];
+  if (!step) return "";
+  return ui.sheet({
+    id: "note-dictation", title: nt.editorPanel === "dictate-review" ? "Review dictation" : "Dictate text",
+    closeAct: "note-dictation-cancel", scrimAct: "note-dictation-cancel",
+    body: `<div class="prod-inline-panel">${esc(step[1])}</div>`,
+    actions: [
+      ui.button({ label: "Cancel", variant: "secondary", act: "note-dictation-cancel", id: "note-dictation-cancel" }),
+      ui.button({ label: step[0], act: "note-dictation-next", id: "note-dictation-next",
+        attrs: { "data-id": note.id, "data-stage": nt.editorPanel } }),
+    ].join(""),
+  });
+}
+
+function renderNoteMoreMenu(nt, note, canDictate) {
   if (nt.editorPanel !== "options") return "";
   const menu = P.nativeSuite && !nt.transcriptReviewNoteId && !nt.loadError && !nt.voicePlaying;
   return `<div class="prod-menu-box" data-proto-id="note-more-menu"${menu ? ' role="menu" data-native-title="Note options"' : ""}>
     ${menu ? ui.button({ label: "Close note options", act: "note-more-toggle", attrs: ui.native("Close note options"), variant: "ghost" }) : ""}
     ${ui.listRow({ title: note.pinned ? "Unpin" : "Pin", leading: ui.icon("pin", "ico-sm"), act: "note-pin", attrs: { "data-id": note.id }, id: "note-menu-pin" })}
+    ${canDictate ? ui.listRow({ title: "Dictate text", leading: ui.icon("mic", "ico-sm"),
+      act: "note-dictation-next", attrs: { "data-id": note.id, "data-stage": "options" }, id: "note-menu-dictate" }) : ""}
     ${ui.listRow({ title: "Share", leading: ui.icon("share", "ico-sm"), act: "note-share", attrs: { "data-id": note.id }, id: "note-menu-share" })}
     ${P.nativeSuite ? ui.listRow({ title: "Move to folder", leading: ui.icon("files", "ico-sm"),
       act: "note-move-open", attrs: ui.native(menu && "Move to folder"), id: "note-menu-move" }) : noteDestinations(nt, note)}
@@ -570,7 +614,8 @@ function renderNotesView(S) {
   const nt = S.nt;
   if (nt.openNoteId) {
     const note = nt.notes.find((n) => n.id === nt.openNoteId);
-    if (note) return renderNoteDetail(nt, note) + (P.nativeSuite && nt.editorPanel === "move" ? ui.sheet({
+    const canDictate = !!noteDictationVisit(S, note);
+    if (note) return renderNoteDetail(nt, note, canDictate) + renderNoteDictation(nt, note, canDictate) + (P.nativeSuite && nt.editorPanel === "move" ? ui.sheet({
       id: "note-move-sheet", title: "Move to folder", closeAct: "note-move-close", scrimAct: "note-move-close",
       closeAttrs: ui.native("Close move to folder"),
       body: `<div class="list-group" data-native-title="Move to folder">${noteDestinations(nt, note)}</div>`,
@@ -1840,6 +1885,23 @@ P.registerDomain("notes-workflows", {
     "note-open": (S, el) => { S.nt.openNoteId = el.dataset.id; S.nt.editorPanel = null; S.nt.voicePlaying = false; },
     "note-close": (S) => { closeNote(S.nt); },
     "note-more-toggle": (S) => { S.nt.editorPanel = S.nt.editorPanel ? null : "options"; },
+    "note-dictation-cancel": (S) => closeNotePanel(S.nt),
+    "note-dictation-next": (S, el) => {
+      const nt = S.nt;
+      if (S.view !== "Notes" || nt.editorPanel !== el.dataset.stage) return;
+      const note = nt.notes.find(n => n.id === el.dataset.id);
+      const current = noteDictationVisit(S, note);
+      if (!current) return;
+      if (nt.editorPanel === "dictate-review") {
+        const separator = note.body && !note.body.endsWith("\n") ? "\n" : "";
+        note.body = (note.body || "") + separator + sampleNoteWords;
+        note.updated = "Just now";
+        closeNotePanel(nt);
+      } else {
+        nt.dictationCurrent = current;
+        nt.editorPanel = { options: "dictate-ready", "dictate-ready": "dictate-listening", "dictate-listening": "dictate-review" }[nt.editorPanel] ?? null;
+      }
+    },
     "note-move-open": (S) => { if (P.nativeSuite && S.nt.openNoteId) S.nt.editorPanel = "move"; },
     "note-move-close": (S) => { S.nt.editorPanel = null; },
     "note-pin": (S, el, ctx) => {
@@ -2481,6 +2543,7 @@ P.registerDomain("notes-workflows", {
   },
 
   onNavigate: (S, nextView, opts) => {
+    if (S.nt.editorPanel?.startsWith("dictate-")) closeNotePanel(S.nt);
     if (P.nativeSuite && nextView === "Notes" && opts?.newNoteTitle && !S.nt.unsavedDraft && S.nt.subview === "List") {
       closeNote(S.nt);
       newTextNote(S.nt, opts.newNoteTitle);
@@ -2495,7 +2558,7 @@ P.registerDomain("notes-workflows", {
     if (S.view === "Notes") {
       if (S.nt.transcriptReviewNoteId) { S.nt.transcriptReviewNoteId = null; return true; }
       if (P.nativeSuite) {
-        if (S.nt.editorPanel) { S.nt.editorPanel = null; return true; }
+        if (S.nt.editorPanel) { closeNotePanel(S.nt); return true; }
         if (S.nt.openNoteId) { closeNote(S.nt); return true; }
         if (S.nt.optionsOpen) { S.nt.optionsOpen = false; return true; }
         if (S.nt.folderForm) { S.nt.folderForm = null; return true; }

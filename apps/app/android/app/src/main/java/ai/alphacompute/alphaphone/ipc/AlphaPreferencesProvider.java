@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
+import ai.alphacompute.alphaphone.overlay.AlphaControlActivity;
 import ai.alphacompute.alphaphone.overlay.AlphaControlUpgrade;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayReset;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -52,8 +53,11 @@ public final class AlphaPreferencesProvider extends ContentProvider {
             throw new SecurityException("Unauthorized AlphaPreferences caller UID " + Binder.getCallingUid());
         }
         boolean privacy = AlphaIpcContract.LOCAL_PII_READ.equals(method) || AlphaIpcContract.LOCAL_PII_CHOOSE.equals(method);
-        boolean controls = AlphaIpcContract.CONTROL_UPGRADE_READ.equals(method)
+        boolean controlUpgrade = AlphaIpcContract.CONTROL_UPGRADE_READ.equals(method)
             || AlphaIpcContract.CONTROL_UPGRADE_CONFIRM.equals(method);
+        boolean controlActivity = AlphaIpcContract.CONTROL_ACTIVITY_READ.equals(method)
+            || AlphaIpcContract.CONTROL_ACTIVITY_DECIDE.equals(method);
+        boolean controls = controlUpgrade || controlActivity;
         if (controls || privacy || AlphaOverlayReset.PREPARE.equals(method) || AlphaOverlayReset.CONFIRM.equals(method)) {
             if (!"ai.alphacompute.os.settings".equals(callingPkg) || !callingPkg.equals(getCallingPackage())
                 || !Binder.getCallingUserHandle().equals(Process.myUserHandle())) {
@@ -66,7 +70,8 @@ public final class AlphaPreferencesProvider extends ContentProvider {
             String token = extras == null ? null : extras.getString("token");
             long identity = Binder.clearCallingIdentity();
             try {
-                if (controls) return AlphaControlUpgrade.request(context, method, extras);
+                if (controlUpgrade) return AlphaControlUpgrade.request(context, method, extras);
+                if (controlActivity) return AlphaControlActivity.request(context, method, extras);
                 if (privacy && !ai.alphacompute.alphaphone.BuildConfig.ALPHA_CORE_HEADLESS) return null;
                 if (privacy) return AlphaLocalPiiChoice.offline(context, AlphaIpcContract.LOCAL_PII_CHOOSE.equals(method), extras);
                 return AlphaOverlayReset.request(context, method, token);

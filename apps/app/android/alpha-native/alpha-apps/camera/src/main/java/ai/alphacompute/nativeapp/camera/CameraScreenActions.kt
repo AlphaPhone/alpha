@@ -10,15 +10,33 @@ internal const val CAMERA_SHUTTER_SCAN_LABEL = "Scan page"
 internal const val CAMERA_START_VIDEO_LABEL = "Start recording"
 internal const val CAMERA_STOP_VIDEO_LABEL = "Stop recording"
 internal const val CAMERA_CANCEL_TIMER_LABEL = "Cancel timer"
-internal const val CAMERA_SWITCH_LENS_LABEL = "Switch camera"
+internal const val CAMERA_SWITCH_TO_FRONT_LABEL = "Switch to front camera"
+internal const val CAMERA_SWITCH_TO_BACK_LABEL = "Switch to back camera"
 internal const val CAMERA_OPEN_GALLERY_LABEL = "Open gallery"
 internal const val CAMERA_PERMISSION_HEADING = "Allow camera access"
 internal const val CAMERA_GRANT_ACCESS_LABEL = "Grant camera access"
 internal const val CAMERA_DISMISS_CODE_LABEL = "Dismiss detected code"
 
-internal fun cameraFlashButtonLabel(cameraMode: CameraMode, flash: FlashMode): String = when (cameraMode) {
-    CameraMode.VIDEO -> if (flash == FlashMode.ON) "Light off" else "Light on"
-    else -> "Flash: ${flash.label}"
+internal fun cameraSwitchLensLabel(lens: CameraLens): String = when (lens) {
+    CameraLens.BACK -> CAMERA_SWITCH_TO_FRONT_LABEL
+    CameraLens.FRONT -> CAMERA_SWITCH_TO_BACK_LABEL
+}
+
+internal fun cameraFlashChoices(cameraMode: CameraMode): List<FlashMode> = when (cameraMode) {
+    CameraMode.VIDEO -> listOf(FlashMode.OFF, FlashMode.ON)
+    else -> listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.ON)
+}
+
+internal fun cameraEffectiveFlash(cameraMode: CameraMode, flash: FlashMode): FlashMode =
+    if (cameraMode == CameraMode.VIDEO && flash != FlashMode.ON) FlashMode.OFF else flash
+
+internal fun cameraFlashChoiceLabel(cameraMode: CameraMode, choice: FlashMode): String = when (cameraMode) {
+    CameraMode.VIDEO -> if (choice == FlashMode.ON) "Light on" else "Light off"
+    else -> when (choice) {
+        FlashMode.OFF -> "Flash off"
+        FlashMode.AUTO -> "Flash auto"
+        FlashMode.ON -> "Flash on"
+    }
 }
 
 internal fun cameraTimerButtonLabel(option: TimerOption): String = "Timer: ${option.label}"
@@ -124,7 +142,9 @@ internal class CameraPreviewFrames {
                 expectedZoom != null -> frame.preview === origin.preview && frame.zoomApplied &&
                     expectedZoom.label in frame.mountedControls
                 expectedFlash != null -> frame.preview === origin.preview && frame.flashApplied &&
-                    cameraFlashButtonLabel(expectedMode, expectedFlash) in frame.mountedControls
+                    cameraFlashChoices(expectedMode).all {
+                        cameraFlashChoiceLabel(expectedMode, it) in frame.mountedControls
+                    }
                 expectedTimer != null -> frame.preview === origin.preview &&
                     cameraTimerButtonLabel(expectedTimer) in frame.mountedControls
                 else -> frame.preview !== origin.preview
@@ -171,8 +191,9 @@ private fun CameraStore.previewSurface(frame: CameraPreviewFrame, frames: Camera
         if (otherMode.label in frame.mountedControls) {
             add(ScreenControl.Button(otherMode.label) { change(mode = otherMode) { selectMode(otherMode) } })
         }
-        if (state.canSwitchLens && CAMERA_SWITCH_LENS_LABEL in frame.mountedControls) {
-            add(ScreenControl.Button(CAMERA_SWITCH_LENS_LABEL) { change(lens = state.lens.flipped(), set = ::switchLens) })
+        val switchLensLabel = cameraSwitchLensLabel(state.lens)
+        if (state.canSwitchLens && switchLensLabel in frame.mountedControls) {
+            add(ScreenControl.Button(switchLensLabel) { change(lens = state.lens.flipped(), set = ::switchLens) })
         }
         for (preset in state.zoomPresets) {
             if (frame.zoomApplied && preset.ratio != state.zoomRatio && preset.label in frame.mountedControls) {
@@ -181,12 +202,21 @@ private fun CameraStore.previewSurface(frame: CameraPreviewFrame, frames: Camera
                 })
             }
         }
-        val flashLabel = cameraFlashButtonLabel(state.mode, state.flashMode)
-        if (state.hasFlashUnit && frame.flashApplied && flashLabel in frame.mountedControls) {
-            add(ScreenControl.Button(flashLabel) {
-                val next = state.flashMode.nextFor(state.mode)
-                change(flash = next) { cycleFlash() == next }
-            })
+        if (state.hasFlashUnit && state.lens == CameraLens.BACK && frame.flashApplied) {
+            val activeFlash = cameraEffectiveFlash(state.mode, state.flashMode)
+            val choices = cameraFlashChoices(state.mode)
+            if (choices.all { cameraFlashChoiceLabel(state.mode, it) in frame.mountedControls }) {
+                for (choice in choices) {
+                    val label = cameraFlashChoiceLabel(state.mode, choice)
+                    if (choice == activeFlash) {
+                        add(ScreenControl.SelectedOption(label))
+                    } else {
+                        add(ScreenControl.Button(label) {
+                            change(flash = choice) { setFlash(choice) }
+                        })
+                    }
+                }
+            }
         }
         val timerLabel = cameraTimerButtonLabel(state.timerOption)
         if (timerLabel in frame.mountedControls) {

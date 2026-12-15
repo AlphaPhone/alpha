@@ -2053,6 +2053,28 @@ pure val nativeControlRoutes: List[Route] = List(
 )
 ```
 
+### Only the signed-in native launch can derive a workflow approval notice identity
+
+The private route `POST /api/alpha-runtime/workflow-notice` lets Core
+derive the same approval notice identifier and binding that standalone
+Workflows uses. A request of at most 2,048 bytes names the resident
+epoch, workflow, version, run, node and iteration. The signed-in launch
+supplies the organization, user and agent. The response carries the
+opaque scope, notice identifier and binding only. It neither authorizes
+a notification nor reads, opens or decides an approval. The page has
+no access to this route.
+
+```quint
+pure val nativeWorkflowNotice = "/api/alpha-runtime/workflow-notice"
+pure val nativeWorkflowNoticeLimit = 2048
+
+pure def workflowNoticeIdentityAdmitted(signedIn: bool, resident: int, requested: int): bool =
+  signedIn and resident > 0 and requested == resident
+
+pure def lawWorkflowNoticeIdentitiesAreForTheCurrentLaunch(signedIn: bool, resident: int, requested: int): bool =
+  workflowNoticeIdentityAdmitted(signedIn, resident, requested) implies (signedIn and requested > 0 and requested == resident)
+```
+
 ### The native route inventory includes the phone's private Drive review
 
 Only the native table admits `POST /api/alpha-runtime/drive-review`.
@@ -2084,6 +2106,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Post, path: nativeControlInterrupt, stream: false },
   { method: Post, path: nativeControlNamed, stream: false },
   { method: Post, path: nativeDriveReview, stream: false },
+  { method: Post, path: nativeWorkflowNotice, stream: false },
   { method: Post, path: nativeActionUpgrade, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },

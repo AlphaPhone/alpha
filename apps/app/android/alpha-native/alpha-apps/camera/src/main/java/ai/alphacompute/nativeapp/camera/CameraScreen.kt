@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -131,7 +132,7 @@ fun CameraScreen(
     onSelectMode: (CameraMode) -> Unit,
     onTriggerShutter: () -> Unit,
     onSwitchLens: () -> Unit,
-    onCycleFlash: () -> Unit,
+    onSelectFlash: (FlashMode) -> Unit,
     onCycleTimer: () -> Unit,
     onCycleDocumentFilter: () -> Unit,
     onSelectZoomPreset: (ZoomPreset) -> Unit,
@@ -191,7 +192,7 @@ fun CameraScreen(
             uiState = uiState,
             onManageAccess = onManageAccess,
             onSwitchLens = onSwitchLens,
-            onCycleFlash = onCycleFlash,
+            onSelectFlash = onSelectFlash,
             onCycleTimer = onCycleTimer,
             onCycleDocumentFilter = onCycleDocumentFilter,
             onCancelExternalCapture = onCancelExternalCapture,
@@ -400,12 +401,13 @@ private fun CameraTopChromeBar(
     uiState: CameraUiState,
     onManageAccess: () -> Unit,
     onSwitchLens: () -> Unit,
-    onCycleFlash: () -> Unit,
+    onSelectFlash: (FlashMode) -> Unit,
     onCycleTimer: () -> Unit,
     onCycleDocumentFilter: () -> Unit,
     onCancelExternalCapture: () -> Unit,
 ) {
     val timerLabel = cameraTimerButtonLabel(uiState.timerOption)
+    val switchLensLabel = cameraSwitchLensLabel(uiState.lens)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -414,10 +416,10 @@ private fun CameraTopChromeBar(
             .height(52.dp)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f),
         ) {
             if (uiState.launchMode.isExternalCapture) {
                 IconButton(
@@ -513,16 +515,6 @@ private fun CameraTopChromeBar(
             }
         }
 
-        if (uiState.access == CameraAccess.ASK_MICROPHONE || uiState.access == CameraAccess.MICROPHONE_SETTINGS) {
-            IconButton(onClick = onManageAccess, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.MicOff,
-                    contentDescription = if (uiState.askedMicrophone) "Open microphone settings" else "Enable video sound",
-                    tint = CameraForeground,
-                )
-            }
-        }
-
         if (uiState.isRecordingVideo) {
             Surface(
                 shape = CircleShape,
@@ -550,52 +542,98 @@ private fun CameraTopChromeBar(
                     )
                 }
             }
+        } else if (uiState.hasFlashUnit && uiState.lens == CameraLens.BACK) {
+            val choices = cameraFlashChoices(uiState.mode)
+            val activeFlash = cameraEffectiveFlash(uiState.mode, uiState.flashMode)
+            Surface(
+                shape = CircleShape,
+                color = CameraPanel,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    for (choice in choices) {
+                        val isSelected = choice == activeFlash
+                        val label = cameraFlashChoiceLabel(uiState.mode, choice)
+                        val shortText = when (choice) {
+                            FlashMode.OFF -> "Off"
+                            FlashMode.AUTO -> "Auto"
+                            FlashMode.ON -> "On"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .cameraControl(label)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) {
+                                        if (choice == FlashMode.ON) CameraFocusTarget else CameraForeground
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                )
+                                .clickable { onSelectFlash(choice) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .semantics {
+                                    contentDescription = label
+                                    role = Role.RadioButton
+                                    selected = isSelected
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = when (choice) {
+                                    FlashMode.AUTO -> Icons.Rounded.FlashAuto
+                                    FlashMode.ON -> Icons.Rounded.FlashOn
+                                    FlashMode.OFF -> Icons.Rounded.FlashOff
+                                },
+                                contentDescription = null,
+                                tint = if (isSelected) CameraBlack else CameraForeground.copy(alpha = 0.78f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = shortText,
+                                color = if (isSelected) CameraBlack else CameraForeground.copy(alpha = 0.85f),
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.End,
-            modifier = Modifier.weight(1f),
         ) {
+            if (uiState.access == CameraAccess.ASK_MICROPHONE || uiState.access == CameraAccess.MICROPHONE_SETTINGS) {
+                IconButton(onClick = onManageAccess, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.MicOff,
+                        contentDescription = if (uiState.askedMicrophone) "Open microphone settings" else "Enable video sound",
+                        tint = CameraForeground,
+                    )
+                }
+            }
             if (uiState.canSwitchLens) {
                 IconButton(
                     onClick = onSwitchLens,
                     modifier = Modifier
-                        .cameraControl(CAMERA_SWITCH_LENS_LABEL)
+                        .cameraControl(switchLensLabel)
                         .size(48.dp)
                         .semantics {
-                            contentDescription = CAMERA_SWITCH_LENS_LABEL
+                            contentDescription = switchLensLabel
                             role = Role.Button
                         },
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Cameraswitch,
-                        contentDescription = CAMERA_SWITCH_LENS_LABEL,
+                        contentDescription = switchLensLabel,
                         tint = CameraForeground,
-                        modifier = Modifier.size(23.dp),
-                    )
-                }
-            }
-            if (!uiState.isRecordingVideo && uiState.hasFlashUnit) {
-                val description = cameraFlashButtonLabel(uiState.mode, uiState.flashMode)
-                IconButton(
-                    onClick = onCycleFlash,
-                    modifier = Modifier
-                        .cameraControl(description)
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = description
-                            role = Role.Button
-                        },
-                ) {
-                    Icon(
-                        imageVector = when (uiState.flashMode) {
-                            FlashMode.AUTO -> Icons.Rounded.FlashAuto
-                            FlashMode.ON -> Icons.Rounded.FlashOn
-                            FlashMode.OFF -> Icons.Rounded.FlashOff
-                        },
-                        contentDescription = description,
-                        tint = if (uiState.flashMode == FlashMode.ON) CameraFocusTarget else CameraForeground,
                         modifier = Modifier.size(23.dp),
                     )
                 }

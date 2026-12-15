@@ -638,6 +638,7 @@ public final class AlphaOverlayErrorUxTest {
         try {
             client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
             client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+                if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
                     case "stopRecording", "transcribeLocalRecording", "discardRecording", "cancelRecording" -> resolve.accept(new JSONObject());
@@ -721,6 +722,10 @@ public final class AlphaOverlayErrorUxTest {
             drainFrame();
             assertFalse(controller.isTurnInFlight());
             assertEquals("", input.getText().toString());
+            // A fresh owner must not inherit the earlier handoff when this test supplies the choice reply.
+            assertEquals("replacement", client.draftRoute().handed());
+            client.invalidateResident();
+            assertEquals("", client.draftRoute().handed());
             serving.set(owner);
 
             input.setText("Find coffee");

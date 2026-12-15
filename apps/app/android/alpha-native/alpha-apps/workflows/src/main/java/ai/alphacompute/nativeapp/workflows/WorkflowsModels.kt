@@ -131,7 +131,19 @@ data class PendingApprovalItem(
     fun busy(ids: Set<String>): Boolean = id in ids || runId != null && runId in ids
 }
 
-class ApprovalReview internal constructor(val item: PendingApprovalItem, val openedAt: Long)
+class ApprovalReview internal constructor(
+    val item: PendingApprovalItem,
+    val openedAt: Long,
+    internal val noticeToken: String? = null,
+)
+
+internal data class ApprovalTap(val token: String, val runId: String, val workflowId: String, val versionId: String)
+internal enum class TapOpening { OPENED, GONE, DEFERRED }
+
+internal fun WorkflowsUiState.readyForNotice(): Boolean =
+    panel == WorkflowsPanel.LIST && selectedRoutineId == null && editorDraft == null && filterDraft == null &&
+        review == null && routineReview == null && !savingEditor && busyItemIds.isEmpty() &&
+        !isLoading && !isLoadingDetail && agentLive && AutomationKind.WORKFLOW !in unavailableKinds
 
 enum class RoutineAction { POWER, RUN, DELETE, SAVE }
 

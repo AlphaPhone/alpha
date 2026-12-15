@@ -163,7 +163,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean reportingTakeover = new AtomicBoolean(false);
     private final AtomicInteger interruptionVersion = new AtomicInteger(0);
-    private volatile CompletableFuture<Void> serviceRetired = CompletableFuture.completedFuture(null);
+    private volatile CompletableFuture<Void> foregroundRetired = CompletableFuture.completedFuture(null);
     private volatile AcknowledgedObservation acknowledgedObservation;
     private volatile OwnerObservation ownerObservation;
     private final AtomicInteger highestSeenOpId = new AtomicInteger(0);
@@ -282,7 +282,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         ExecutorService interruptToShutdown;
         List<CompletableFuture<Integer>> refusedPublications;
         synchronized (workerLock) {
-            serviceRetired = CompletableFuture.completedFuture(null);
+            foregroundRetired = CompletableFuture.completedFuture(null);
             stopPollingLocked(true);
             toShutdown = worker;
             worker = null;
@@ -345,43 +345,56 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     @Override
     public void onServiceStateChanged(boolean connected) {
         if (!connected) {
-            var retiring = new CompletableFuture<Void>();
-            synchronized (workerLock) {
-                if (running.get()) serviceRetired = retiring;
-            }
-            interruptionVersion.incrementAndGet();
-            acknowledgedObservation = null;
-            ownerObservation = null;
-            clearTakeoverSyncState();
-            sessionManager.stopSession("service_disabled");
-            synchronized (workerLock) {
-                if (!isControlConnected()) {
-                    stopPollingLocked(false);
-                }
-            }
-            String pkg = lastObservedPackage;
-            submitInterrupt(() -> {
-                try {
-                    postInterrupt("service_disabled", pkg);
-                } finally {
-                    retiring.complete(null);
-                }
-            });
+            retireForeground(lastObservedPackage, true);
             return;
         }
-        var retired = serviceRetired;
+        var retired = foregroundRetired;
         Runnable observe = ambientObservation();
         retired.thenRun(() -> {
-            if (retired != serviceRetired || !accessibilityLiveSupplier.getAsBoolean()) return;
+            if (retired != foregroundRetired || !accessibilityLiveSupplier.getAsBoolean()) return;
             ScheduledExecutorService activeWorker = activateConnectedWorkers();
             if (activeWorker != null) submitOn(activeWorker, observe);
         });
     }
 
+    // spec/app/control/index.md, "Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock"
+    private void retireForeground(String packageName, boolean disconnected) {
+        var retiring = new CompletableFuture<Void>();
+        synchronized (workerLock) {
+            if (!disconnected && (!running.get() || !foregroundRetired.isDone())) return;
+            if (running.get()) foregroundRetired = retiring;
+        }
+        synchronized (opStateLock) {
+            interruptionVersion.incrementAndGet();
+            acknowledgedObservation = null;
+            ownerObservation = null;
+        }
+        if (disconnected) {
+            clearTakeoverSyncState();
+            sessionManager.stopSession("service_disabled");
+            synchronized (workerLock) {
+                if (!isControlConnected()) stopPollingLocked(false);
+            }
+        }
+        Runnable refresh = disconnected ? null : ambientObservation();
+        submitInterrupt(() -> {
+            try {
+                postInterrupt(disconnected ? "service_disabled" : "blocked_package", packageName);
+            } finally {
+                retiring.complete(null);
+                if (refresh != null && retiring == foregroundRetired) submitWorker(refresh);
+            }
+        });
+    }
+
     @Override
     public void onForegroundChanged(String packageName, String activityName) {
+        if (!foregroundRetired.isDone()) return;
         boolean blocked = AlphaControlPolicy.isBlockedObservation(packageName, activityName);
-        if (blocked && !"com.android.systemui".equals(packageName)) submitInterrupt(() -> postInterrupt("blocked_package", packageName));
+        if (blocked && !"com.android.systemui".equals(packageName)) {
+            retireForeground(packageName, false);
+            return;
+        }
         Runnable observe = ambientObservation();
         submitWorker(() -> {
             if (!blocked && keepsOwnerObservation()) return;
@@ -394,9 +407,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private Runnable ambientObservation() {
         OverlayBridge source = overlayBridge;
         BooleanSupplier consent = source == null ? () -> false : source.ambientScreenConsent();
-        var retired = serviceRetired;
+        var retired = foregroundRetired;
         return () -> {
-            if (retired != serviceRetired || !retired.isDone() || !running.get()) return;
+            if (retired != foregroundRetired || !retired.isDone() || !running.get()) return;
             observationPusher.push(false, 80, null, new ObservationAccess(() -> source == overlayBridge && consent.getAsBoolean(), null));
         };
     }
@@ -434,17 +447,26 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         submitInterrupt(() -> postInterrupt("user_touch", packageName));
     }
 
+    // spec/app/control/index.md, "Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock"
+    BooleanSupplier captureGuard() {
+        var retired = foregroundRetired;
+        int version = interruptionVersion.get();
+        return () -> retired.isDone() && retired == foregroundRetired && version == interruptionVersion.get();
+    }
+
     /** Push a fresh observation to the resident agent and return the assigned monotonic snapshotId. */
     private int pushObservation(boolean includeNonInteractive, int maxNodes, Readback readback, ObservationAccess access) {
+        var current = captureGuard();
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
-        if (service == null || !serviceRetired.isDone()) return 0;
+        if (service == null || !current.getAsBoolean()) return 0;
         if (!access.current().getAsBoolean()) {
             if (access.bound() != null) return 0;
-            return postObservation(service, service.captureControlTarget(), null, ObservationBody.TARGET, null, () -> true, null);
+            return postObservation(service, service.captureControlTarget(), null, ObservationBody.TARGET, null, current, null);
         }
         AlphaAccessibilityService.CapturedObservation obs = service.captureObservation(includeNonInteractive, maxNodes);
         if (readback == null && obs.packageName.isEmpty()) return 0;
-        if (access.bound() == null) return postObservation(service, obs, null, ObservationBody.SCREEN, null, access.current(), readback);
+        if (access.bound() == null) return postObservation(service, obs, null, ObservationBody.SCREEN, null,
+            () -> access.current().getAsBoolean() && current.getAsBoolean(), readback);
         return postLeasedTree(service, obs, access, () -> service.canCaptureTarget(obs.packageName, obs.primaryWindowId, false));
     }
 
@@ -472,7 +494,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             preparedPublications.add(publication);
         }
         int interruption = interruptionVersion.get();
-        BooleanSupplier active = () -> running.get() && interruptionVersion.get() == interruption
+        BooleanSupplier active = () -> running.get() && foregroundRetired.isDone() && interruptionVersion.get() == interruption
             && current.getAsBoolean() && prepared.isFocusedCurrent();
         BooleanSupplier eligible = () -> !publication.isDone() && active.getAsBoolean();
         publication.whenComplete((ignored, failed) -> {
@@ -509,7 +531,6 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             && !AlphaControlPolicy.isBlockedObservation(obs.packageName, obs.activityName);
         if (shot != null && !discloseContent) return 0;
         int version = interruptionVersion.get();
-        if (prepared == null && shot == null) lastObservedPackage = obs.packageName;
         try {
             JSONObject payload = new JSONObject();
             payload.put("tier", currentTier().name());
@@ -554,6 +575,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             if (version != interruptionVersion.get() || !current.getAsBoolean() || service != AlphaAccessibilityService.live()
                 || (appContext != null && !AlphaAccessibilityService.interactiveOwner(appContext))
                 || (prepared != null && !service.preparedOwnerCurrent(prepared))) return 0;
+            if (prepared == null && shot == null) lastObservedPackage = obs.packageName;
             TransportResponse response = sendJson("POST", ROUTE_OBSERVE, payload);
             if (!current.getAsBoolean() || service != AlphaAccessibilityService.live()) return 0;
             if (response != null && response.status == 200) {
@@ -1524,8 +1546,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         try {
             ReversibleProfileController.ProfileReceipt receipt = profileController.apply(spec, nowMs, ttlMs);
             JSONObject json = receipt.toJson();
+            if (receipt.entries.isEmpty()) json.remove("receiptId");
             if (receipt.writeDenied()) {
-                json.remove("receiptId");
                 return new StepOutcome("refused", "PROFILE_WRITE_DENIED", json);
             }
             return new StepOutcome("done", null, json);
@@ -1782,7 +1804,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     private void pollOnceSafe() {
-        if (!running.get() || !serviceRetired.isDone() || !isControlConnected()) return;
+        if (!running.get() || !foregroundRetired.isDone() || !isControlConnected()) return;
         try {
             pollOnce();
         } catch (RuntimeException ignored) {

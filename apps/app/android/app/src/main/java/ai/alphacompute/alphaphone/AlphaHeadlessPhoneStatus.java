@@ -3,25 +3,70 @@ package ai.alphacompute.alphaphone;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaDisplayRequest;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.eliza.plugins.signin.CloudRequestPolicy;
+import ai.eliza.plugins.signin.CloudRequests;
+import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCustody;
+import ai.eliza.plugins.signin.LargeBodyGrant;
 import ai.eliza.plugins.system.SystemDeviceReader;
 import ai.eliza.plugins.system.SystemFacts;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.BatteryManager;
+import android.os.Looper;
 import android.os.PowerManager;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Reads bounded live device status (battery, volumes, appearance, account, app build) for turn context. */
 public final class AlphaHeadlessPhoneStatus {
-    private static final String PREF_ACCOUNT_EMAIL = "alpha.account.email";
-    private static final String PREF_ACCOUNT_CONTACT = "alpha.account.contact";
+    private static final String ACCOUNT_CONTACT_PREFS = "alpha_account_contact_v1";
+    private static final String KEY_USER_ID = "user_id";
+    private static final String KEY_ORG_ID = "org_id";
+    private static final String KEY_CREDENTIAL_ID = "credential_id";
+    private static final String KEY_CONTACT = "contact";
+    private static final String CAPACITOR_CONFIG = "capacitor.config.json";
+    private static final String ROUTE_USER_PROFILE = "/api/v1/user";
+    private static final int MAX_CONTACT_LENGTH = 320;
+    private static final int MAX_USER_REPLY_BYTES = 256 * 1024;
+    private static final long CONTACT_FETCH_WAIT_MS = 1_200L;
+    private static final long CONTACT_FETCH_DEADLINE_MS = 4_000L;
+    private static final long CONTACT_FETCH_BACKOFF_MS = 60_000L;
+
+    private static final Object ACCOUNT_CONTACT_LOCK = new Object();
+    private static final Object CLOUD_CLIENT_LOCK = new Object();
+    private static volatile boolean cloudClientInitialized;
+    private static volatile CloudRequests cloudClient;
+    private static final Map<String, Long> LAST_FETCH_ATTEMPT_MS = new ConcurrentHashMap<>();
+    private static final Map<String, CompletableFuture<String>> IN_FLIGHT_CONTACT_FETCH = new ConcurrentHashMap<>();
+    private static final ExecutorService ACCOUNT_FETCH_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "AlphaAccountContactFetch");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final ScheduledExecutorService ACCOUNT_FETCH_DEADLINES = Executors.newSingleThreadScheduledExecutor(task -> {
+        Thread thread = new Thread(task, "AlphaAccountContactDeadline");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private AlphaHeadlessPhoneStatus() {}
 
@@ -220,21 +265,211 @@ public final class AlphaHeadlessPhoneStatus {
         }
     }
 
+    /** True when {@code target} addresses the signed-in user profile endpoint ({@code /api/v1/user}). */
+    public static boolean isUserProfileTarget(String target) {
+        if (target == null) return false;
+        String bare = target.trim();
+        int query = bare.indexOf('?');
+        if (query >= 0) bare = bare.substring(0, query);
+        return ROUTE_USER_PROFILE.equals(bare);
+    }
+
+    /**
+     * Parses a {@code GET /api/v1/user} JSON reply and persists the signed-in contact (email, or phone
+     * when email is absent) in Core-private storage strictly bound to the currently active credential.
+     */
+    public static String recordAccountContactFromUserReply(
+        Context context,
+        String expectedUserId,
+        String expectedOrganizationId,
+        String expectedCredentialId,
+        byte[] replyBytes
+    ) {
+        if (context == null || isBlank(expectedUserId) || isBlank(expectedOrganizationId) || isBlank(expectedCredentialId)) {
+            return null;
+        }
+        String contact = extractAccountContactFromUserReply(expectedUserId, expectedOrganizationId, replyBytes);
+        if (contact == null) return null;
+        Context appContext = context.getApplicationContext();
+        synchronized (ACCOUNT_CONTACT_LOCK) {
+            if (!isCurrentActiveCredential(appContext, expectedUserId, expectedOrganizationId, expectedCredentialId)) {
+                return null;
+            }
+            writeAccountContactLocked(appContext, expectedUserId, expectedOrganizationId, expectedCredentialId, contact);
+            LAST_FETCH_ATTEMPT_MS.remove(expectedCredentialId);
+            return contact;
+        }
+    }
+
+    /** Clears Core-private cached account contact state (called on sign-out, expiry, or credential switch). */
+    public static void clearAccountContact(Context context) {
+        synchronized (ACCOUNT_CONTACT_LOCK) {
+            if (context != null) {
+                SharedPreferences prefs = accountContactPrefs(context.getApplicationContext());
+                if (prefs != null) {
+                    prefs.edit().clear().apply();
+                }
+            }
+            LAST_FETCH_ATTEMPT_MS.clear();
+            for (CompletableFuture<String> pending : IN_FLIGHT_CONTACT_FETCH.values()) {
+                pending.cancel(false);
+            }
+            IN_FLIGHT_CONTACT_FETCH.clear();
+        }
+    }
+
+    /**
+     * Reconciles Core-private cached account contact against the current active credential: clears stale
+     * entries when signed out or switched, and warms the active account's contact asynchronously if absent.
+     */
+    public static void reconcileAccountContactAsync(Context context) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        try {
+            CredentialReader.Credential active = readActiveSignedInCredential(appContext);
+            if (active == null) {
+                clearAccountContact(appContext);
+                return;
+            }
+            String userId = active.account().userId();
+            String orgId = active.account().organizationId();
+            String credentialId = active.credentialId();
+            if (readVerifiedAccountContact(appContext, userId, orgId, credentialId) != null) {
+                return;
+            }
+            startAccountContactFetch(appContext, userId, orgId, credentialId);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    /** Pure helper extracting the owner's email (or phone fallback) from a {@code GET /api/v1/user} body. */
+    static String extractAccountContactFromUserReply(
+        String expectedUserId,
+        String expectedOrganizationId,
+        byte[] replyBytes
+    ) {
+        if (isBlank(expectedUserId) || isBlank(expectedOrganizationId)
+            || replyBytes == null || replyBytes.length == 0 || replyBytes.length > MAX_USER_REPLY_BYTES) {
+            return null;
+        }
+        try {
+            JSONObject root = new JSONObject(new String(replyBytes, StandardCharsets.UTF_8));
+            Object rawData = root.opt("data");
+            JSONObject user = rawData instanceof JSONObject nested ? nested : root;
+            String replyUserId = optNonBlankString(user, "id");
+            if (replyUserId == null) replyUserId = optNonBlankString(user, "user_id");
+            if (replyUserId != null && !expectedUserId.equals(replyUserId)) {
+                return null;
+            }
+            String replyOrgId = optNonBlankString(user, "organization_id");
+            if (replyOrgId == null && user.opt("organization") instanceof JSONObject orgObj) {
+                replyOrgId = optNonBlankString(orgObj, "id");
+            }
+            if (replyOrgId != null && !expectedOrganizationId.equals(replyOrgId)) {
+                return null;
+            }
+            String email = sanitizeContact(optNonBlankString(user, "email"));
+            if (email != null) return email;
+            return sanitizeContact(optNonBlankString(user, "phone"));
+        } catch (JSONException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /** Sanitizes a single-line account contact value matching {@code PhoneStatus.account.contact} constraints. */
+    static String sanitizeContact(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > MAX_CONTACT_LENGTH) return null;
+        for (int i = 0; i < trimmed.length(); ) {
+            char ch = trimmed.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= trimmed.length() || !Character.isLowSurrogate(trimmed.charAt(i + 1))) {
+                    return null;
+                }
+                i += 2;
+                continue;
+            }
+            if (Character.isLowSurrogate(ch)) {
+                return null;
+            }
+            if (Character.isISOControl(ch)
+                || ch == '\u2028' || ch == '\u2029'
+                || (ch >= '\u202A' && ch <= '\u202E')
+                || (ch >= '\u2066' && ch <= '\u2069')) {
+                return null;
+            }
+            i++;
+        }
+        return trimmed;
+    }
+
+    static void recordAccountContactForTest(
+        Context context,
+        String userId,
+        String orgId,
+        String credentialId,
+        String contact
+    ) {
+        String clean = sanitizeContact(contact);
+        if (context == null || isBlank(userId) || isBlank(orgId) || isBlank(credentialId) || clean == null) return;
+        synchronized (ACCOUNT_CONTACT_LOCK) {
+            writeAccountContactLocked(context.getApplicationContext(), userId, orgId, credentialId, clean);
+        }
+    }
+
+    static String readVerifiedAccountContact(
+        Context appContext,
+        String userId,
+        String orgId,
+        String credentialId
+    ) {
+        if (appContext == null || isBlank(userId) || isBlank(orgId) || isBlank(credentialId)) return null;
+        synchronized (ACCOUNT_CONTACT_LOCK) {
+            SharedPreferences prefs = accountContactPrefs(appContext);
+            if (prefs == null) return null;
+            String storedUser = prefs.getString(KEY_USER_ID, null);
+            String storedOrg = prefs.getString(KEY_ORG_ID, null);
+            String storedCred = prefs.getString(KEY_CREDENTIAL_ID, null);
+            String storedContact = prefs.getString(KEY_CONTACT, null);
+            if (storedUser == null && storedOrg == null && storedCred == null && storedContact == null) {
+                return null;
+            }
+            String clean = sanitizeContact(storedContact);
+            if (userId.equals(storedUser)
+                && orgId.equals(storedOrg)
+                && credentialId.equals(storedCred)
+                && clean != null) {
+                return clean;
+            }
+            prefs.edit().clear().apply();
+            return null;
+        }
+    }
+
     private static JSONObject readAccountJson(Context appContext) {
         try {
             CredentialReader reader = DeviceCustody.reader(appContext, BuildConfig.CLOUD_API_ORIGIN);
             if (reader == null) return null;
             CredentialReader.Credential active = reader.current();
-            boolean signedIn = active != null
-                && active.account() != null
-                && active.account().complete()
-                && (active.keyExpiresAt() <= 0L || active.keyExpiresAt() > System.currentTimeMillis());
+            boolean signedIn = isSignedInCredential(active);
             JSONObject account = new JSONObject().put("signedIn", signedIn);
-            if (signedIn) {
-                String contact = readCachedContact(appContext);
-                if (contact != null) {
-                    account.put("contact", contact);
-                }
+            if (!signedIn) {
+                clearAccountContact(appContext);
+                return account;
+            }
+            String userId = active.account().userId();
+            String orgId = active.account().organizationId();
+            String credentialId = active.credentialId();
+            String contact = readVerifiedAccountContact(appContext, userId, orgId, credentialId);
+            if (contact == null) {
+                contact = resolveMissingAccountContact(appContext, userId, orgId, credentialId);
+            }
+            if (!isCurrentActiveCredential(appContext, userId, orgId, credentialId)) {
+                return null;
+            }
+            if (contact != null) {
+                account.put("contact", contact);
             }
             return account;
         } catch (JSONException | RuntimeException ignored) {
@@ -242,15 +477,254 @@ public final class AlphaHeadlessPhoneStatus {
         }
     }
 
-    private static String readCachedContact(Context appContext) {
-        try {
-            String email = AlphaPreferencesProvider.readForCore(appContext, PREF_ACCOUNT_EMAIL);
-            if (email != null && !email.isBlank()) return email.trim();
-            String contact = AlphaPreferencesProvider.readForCore(appContext, PREF_ACCOUNT_CONTACT);
-            if (contact != null && !contact.isBlank()) return contact.trim();
-        } catch (RuntimeException ignored) {
+    private static String resolveMissingAccountContact(
+        Context appContext,
+        String userId,
+        String orgId,
+        String credentialId
+    ) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            startAccountContactFetch(appContext, userId, orgId, credentialId);
+            return null;
         }
-        return null;
+        CompletableFuture<String> pending = startAccountContactFetch(appContext, userId, orgId, credentialId);
+        if (pending == null) return null;
+        try {
+            String fetched = pending.get(CONTACT_FETCH_WAIT_MS, TimeUnit.MILLISECONDS);
+            if (fetched == null) return null;
+            return readVerifiedAccountContact(appContext, userId, orgId, credentialId);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    private static CompletableFuture<String> startAccountContactFetch(
+        Context appContext,
+        String userId,
+        String orgId,
+        String credentialId
+    ) {
+        if (appContext == null || isBlank(userId) || isBlank(orgId) || isBlank(credentialId)) return null;
+        String origin = BuildConfig.CLOUD_API_ORIGIN;
+        if (isBlank(origin)) return null;
+        CompletableFuture<String> existing = IN_FLIGHT_CONTACT_FETCH.get(credentialId);
+        if (existing != null) return existing;
+        long now = System.currentTimeMillis();
+        Long lastAttempt = LAST_FETCH_ATTEMPT_MS.get(credentialId);
+        if (lastAttempt != null && now - lastAttempt < CONTACT_FETCH_BACKOFF_MS) {
+            return null;
+        }
+        CloudRequests client = resolveCloudClient(appContext);
+        if (client == null) return null;
+        CompletableFuture<String> created = new CompletableFuture<>();
+        CompletableFuture<String> prior = IN_FLIGHT_CONTACT_FETCH.putIfAbsent(credentialId, created);
+        if (prior != null) return prior;
+        LAST_FETCH_ATTEMPT_MS.put(credentialId, now);
+        ACCOUNT_FETCH_EXECUTOR.execute(() -> {
+            String result = null;
+            try {
+                result = fetchAccountContactFromCloud(appContext, client, origin, userId, orgId, credentialId);
+            } catch (RuntimeException ignored) {
+            } finally {
+                created.complete(result);
+                IN_FLIGHT_CONTACT_FETCH.remove(credentialId, created);
+            }
+        });
+        return created;
+    }
+
+    private static String fetchAccountContactFromCloud(
+        Context appContext,
+        CloudRequests client,
+        String origin,
+        String userId,
+        String orgId,
+        String credentialId
+    ) {
+        CloudRequests.Custody custody = DeviceCustody.cloud(appContext, origin);
+        if (custody == null || !isCurrentActiveCredential(custody.credentials(), userId, orgId, credentialId)) {
+            return null;
+        }
+        String callName = "core-account-contact:" + UUID.randomUUID();
+        CloudRequests.Call call = client.open(callName);
+        if (call == null) return null;
+        ScheduledFuture<?> deadline = ACCOUNT_FETCH_DEADLINES.schedule(
+            () -> client.cancel(callName),
+            CONTACT_FETCH_DEADLINE_MS,
+            TimeUnit.MILLISECONDS
+        );
+        try (var changes = custody.credentials().listen(notice -> {
+            if (notice instanceof CredentialPolicy.Notice.SignedOutNotice
+                || notice instanceof CredentialPolicy.Notice.ExpiredNotice
+                || notice instanceof CredentialPolicy.Notice.Announce) {
+                client.cancel(callName);
+            }
+        })) {
+            if (!isCurrentActiveCredential(custody.credentials(), userId, orgId, credentialId)) {
+                return null;
+            }
+            CloudRequests.Outcome outcome = client.sendOpened(
+                call,
+                origin,
+                custody,
+                "GET",
+                ROUTE_USER_PROFILE,
+                Map.of(),
+                null,
+                credentialId,
+                false
+            );
+            if (!(outcome instanceof CloudRequests.Answered answered)
+                || answered.status() != 200
+                || answered.body() == null) {
+                return null;
+            }
+            String contact = extractAccountContactFromUserReply(userId, orgId, answered.body());
+            if (contact == null) return null;
+            synchronized (ACCOUNT_CONTACT_LOCK) {
+                if (!isCurrentActiveCredential(custody.credentials(), userId, orgId, credentialId)) {
+                    return null;
+                }
+                writeAccountContactLocked(appContext, userId, orgId, credentialId, contact);
+                LAST_FETCH_ATTEMPT_MS.remove(credentialId);
+                return contact;
+            }
+        } catch (RuntimeException unavailable) {
+            return null;
+        } finally {
+            deadline.cancel(false);
+            client.release(call);
+        }
+    }
+
+    private static CloudRequests resolveCloudClient(Context appContext) {
+        if (!cloudClientInitialized) {
+            synchronized (CLOUD_CLIENT_LOCK) {
+                if (!cloudClientInitialized) {
+                    try {
+                        CloudRequestPolicy policy = new CloudRequestPolicy(loadCloudRoutesJson(appContext));
+                        if (policy.loaded()) {
+                            cloudClient = new CloudRequests(policy, new LargeBodyGrant(appContext.getCacheDir()));
+                        }
+                    } catch (RuntimeException ignored) {
+                    }
+                    cloudClientInitialized = true;
+                }
+            }
+        }
+        return cloudClient;
+    }
+
+    private static String loadCloudRoutesJson(Context context) {
+        try (InputStream in = context.getAssets().open(CAPACITOR_CONFIG)) {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            for (int n; (n = in.read(chunk)) != -1; ) {
+                buffer.write(chunk, 0, n);
+            }
+            JSONObject root = new JSONObject(buffer.toString(StandardCharsets.UTF_8.name()));
+            JSONObject plugins = root.optJSONObject("plugins");
+            JSONObject cloud = plugins == null ? null : plugins.optJSONObject("ElizaCloud");
+            JSONArray routes = cloud == null ? null : cloud.optJSONArray("routes");
+            return routes == null ? null : routes.toString();
+        } catch (IOException | JSONException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private static CredentialReader.Credential readActiveSignedInCredential(Context appContext) {
+        try {
+            CredentialReader reader = DeviceCustody.reader(appContext, BuildConfig.CLOUD_API_ORIGIN);
+            if (reader == null) return null;
+            CredentialReader.Credential active = reader.current();
+            return isSignedInCredential(active) ? active : null;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private static boolean isCurrentActiveCredential(
+        Context appContext,
+        String userId,
+        String orgId,
+        String credentialId
+    ) {
+        CredentialReader.Credential active = readActiveSignedInCredential(appContext);
+        return matchesCredential(active, userId, orgId, credentialId);
+    }
+
+    private static boolean isCurrentActiveCredential(
+        CredentialReader reader,
+        String userId,
+        String orgId,
+        String credentialId
+    ) {
+        if (reader == null) return false;
+        try {
+            return matchesCredential(reader.current(), userId, orgId, credentialId);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean isSignedInCredential(CredentialReader.Credential active) {
+        return active != null
+            && active.account() != null
+            && active.account().complete()
+            && !isBlank(active.credentialId())
+            && (active.keyExpiresAt() <= 0L || active.keyExpiresAt() > System.currentTimeMillis());
+    }
+
+    private static boolean matchesCredential(
+        CredentialReader.Credential active,
+        String userId,
+        String orgId,
+        String credentialId
+    ) {
+        return isSignedInCredential(active)
+            && userId.equals(active.account().userId())
+            && orgId.equals(active.account().organizationId())
+            && credentialId.equals(active.credentialId());
+    }
+
+    private static void writeAccountContactLocked(
+        Context appContext,
+        String userId,
+        String orgId,
+        String credentialId,
+        String contact
+    ) {
+        SharedPreferences prefs = accountContactPrefs(appContext);
+        if (prefs == null) return;
+        prefs.edit()
+            .putString(KEY_USER_ID, userId)
+            .putString(KEY_ORG_ID, orgId)
+            .putString(KEY_CREDENTIAL_ID, credentialId)
+            .putString(KEY_CONTACT, contact)
+            .apply();
+    }
+
+    private static SharedPreferences accountContactPrefs(Context appContext) {
+        try {
+            return appContext.getSharedPreferences(ACCOUNT_CONTACT_PREFS, Context.MODE_PRIVATE);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private static String optNonBlankString(JSONObject obj, String key) {
+        if (obj == null || key == null) return null;
+        Object raw = obj.opt(key);
+        if (!(raw instanceof String value)) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static JSONObject readAppJson() {

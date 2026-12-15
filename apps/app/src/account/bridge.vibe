@@ -259,9 +259,17 @@ interface ProviderReading {
 
 const providerStorageKey = "alpha/account/provider-meta@1"
 
+// spec/app/voice/index.md, "The owner can agree to network speech, or withdraw, in Settings while no conversation runs"
+export interface VoiceChoice {
+  busy(): boolean
+  signIn(): number
+  answer(agree: boolean, signIn: number): void!!
+}
+
 /** Shared custody and display metadata shelf for all account machines and React screens. */
 export service AccountShelf {
   readonly replying: Shelf<() => boolean>
+  readonly voiceChoice: Shelf<VoiceChoice | undefined>
   snapshot(): AccountDetailsSnapshot
   subscribe(listener: () => void): () => void
   update(fn: (current: AccountDetailsSnapshot) => AccountDetailsSnapshot): void!!
@@ -281,7 +289,7 @@ export service AccountShelf {
   readProviderMeta(): ProviderReading!!
   writeProviderMeta(meta: StoredProvider, select: boolean): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
-  setVoiceMode(mode: VoiceMode): boolean!!
+  setVoiceMode(mode: VoiceMode, fromSettings?: boolean): boolean!!
   followAccount(open: boolean): void!!
   signInEvent(): Stream.Stream<SignInReceipt>
   emitSignInSettled(receipt: SignInReceipt): void!!
@@ -330,28 +338,46 @@ function withoutPreviousAccount(next: AccountDetailsSnapshot): AccountDetailsSna
   }
 }
 
+effect function readAiPreferences(store: KeyValueStore.KeyValueStore): AccountPreferences!! {
+  const [rawLlmValue, rawLegacyValue, rawVoiceValue, rawModel] = try Effect.all([
+    Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
+    Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
+    Effect.orElseSucceed(store.get(VOICE_MODE_KEY), () => undefined),
+    Effect.orElseSucceed(store.get(LOCAL_MODEL_KEY), () => undefined),
+  ], { concurrency: "unbounded" })
+  return {
+    llmMode: parseAiMode(rawLlmValue),
+    legacyMode: parseAiMode(rawLegacyValue),
+    voiceMode: parseVoiceMode(rawVoiceValue),
+    localModel: rawModel !== undefined && rawModel.trim() !== "" ? rawModel.trim() : undefined,
+  }
+}
+
+effect function readProviderMeta(store: KeyValueStore.KeyValueStore): ProviderReading!! {
+  const [prefs, raw] = try Effect.all([
+    readAiPreferences(store),
+    Effect.orElseSucceed(store.get(providerStorageKey), () => undefined),
+  ], { concurrency: "unbounded" })
+  const storedMode = prefs.llmMode ?? prefs.legacyMode
+  const storedVoice = prefs.voiceMode ?? (prefs.legacyMode === "local" ? "local" : undefined)
+  return {
+    meta: providerFrom(raw) ?? defaultProviderMeta,
+    preferences: {
+      ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
+      ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
+      ...(prefs.localModel !== undefined ? { localModel: prefs.localModel } : {}),
+    },
+  }
+}
+
 /** Live layer for AccountShelf backed by in-memory custody and KeyValueStore for non-secret metadata. */
 export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
   const wifi = try WiFi
   const agent = try Agent
   const replying = createShelf<() => boolean>(() => false)
-  effect function readAiPreferences(): AccountPreferences!! {
-    const [rawLlmValue, rawLegacyValue, rawVoiceValue, rawModel] = try Effect.all([
-      Effect.orElseSucceed(store.get(LLM_MODE_KEY), () => undefined),
-      Effect.orElseSucceed(store.get(AI_MODE_KEY), () => undefined),
-      Effect.orElseSucceed(store.get(VOICE_MODE_KEY), () => undefined),
-      Effect.orElseSucceed(store.get(LOCAL_MODEL_KEY), () => undefined),
-    ], { concurrency: "unbounded" })
-    return {
-      llmMode: parseAiMode(rawLlmValue),
-      legacyMode: parseAiMode(rawLegacyValue),
-      voiceMode: parseVoiceMode(rawVoiceValue),
-      localModel: rawModel !== undefined && rawModel.trim() !== "" ? rawModel.trim() : undefined,
-    }
-  }
-
-  let current = openingAccount(try readAiPreferences())
+  const voiceChoice = createShelf<VoiceChoice | undefined>(undefined)
+  let current = openingAccount(try readAiPreferences(store))
   activeCrossAreaShelf = current
   const listeners = new Set<() => void>()
   let pending: PendingSignIn | undefined
@@ -399,25 +425,9 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   try addFinalizer(() => sync(() => {
     stopSharedPrefs()
     replying.reset()
+    voiceChoice.reset()
     activeCrossAreaShelf = emptySnapshot
   }))
-
-  effect function readProviderMeta(): ProviderReading!! {
-    const [prefs, raw] = try Effect.all([
-      readAiPreferences(),
-      Effect.orElseSucceed(store.get(providerStorageKey), () => undefined),
-    ], { concurrency: "unbounded" })
-    const storedMode = prefs.llmMode ?? prefs.legacyMode
-    const storedVoice = prefs.voiceMode ?? (prefs.legacyMode === "local" ? "local" : undefined)
-    return {
-      meta: providerFrom(raw) ?? defaultProviderMeta,
-      preferences: {
-        ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
-        ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
-        ...(prefs.localModel !== undefined ? { localModel: prefs.localModel } : {}),
-      },
-    }
-  }
 
   /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */
   effect function keepEarlierChoice(chosenKey: string, modeKey: string): void!! {
@@ -456,14 +466,31 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     }
   }
 
-  effect function setVoicePreference(mode: VoiceMode): boolean!! {
+  let savingVoice = false
+  effect function setVoicePreference(mode: VoiceMode, fromSettings?: boolean): boolean!! {
+    if (savingVoice) return false
+    const choice = voiceChoice.get()
+    const signIn = choice?.signIn() ?? 0
+    const owner = current.identity
+    const ready = () => !fromSettings || (choice === voiceChoice.get() && !choice?.busy()
+      && current.identity === owner && (choice?.signIn() ?? 0) === signIn)
+    if (!ready()) return false
+    savingVoice = true
     provide KeyValueStore.KeyValueStore = store {
-      if (!(try writeModeChosen(VOICE_MODE_CHOSEN_KEY, true))) return false
-      const ok = try setVoiceMode(mode)
-      if (ok) {
-        mutate((now) => ({ ...now, voiceMode: mode }))
+      effect function save(): boolean!!KeyValueStore.KeyValueStore {
+        return effect {
+          const previous = try store.get(VOICE_MODE_CHOSEN_KEY)
+          if (!ready() || !(try writeModeChosen(VOICE_MODE_CHOSEN_KEY, true))) return false
+          if (!ready() || !(try setVoiceMode(mode))) {
+            try restoreSetting(VOICE_MODE_CHOSEN_KEY, "true", previous)
+            return false
+          }
+          mutate((now) => ({ ...now, voiceMode: mode }))
+          if (fromSettings && choice !== undefined && ready()) try choice.answer(mode === "cloud", signIn)
+          return true
+        } catch () => false
       }
-      return ok
+      return try Effect.ensuring(save(), sync(() => { savingVoice = false }))
     }
   }
 
@@ -535,6 +562,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
 
   return {
     replying,
+    voiceChoice,
     snapshot: () => current,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
@@ -569,7 +597,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       recordsReview = undefined
       return review
     }),
-    readProviderMeta,
+    readProviderMeta: () => readProviderMeta(store),
     writeProviderMeta,
     setAiMode,
     setVoiceMode: setVoicePreference,

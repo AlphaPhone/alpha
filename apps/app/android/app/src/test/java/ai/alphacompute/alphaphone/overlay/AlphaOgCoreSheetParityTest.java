@@ -108,6 +108,7 @@ public final class AlphaOgCoreSheetParityTest {
         return out;
     }
 
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
     @Test
     public void sheetDragPhysicsHandlesHalfFullCollapseCornerMorphAndVelocityFlicks() {
         AlphaOverlaySheetPhysics.SheetBounds bounds = AlphaOverlaySheetPhysics.computeBounds(2400, 3f);
@@ -180,7 +181,11 @@ public final class AlphaOgCoreSheetParityTest {
 
         assertTrue(AlphaOverlaySheetPhysics.computeDragAlpha(200, 270, bounds, 3f) < 0.5f);
         assertEquals(1f, AlphaOverlaySheetPhysics.computeDragAlpha(bounds.halfPx(), 270, bounds, 3f), 0.001f);
+    }
 
+    // spec/app/assistant/index.md, "Story: Ask Alpha something"
+    @Test
+    public void mountedSheetExpandsShrinksAndCollapsesOnFlick() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -241,15 +246,20 @@ public final class AlphaOgCoreSheetParityTest {
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent know where I am when I allow it"
     @Test
-    public void cleanHeaderHidesTitleAndSeeScreenChipAndSyncsSeeScreenPreference() {
+    public void screenAccessHonorsStoredEnabledAndDisabledValues() {
         assertTrue(AlphaFloatingOverlayController.parseSeeScreenEnabled(null, true));
         assertTrue(AlphaFloatingOverlayController.parseSeeScreenEnabled("1", false));
         assertTrue(AlphaFloatingOverlayController.parseSeeScreenEnabled("true", false));
         assertFalse(AlphaFloatingOverlayController.parseSeeScreenEnabled("0", true));
         assertFalse(AlphaFloatingOverlayController.parseSeeScreenEnabled("false", true));
         assertFalse(AlphaFloatingOverlayController.parseSeeScreenEnabled("off", true));
+    }
 
+    // spec/app/assistant/context.md, "Story: Let my agent know where I am when I allow it"
+    @Test
+    public void cleanHeaderHidesTitleAndSeeScreenChipAndSyncsSeeScreenPreference() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -308,6 +318,7 @@ public final class AlphaOgCoreSheetParityTest {
         }
     }
 
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
     @Test
     public void attachmentPipelineEnforcesLimitsNormalizesAndSerializesTurnPayload() throws Exception {
         assertTrue(AlphaOverlayAttachments.isSupportedMimeType("image/jpeg"));
@@ -366,7 +377,11 @@ public final class AlphaOgCoreSheetParityTest {
         } finally {
             client.close();
         }
+    }
 
+    // spec/app/assistant/attachments.md, "Story: Choose files to attach"
+    @Test
+    public void attachmentTrayHonorsScreenPrivacyAndLetsTheOwnerRemoveAFile() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -443,7 +458,7 @@ public final class AlphaOgCoreSheetParityTest {
             assertEquals(View.GONE, attachSheet.getVisibility());
 
             AlphaOverlayAttachments.AttachmentItem doc =
-                AlphaOverlayAttachments.fromDocumentBytes(docBytes, "brief.txt", "text/plain");
+                AlphaOverlayAttachments.fromDocumentBytes("Quarterly roadmap summary".getBytes(StandardCharsets.UTF_8), "brief.txt", "text/plain");
             controller.addPendingAttachmentForTest(doc);
             assertEquals(1, controller.pendingAttachmentCount());
             assertEquals(View.VISIBLE, strip.getVisibility());

@@ -447,7 +447,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         sheetState = AssistSheetReducer.cancelEditing(sheetState)
                     },
                     onReadAloudTurn = if (requestingMic || playback.latched) null else ({ turn: Int ->
-                        if (currentVoice()) handleReadAloudToggle(turn)
+                        if (currentVoice() && selectedMessage == "a:$turn" &&
+                            sheetState.selectedActionMessageKey == selectedMessage && sheetState.turns === shownTurns
+                        ) handleReadAloudToggle(turn)
                     }),
                     onReturnToOriginal = ::returnToOriginal,
                     onForkFromTurn = { turnId, includeAssistantReply ->
