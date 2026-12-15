@@ -359,8 +359,10 @@ the exact public manifest, GitHub’s retained digests and the release floor. It
 the APK download on HTTP 404, 429 and 5xx responses. Recording the publication
 starts [the Pixel workflow](../.github/workflows/release-pixel.yml) after fleet enrollment.
 The automatic Pixel release sets `native_ui=false` and embeds the original all-in-one
-Alpha launcher as Home. The independent `queue-native` job maintains the separate Core
-channel for existing native installations. Its suite does not supply the Pixel release.
+Alpha launcher as Home. Its Home screen shows only built-in Alpha tiles over the
+Alpha wallpaper. Pixel uses the compact dark Alpha Keyboard. The suite workflow
+only produces internal artifacts, and native UI is restricted to private qualification.
+A manual production dispatch must use the same launcher as the public update.
 Pixel admission checks that the public launcher channel still names that APK and records the build input. The next launcher can
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),

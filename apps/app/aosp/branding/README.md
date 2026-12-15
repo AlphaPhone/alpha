@@ -8,7 +8,7 @@ Settings, SystemUI, the keyguard, navigation controllers, permissions or account
 | Surface | Reused authority | Alpha customization |
 | --- | --- | --- |
 | Boot animation | Alpha emblem and Denton display font | White mark on Alpha blue, then Alpha Phone |
-| Lock/Home wallpaper | Existing Alpha launcher mark and palette; Android WallpaperManager | True-black wallpaper with no artwork ("Ink"); native clock and notifications remain |
+| Lock/Home wallpaper | Existing Alpha launcher mark and palette; Android WallpaperManager | Alpha starburst artwork on black, shared with the launcher Home screen. Android retains the clock and notifications. |
 | Native Settings, Wi-Fi, screen security | Complete AOSP Settings activities and preference hierarchy | DeviceDefault/Material color roles and app label |
 | Shade and Quick Settings | Complete AOSP SystemUI controllers, tiles and notification layouts | Shared system palette and Alpha labels |
 | Navigation | Existing Android navigation overlays and security gates | Gesture navigation at boot and a one-time correction of the stock three-button mode after a preserving Pixel update |

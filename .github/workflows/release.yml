@@ -766,20 +766,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/app_update_producer.py launcher-queue-pixel
-
-  queue-native:
-    needs: [publish, reconcile]
-    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.reconcile.result == 'success') }}
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Publish the signed native suite and verify its separate Core channel
-        timeout-minutes: 130
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/native_update.py queue
