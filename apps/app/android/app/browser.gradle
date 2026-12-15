@@ -3,6 +3,8 @@ android {
  testOptions {
   unitTests.includeAndroidResources = true
   unitTests.all {
+   // The full Robolectric suite loads Android resources in a separate JVM from the Gradle daemon.
+   maxHeapSize = '1g'
    // Robolectric resolves its framework JARs outside Gradle's Maven Central configuration.
    systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2'
    // Alpha requires API 26+; keep Robolectric's OLDEST_SDK aligned with the reminders/local-inference minSdk.
