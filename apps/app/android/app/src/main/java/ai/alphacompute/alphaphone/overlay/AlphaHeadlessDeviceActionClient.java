@@ -50,6 +50,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -143,6 +144,7 @@ public final class AlphaHeadlessDeviceActionClient {
     private static final long RPC_TIMEOUT_MS = 10_000L;
     private static final long CAMERA_CAPTURE_TIMEOUT_MS = 15_000L;
     private static final long ACTION_RECEIPT_TIMEOUT_MS = 5_000L;
+    static final long CALENDAR_EDIT_RECEIPT_TIMEOUT_MS = 20_000L;
     private static final String SYSTEM_PREFS_NAME = "alpha_device_system_controls";
     private static final int[] TEXT_SIZE_STEPS = {75, 100, 115, 130, 150};
     private static final long DAY_MS = 86_400_000L;
@@ -2072,7 +2074,11 @@ public final class AlphaHeadlessDeviceActionClient {
         if (state == null) {
             return List.of();
         }
-        List<PendingDeviceProposal> proposals = orderProposalsOldestFirst(fetchPendingProposals(rpc, state));
+        boolean includeBrowserTabs = turn != null && turn.tabs() != null
+            && turn.tabs().epoch() == state.servingEpoch()
+            && state.capabilities().contains(CAP_BROWSER_TABS_V1);
+        List<PendingDeviceProposal> proposals = orderProposalsOldestFirst(
+            fetchPendingProposals(rpc, state, headersForBrowserTabs(state, includeBrowserTabs)));
         if (proposals.isEmpty()) {
             return List.of();
         }
@@ -2230,18 +2236,30 @@ public final class AlphaHeadlessDeviceActionClient {
 
     /** Fetches all pending supported client-device proposals matching the active enrollment. */
     public List<PendingDeviceProposal> fetchPendingProposals(Rpc rpc, EnrollmentState state) {
-        JSONArray rows = fetchProposals(rpc, state);
+        return fetchPendingProposals(rpc, state, state == null ? Map.of() : state.headers());
+    }
+
+    private List<PendingDeviceProposal> fetchPendingProposals(
+        Rpc rpc,
+        EnrollmentState state,
+        Map<String, Object> headers
+    ) {
+        JSONArray rows = fetchProposals(rpc, state, headers);
         if (rows == null) return List.of();
         Instant now = actionExecutor == null ? Instant.now() : actionExecutor.now();
         return parsePendingProposals(rows, state.enrollmentId(), now);
     }
 
     private JSONArray fetchProposals(Rpc rpc, EnrollmentState state) {
+        return fetchProposals(rpc, state, state == null ? Map.of() : state.headers());
+    }
+
+    private JSONArray fetchProposals(Rpc rpc, EnrollmentState state, Map<String, Object> headers) {
         if (rpc == null || state == null) {
             return null;
         }
         try {
-            AgentChannel.Response resp = rpc.request("GET", ROUTE_PROPOSALS, null, state.headers())
+            AgentChannel.Response resp = rpc.request("GET", ROUTE_PROPOSALS, null, headers)
                 .get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             if (resp == null) {
                 return null;
@@ -3578,13 +3596,15 @@ public final class AlphaHeadlessDeviceActionClient {
                 handledProposalIds.remove(proposal.id());
                 return ExecutionOutcome.UNREVIEWED;
             }
+            Map<String, Object> proposalHeaders = headersForBrowserTabs(
+                state, proposal.operation() instanceof BrowserTabOperation);
             if (!approved) {
-                postDecision(rpc, state, proposal.id(), proposal.digest(), "reject");
+                postDecision(rpc, proposalHeaders, proposal.id(), proposal.digest(), "reject");
                 return ExecutionOutcome.REJECTED_BY_OWNER;
             }
             ReadTurn guard = needsResidentReadGuard(proposal, originatingTurn) ? originatingTurn.readTurn() : read;
             Rpc admission = guard == null ? rpc : guard.admission(rpc, proposal);
-            if (!postDecision(admission, state, proposal.id(), proposal.digest(), "approve")) {
+            if (!postDecision(admission, proposalHeaders, proposal.id(), proposal.digest(), "approve")) {
                 return ExecutionOutcome.ABORTED;
             }
             boolean calendarRead = calendarReadCapability(proposal.operation()) != null;
@@ -3592,21 +3612,21 @@ public final class AlphaHeadlessDeviceActionClient {
                 : proposal.calendarOrigin() != null && !currentCalendarRead(proposal, state, originatingTurn)) {
                 return ExecutionOutcome.UNAVAILABLE;
             }
-            String attemptId = postClaim(admission, state, proposal);
+            String attemptId = postClaim(admission, state, proposalHeaders, proposal);
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
             if ((current != null && !current.getAsBoolean())
                 || !currentProposalTurn(rpc, proposal, state, originatingTurn)) {
-                postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
+                postNotDispatchedReceipt(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
             }
             if (bound != null) {
                 ExecutionOutcome outcome = bound.current() ? bound.execute() : ExecutionOutcome.UNAVAILABLE;
                 switch (outcome) {
-                    case APPLIED -> postNoResultAppliedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
-                    case UNAVAILABLE -> postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
-                    default -> postReceiptBody(rpc, state, proposal.id(), proposal.digest(), attemptId,
+                    case APPLIED -> postNoResultAppliedReceipt(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId);
+                    case UNAVAILABLE -> postNotDispatchedReceipt(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId);
+                    default -> postReceiptBody(rpc, proposalHeaders, proposal.id(), proposal.digest(), attemptId,
                         new JSONObject().put("outcome", "unknown").put("operationId", proposal.id()));
                 }
                 return outcome;
@@ -4594,9 +4614,25 @@ public final class AlphaHeadlessDeviceActionClient {
         return Character.toUpperCase(view.charAt(0)) + view.substring(1);
     }
 
+    private static Map<String, Object> headersForBrowserTabs(EnrollmentState state, boolean includeBrowserTabs) {
+        if (state == null || !includeBrowserTabs || !state.capabilities().contains(CAP_BROWSER_TABS_V1)) {
+            return state == null ? Map.of() : state.headers();
+        }
+        Map<String, Object> base = state.headers();
+        if (!(base.get(HEADER_DEVICE_CAPABILITIES) instanceof String offered)) {
+            return base;
+        }
+        if (!offered.isBlank() && Arrays.asList(offered.split(",")).contains(CAP_BROWSER_TABS_V1)) {
+            return base;
+        }
+        var updated = new LinkedHashMap<>(base);
+        updated.put(HEADER_DEVICE_CAPABILITIES, offered.isBlank() ? CAP_BROWSER_TABS_V1 : offered + "," + CAP_BROWSER_TABS_V1);
+        return Collections.unmodifiableMap(updated);
+    }
+
     private static boolean postDecision(
         Rpc rpc,
-        EnrollmentState state,
+        Map<String, Object> headers,
         String proposalId,
         String digest,
         String decision
@@ -4608,19 +4644,24 @@ public final class AlphaHeadlessDeviceActionClient {
             "POST",
             ROUTE_PROPOSALS + "/" + proposalId + "/decision",
             body.toString().getBytes(StandardCharsets.UTF_8),
-            state.headers()
+            headers
         ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         return resp != null && resp.status() == 200;
     }
 
-    private static String postClaim(Rpc rpc, EnrollmentState state, PendingDeviceProposal expected) throws Exception {
+    private static String postClaim(
+        Rpc rpc,
+        EnrollmentState state,
+        Map<String, Object> headers,
+        PendingDeviceProposal expected
+    ) throws Exception {
         String proposalId = expected.id();
         JSONObject body = new JSONObject().put("digest", expected.digest());
         AgentChannel.Response resp = rpc.request(
             "POST",
             ROUTE_PROPOSALS + "/" + proposalId + "/claim",
             body.toString().getBytes(StandardCharsets.UTF_8),
-            state.headers()
+            headers
         ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         if (resp == null || resp.status() != 200 || resp.body() == null) {
             return null;
@@ -4703,10 +4744,20 @@ public final class AlphaHeadlessDeviceActionClient {
         String digest,
         String attemptId
     ) throws Exception {
+        postNoResultAppliedReceipt(rpc, state.headers(), proposalId, digest, attemptId);
+    }
+
+    private static void postNoResultAppliedReceipt(
+        Rpc rpc,
+        Map<String, Object> headers,
+        String proposalId,
+        String digest,
+        String attemptId
+    ) throws Exception {
         JSONObject receipt = new JSONObject()
             .put("outcome", "applied")
             .put("operationId", proposalId);
-        postReceiptBody(rpc, state, proposalId, digest, attemptId, receipt);
+        postReceiptBody(rpc, headers, proposalId, digest, attemptId, receipt);
     }
 
     private static void postNotDispatchedReceipt(
@@ -4716,15 +4767,36 @@ public final class AlphaHeadlessDeviceActionClient {
         String digest,
         String attemptId
     ) throws Exception {
+        postNotDispatchedReceipt(rpc, state.headers(), proposalId, digest, attemptId);
+    }
+
+    private static void postNotDispatchedReceipt(
+        Rpc rpc,
+        Map<String, Object> headers,
+        String proposalId,
+        String digest,
+        String attemptId
+    ) throws Exception {
         JSONObject receipt = new JSONObject()
             .put("outcome", "failed")
             .put("code", NOT_DISPATCHED_CODE);
-        postReceiptBody(rpc, state, proposalId, digest, attemptId, receipt);
+        postReceiptBody(rpc, headers, proposalId, digest, attemptId, receipt);
     }
 
     private static AgentChannel.Response postReceiptBody(
         Rpc rpc,
         EnrollmentState state,
+        String proposalId,
+        String digest,
+        String attemptId,
+        JSONObject receipt
+    ) throws Exception {
+        return postReceiptBody(rpc, state.headers(), proposalId, digest, attemptId, receipt);
+    }
+
+    private static AgentChannel.Response postReceiptBody(
+        Rpc rpc,
+        Map<String, Object> headers,
         String proposalId,
         String digest,
         String attemptId,
@@ -4738,7 +4810,7 @@ public final class AlphaHeadlessDeviceActionClient {
             "POST",
             ROUTE_PROPOSALS + "/" + proposalId + "/receipt",
             body.toString().getBytes(StandardCharsets.UTF_8),
-            state.headers()
+            headers
         ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
     }
 
@@ -5275,9 +5347,14 @@ public final class AlphaHeadlessDeviceActionClient {
                 var calendar = AlphaSuitePolicyLoader.load(appContext).ruleForId("native_calendar");
                 if (calendar == null) return null;
                 var result = launchSignedAlphaUriWithReceipt(appContext, calendar.applicationId(), AlphaCalendarEdit.URI,
-                    op.edit().payload(), 2 * ACTION_RECEIPT_TIMEOUT_MS, owner);
-                return result == null || AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? result
-                    : new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
+                    op.edit().payload(), CALENDAR_EDIT_RECEIPT_TIMEOUT_MS, owner, false);
+                if (result != null && !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) {
+                    return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
+                }
+                if (shouldForceCollapseAfterCalendarEdit(result)) {
+                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext).collapseOverlayForBrowserPage();
+                }
+                return result;
             }
 
             @Override public CalendarDayReadResult readCalendarDay(String date, int days, long epoch) {
@@ -5297,7 +5374,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 if (calendar == null) return null;
                 try {
                     var response = launchSignedAlphaUriWithReceipt(appContext, calendar.applicationId(), AlphaCalendarAvailability.URI,
-                        window.payload(), 31_000L, owner);
+                        window.payload(), 31_000L, owner, true);
                     return AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? response : null;
                 } catch (JSONException invalid) {
                     return null;
@@ -5312,7 +5389,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 var calendar = AlphaSuitePolicyLoader.load(appContext).ruleForId("native_calendar");
                 if (calendar == null) return null;
                 var response = launchSignedAlphaUriWithReceipt(appContext, calendar.applicationId(), AlphaCalendarDelete.URI,
-                    request.payload(), 31_000L, owner);
+                    request.payload(), 31_000L, owner, true);
                 return AlphaIpcContract.isInteractiveAndUnlocked(appContext) ? response : null;
             }
 
@@ -5386,15 +5463,12 @@ public final class AlphaHeadlessDeviceActionClient {
                 if (owner == null || owner.epoch() != servingEpoch || !AlphaIpcContract.isInteractiveAndUnlocked(appContext)) {
                     return null;
                 }
-                String uri = buildCameraCaptureUri(lens);
-                String payload = "";
-                try {
-                    JSONObject obj = new JSONObject().put("view", "Camera").put("action", "capture");
-                    if (lens != null && !lens.isBlank()) obj.put("lens", lens);
-                    payload = obj.toString();
-                } catch (JSONException ignored) {
-                }
-                return launchSignedAlphaUriWithReceipt(appContext, "camera", uri, payload, CAMERA_CAPTURE_TIMEOUT_MS, owner);
+                return launchCameraCapturePhoto(
+                    AlphaSuitePolicyLoader.load(appContext),
+                    lens,
+                    () -> owner.equals(AlphaAgentService.servingSession(appContext)),
+                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext)
+                );
             }
 
             @Override public FilesAction prepareFiles(DeviceOperation op, long epoch, boolean reviewed) {
@@ -5585,6 +5659,38 @@ public final class AlphaHeadlessDeviceActionClient {
         return URLEncoder.encode(raw == null ? "" : raw, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
+    static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchCameraCapturePhoto(
+        AlphaSuitePolicy policy,
+        String lens,
+        BooleanSupplier ownerCurrent,
+        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher
+    ) {
+        String uri = buildCameraCaptureUri(lens);
+        String payload = "";
+        try {
+            JSONObject obj = new JSONObject().put("view", "Camera").put("action", "capture");
+            if (lens != null && !lens.isBlank()) obj.put("lens", lens);
+            payload = obj.toString();
+        } catch (JSONException ignored) {
+        }
+        return launchSignedAlphaUriWithReceipt(
+            policy,
+            "camera",
+            uri,
+            payload,
+            CAMERA_CAPTURE_TIMEOUT_MS,
+            ownerCurrent,
+            true,
+            launcher
+        );
+    }
+
+    static boolean shouldForceCollapseAfterCalendarEdit(AlphaHeadlessViewOpenHandler.ActionOpenReceipt reply) {
+        if (reply == null) return false;
+        JSONObject parsed = calendarEditResult(reply);
+        return parsed != null && "opened".equals(parsed.opt("status"));
+    }
+
     private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
         Context appContext,
         String appKey,
@@ -5592,27 +5698,63 @@ public final class AlphaHeadlessDeviceActionClient {
         String payloadJson,
         long timeoutMs
     ) {
-        return launchSignedAlphaUriWithReceipt(appContext, appKey, deepUri, payloadJson, timeoutMs, null);
+        return launchSignedAlphaUriWithReceipt(appContext, appKey, deepUri, payloadJson, timeoutMs, null, false);
     }
 
     private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
         Context appContext, String appKey, String deepUri, String payloadJson, long timeoutMs, AlphaAgentService.Session owner
     ) {
-        if (appContext == null || appKey == null || deepUri == null || deepUri.isBlank()) return null;
-        AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+        return launchSignedAlphaUriWithReceipt(appContext, appKey, deepUri, payloadJson, timeoutMs, owner, false);
+    }
+
+    private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
+        Context appContext,
+        String appKey,
+        String deepUri,
+        String payloadJson,
+        long timeoutMs,
+        AlphaAgentService.Session owner,
+        boolean forceCollapseOverlay
+    ) {
+        if (appContext == null) return null;
+        return launchSignedAlphaUriWithReceipt(
+            AlphaSuitePolicyLoader.load(appContext),
+            appKey,
+            deepUri,
+            payloadJson,
+            timeoutMs,
+            owner == null ? null : () -> owner.equals(AlphaAgentService.servingSession(appContext)),
+            forceCollapseOverlay,
+            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext)
+        );
+    }
+
+    static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
+        AlphaSuitePolicy policy,
+        String appKey,
+        String deepUri,
+        String payloadJson,
+        long timeoutMs,
+        BooleanSupplier ownerCurrent,
+        boolean forceCollapseOverlay,
+        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher
+    ) {
+        if (policy == null || appKey == null || deepUri == null || deepUri.isBlank() || launcher == null) return null;
         List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, appKey);
-        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
-            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
             if (!launcher.isSignedAlphaInstalled(pkg)) continue;
             CompletableFuture<AlphaHeadlessViewOpenHandler.ActionOpenReceipt> future = new CompletableFuture<>();
-            if (owner != null && !owner.equals(AlphaAgentService.servingSession(appContext))) return null;
+            if (ownerCurrent != null && !ownerCurrent.getAsBoolean()) return null;
             if (launcher.launchAgentOpenWithReceipt(pkg, deepUri, UUID.randomUUID().toString(), payloadJson, future::complete)) {
-                launcher.collapseOverlay();
+                if (forceCollapseOverlay) {
+                    launcher.collapseOverlayForBrowserPage();
+                } else {
+                    launcher.collapseOverlay();
+                }
                 try {
                     var receipt = future.get(timeoutMs, TimeUnit.MILLISECONDS);
-                    return owner == null || (launcher.isCurrent() && owner.equals(AlphaAgentService.servingSession(appContext)))
+                    return ownerCurrent == null || (launcher.isCurrent() && ownerCurrent.getAsBoolean())
                         ? receipt : new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Stale");
                 } catch (Exception timedOut) {
                     return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Timeout");

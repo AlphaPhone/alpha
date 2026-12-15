@@ -245,6 +245,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String SHEET_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     private static final String ANDROID_SYSTEM_PACKAGE = "android";
+    private static final String INTENT_RESOLVER_PACKAGE = "com.android.intentresolver";
+    private static final String GOOGLE_INTENT_RESOLVER_PACKAGE = "com.google.android.intentresolver";
     private static final int MAX_SYSTEM_SHEET_SCAN_NODES = 64;
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long OVERLAY_ENV_POLL_INTERVAL_MS = 150L;
@@ -2235,6 +2237,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return ANDROID_SYSTEM_PACKAGE.equals(packageName.trim().toLowerCase(Locale.ROOT));
     }
 
+    /** Android 14+ unbundled Sharesheet and Intent Resolver system packages. */
+    public static boolean isIntentResolverPackage(String packageName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        String clean = packageName.trim().toLowerCase(Locale.ROOT);
+        return INTENT_RESOLVER_PACKAGE.equals(clean) || GOOGLE_INTENT_RESOLVER_PACKAGE.equals(clean);
+    }
+
     interface SystemSheetNode {
         boolean isVisibleToUser();
         String getViewIdResourceName();
@@ -2302,7 +2311,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int screenWidth,
         int screenHeight
     ) {
-        if (!isSystemBottomSheetPackage(packageName) || root == null) return false;
+        boolean intentResolver = isIntentResolverPackage(packageName);
+        if ((!intentResolver && !isSystemBottomSheetPackage(packageName)) || root == null) return false;
         java.util.ArrayDeque<SystemSheetNode> queue = new java.util.ArrayDeque<>();
         queue.addLast(root);
         int visited = 0;
@@ -2311,7 +2321,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             SystemSheetNode current = queue.pollFirst();
             if (current == null) continue;
             visited++;
-            if (current.isVisibleToUser() && isSystemBottomSheetMarker(current.getViewIdResourceName())) {
+            if (current.isVisibleToUser()
+                && (intentResolver || isSystemBottomSheetMarker(current.getViewIdResourceName()))) {
                 current.fillBoundsInScreen(ltrb);
                 if (isNodeBoundsVisibleInViewport(ltrb, screenWidth, screenHeight)) {
                     return true;
@@ -2332,7 +2343,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int screenWidth,
         int screenHeight
     ) {
-        if (!isSystemBottomSheetPackage(packageName) || root == null) return false;
+        if ((!isIntentResolverPackage(packageName) && !isSystemBottomSheetPackage(packageName)) || root == null) {
+            return false;
+        }
         return isSystemBottomSheetWindowActive(
             packageName,
             new AccessibilitySystemSheetNode(root),
@@ -2349,7 +2362,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int screenWidth,
         int screenHeight
     ) {
-        if (isRecentsOrSystemUiActivity(pkg, activity)) {
+        if (isRecentsOrSystemUiActivity(pkg, activity) || isIntentResolverPackage(pkg)) {
             return true;
         }
         if (windows != null) {

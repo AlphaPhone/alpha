@@ -12,9 +12,13 @@ import android.content.Context
 import android.os.Binder
 import android.os.SystemClock
 import androidx.lifecycle.lifecycleScope
+import java.io.File
 import java.lang.ref.WeakReference
+import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal sealed interface FilesRequestedAction {
@@ -178,10 +182,13 @@ internal class FilesActionReview private constructor(
                 return FilesActionReview(ticket, owner, frame, null, null, now, filter = filter)
             }
             if (name == null) {
+                val activeDirectory = state.currentDirectoryPath.takeIf {
+                    state.section == FilesSection.BROWSE && !state.isHomeScreen
+                }
                 val entry = when {
                     shown > 0 && parent == null -> state.visibleEntries.getOrNull(shown - 1)
                     shown == 0 && !parent.isNullOrEmpty() && pinned != null &&
-                        resolveFilesPath(state.rootPath, parent) == pinned.path -> pinned.entry
+                        matchesRequestedOpenPath(state.rootPath, activeDirectory, parent, pinned.path) -> pinned.entry
                     else -> null
                 } ?: return null
                 if (pinned != null && pinned.listed != entry) return null
@@ -205,6 +212,85 @@ internal fun resolveFilesPath(root: String, relative: String): String? {
         }
     ) return null
     return "$root/$relative"
+}
+
+private fun isVisibleStorageSegment(segment: String): Boolean =
+    segment.isNotEmpty() && !segment.startsWith('.') && segment.trim() == segment &&
+        segment.none { it.isISOControl() } && FilesOrganizer.validateFileName(segment) == null
+
+private fun isVisibleRelativePath(relative: String): Boolean {
+    if (relative.isEmpty() || relative.length > 1024) return false
+    val segments = relative.split('/')
+    return segments.isNotEmpty() && !segments.first().equals("Android", ignoreCase = true) &&
+        segments.all(::isVisibleStorageSegment)
+}
+
+internal fun matchesRequestedOpenPath(
+    root: String,
+    currentDirectoryPath: String?,
+    requested: String,
+    resolvedPath: String,
+): Boolean {
+    val exact = resolveFilesPath(root, requested) ?: return false
+    if (resolvedPath == exact) return true
+    if (requested.isEmpty() || '/' in requested || requested.startsWith('.')) return false
+    if (!resolvedPath.startsWith("$root/")) return false
+    val relative = resolvedPath.removePrefix("$root/")
+    if (!isVisibleRelativePath(relative)) return false
+    val segments = relative.split('/')
+    if (segments.size < 2 || segments.last() != requested) return false
+    if (segments.size == 2) return true
+    return currentDirectoryPath != null && resolvedPath == "$currentDirectoryPath/$requested"
+}
+
+private fun readableNonSymlinkPath(file: File): String? {
+    val path = file.toPath()
+    if (Files.isSymbolicLink(path) || !file.exists() || !file.canRead()) return null
+    val canonical = runCatching { file.canonicalPath }.getOrNull() ?: return null
+    return file.absolutePath.takeIf { canonical == it }
+}
+
+internal fun resolveOpenTargetPath(rootPath: String, currentDirectoryPath: String?, requested: String): String? {
+    if (rootPath.isEmpty()) return null
+    val rootFile = File(rootPath)
+    if (!rootFile.isDirectory || Files.isSymbolicLink(rootFile.toPath())) return null
+    if (runCatching { rootFile.canonicalPath }.getOrNull() != rootFile.absolutePath) return null
+    val exact = resolveFilesPath(rootPath, requested) ?: return null
+    val exactFile = File(exact)
+    if (exactFile.exists() || Files.isSymbolicLink(exactFile.toPath())) {
+        return readableNonSymlinkPath(exactFile)
+    }
+    if (requested.isEmpty() || '/' in requested || requested.startsWith('.')) return null
+    if (currentDirectoryPath != null && currentDirectoryPath != rootPath && currentDirectoryPath.startsWith("$rootPath/")) {
+        val currentRelative = currentDirectoryPath.removePrefix("$rootPath/")
+        if (isVisibleRelativePath(currentRelative)) {
+            val currentDir = File(currentDirectoryPath)
+            if (currentDir.isDirectory && !Files.isSymbolicLink(currentDir.toPath()) &&
+                runCatching { currentDir.canonicalPath }.getOrNull() == currentDir.absolutePath
+            ) {
+                val inCurrent = File(currentDir, requested)
+                if (inCurrent.exists() || Files.isSymbolicLink(inCurrent.toPath())) {
+                    return readableNonSymlinkPath(inCurrent)
+                }
+            }
+        }
+    }
+    val topLevel = rootFile.listFiles() ?: return null
+    var uniqueMatch: String? = null
+    for (dir in topLevel) {
+        val name = dir.name
+        if (!isVisibleStorageSegment(name) || name.equals("Android", ignoreCase = true)) continue
+        if (Files.isSymbolicLink(dir.toPath()) || !dir.isDirectory) continue
+        if (runCatching { dir.canonicalPath }.getOrNull() != dir.absolutePath) continue
+        val candidate = File(dir, requested)
+        val candidatePath = candidate.toPath()
+        if (Files.isSymbolicLink(candidatePath)) return null
+        if (!candidate.exists()) continue
+        val valid = readableNonSymlinkPath(candidate) ?: return null
+        if (uniqueMatch != null) return null
+        uniqueMatch = valid
+    }
+    return uniqueMatch
 }
 
 internal fun filesReceipt(action: String): String = """{"view":"files","action":"$action"}"""
@@ -254,9 +340,14 @@ internal class FilesActionSource(activity: FilesActivity) : IAlphaFilesActionSou
     ): String? {
         pending = null
         val listed = if (shown > 0) frame.state.visibleEntries.getOrNull(shown - 1) else null
+        val activeDirectory = frame.state.currentDirectoryPath.takeIf {
+            frame.state.section == FilesSection.BROWSE && !frame.state.isHomeScreen
+        }
         val path = if (name != null || filter != null) null else when {
             shown > 0 && parent == null -> listed?.path ?: return null
-            shown == 0 && !parent.isNullOrEmpty() -> resolveFilesPath(frame.state.rootPath, parent) ?: return null
+            shown == 0 && !parent.isNullOrEmpty() -> withContext(Dispatchers.IO) {
+                resolveOpenTargetPath(frame.state.rootPath, activeDirectory, parent)
+            } ?: return null
             else -> return null
         }
         val pin = if (path == null) null else AndroidFilesRepository.reviewForOpen(this, path, listed) ?: return null

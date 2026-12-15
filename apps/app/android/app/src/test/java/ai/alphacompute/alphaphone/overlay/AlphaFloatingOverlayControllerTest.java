@@ -195,6 +195,146 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void availabilityWorksOverSignedCalendarWithoutAccessibilityAndRetiresOnLeaveOrSensitivity() throws Exception {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        users.setIsSystemUser(true);
+        shadowOf(app.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+
+        var packages = shadowOf(app.getPackageManager());
+        var coreSig = new android.content.pm.Signature("30820122300d06092a864886f70d01010105000382010f00");
+        var coreInfo = packages.getInternalMutablePackageInfo(app.getPackageName());
+        coreInfo.signatures = new android.content.pm.Signature[] {coreSig};
+        coreInfo.signingInfo = new android.content.pm.SigningInfo();
+        shadowOf(coreInfo.signingInfo).setSignatures(coreInfo.signatures);
+        packages.setPackagesForUid(android.os.Process.myUid(), app.getPackageName());
+
+        String calendarPkg = "ai.alphacompute.native.calendar";
+        String notesPkg = "ai.alphacompute.native.notes";
+        int calendarUid = 20401;
+        int notesUid = 20402;
+        for (var entry : Map.of(calendarPkg, calendarUid, notesPkg, notesUid).entrySet()) {
+            var info = new android.content.pm.PackageInfo();
+            info.packageName = entry.getKey();
+            info.applicationInfo = new android.content.pm.ApplicationInfo();
+            info.applicationInfo.packageName = entry.getKey();
+            info.applicationInfo.uid = entry.getValue();
+            info.signatures = new android.content.pm.Signature[] {coreSig};
+            info.signingInfo = new android.content.pm.SigningInfo();
+            shadowOf(info.signingInfo).setSignatures(info.signatures);
+            packages.installPackage(info);
+            packages.setPackagesForUid(entry.getValue(), entry.getKey());
+        }
+
+        var registryHost = Robolectric.buildService(ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.class).create();
+        var serviceBinder = registryHost.get().onBind(new Intent(AlphaIpcContract.ACTION_CONTEXT_REGISTRY));
+        var registry = ai.alphacompute.ipc.IAlphaContextRegistry.Stub.asInterface(new android.os.Binder() {
+            @Override protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags)
+                throws android.os.RemoteException {
+                return serviceBinder.transact(code, data, reply, flags);
+            }
+        });
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.clearResident();
+            assertNull(AlphaAccessibilityService.live());
+            setField(overlay, "foregroundConfirmed", false);
+            setField(overlay, "protectedForeground", false);
+            setField(overlay, "sensitiveHidden", false);
+            setField(overlay, "setupHidden", false);
+            setField(overlay, "keyguardHidden", false);
+            var root = new View(app);
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "sheetPresentation", new Object());
+            setField(overlay, "rootView", root);
+
+            // Unconfirmed / empty registry cannot infer availability.
+            var unconfirmed = overlay.captureCalendarRead();
+            assertNotNull(unconfirmed);
+            assertTrue(unconfirmed.current().getAsBoolean());
+            assertFalse(unconfirmed.availability().getAsBoolean());
+
+            // Legacy unscoped publishContext cannot grant availability.
+            org.robolectric.shadows.ShadowBinder.setCallingUid(calendarUid);
+            registry.publishContext("calendar", "alpha://calendar/day", "{}", false, 30_000L);
+            assertFalse(overlay.captureCalendarRead().availability().getAsBoolean());
+
+            // Non-Calendar signed foreground app cannot grant availability.
+            long nowNanos = SystemClock.elapsedRealtimeNanos();
+            long tNotes = Math.max(1L, nowNanos - 20L);
+            long t1 = tNotes + 5L;
+            long t2 = t1 + 5L;
+            org.robolectric.shadows.ShadowBinder.setCallingUid(notesUid);
+            assertTrue(registry.publishForegroundContext(new android.os.Binder(), tNotes, "notes", "/", "{}", false, 30_000L));
+            assertFalse(overlay.captureCalendarRead().availability().getAsBoolean());
+
+            // Signed Calendar top-resumed non-sensitive visit admits availability without Accessibility.
+            var calToken1 = new android.os.Binder();
+            org.robolectric.shadows.ShadowBinder.setCallingUid(calendarUid);
+            assertTrue(registry.publishForegroundContext(calToken1, t1, "calendar", "alpha://calendar/day", "{\"dayEventCount\":\"1\"}", false, 30_000L));
+            var signed = overlay.captureCalendarRead();
+            assertNotNull(signed);
+            assertTrue(signed.current().getAsBoolean());
+            assertTrue(signed.availability().getAsBoolean());
+
+            // Normal non-sensitive context refresh on the same visit keeps availability live.
+            assertTrue(registry.publishForegroundContext(calToken1, t1, "calendar", "alpha://calendar/day", "{\"dayEventCount\":\"2\"}", false, 30_000L));
+            assertTrue(signed.availability().getAsBoolean());
+
+            // Becoming sensitive immediately retires the visit permanently, even if later non-sensitive on same token.
+            assertTrue(registry.publishForegroundContext(calToken1, t1, "calendar", "alpha://calendar", "{}", true, 30_000L));
+            assertFalse(signed.availability().getAsBoolean());
+            assertTrue(registry.publishForegroundContext(calToken1, t1, "calendar", "alpha://calendar/day", "{}", false, 30_000L));
+            assertFalse(signed.availability().getAsBoolean());
+
+            // Fresh capture works again, then leaving Calendar retires it even after returning on a new visit.
+            var refreshed = overlay.captureCalendarRead();
+            assertTrue(refreshed.availability().getAsBoolean());
+            assertTrue(registry.clearForegroundContext(calToken1, t1, true));
+            assertFalse(refreshed.availability().getAsBoolean());
+            var calToken2 = new android.os.Binder() {
+                boolean alive = true;
+                @Override public boolean isBinderAlive() { return alive; }
+            };
+            assertTrue(registry.publishForegroundContext(calToken2, t2, "calendar", "alpha://calendar/day", "{}", false, 30_000L));
+            assertFalse(refreshed.availability().getAsBoolean());
+
+            // Binder death retires the active Calendar visit immediately.
+            var secondVisit = overlay.captureCalendarRead();
+            assertTrue(secondVisit.availability().getAsBoolean());
+            calToken2.alive = false;
+            assertFalse(secondVisit.availability().getAsBoolean());
+        } finally {
+            ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.clearResident();
+            registryHost.destroy();
+            overlay.chatClientForTest().close();
+        }
+    }
+
+    @Test public void collapseToPillForViewOpenForceCollapsesHalfHeightSheetOnlyWhenForced() {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+            setField(overlay, "sheetDetent", AlphaOverlaySheetPhysics.SheetDetent.HALF);
+            overlay.collapseToPillForViewOpen(false);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, getField(overlay, "mode"));
+
+            overlay.collapseToPillForViewOpen(true);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, getField(overlay, "mode"));
+        } finally {
+            overlay.chatClientForTest().close();
+        }
+    }
+
     @Test public void liveChatHeightFollowsTheVisibleDetentAndIsWithdrawnOnLockOrPrivateForeground() throws Exception {
         var overlay = new AlphaFloatingOverlayController(org.robolectric.RuntimeEnvironment.getApplication(), () -> null);
         var metadata = new JSONObject();
