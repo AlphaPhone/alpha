@@ -113,6 +113,7 @@ const SCENARIOS = [
     ["stop-cancelled", "Account / Reopen during a cancelled start"],
     ["stop-erased", "Account / Reopen during erase"],
   ]),
+  ["carrier-error", "Carrier / Read unavailable"],
   ["model-memory", "Local AI / Insufficient memory"],
   ["pii-retry", "Privacy / Model did not load"],
   ...(P.nativeSuite ? [
@@ -782,6 +783,7 @@ function bootPrototype(config = {}) {
   }
 
   function screenControls() {
+    if (S.view === "Settings" && S.sys.page === "Carrier") return;
     if (S.view === "Drive" || (P.nativeSuite && !S.sys.privacy.seeScreen)) return;
     const native = P.nativeSuite && signedViews.has(S.view);
     const fixed = native || S.view === "Browser";

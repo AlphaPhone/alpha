@@ -2,6 +2,7 @@ package ai.alphacompute.os.settings.bridge
 
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaAgentBroker
+import ai.alphacompute.ipc.IAlphaCarrierVisit
 import ai.alphacompute.ipc.IAlphaCloudCallback
 import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaPlatformBroker
@@ -473,6 +474,20 @@ class AndroidSettingsPlatformBridge(
         if (current != null && !withContext(Dispatchers.Main.immediate) { current() }) return@withContext null
         runCatching { broker.signInCall(method, argsJson) }.getOrNull()
     }
+
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    internal suspend fun carrierSetup(eidOnly: Boolean, visitCurrent: () -> Boolean): SettingsJsonValue.Obj? =
+        withContext(Dispatchers.IO) {
+            val visit = object : IAlphaCarrierVisit.Stub() {
+                override fun current(): Boolean =
+                    !closed && visitCurrent() && AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+            }
+            val broker = platform.await(2_000L) ?: return@withContext null
+            if (!visit.current()) return@withContext null
+            val raw = runCatching { broker.readCarrierSetup(eidOnly, visit) }.getOrNull()
+            if (!visit.current()) return@withContext null
+            parseCorePluginEnvelope(raw).takeIf { it.ok }?.result
+        }
 
     override suspend fun corePluginCall(
         pluginName: String,

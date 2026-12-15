@@ -1,5 +1,5 @@
 // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/route.md, "Story: Choose where speech is processed"
-import { authorityOf } from "../account/bridge.vibe"
+import { AccountShelf, type VoiceChoice, authorityOf } from "../account/bridge.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Device, type CloudSignIn, VoiceBridge, subscribeSharedPreferences } from "../platform/index.vibe"
@@ -32,6 +32,42 @@ function changed(voice: Voice.Voice, account: CloudSignIn, previous: CloudSignIn
     : { type: "accountChanged", account: "SignedOut", key: 0 }
   return !changedOwner && told.account === voice.route.account && told.key === voice.route.key ? undefined : told
 }
+
+// spec/app/voice/index.md, "The owner can agree to network speech, or withdraw, in Settings while no conversation runs"
+export const settingsVoice = started(effect {
+  const shelf = Option.getOrUndefined(try Effect.serviceOption(AccountShelf))
+  if (shelf === undefined) return
+  const session = Option.getOrUndefined(try Effect.serviceOption(Session.Machine))
+  const voice = try Voice.Machine
+  const bridge = try VoiceBridge
+  const busy = () => !Voice.canChooseNetworkSpeech(Effect.runSync(voice.get()), false)
+  const signIn = () => session === undefined ? 0 : Session.currentSignIn(Effect.runSync(session.get()))
+  let binding: VoiceChoice | undefined
+  const answer = effect (agree: boolean, owner: number) => {
+    const before = try voice.get()
+    if (before.route.account !== "CloudAccount" || !Voice.canChooseNetworkSpeech(before, agree)) return
+    if (agree) {
+      if (owner <= 0 || session === undefined || Voice.relayConsent(before.route)) return
+      const account = try bridge.account()
+      if (account.kind !== "signedIn" || account.native === undefined
+        || keyNumber(account.credential) !== before.route.key
+        || (try session.get()).authority !== authorityOf(account.native)) return
+    }
+    try contained(voice.send({ type: "chooseNetworkSpeech", agree }, (live) =>
+      binding !== undefined && shelf.voiceChoice.get() === binding && signIn() === owner
+      && live.session === before.session && live.route.account === "CloudAccount"
+      && live.route.key === before.route.key && Voice.canChooseNetworkSpeech(live, agree)),
+      "applying the owner's speech choice")
+  }
+  const changes = Stream.changes(Stream.map(voice.changes, (v) => Voice.canChooseNetworkSpeech(v, false)))
+  try Effect.ensuring(
+    Stream.runForEach(changes, () => sync(() => {
+      binding = { busy, signIn, answer }
+      shelf.voiceChoice.set(binding)
+    })),
+    sync(() => { if (shelf.voiceChoice.get() === binding) shelf.voiceChoice.reset() }),
+  )
+}, "Settings following Talk")
 
 /** Voice told the phone's Cloud account: at launch, on each return to the foreground, when AI mode changes, and when a sign-in settles. */
 export const signedIn = started(effect {

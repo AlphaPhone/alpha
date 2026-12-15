@@ -252,6 +252,50 @@ it.each(accountBuilds)('Keeps one %s subscription reserved until Cloud confirms 
   expect(await action("reviewPlan").count()).toBe(0);
 });
 
+it.each(accountBuilds)('Keeps the %s SIM read separate from EID and private for the visit (spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM")', async build => {
+  const { page, phone, ask, action } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  if (build === "launcher") await phone.locator('[data-proto-id="settings-row-general"]').click();
+  const open = phone.locator('[data-proto-id="gen-carrier-row"]');
+  if (build === "native") expect(await open.getAttribute("data-native-control")).toBeNull();
+  await open.click();
+  const ids = phone.locator('[data-proto-id="carrier-identifiers"]');
+  const eid = phone.locator('[data-proto-id="carrier-id-eid"]');
+  expect(await ids.count()).toBe(0);
+  expect(await action("askEid").count()).toBe(0);
+  await action("showIdentifiers").click();
+  await ids.waitFor();
+  expect(await ids.innerText()).toContain("Access denied by Android");
+  expect(await action("copyValue").count()).toBe(2);
+  expect(await eid.count()).toBe(0);
+  expect(await ask("What controls are visible")).toContain("can’t use this screen");
+  await action("askEid").click();
+  await eid.click();
+  expect(await phone.locator('[data-proto-id="toast-active"]').innerText()).toBe("Copied");
+  expect(await action("copyValue").count()).toBe(3);
+  await phone.locator('[data-act="sys-back"]').click();
+  await open.click();
+  expect(await ids.count()).toBe(0);
+  await action("showIdentifiers").click();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  expect(await action("showIdentifiers").innerText()).toContain("Show identifiers");
+  expect(await ids.count()).toBe(0);
+});
+
+it('Keeps a failed carrier read private and allows a retry (spec/app/settings/carrier.md, "A read can fail")', async () => {
+  const { page, phone, action, scenario } = await preview("index");
+  await selectNativeBuild(page);
+  await scenario("carrier-error");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Settings");
+  await phone.locator('[data-proto-id="gen-carrier-row"]').click();
+  await action("showIdentifiers").click();
+  await phone.getByText("Read unavailable", { exact: true }).waitFor();
+  expect(await action("copyValue").count()).toBe(0);
+  expect(await action("askEid").count()).toBe(0);
+  expect(await action("showIdentifiers").isEnabled()).toBe(true);
+});
+
 it('Separates reported device settings from unconfirmed choices (spec/app/settings/preferences.md, "Story: Check which device settings took effect")', async () => {
   const { phone, page, scenario } = await preview("index");
   await selectNativeBuild(page);
@@ -469,6 +513,50 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   await phone.getByRole("switch", { name: "Browser page for Alpha" }).click();
   await jump.selectOption("Browser");
   expect(await offer()).toContain("can’t use this screen");
+});
+
+it('Keeps native Notes editable without offering dictation while the resident is stopped (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")', async () => {
+  const { page, phone, scenario } = await preview("index");
+  await selectNativeBuild(page);
+  await scenario("agent-stopped");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Notes");
+  await phone.locator('[data-proto-id="note-new-btn"]').click();
+  const body = phone.locator('[data-proto-id="note-ed-body"]');
+  await body.fill("Typed while stopped");
+  await phone.locator('[data-proto-id="note-more-btn"]').click();
+  expect(await phone.locator('[data-proto-id="note-more-menu"]').count()).toBe(1);
+  expect(await phone.locator('[data-proto-id="note-menu-dictate"]').count()).toBe(0);
+  expect(await body.inputValue()).toBe("Typed while stopped");
+});
+
+it('Requires review before appending native Notes dictation (spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends")', async () => {
+  const { page, phone } = await preview("index");
+  await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  await jump.selectOption("Notes");
+  await control("note-new-btn").click();
+  const body = control("note-ed-body");
+  await body.fill("Shopping list");
+  const review = async () => {
+    await control("note-more-btn").click();
+    await control("note-menu-dictate").click();
+    const dialog = control("note-dictation");
+    await dialog.getByRole("button", { name: "Start", exact: true }).click();
+    await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+    expect(await dialog.innerText()).toContain("Pick up the prints on Saturday morning.");
+    expect(await body.inputValue()).toBe("Shopping list");
+  };
+  await review();
+  await control("note-dictation-cancel").click();
+  await review();
+  await control("note-dictation-next").click();
+  expect(await body.inputValue()).toBe("Shopping list\nPick up the prints on Saturday morning.");
+  await control("note-more-btn").click();
+  await control("note-menu-dictate").click();
+  await jump.selectOption("Clock");
+  await jump.selectOption("Notes");
+  expect(await control("note-dictation").count()).toBe(0);
 });
 
 it.each(accountBuilds)('Keeps login details out of the %s Browser and gives filling to Android (spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site")', async build => {

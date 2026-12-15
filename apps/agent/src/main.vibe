@@ -7,7 +7,7 @@ import { deployment } from "@repo/deployment"
 import { packagedWorkflowWorker, pinnedCheckout, pinnedPack } from "@repo/eliza-harness"
 import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, driveChanges, entryCarried, gmailChanges, googleAdmitted,
-  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, localPiiControlLimit, localPiiPath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeActionUpgrade, nativeActionUpgradeLimit, nativeDriveReview, nativeDriveReviewLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
+  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, localPiiControlLimit, localPiiPath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeActionUpgrade, nativeActionUpgradeLimit, nativeDriveReview, nativeDriveReviewLimit, nativeWorkflowNotice, nativeWorkflowNoticeLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
   launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackStandaloneRedirectUri,
   telegramIdentityGiven, pageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
@@ -319,7 +319,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", localInferenceEngineFor, makeNativeNotesCleanup, notesTranscriptionRoutes, withBackNavigationView, withCalendarReviews, withDriveReviews, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", localInferenceEngineFor, makeNativeNotesCleanup, workflowNoticeIdentityRoute, notesTranscriptionRoutes, withBackNavigationView, withCalendarReviews, withDriveReviews, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...disableUndiciHttp2,
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
@@ -405,7 +405,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       if (name === product.name) {
         const privateRoutes = includesSpeech ? "nativeSpeechScope(context), nativeRuntimeScope(context), ...browserNoteRoutes(context)" : "nativeRuntimeScope(context)"
         factory = `(context) => Effect.map(host${index}({ openLegacyStore: openEarlierStore, configurePlannerProfile })(context), (module) => ({
-          ...module, plugin: { ...module.plugin, routes: [...(module.plugin.routes ?? []), ${privateRoutes}, notesCleanup.route(context), notesCleanup.browserRoute(context, ${JSON.stringify(browserNotesCleanup)}, ${nativeNotesCleanupLimit})] }
+          ...module, plugin: { ...module.plugin, routes: [...(module.plugin.routes ?? []), ${privateRoutes}, workflowNoticeIdentityRoute(context), notesCleanup.route(context), notesCleanup.browserRoute(context, ${JSON.stringify(browserNotesCleanup)}, ${nativeNotesCleanupLimit})] }
         }))`
       }
       return `[${JSON.stringify(name)}, ${factory}]`
@@ -475,6 +475,7 @@ function routeBodyLimit(route: RouteLine, native: boolean): number | undefined {
   if (route.path === nativeControlNamed) return nativeControlNamedLimit
   if (route.path === nativeActionUpgrade) return nativeActionUpgradeLimit
   if (route.path === nativeDriveReview) return nativeDriveReviewLimit
+  if (route.path === nativeWorkflowNotice) return nativeWorkflowNoticeLimit
   if (route.path === nativeMessagesReview || route.path === nativeMessagesReviewPrepare) return nativeMessagesReviewLimit
   return route.path === nativeNotesCleanup ? nativeNotesCleanupLimit : undefined
 }

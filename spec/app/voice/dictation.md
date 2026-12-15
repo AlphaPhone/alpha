@@ -1,10 +1,13 @@
 # Dictation
 
-The recorder that turns what the owner says into text they edit and send
-themselves. One recorder serves Notes, the Ask Alpha composer and the
-messaging bars of Phone, Messages and Contacts. It shares the microphone
-with the spoken conversation, so [Voice](./index.md) holds it: Voice asks
-for the microphone, transcribes the clip on this phone and fills the field.
+Dictation turns what the owner says into text they edit and send
+themselves. The Ask Alpha composer and the Messages bar share a recorder.
+Opening either one from Phone or Contacts still fills that editor. The
+field identifies the editor, independent of the app that opened it.
+A saved [Notes recording](../notes/recording.md) keeps its own transcript.
+
+[Voice](./index.md) shares the microphone between dictation and Talk,
+asks for access, transcribes the clip on this phone and fills the field.
 Talk's [speech route](./route.md) never changes where dictation runs.
 
 ## Story: Dictate instead of typing

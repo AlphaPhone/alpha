@@ -7,6 +7,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import ai.eliza.voice.LocalMicrophoneLease;
+import android.speech.SpeechRecognizer;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -20,13 +21,14 @@ public final class AlphaRecognitionServiceTest {
         final java.util.List<float[]> blocks = new java.util.ArrayList<>();
         int closed;
         int cancelled;
+        String finalWords = "final";
         Runnable duringDecode = () -> {};
         Runnable onClose = () -> {};
         @Override public String decode(float[] pcm, boolean last) {
             lengths.add(pcm.length);
             blocks.add(pcm);
             duringDecode.run();
-            return last ? "final" : "preview";
+            return last ? finalWords : "preview";
         }
         @Override public void close() {
             closed++;
@@ -57,6 +59,164 @@ public final class AlphaRecognitionServiceTest {
             assertEquals(0.5f, audio[0], 0f);
         }
         assertEquals(1, decoder.closed);
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test public void blankFinalUsesTheCompleteClipOnceAndNeverPromotesThePreview() throws Exception {
+        for (String last : new String[] { "", " \t\n", "\u2003", null, "spoken words" }) {
+            var decoder = new Decode();
+            decoder.finalWords = last;
+            var previews = new java.util.ArrayList<String>();
+            var attempts = new AtomicInteger();
+            var audio = new float[16_000];
+            audio[0] = 0.4f;
+            audio[15_999] = -0.3f;
+            assertTrue(AlphaRecognitionService.hasSignal(audio));
+            var stream = new AssistantPartials(Runnable::run, () -> decoder, () -> true, previews::add);
+            stream.offer(audio, 12_000);
+            String finalWords = stream.finishOrBatch(audio, () -> {
+                assertEquals(1, decoder.closed);
+                assertEquals(0.4f, audio[0], 0f);
+                assertEquals(-0.3f, audio[15_999], 0f);
+                assertEquals(1, attempts.incrementAndGet());
+                return last == null ? "" : "recovered words";
+            });
+            assertEquals(java.util.List.of("preview"), previews);
+            assertEquals(java.util.List.of(12_000, 4_000), decoder.lengths);
+            assertEquals(1, decoder.closed);
+            if ("spoken words".equals(last)) {
+                assertEquals("spoken words", finalWords);
+                assertEquals(0, attempts.get());
+            } else {
+                assertEquals(last == null ? "" : "recovered words", finalWords);
+                assertEquals(1, attempts.get());
+            }
+        }
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test public void aBlockedPreviewDoesNotDelayTheFinalOrPublishAfterTheSwitch() throws Exception {
+        for (boolean opening : new boolean[] {true, false}) {
+            var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+            var entered = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var closed = new CountDownLatch(1);
+            var previews = new AtomicInteger();
+            var attempts = new AtomicInteger();
+            var decoder = new Decode();
+            decoder.onClose = closed::countDown;
+            Runnable block = () -> {
+                entered.countDown();
+                try {
+                    if (!resume.await(30, TimeUnit.SECONDS)) throw new AssertionError("Preview never released");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            if (!opening) decoder.duringDecode = block;
+            var session = new AlphaRecognitionService.CaptureSession(null, () -> true);
+            try (var stream = new AssistantPartials(worker, () -> {
+                if (opening) block.run();
+                return decoder;
+            }, session::current, ignored -> previews.incrementAndGet())) {
+                var audio = new float[16_000];
+                audio[0] = 0.4f;
+                audio[15_999] = -0.3f;
+                stream.offer(audio, 12_000);
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                session.requestStop();
+                var words = new FutureTask<>(() -> stream.finishOrBatch(audio, () -> {
+                    attempts.incrementAndGet();
+                    assertEquals(0.4f, audio[0], 0f);
+                    assertEquals(-0.3f, audio[15_999], 0f);
+                    return "complete recording";
+                }));
+                new Thread(words).start();
+                assertEquals("complete recording", words.get(5, TimeUnit.SECONDS));
+                assertEquals(1, attempts.get());
+                assertEquals(0, decoder.closed);
+                if (!opening) assertEquals(1, decoder.cancelled);
+                resume.countDown();
+                assertTrue(closed.await(5, TimeUnit.SECONDS));
+                assertEquals(1, decoder.cancelled);
+                assertEquals(1, decoder.closed);
+                assertEquals(0, previews.get());
+                assertEquals(opening ? 0 : 1, decoder.lengths.size());
+                for (var blockCopy : decoder.blocks) assertEquals(0f, blockCopy[0], 0f);
+            } finally {
+                resume.countDown();
+                worker.shutdownNow();
+            }
+        }
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test public void aQueuedPreviewCannotReplaceAWithdrawnCaptureWithBatchRecognition() throws Exception {
+        for (boolean cancel : new boolean[] {true, false}) {
+            var queued = new java.util.ArrayDeque<Runnable>();
+            var owner = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var session = new AlphaRecognitionService.CaptureSession(null, owner::get);
+            var opened = new AtomicInteger();
+            try (var stream = new AssistantPartials(queued::add, () -> {
+                opened.incrementAndGet();
+                return new Decode();
+            }, session::current, ignored -> { throw new AssertionError("Retired preview"); })) {
+                var audio = new float[16_000];
+                stream.offer(audio, 12_000);
+                if (cancel) stream.cancel();
+                else owner.set(false);
+                assertNull(stream.finishOrBatch(audio, () -> { throw new AssertionError("Retired recording"); }));
+                owner.set(true);
+                queued.remove().run();
+                assertEquals(0, opened.get());
+            }
+        }
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test public void cancellingOrChangingOwnerBeforeBatchRefusesTheWholeRecording() throws Exception {
+        for (boolean cancel : new boolean[] { false, true }) {
+            var owner = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var session = new AlphaRecognitionService.CaptureSession(null, owner::get);
+            var decoder = new Decode();
+            decoder.finalWords = " ";
+            var stream = new AssistantPartials(Runnable::run, () -> decoder, session::current, ignored -> {});
+            var audio = new float[12_000];
+            audio[0] = 0.4f;
+            stream.offer(audio, audio.length);
+            session.requestStop();
+            if (cancel) decoder.duringDecode = stream::cancel;
+            else decoder.onClose = () -> owner.set(false);
+            assertNull(stream.finishOrBatch(audio, () -> { throw new AssertionError("Retired clip"); }));
+            assertEquals(1, decoder.closed);
+        }
+    }
+
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    @Test public void ownerLossBeforeOrDuringBatchDropsWordsAndReleasesTheClient() throws Exception {
+        for (boolean before : new boolean[] { false, true }) {
+            var owner = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var session = new AlphaRecognitionService.CaptureSession(null, owner::get);
+            var releases = new AtomicInteger();
+            var decoder = new Decode();
+            decoder.finalWords = "";
+            var stream = new AssistantPartials(Runnable::run, () -> decoder, session::current, ignored -> {});
+            var audio = new float[12_000];
+            audio[0] = 0.4f;
+            stream.offer(audio, audio.length);
+            session.requestStop();
+            assertNull(stream.finishOrBatch(audio, () -> {
+                if (before) owner.set(false);
+                return session.recognize(() -> {
+                    assertFalse(before);
+                    owner.set(false);
+                    return "old owner's words";
+                }, () -> {}, releases::incrementAndGet);
+            }));
+            assertEquals(1, releases.get());
+            owner.set(true);
+            assertFalse(session.current());
+        }
     }
 
     @Test public void cancellationOrOwnerChangeDuringPartialSuppressesBothAnswers() {
@@ -316,6 +476,27 @@ public final class AlphaRecognitionServiceTest {
             samples[samples.length - 1] = (offset - 9) / 32768f;
             assertTrue(AlphaRecognitionService.hasSignal(samples));
         }
+    }
+
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test public void aQuietUnresolvedSignalCannotVerifyAnEmptyAssistantPrefix() throws Exception {
+        var frame = new short[1_024];
+        var audio = new float[frame.length];
+        for (int i = 0; i < frame.length; i++) {
+            frame[i] = (short) (i % 2 == 0 ? 9 : -8);
+            audio[i] = frame[i] / 32768f;
+        }
+        var gate = new AlphaVoiceNoiseGate.PcmSpeechGate();
+        assertFalse(gate.processFrame(frame, frame.length, false).speechActive());
+        assertTrue(AlphaRecognitionService.hasSignal(audio));
+        var assistant = new AlphaRecognitionService.CaptureSession(null, () -> true);
+        try (var stream = new AssistantPartials(Runnable::run, Decode::new, assistant::current,
+                ignored -> { throw new AssertionError("Unexpected preview"); })) {
+            assertEquals("", stream.finishOrBatch(audio, () -> ""));
+        }
+        assertEquals(SpeechRecognizer.ERROR_CLIENT, assistant.unresolvedSignalError());
+        var other = new AlphaRecognitionService.CaptureSession(null);
+        assertEquals(SpeechRecognizer.ERROR_NO_MATCH, other.unresolvedSignalError());
     }
 
     @Test public void acceptsAQuietVoicedTailAfterNearlyThirtySecondsOfSilence() {

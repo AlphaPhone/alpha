@@ -110,6 +110,7 @@ public final class AlphaVoiceNoiseGateTest {
         List<String> calls = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             try {
                 if ("synthesizeLocal".equals(method)) {

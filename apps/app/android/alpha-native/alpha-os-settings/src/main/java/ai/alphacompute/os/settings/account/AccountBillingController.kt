@@ -1032,7 +1032,7 @@ class AccountBillingController(
                     }
 
                     val listing = GoogleDisconnectSync.changes.withLock {
-                        val fresh = readGoogleAccounts()
+                        val fresh = readGoogleAccounts(signInInfo)
                         if (fresh.complete && fresh.links != null) {
                             calendarSync.reconcile(signInInfo, fresh.links) {
                                 confirmedAccount()?.let { signInInfo.sameAccount(it) } == true
@@ -2217,13 +2217,15 @@ class AccountBillingController(
         val leaseNeeded: Boolean = false,
     )
 
-    private suspend fun readGoogleAccounts(): GoogleListing {
-        val reply = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_ACCOUNTS)
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+    private suspend fun readGoogleAccounts(owner: SignInAccountInfo): GoogleListing {
+        val id = owner.credentialId?.takeIf { owner.signedIn && it.isNotBlank() } ?: return GoogleListing()
+        val reply = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_ACCOUNTS, expectedCredentialId = id)
         if (isMailLeaseRefusal(reply)) return GoogleListing(leaseNeeded = true)
         val links = if (reply.isSuccess) googleList(reply.body) else null
         if (!links.isNullOrEmpty()) return GoogleListing(links, complete = true)
         if (links == null && reply.status != 404) return GoogleListing()
-        val fallback = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_STATUS)
+        val fallback = bridge.cloudRequest(method = "GET", path = PATH_GOOGLE_STATUS, expectedCredentialId = id)
         val single = if (fallback.isSuccess) parseGoogleSingleStatus(fallback.body) else emptyList()
         if (single.isNotEmpty()) return GoogleListing(single)
         if (links != null) return GoogleListing(links, complete = true)
@@ -2250,7 +2252,7 @@ class AccountBillingController(
         launchAction("disconnect-google") {
             GoogleDisconnectSync.changes.withLock {
                 if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-                val before = readGoogleAccounts()
+                val before = readGoogleAccounts(reviewed.signIn)
                 if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
                 if (before.links != reviewed.googleAccounts) {
                     _state.update {
@@ -2277,7 +2279,7 @@ class AccountBillingController(
                     expectedCredentialId = reviewed.signIn.credentialId,
                 )
                 if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
-                val after = readGoogleAccounts()
+                val after = readGoogleAccounts(reviewed.signIn)
                 if (!googleVisitCurrent(reviewed.signIn, visit, current)) return@launchAction
                 if (after.complete && after.links != null) {
                     calendarSync.reconcile(reviewed.signIn, after.links, current = ::active)

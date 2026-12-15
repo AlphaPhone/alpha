@@ -20,6 +20,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -794,16 +797,26 @@ final class AlphaUnifiedVoiceBridge {
   return new HttpFailureDetail(fallbackCode, fallbackMessage, retryAfterMs);
  }
 
- private static long parseRetryAfterMs(String header) {
-  if (header == null || header.isBlank()) return 0L;
+ // spec/app/voice/route.md, "Story: Keep talking when the network fails"
+ static long parseRetryAfterMs(String header) {
+  return parseRetryAfterMs(header, System.currentTimeMillis());
+ }
+
+ static long parseRetryAfterMs(String header, long now) {
+  if (header == null || header.isBlank() || header.length() > 128) return 0L;
+  String value = header.trim();
   try {
-   double seconds = Double.parseDouble(header.trim());
-   if (Double.isFinite(seconds) && seconds > 0.0d) {
-    return Math.min(300_000L, Math.round(seconds * 1_000.0d));
-   }
+   double seconds = Double.parseDouble(value);
+   return Double.isFinite(seconds) && seconds > 0
+       ? Math.min(3_600_000L, Math.round(seconds * 1_000.0d)) : 0L;
   } catch (NumberFormatException ignored) {
+   try {
+    long until = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+    return Math.min(3_600_000L, Math.max(0L, until - now));
+   } catch (DateTimeParseException | ArithmeticException invalid) {
+    return 0L;
+   }
   }
-  return 0L;
  }
 
  private static float computePcm16Rms(byte[] pcm, int offset, int length) {

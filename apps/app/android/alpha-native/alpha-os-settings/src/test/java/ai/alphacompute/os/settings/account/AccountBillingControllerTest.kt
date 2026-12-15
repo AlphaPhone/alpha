@@ -1506,6 +1506,7 @@ class AccountBillingControllerTest {
     fun disconnectPausesOnlyTheReviewedCalendarAndRestoresOnlyItsOwnConfirmedPause() = runTest {
         for (scenario in listOf("still linked", "removed", "unconfirmed", "relinked", "other grant", "other owner",
             "already paused", "no grant", "stale pause", "control unavailable", "manual change",
+            "missing permissions", "malformed permissions", "unverified permissions",
         )) {
             val bridge = populatedAccountBridge()
             val owner = "d97be5173ae9fea8919c98f7fd0fc27ed9b92e0d02abc34b458f35a60a2a1f41"
@@ -1516,7 +1517,8 @@ class AccountBillingControllerTest {
             }
             val account = """[{"connectionId":"grant-1","identity":{"email":"a@example.org"},"connected":true,
                 "linkedAt":"original","grantedCapabilities":["google.calendar.write"]}]"""
-            var listing = account
+            val malformed = account.replace("""["google.calendar.write"]""", """["google.calendar.write",false]""")
+            var listing = if (scenario == "unverified permissions") malformed else account
             var revision = 7L
             var paused = scenario == "already paused"
             val calls = mutableListOf<String>()
@@ -1551,6 +1553,8 @@ class AccountBillingControllerTest {
                         when (scenario) {
                             "removed" -> listing = "[]"
                             "unconfirmed" -> listing = "{}"
+                            "missing permissions" -> listing = account.replace("grantedCapabilities", "unknown")
+                            "malformed permissions" -> listing = malformed
                             "relinked" -> listing = account.replace("original", "replacement")
                             "manual change" -> revision++
                         }
@@ -1567,12 +1571,13 @@ class AccountBillingControllerTest {
             advanceUntilIdle()
             val expected = when (scenario) {
                 "still linked" -> listOf("pause", "disconnect", "resume")
-                "removed", "unconfirmed", "relinked", "manual change", "stale pause" -> listOf("pause", "disconnect")
+                "removed", "unconfirmed", "relinked", "manual change", "stale pause",
+                "missing permissions", "malformed permissions" -> listOf("pause", "disconnect")
                 else -> listOf("disconnect")
             }
             assertEquals(scenario, expected, calls)
             first.close()
-            if (scenario == "unconfirmed") {
+            if (scenario in setOf("unconfirmed", "missing permissions", "malformed permissions")) {
                 assertTrue(paused)
                 assertFalse(bridge.pauses.values.single().contains("grant-1"))
                 listing = account
@@ -2061,11 +2066,9 @@ class AccountBillingControllerTest {
             "cred-b",
             bridge.recordedCloudCredPairs.last { !it.first.startsWith("/api/v1/eliza/google/") }.second,
         )
-        assertTrue(
-            bridge.recordedCloudCredPairs
-                .filter { it.first.startsWith("/api/v1/eliza/google/") }
-                .all { it.second == null },
-        )
+        val googleReads = bridge.recordedCloudCredPairs.filter { it.first.startsWith("/api/v1/eliza/google/") }
+        assertEquals(listOf("cred-a", "cred-b"), googleReads.map { it.second }.distinct())
+        assertEquals("cred-b", googleReads.last().second)
         controller.close()
     }
 
@@ -4967,8 +4970,25 @@ class AccountBillingControllerTest {
         controller.close()
     }
 
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
     @Test
-    fun googleMailLeaseRoutesOmitDeviceCredentialAndParseFallbackShapes() = runTest {
+    fun googleAccountReadsRequireAConfirmedCredential() = runTest {
+        val bridge = populatedAccountBridge()
+        bridge.signInHandler = { _, _ ->
+            """{"ok":true,"signedIn":true,"account":{"signedIn":true,"userId":"user-1","organizationId":"org-1"}}"""
+        }
+        val controller = AccountBillingController(bridge, StandardTestDispatcher(testScheduler), retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        assertTrue(bridge.recordedCloudCredPairs.none { it.first.startsWith("/api/v1/eliza/google/") })
+        assertTrue(controller.state.value.googleAccounts.isEmpty())
+        assertFalse(controller.state.value.googleAccountsKnown)
+        controller.close()
+    }
+
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+    @Test
+    fun googleAccountReadsPinTheSignInForBothListAndFallbackShapes() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val bridge = FakeSettingsPlatformBridge().apply {
             signInHandler = { method, _ ->
@@ -5041,7 +5061,7 @@ class AccountBillingControllerTest {
             ),
         ))
         assertTrue(googleCreds.all { (path, credential) ->
-            if (path == AccountBillingController.PATH_GOOGLE_DISCONNECT) credential == "cred-device-only" else credential == null
+            if (path == AccountBillingController.PATH_GOOGLE_CONNECT_INITIATE) credential == null else credential == "cred-device-only"
         })
         val userCred = bridge.recordedCloudCredPairs.first { it.first == "/api/v1/user" }.second
         assertEquals("cred-device-only", userCred)

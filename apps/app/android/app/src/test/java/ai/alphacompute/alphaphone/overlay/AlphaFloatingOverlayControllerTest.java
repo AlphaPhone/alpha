@@ -1571,6 +1571,7 @@ public final class AlphaFloatingOverlayControllerTest {
         AlphaOverlayChatClient client = getField(overlay, "chatClient");
         var calls = new ArrayList<String>();
         client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             if ("cancelRecording".equals(method)) resolve.accept(new JSONObject());
             return true;
@@ -4237,6 +4238,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var voiceCalls = new ArrayList<String>();
             var permissionDenied = new AtomicBoolean();
             try (var speech = new AlphaOverlayChatClient(host, overlay, (plugin, method, id, options, resolve, reject) -> {
+                if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
                 voiceCalls.add(method);
                 switch (method) {
                     case "startRecording" -> {

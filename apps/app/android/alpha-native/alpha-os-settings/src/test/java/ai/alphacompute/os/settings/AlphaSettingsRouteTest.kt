@@ -29,6 +29,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlphaSettingsRouteTest {
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    @Test fun privateCarrierPageIsNeitherAnExternalShortcutNorAScreenAction() {
+        assertEquals(AlphaSettingsRoute.HUB, AlphaSettingsHubActivity.shortcutRoute("carrier", null))
+        val hub = SettingsHubVisit(current = { true }, navigate = { null })
+        SettingsHubLink.entries.forEach { hub.placed(MountedSettingsHubLink(it)) { true } }
+        val visible = requireNotNull(hub.frame()).visibleLinks.map { it.link.label }
+        assertTrue(SettingsHubLink.UPDATES.label in visible)
+        assertFalse("Carrier & SIM setup" in visible)
+    }
+
     // spec/app/account/signIn.md, "Story: Change my mind"
     @Test
     fun onlyLeavingAccountClosesSignInAcrossRestoredDestinations() {

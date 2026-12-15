@@ -22,6 +22,11 @@ public final class AlphaIpcContract {
     public static final int DOCK_RING_DP = 2;
     public static final int DOCK_BAR_HEIGHT_DP = 58;
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
+    public static final String WORKFLOWS_PACKAGE = "ai.alphacompute.workflows";
+    public static final String NATIVE_WORKFLOWS_PACKAGE = "ai.alphacompute.native.workflows";
+    public static final String WORKFLOW_NOTICE_OPEN = CORE_PACKAGE + ".OPEN_WORKFLOW_NOTICE";
+    public static final String WORKFLOW_NOTICE_ASK = CORE_PACKAGE + ".ASK_WORKFLOW_NOTICE";
+    public static final String WORKFLOW_NOTICE_PREFIX = "alpha-workflow-notice:";
     public static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
     public static final String NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera";
     public static final String CORE_RECORDS_ACTIVITY = CORE_PACKAGE + ".AlphaRecordsActivity";

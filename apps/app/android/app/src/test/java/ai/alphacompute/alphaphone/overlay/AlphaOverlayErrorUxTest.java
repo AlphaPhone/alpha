@@ -638,6 +638,7 @@ public final class AlphaOverlayErrorUxTest {
         try {
             client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
             client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+                if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
                 switch (method) {
                     case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
                     case "stopRecording", "transcribeLocalRecording", "discardRecording", "cancelRecording" -> resolve.accept(new JSONObject());

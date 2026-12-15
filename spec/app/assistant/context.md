@@ -982,6 +982,10 @@ HUD activity and the exact other activity identifier from the same Assist
 request, with both still visible. No content or controls come from that
 other activity. An activity leaving the pair withdraws the offer. All
 other split app offers continue to require a single visible activity.
+For a paired view, the HUD waits for Android to confirm both activities
+are visible. Until then the pair offers nothing. The first departure
+or a different pair retires that offer even if both original activities
+later return.
 In native Messages, Attach opens the options on the current ordinary
 conversation. The options offer Close attachments. Alpha waits for the
 sheet to appear or for the same composer to return, with the unsent
@@ -1135,7 +1139,9 @@ About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
 search. In standalone Settings, Carrier & SIM setup reports its fixed title
 and Back to General until the owner requests identifiers. That request
-withholds the page until a fresh visit. On their General route, the standalone Sound, Battery,
+withholds the page until a fresh visit. In native Settings the owner alone
+can open the setup page, which never offers controls or context.
+On their General route, the standalone Sound, Battery,
 Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications
@@ -1890,6 +1896,37 @@ pure def lawOnlyTheCurrentSoleActivityIsAdmitted(visit: AssistVisit, currentVisi
 pure def lawLeavingTheForegroundEndsTheVisit(currentVisit: bool, soleActivity: bool): bool =
   observeActivity(observeActivity(VisibleActivity, true, false), currentVisit, soleActivity) == RetiredVisit
 
+type HudPair = { request: int, focused: int, underlay: int }
+pure val requestedPairValues = Set({ request: 1, focused: 1, underlay: 2 }, { request: 1, focused: 1, underlay: 1 })
+pure val reportedPairValues = Set({ request: 1, focused: 1, underlay: 2 },
+  { request: 2, focused: 1, underlay: 2 }, { request: 1, focused: 2, underlay: 1 },
+  { request: 1, focused: 1, underlay: 3 }, { request: 1, focused: 1, underlay: 1 })
+pure val visibleCountValues = Set(0, 1, 2, 3)
+
+pure def observeHudPair(
+  visit: AssistVisit, currentVisit: bool, signedFocusedHud: bool,
+  requestedPair: HudPair, reportedPair: HudPair, visibleCount: int
+): AssistVisit =
+  if (visit == RetiredVisit or not(currentVisit) or not(signedFocusedHud) or requestedPair != reportedPair or
+      requestedPair.focused == requestedPair.underlay) RetiredVisit
+  else if (visibleCount == 2) VisibleActivity
+  else if (visit == WaitingForWindow and visibleCount >= 0 and visibleCount < 2) WaitingForWindow
+  else RetiredVisit
+
+pure def lawOnlyTheExactSignedHudPairIsAdmitted(
+  visit: AssistVisit, currentVisit: bool, signedFocusedHud: bool,
+  requestedPair: HudPair, reportedPair: HudPair, visibleCount: int
+): bool =
+  (observeHudPair(visit, currentVisit, signedFocusedHud, requestedPair, reportedPair, visibleCount) == VisibleActivity)
+    iff (visit != RetiredVisit and currentVisit and signedFocusedHud and visibleCount == 2 and
+      requestedPair.request == reportedPair.request and requestedPair.focused == reportedPair.focused and
+      requestedPair.underlay == reportedPair.underlay and reportedPair.focused != reportedPair.underlay)
+
+pure def lawAChangedHudPairCannotReturn(requestedPair: HudPair, reportedPair: HudPair, visibleCount: int): bool =
+  val seen = observeHudPair(VisibleActivity, true, true, requestedPair, reportedPair, visibleCount)
+  (visibleCount != 2 or requestedPair != reportedPair) implies
+    observeHudPair(seen, true, true, requestedPair, requestedPair, 2) == RetiredVisit
+
 type ContextUpdate = KeepContext | WithdrawContext | ReportView
 pure val topVisitValues = Set(0, 1, 2)
 pure val reportingVisitValues = Set(1, 2)
@@ -1953,6 +1990,13 @@ pure def lawAnUntoldTurnDescribesNothing(sensitive: bool, shown: ScreenView, pee
 pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive or shown == WithheldView
 
 pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
+
+pure def carrierSetupView(nativeSettings: bool, guidanceOnly: bool): ScreenView =
+  if (nativeSettings or not(guidanceOnly)) WithheldView else OrdinaryView
+
+pure def lawOnlyStandaloneCarrierGuidanceCanBeDescribed(nativeSettings: bool, guidanceOnly: bool, peer: Peer): bool =
+  val page = carrierSetupView(nativeSettings, guidanceOnly)
+  describesScreen(true, false, page, peer) iff (peer.takes and not(nativeSettings) and guidanceOnly)
 ```
 
 ### The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear
