@@ -1089,6 +1089,11 @@ each fully visible result as **Open result in position N**. The number counts fr
 of the results even after scrolling. Only the same result in the same
 search can open its place card. The labels omit place details, recent
 searches, saved places and coordinates.
+On a standalone place card, the search bar's **Back** returns to the
+same view as **Close place**. Where the card offers **Share**, Ask Alpha
+can open the [local panel](../maps/index.md) and press **Close share**.
+Only that close button and the panel title are offered. The owner
+chooses where to share.
 In the launcher and the signed Calendar app, Ask Alpha can open a fully
 visible saved phone event by its position in Day, Schedule or Search.
 The position counts every row, including rows only the owner can open.

@@ -4204,6 +4204,23 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, place.replace("Close place", "Directions")));
         assertNull(ThinNotesObservation.offer(maps, place.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"", "")));
         assertNull(ThinNotesObservation.offer(maps, place.replace("\"Map credits\"", "\"Map credits\",\"value\":\"private place\"")));
+        for (String label : List.of("Back", "Share")) {
+            String navigation = place.replace("Map credits", label);
+            assertNotNull(ThinNotesObservation.offer(maps, navigation));
+            assertNull(ThinNotesObservation.offer(wrongCarrier, navigation));
+            assertNull(ThinNotesObservation.offer(maps, navigation.replace("Close place", "Directions")));
+            assertNull(ThinNotesObservation.offer(maps, navigation.replace(label + "\"", label + "\",\"value\":\"private place\"")));
+            assertNull(ThinNotesObservation.offer(maps, navigation.replace("maps-place", "maps-share")));
+        }
+        String share = open.replace("maps-browse", "maps-share").replace("Map credits", "Close share");
+        assertEquals("Share", ThinNotesObservation.offer(maps, share).publicTitle());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, share));
+        assertNull(ThinNotesObservation.offer(maps, share.replace("maps-share", "maps-place")));
+        assertNull(ThinNotesObservation.offer(maps, share.replace("button", "field")));
+        assertNull(ThinNotesObservation.offer(maps, share.replace("Close share\"", "Close share\",\"value\":\"private link\"")));
+        for (String label : List.of("Share", "Email", "Copy link", "Back")) {
+            assertNull(ThinNotesObservation.offer(maps, share.replace("Close share", label)));
+        }
     }
 
     @Test public void admitsOnlyTheExactSignedVoicemailPlaybackButton() {

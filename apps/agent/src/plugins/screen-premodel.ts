@@ -626,6 +626,7 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
     ["maps-search", "Map search"],
     ["maps-credits", "Map credits"],
     ["maps-place", "Place details"],
+    ["maps-share", "Share"],
     ["maps-place-name", "Rename place"],
     ["maps-directions", "Directions"],
   ])],

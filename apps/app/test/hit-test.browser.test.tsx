@@ -7665,11 +7665,25 @@ describe("Browser hit-test", () => {
     await expect.element(place.getByRole("button", { name: "Rename place", exact: true })).toBeVisible();
     const details = thinOffer();
     expect(details).toMatchObject({ view: "maps", layer: "maps-place" });
-    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Close place", "Rename place", "Resize place sheet"]);
+    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Back", "Close place", "Rename place", "Resize place sheet", "Share"]);
     const staleRename = details?.controls.find(({ label }) => label === "Rename place")?.id ?? "";
+    const staleBack = details?.controls.find(({ label }) => label === "Back")?.id ?? "";
+    expect(staleBack).not.toBe("");
+    const card = place.element();
+    const openShare = await actThin("Share");
+    await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
+    const share = thinBridge()?.read();
+    expect(share?.offer?.layer).toBe("maps-share");
+    expect(share?.offer?.controls).toEqual([{ role: "button", label: "Close share", id: expect.any(String) as unknown }]);
+    expect(share?.reviewOffer).toBeUndefined();
+    expect(JSON.stringify(share)).not.toMatch(/Dropped pin|43\.73|7\.42|Copy link|Email/);
+    expect(thinBridge()?.perform(staleBack)).toBe("refused");
+    const closeShare = await actThin("Close share");
+    expect(place.element()).toBe(card);
+    expect(thinBridge()?.perform(openShare)).toBe("refused");
     await place.getByRole("button", { name: "Share", exact: true }).click();
     await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
-    expect(thinOffer()).toBeUndefined();
+    expect(thinBridge()?.perform(closeShare)).toBe("refused");
     await page.getByRole("button", { name: "Close share", exact: true }).click();
     expect(thinBridge()?.perform(staleRename)).toBe("refused");
 
@@ -8070,7 +8084,7 @@ describe("Browser hit-test", () => {
       expect(returned?.layer).toBe("maps-place");
       const staleCredits = returned?.controls.find(({ label }) => label === "Map credits")?.id ?? "";
       expect(staleCredits).not.toBe("");
-      await place.getByRole("button", { name: "Close place", exact: true }).click();
+      await actThin("Back");
       await expect.element(result).toBeVisible();
       expect(thinBridge()?.perform(staleCredits)).toBe("refused");
       await expect.element(panel).not.toBeInTheDocument();
