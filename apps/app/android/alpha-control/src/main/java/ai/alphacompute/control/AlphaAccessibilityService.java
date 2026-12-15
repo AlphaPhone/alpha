@@ -1676,7 +1676,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (!calendarEventCompatible(eventPackage, activity, inputMethod) ||
                 !visibleOwnerCalendar(surfacePackage, surfaceActivity, protectedWindow(windows, primary, root, surfacePackage),
                     this::signedOwnerCalendar)) return -1;
-        } else if (!surfacePackage.equals(eventPackage) || isProtectedOrBlocked(windows, primary, root)) return -1;
+        } else {
+            String inputMethod = surfacePackage.equals(eventPackage) ? null : android.provider.Settings.Secure.getString(
+                getContentResolver(), android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+            if (!surfaceEventCompatible(surfacePackage, eventPackage, activity, inputMethod)
+                || isProtectedOrBlocked(windows, primary, root)) return -1;
+            for (var other : windows) {
+                if (other.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && other.getId() != primary.getId()
+                    && !isSelfOverlayWindow(other)) return -1;
+            }
+        }
         return LIVE.get() == this && eventPackage.equals(activePackage) && activity.equals(activeActivity)
             && interactiveOwner(this) ? primary.getId() : -1;
     }
@@ -1684,6 +1693,20 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
     static boolean calendarEventCompatible(String eventPackage, String activity, String inputMethod) {
         if (CALENDAR_PACKAGE.equals(eventPackage)) return calendarActivity(activity);
+        return isDefaultInputMethodEvent(eventPackage, activity, inputMethod);
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    static boolean surfaceEventCompatible(String surfacePackage, String eventPackage, String activity, String inputMethod) {
+        if (surfacePackage == null || surfacePackage.isBlank()) return false;
+        if (CALENDAR_PACKAGE.equals(surfacePackage)) return calendarEventCompatible(eventPackage, activity, inputMethod);
+        if (surfacePackage.equals(eventPackage)) {
+            return !isRecentsOrSystemUiActivity(eventPackage, activity) && !AlphaControlPolicy.isBlockedObservation(eventPackage, activity);
+        }
+        return isDefaultInputMethodEvent(eventPackage, activity, inputMethod);
+    }
+
+    private static boolean isDefaultInputMethodEvent(String eventPackage, String activity, String inputMethod) {
         return inputMethod != null && AlphaControlPolicy.isValidPackageName(eventPackage)
             && inputMethod.startsWith(eventPackage + "/") && inputMethod.length() > eventPackage.length() + 1
             && !isRecentsOrSystemUiActivity(eventPackage, activity) && !AlphaControlPolicy.isBlockedObservation(eventPackage, activity);

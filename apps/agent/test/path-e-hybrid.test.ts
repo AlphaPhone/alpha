@@ -114,7 +114,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(source).toContain(`withBackNavigationView(plugin${filesIndex}.default ?? plugin${filesIndex}.plugin)`);
   });
 
-  it("freezes the ASCII-sorted Layer-0 core tool set, 26 direct device ops, and macOS core parity", () => {
+  it("freezes the ASCII-sorted Layer-0 core tool set, 27 direct device ops, and macOS core parity", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(21);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
@@ -134,7 +134,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("tool_search");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("run_action");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("get_live_context");
-    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(26);
+    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(27);
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("browser_tab_switch");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("browser_tab_new");
     expect(ALPHA_DIRECT_DEVICE_OPS).toEqual(expect.arrayContaining(["browser_tabs_show", "browser_history", "browser_find"]));
@@ -144,6 +144,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("phone_dial");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_availability");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_create_local");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_named");
     expect(ALPHA_DIRECT_DEVICE_OPS).toContain("notes_folder_create");
 
     const phoneTools = selectAlphaCoreTools({ actions: [{ name: "CLOCK_ALARM" }] } as unknown as AgentRuntimeLike);

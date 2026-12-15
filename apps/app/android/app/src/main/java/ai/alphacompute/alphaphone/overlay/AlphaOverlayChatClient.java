@@ -3742,7 +3742,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                         owner.getAsBoolean() && !isActiveContextSensitive(),
                                     reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview,
                                     reply.calendarDraftAllowed, reply.calendarRequest == null ? null
-                                        : reply.calendarRequest.confirmedBy(failedStatus, reply.calendarTerminal), reply.calendarSource, reads, reply.browserTabs);
+                                        : reply.calendarRequest.confirmedBy(failedStatus, reply.calendarTerminal), reply.calendarSource, reads, reply.browserTabs,
+                                    convId, reply.userMessageId);
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
                             }
                             if (ended && reply.viewOrigin != null && current.getAsBoolean() && (reply.views == null || !reply.views.hasHandoff())
@@ -3861,6 +3862,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier filesOwner = () -> false;
         BooleanSupplier filesSource = () -> false;
         String historyKey;
+        String userMessageId = "";
         String userRow;
         String answerRow;
         final String turnScope = UUID.randomUUID().toString();
@@ -4016,6 +4018,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             reply.done = done;
             if (done) {
                 reply.filesReply = AlphaFilesReply.from(obj);
+                if (obj.opt("userMessageId") instanceof String user && !user.isBlank()) {
+                    reply.userMessageId = user.trim();
+                }
                 if (reply.calendarRequest != null) reply.calendarTerminal = obj;
             }
             if (done && reply.historyKey != null && !obj.has("truncated") && !obj.has("cutOffEffect")

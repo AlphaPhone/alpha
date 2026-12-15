@@ -909,6 +909,26 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(selected.signedAndCurrent(host, pkg, "OtherActivity"));
             assertFalse(selected.signedAndCurrent(host, "other.app", ""));
             assertTrue(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.isAvailabilitySurface(host, pkg, "CalendarActivity"));
+
+            // Home launcher also qualifies for resident availability checks (including when the IME holds activePackage).
+            String homePkg = "com.android.launcher3";
+            String homeAct = "com.android.launcher3.uioverrides.QuickstepLauncher";
+            var homeIntent = new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME);
+            var resolved = new android.content.pm.ResolveInfo();
+            resolved.isDefault = true;
+            resolved.activityInfo = new android.content.pm.ActivityInfo();
+            resolved.activityInfo.packageName = homePkg;
+            resolved.activityInfo.name = homeAct;
+            shadowOf(host.getPackageManager()).setResolveInfosForIntent(homeIntent, java.util.List.of(resolved));
+            var homeSurface = AlphaFloatingOverlayController.residentAvailabilitySurface(host, homePkg, homeAct);
+            assertNotNull(homeSurface);
+            assertTrue(homeSurface.signedAndCurrent(host, homePkg, homeAct));
+            assertFalse(homeSurface.signedAndCurrent(host, homePkg, "com.android.launcher3.QuickstepWidgetPickerActivity"));
+            assertFalse(homeSurface.signedAndCurrent(host, "other.launcher", homeAct));
+            assertNull(AlphaFloatingOverlayController.residentAvailabilitySurface(host, homePkg, ""));
+            assertNull(AlphaFloatingOverlayController.residentAvailabilitySurface(host, homePkg, "com.android.launcher3.RecentsActivity"));
+            assertNull(AlphaFloatingOverlayController.residentAvailabilitySurface(host, "com.android.inputmethod.latin", "SoftInputWindow"));
         }
     }
 

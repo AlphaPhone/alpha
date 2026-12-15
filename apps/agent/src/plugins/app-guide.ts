@@ -110,6 +110,7 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
   "calendar_availability",
   "calendar_create_local",
   "calendar_edit_local",
+  "calendar_named",
   "contact_create",
   "notes_folder_create",
   "browser_navigate",
