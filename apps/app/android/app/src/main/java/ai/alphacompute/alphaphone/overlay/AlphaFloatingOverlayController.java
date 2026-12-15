@@ -894,6 +894,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile boolean protectedForeground;
     private boolean systemOverlayHidden;
     private boolean recentsSystemUiHidden;
+    private boolean intentResolverHidden;
     private boolean envSystemOverlayHidden;
     private AlphaAccessibilityService.VolumeRail volumeRail;
     private Region sheetTouchRegion;
@@ -1132,7 +1133,9 @@ public final class AlphaFloatingOverlayController implements
             out.println("fixedControls=" + (fixedControls != null && foregroundPackage.equals(fixedControls.owner()))
                 + " dockMarginDp=" + (activePlacement != null ? activePlacement.yMarginDp() : -1));
             out.println("setupHidden=" + setupHidden + " keyguardHidden=" + keyguardHidden
-                + " foregroundConfirmed=" + foregroundConfirmed + " fallbackBound=" + (fallbackServiceHost != null)
+                + " foregroundConfirmed=" + foregroundConfirmed
+                + " signedForeground=" + AlphaContextRegistryService.hasSignedForegroundVisit()
+                + " fallbackBound=" + (fallbackServiceHost != null)
                 + " overlayPermission=" + Settings.canDrawOverlays(appContext));
             out.println("seeScreen=" + seeScreenEnabled + " screenReady=" + ready + " screenCurrent=" + active
                 + " screenOwned=" + (active && screen.ownedDirectActionApp)
@@ -2442,6 +2445,7 @@ public final class AlphaFloatingOverlayController implements
             sheetOverAssistant = sheetOverAssistant && isAssistantSurfaceActive();
             cancelPendingEnvRestore();
             recentsSystemUiHidden = false;
+            intentResolverHidden = false;
             envSystemOverlayHidden = false;
             systemOverlayHidden = false;
             externalImeVisible = false;
@@ -2498,6 +2502,7 @@ public final class AlphaFloatingOverlayController implements
                 bottomInteractiveControls = false;
             }
             boolean recentsOrSysUi = AlphaAccessibilityService.isRecentsOrSystemUiActivity(effectivePkg, effectiveAct);
+            boolean intentResolverSheet = AlphaAccessibilityService.isIntentResolverPackage(effectivePkg);
             keyguardHidden = isDeviceLocked();
             boolean firstFallbackForeground = !foregroundConfirmed && hasPackage
                 && activeWindowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
@@ -2521,7 +2526,7 @@ public final class AlphaFloatingOverlayController implements
                 brokerForegroundVisit.incrementAndGet();
             }
             if (mode == Mode.SHEET && (changed || blockedTarget || shouldHide || keyguardHidden)) {
-                boolean visible = hasPackage && !shouldHide && !keyguardHidden && !recentsOrSysUi;
+                boolean visible = hasPackage && !shouldHide && !keyguardHidden && !recentsOrSysUi && !intentResolverSheet;
                 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
                 boolean unnamedAssistant = cleanAct.isEmpty() && assistantHidden && sheetOverAssistant
                     && coreAssistVisit != null && coreAssistVisit.localAssistant();
@@ -2534,11 +2539,26 @@ public final class AlphaFloatingOverlayController implements
                 cancelDockAnchorTransition();
                 cancelPendingEnvRestore();
                 recentsSystemUiHidden = true;
+                intentResolverHidden = false;
                 systemOverlayHidden = true;
-            } else if (!effectivePkg.isEmpty() && recentsSystemUiHidden
-                && (mode == Mode.SHEET || !AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg))) {
+            } else if (intentResolverSheet) {
+                cancelPendingPlacementSettle();
+                cancelDockAnchorTransition();
+                cancelPendingEnvRestore();
                 recentsSystemUiHidden = false;
-                systemOverlayHidden = envSystemOverlayHidden;
+                intentResolverHidden = true;
+                systemOverlayHidden = true;
+            } else if (!effectivePkg.isEmpty() && (intentResolverHidden || recentsSystemUiHidden)) {
+                boolean clearedIntentResolver = intentResolverHidden;
+                intentResolverHidden = false;
+                boolean clearedRecents = recentsSystemUiHidden
+                    && (mode == Mode.SHEET || !AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg));
+                if (clearedRecents) {
+                    recentsSystemUiHidden = false;
+                }
+                if (clearedIntentResolver || clearedRecents) {
+                    systemOverlayHidden = envSystemOverlayHidden || recentsSystemUiHidden;
+                }
             }
             if (shouldHide) {
                 cancelPendingPlacementSettle();
@@ -2547,6 +2567,8 @@ public final class AlphaFloatingOverlayController implements
                 if (mode == Mode.SHEET) {
                     collapseSheet();
                 }
+            } else if (intentResolverSheet && mode == Mode.SHEET) {
+                collapseSheet();
             } else if (recentsOrSysUi && mode == Mode.SHEET && sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL) {
                 collapseSheet();
             } else {
@@ -2590,7 +2612,7 @@ public final class AlphaFloatingOverlayController implements
                     applyVisibilityState();
                 }
             }
-            resumeVoiceOnAppSwitch(recentsOrSysUi);
+            resumeVoiceOnAppSwitch(recentsOrSysUi || intentResolverSheet);
         });
     }
 
@@ -2965,6 +2987,7 @@ public final class AlphaFloatingOverlayController implements
                 envSystemOverlayHidden = nextSystemOverlayHidden;
                 if (!nextSystemOverlayHidden) {
                     recentsSystemUiHidden = false;
+                    intentResolverHidden = false;
                 }
                 systemOverlayHidden = nextSystemOverlayHidden;
                 externalImeVisible = nextExternalImeVisible;
@@ -2978,6 +3001,7 @@ public final class AlphaFloatingOverlayController implements
             } else {
                 envSystemOverlayHidden = false;
                 recentsSystemUiHidden = false;
+                intentResolverHidden = false;
                 systemOverlayHidden = false;
                 externalImeVisible = false;
                 if (railChanged && mode == Mode.SHEET) updateWindowParamsForCurrentMode();
@@ -3032,6 +3056,7 @@ public final class AlphaFloatingOverlayController implements
             envSystemOverlayHidden = nextSystemOverlayHidden;
             if (!nextSystemOverlayHidden) {
                 recentsSystemUiHidden = false;
+                intentResolverHidden = false;
             }
             systemOverlayHidden = nextSystemOverlayHidden;
             externalImeVisible = nextExternalImeVisible;
@@ -3044,6 +3069,7 @@ public final class AlphaFloatingOverlayController implements
             envSystemOverlayHidden = nextSystemOverlayHidden;
             if (!nextSystemOverlayHidden) {
                 recentsSystemUiHidden = false;
+                intentResolverHidden = false;
             }
             systemOverlayHidden = nextSystemOverlayHidden;
             externalImeVisible = nextExternalImeVisible;
@@ -3191,7 +3217,11 @@ public final class AlphaFloatingOverlayController implements
             expireUnfocusedSheet.run();
         }
         if (rootView == null) ensureWindowAttached(pendingExpand != null);
-        else {
+        else if (!isWindowHiddenPassThrough() && deferDockPlacement()) {
+            applyVisibilityState();
+        } else {
+            cancelPendingPlacementSettle();
+            cancelDockAnchorTransition();
             updatePillAppearance();
             updateWindowParamsForCurrentMode(false);
             applyVisibilityState();
@@ -10531,6 +10561,10 @@ public final class AlphaFloatingOverlayController implements
         return false;
     }
 
+    private boolean hasConfirmedFallbackForeground() {
+        return foregroundConfirmed || AlphaContextRegistryService.hasSignedForegroundVisit();
+    }
+
     private AlphaDockLayoutPolicy.ResolvedPlacement resolveCurrentPlacement() {
         boolean activeStrip = controlActive || isVoiceSessionActive() || mode == Mode.VOICE_ACTIVE || mode == Mode.CONTROL_ACTIVE;
         boolean compactLandscape = isCompactLandscapeDisplay();
@@ -10543,7 +10577,9 @@ public final class AlphaFloatingOverlayController implements
             !compactLandscape && (bottomInteractiveControls || AlphaContextRegistryService.hasForegroundAppBarOwner())
         );
         if (!BuildConfig.ALPHA_CORE_HEADLESS || activeStrip || compactLandscape) return resting;
-        if (fallbackServiceHost != null && accessibilityHost == null && !foregroundConfirmed) return resting.reserveBottomRow();
+        if (fallbackServiceHost != null && accessibilityHost == null && !hasConfirmedFallbackForeground()) {
+            return resting.reserveBottomRow();
+        }
         if (fixedControls == null || !foregroundPackage.equals(fixedControls.owner())) return resting;
         return resting.clearControls(fixedControls.topDepthPx(), fixedControls.bottomDepthPx(),
             navBottomInsetPx, appContext.getResources().getDisplayMetrics().density);
