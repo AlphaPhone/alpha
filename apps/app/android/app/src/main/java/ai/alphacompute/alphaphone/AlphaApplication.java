@@ -306,25 +306,31 @@ public final class AlphaApplication extends Application {
    AlphaAgentService.onReady(overlay::onResidentReady);
    AlphaAgentService.onReady(() -> AlphaLocalPiiChoice.ready(this));
    AlphaAgentService.onReady(() -> AlphaWorkflowNotices.observe(this, null));
-   Runnable refresh = () -> { if (expiry != null) expiry.refresh(); };
-   var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);
-   actions.addAction(Intent.ACTION_USER_FOREGROUND);
-   actions.addAction(Intent.ACTION_TIME_CHANGED);
-   actions.addAction(Intent.ACTION_TIMEZONE_CHANGED);
-   actions.addAction(Intent.ACTION_DATE_CHANGED);
+  }
+  if (main) {
    registerWithUserPresent(this, userTransitions(() -> {
     AlphaContextRegistryService.clearResident();
-    overlay.onResidentChanged();
-    widgets.custodyChanged();
-   }, refresh, widgets::localTimeChanged), actions);
-  } else if (expiry != null) {
-   var actions = new IntentFilter(Intent.ACTION_TIME_CHANGED);
-   actions.addAction(Intent.ACTION_USER_FOREGROUND);
-   registerWithUserPresent(this, expiry, actions);
+    if (widgets != null) {
+     overlay.onResidentChanged();
+     widgets.custodyChanged();
+    }
+   }, () -> { if (expiry != null) expiry.refresh(); },
+    () -> { if (widgets != null) widgets.localTimeChanged(); }), userTransitionActions());
   }
  }
 
- static final class Expiry extends BroadcastReceiver implements Runnable {
+ static IntentFilter userTransitionActions() {
+  var actions = new IntentFilter(Intent.ACTION_USER_BACKGROUND);
+  actions.addAction(Intent.ACTION_USER_FOREGROUND);
+  actions.addAction(Intent.ACTION_TIME_CHANGED);
+  if (BuildConfig.ALPHA_CORE_HEADLESS) {
+   actions.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+   actions.addAction(Intent.ACTION_DATE_CHANGED);
+  }
+  return actions;
+ }
+
+ static final class Expiry implements Runnable {
   private final DeviceCredentialStore store;
   private final BiConsumer<Notice, String> observed;
   private final Handler handler = new Handler(Looper.getMainLooper());
@@ -351,8 +357,6 @@ public final class AlphaApplication extends Application {
    poll = () -> worker.execute(this);
    alarm = this::refresh;
   }
-
-  @Override public void onReceive(Context context, Intent intent) { refresh(); }
 
   void refresh() {
    handler.removeCallbacks(poll);
@@ -418,9 +422,9 @@ public final class AlphaApplication extends Application {
   return new BroadcastReceiver() {
    @Override public void onReceive(Context context, Intent intent) {
     if (Intent.ACTION_USER_BACKGROUND.equals(intent.getAction())) {
-     AlphaAgentService.stopRuntime(context);
+     AlphaAgentService.suspendForBackground(context);
      retire.run();
-     context.stopService(new Intent(context, AlphaFloatingOverlayService.class));
+     if (BuildConfig.ALPHA_CORE_HEADLESS) context.stopService(new Intent(context, AlphaFloatingOverlayService.class));
     } else if (Intent.ACTION_TIME_CHANGED.equals(intent.getAction())) {
      refresh.run();
      localTimeChanged.run();

@@ -724,8 +724,9 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlayAutoHidesOnWelcomeActivityAndSetupWizardAndRestoresOnExit() {
+    public void setupSurfacesIncludeWelcomeAndProvisioningButExcludeOrdinarySettings() {
         assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
             "ai.alphacompute.os.settings",
             "ai.alphacompute.os.settings.AlphaWelcomeActivity"
@@ -750,7 +751,11 @@ public final class AlphaOgOverlayDockTest {
             "com.android.launcher3",
             "Launcher"
         ));
+    }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void floatingOverlayAutoHidesOnWelcomeActivityAndSetupWizardAndRestoresOnExit() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -832,8 +837,9 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlaySuppressesDuringIncompleteUserSetupAndIncompleteOobeStatus() {
+    public void setupStateDistinguishesUnknownSettingsFromAnOrdinaryApp() {
         assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
             "com.android.launcher3",
             "Launcher",
@@ -870,7 +876,11 @@ public final class AlphaOgOverlayDockTest {
             false,
             false
         ));
+    }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void floatingOverlaySuppressesDuringIncompleteUserSetupAndIncompleteOobeStatus() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -1147,8 +1157,9 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlayAutoHidesOnFullScreenAssistantAndRestoresOnExit() {
+    public void fullScreenAssistantOnlyHidesTheIdlePill() {
         assertTrue(AlphaFloatingOverlayController.isFullScreenAssistantSurface("ai.alphacompute.native.assistant"));
         assertTrue(AlphaFloatingOverlayController.isFullScreenAssistantSurface(" AI.AlphaCompute.Native.Assistant "));
         assertFalse(AlphaFloatingOverlayController.isFullScreenAssistantSurface("com.android.launcher3"));
@@ -1174,7 +1185,11 @@ public final class AlphaOgOverlayDockTest {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
             true, false, false, false, false, AlphaFloatingOverlayController.Mode.PILL
         ));
+    }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void floatingOverlayAutoHidesOnFullScreenAssistantAndRestoresOnExit() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));

@@ -1539,11 +1539,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
         expiry.run();
         assertEquals(0L, retired.get());
         now.addAndGet(1000L);
-        expiry.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
+        var receiver = AlphaApplication.userTransitions(() -> {}, expiry::refresh, () -> {});
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1L, retired.get());
         assertEquals(signedIn, expired.get());
-        expiry.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
+        receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1L, retired.get());
     }
@@ -1785,6 +1786,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
         var retired = new AtomicBoolean();
         var checked = new AtomicBoolean();
         var timeChanges = new AtomicLong();
+        var actions = AlphaApplication.userTransitionActions();
+        assertTrue(actions.hasAction(Intent.ACTION_USER_BACKGROUND));
+        assertTrue(actions.hasAction(Intent.ACTION_USER_FOREGROUND));
+        assertTrue(actions.hasAction(Intent.ACTION_TIME_CHANGED));
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, actions.hasAction(Intent.ACTION_TIMEZONE_CHANGED));
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, actions.hasAction(Intent.ACTION_DATE_CHANGED));
         var receiver = AlphaApplication.userTransitions(() -> retired.set(true), () -> checked.set(true), timeChanges::incrementAndGet);
         receiver.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
         assertTrue(checked.get());
@@ -1983,6 +1990,40 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void returningToTheSameAndroidUserRequiresFreshReviewOfARefusedLocalLaunch() throws Exception {
+        var runner = AlphaLocalAgentRunner.shared(app);
+        var receiver = AlphaApplication.userTransitions(() -> {}, () -> {}, () -> {});
+        var service = Robolectric.buildService(AlphaAgentService.class).create();
+        var settings = "ai.alphacompute.os.settings";
+        try {
+            long epoch = refuseLocalPayload(runner);
+            var stale = AlphaAgentService.suiteStatus(app, settings).getString("agentStartReview");
+            setUserForeground(false);
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_BACKGROUND));
+            AlphaAgentService.onAiPreferenceChanged(app);
+            AlphaAgentService.onCloudCredentialNotice(app, false);
+            assertEquals(Service.START_NOT_STICKY, service.get().onStartCommand(null, 0, 1));
+            setUserForeground(true);
+            receiver.onReceive(app, new Intent(Intent.ACTION_USER_FOREGROUND));
+            assertFalse(AlphaAgentService.ensureStartedIfEligible(app, "reconnect"));
+            assertFalse(AlphaAgentService.startSettingsAgent(app, stale, ""));
+            var review = AlphaAgentService.suiteStatus(app, settings);
+            assertEquals(epoch, review.getLong("epoch"));
+            assertEquals("payload", review.getString("failure"));
+            var ticket = review.getString("agentStartReview");
+            assertNotEquals(stale, ticket);
+            assertTrue(AlphaAgentService.startSettingsAgent(app, ticket, ""));
+            assertTrue(runner.statusJson().getLong("epoch") > epoch);
+        } finally {
+            setUserForeground(true);
+            service.destroy();
+            assertTrue(runner.stopAndAwait(5_000L));
+        }
+    }
+
     // spec/agent/index.md, "Retired overlay bindings cannot reconnect or complete work for a later visit"
     @Test
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
@@ -2032,6 +2073,9 @@ public final class AlphaAgentServiceLocalHandoffTest {
             assertEquals(epoch, runner.statusJson().getLong("epoch"));
             assertEquals(4, (int) ReflectionHelpers.getField(runner, "restartAttempt"));
 
+            runner.requestLaunch(Map.of(), null, next, AlphaLocalAgentRunner.LaunchReason.HANDOFF);
+            assertTrue(runner.exhausted());
+            assertEquals(epoch, runner.statusJson().getLong("epoch"));
             runner.requestLaunch(Map.of(), null, next, AlphaLocalAgentRunner.LaunchReason.PREFERENCES);
             assertTrue(runner.statusJson().getLong("epoch") > epoch);
             assertTrue(runner.matchesDirect(next));

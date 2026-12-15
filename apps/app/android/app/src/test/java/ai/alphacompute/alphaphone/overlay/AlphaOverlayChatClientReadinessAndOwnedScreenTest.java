@@ -374,6 +374,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             "ai.alphacompute.native.wallet",
             "ai.alphacompute.os.overlay",
             "com.android.packageinstaller",
+            "ai.alphacompute.native.files",
+            "com.android.vending",
+            "com.google.android.gms",
             "com.onepassword.android"
         )) {
             AlphaOverlayChatClient.ScreenSnapshot blocked = AlphaOverlayChatClient.snapshotFromObservation(

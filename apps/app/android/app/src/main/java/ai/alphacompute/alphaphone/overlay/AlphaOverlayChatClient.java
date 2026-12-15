@@ -815,7 +815,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         String cleanPrev = previousPackage.trim();
         boolean owned = AlphaNativeScreen.isOwnedScreenPackage(cleanPrev);
-        if (AlphaControlPolicy.isBlockedTarget(cleanPrev, "")) {
+        if (AlphaControlPolicy.isBlockedObservation(cleanPrev, "")) {
             return new ScreenSnapshot(cleanPrev, appLabel, null, false, true, "", 0, owned);
         }
         if (owned) {
@@ -1084,7 +1084,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (ctxPkg.isEmpty()) return fallback;
             boolean nativeBrowser = NATIVE_BROWSER_PACKAGE.equals(ctxPkg);
             if ((!nativeBrowser && AlphaNativeScreen.isOwnedScreenPackage(ctxPkg))
-                || AlphaControlPolicy.isBlockedTarget(ctxPkg, "")) {
+                || AlphaControlPolicy.isBlockedObservation(ctxPkg, "")) {
                 return fallback;
             }
             boolean baseEmpty = base == null || base.packageName == null || base.packageName.isEmpty();

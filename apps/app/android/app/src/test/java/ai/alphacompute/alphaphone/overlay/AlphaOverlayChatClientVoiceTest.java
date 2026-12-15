@@ -3129,9 +3129,9 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
-    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlayStowsOverSignedCommsAppBarsWithoutAccessibility() throws Exception {
+    public void ambientPillFollowsTheHostAndLeavesActiveConversationsVisible() {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
             true, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
         ));
@@ -3159,7 +3159,11 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertTrue(AlphaFloatingOverlayController.shouldHideAmbientPill(
             false, true, true, false, false, AlphaFloatingOverlayController.Mode.HIDDEN
         ));
+    }
 
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
+    @Test
+    public void floatingOverlayStowsOverSignedCommsAppBarsWithoutAccessibility() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
         ShadowChoreographer.setPaused(true);

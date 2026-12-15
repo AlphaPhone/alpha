@@ -135,7 +135,7 @@ public final class AlphaRecognitionService extends RecognitionService {
         try {
             if (session.cancelled) return;
             if (session.stopRequested) {
-                session.error(SpeechRecognizer.ERROR_NO_MATCH);
+                session.error(session.noSignalError(0));
                 return;
             }
             if (!session.current()) {
@@ -151,7 +151,7 @@ public final class AlphaRecognitionService extends RecognitionService {
             if (session.partials != null) session.requestStop();
             deliverEndOfSpeech(session.listener);
             if (!hasSignal(audio)) {
-                session.error(SpeechRecognizer.ERROR_NO_MATCH);
+                session.error(session.noSignalError(audio.length));
                 return;
             }
             transcribe(session, audio);
@@ -432,6 +432,10 @@ public final class AlphaRecognitionService extends RecognitionService {
         }
 
         // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+        int noSignalError(int samples) {
+            return samples > 0 ? SpeechRecognizer.ERROR_NO_MATCH : unresolvedSignalError();
+        }
+
         int unresolvedSignalError() {
             return owner == null ? SpeechRecognizer.ERROR_NO_MATCH : SpeechRecognizer.ERROR_CLIENT;
         }

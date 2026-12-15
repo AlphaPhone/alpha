@@ -332,6 +332,7 @@ public final class AlphaRecognitionServiceTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
     @Test public void cancelledOrStoppedRequestsCannotOpenTheMicWhenDequeued() {
         var starts = new AtomicInteger();
         var cancelled = new AlphaRecognitionService.CaptureSession(null);
@@ -340,6 +341,11 @@ public final class AlphaRecognitionServiceTest {
         var stopped = new AlphaRecognitionService.CaptureSession(null);
         stopped.requestStop();
         assertFalse(stopped.startIfWanted(starts::incrementAndGet));
+        assertEquals(SpeechRecognizer.ERROR_NO_MATCH, stopped.noSignalError(0));
+        var assistant = new AlphaRecognitionService.CaptureSession(null, () -> true);
+        assistant.requestStop();
+        assertFalse(assistant.startIfWanted(starts::incrementAndGet));
+        assertEquals(SpeechRecognizer.ERROR_CLIENT, assistant.noSignalError(0));
         var live = new AlphaRecognitionService.CaptureSession(null);
         assertTrue(live.startIfWanted(starts::incrementAndGet));
         live.cancel();
@@ -456,7 +462,10 @@ public final class AlphaRecognitionServiceTest {
     @Test public void mutedAndStuckMicrophonesDoNotInvokeInference() {
         assertFalse(AlphaRecognitionService.hasSignal(new float[0]));
         assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0.5f }));
-        assertFalse(AlphaRecognitionService.hasSignal(new float[16_000 * 30]));
+        var silence = new float[16_000 * 30];
+        assertFalse(AlphaRecognitionService.hasSignal(silence));
+        var assistant = new AlphaRecognitionService.CaptureSession(null, () -> true);
+        assertEquals(SpeechRecognizer.ERROR_NO_MATCH, assistant.noSignalError(silence.length));
         assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0.002f, 0.002f, 0.002f }));
         assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0f, 0.0001f, -0.0001f }));
     }

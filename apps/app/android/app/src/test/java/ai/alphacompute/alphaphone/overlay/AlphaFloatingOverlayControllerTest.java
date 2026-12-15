@@ -295,7 +295,6 @@ public final class AlphaFloatingOverlayControllerTest {
 
     // spec/app/shell/index.md, "Story: Move between Home and the apps"
     @Test public void fallbackRechecksDeviceStateWhenTheOwnerUnlocksDuringServiceStartup() {
-        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16));
         var app = org.robolectric.RuntimeEnvironment.getApplication();
@@ -323,7 +322,7 @@ public final class AlphaFloatingOverlayControllerTest {
             users.setUserUnlocked(true);
             assertTrue(AlphaIpcContract.isInteractiveAndUnlocked(app));
             handler.idleFor(java.time.Duration.ofMillis(1040));
-            assertNotNull(getField(overlay, "rootView"));
+            assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, getField(overlay, "rootView") != null);
             assertFalse(overlay.isSheetExpanded());
             overlay.detachFallbackService(app);
             handler.idleFor(java.time.Duration.ofMillis(32));
@@ -331,7 +330,7 @@ public final class AlphaFloatingOverlayControllerTest {
             setField(overlay, "keyguardHidden", true);
             overlay.attachFallbackService(app);
             handler.idleFor(java.time.Duration.ofMillis(32));
-            assertNotNull(getField(overlay, "rootView"));
+            assertEquals(BuildConfig.ALPHA_CORE_HEADLESS, getField(overlay, "rootView") != null);
             assertFalse(overlay.isSheetExpanded());
         } finally {
             users.setUserUnlocked(true);
@@ -1514,7 +1513,6 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test
     @Config(shadows = AlphaOverlayChatClientVoiceTest.FrameworkResultReceiver.class)
     public void protectedForegroundDiscardsQueuedAndIncomingWordsWhileOrdinaryRefusalReturnsTheDraft() {
-        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         var host = Robolectric.buildActivity(Activity.class).setup();
         var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
         var handler = shadowOf(Looper.getMainLooper());
@@ -1533,8 +1531,15 @@ public final class AlphaFloatingOverlayControllerTest {
             overlay.continueVoiceFromHandoff("alpha-overlay", "", "partial", false, queued.transport(), true,
                 () -> true, () -> true);
             handler.idle();
-            assertNotNull(getField(overlay, "pendingVoiceHandoff"));
-            assertEquals(0, releases.get());
+            if (BuildConfig.ALPHA_CORE_HEADLESS) {
+                assertNotNull(getField(overlay, "pendingVoiceHandoff"));
+                assertEquals(0, releases.get());
+            } else {
+                assertNull(getField(overlay, "pendingVoiceHandoff"));
+                assertEquals(1, releases.get());
+                assertEquals(java.util.Collections.singletonList(null), restored);
+                restored.clear();
+            }
             overlay.onForegroundWindowChanged("private.app", "Login", true, false);
             handler.idle();
             assertNull(getField(overlay, "pendingVoiceHandoff"));
