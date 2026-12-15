@@ -4553,9 +4553,20 @@ describe("Browser hit-test", () => {
     await expect.element(ownerSelectAll).toBeEnabled();
     expect(thinOffer()?.controls.find(({ label }) => label === "Select all")).toBeUndefined();
     await actThin("Cancel selection");
+    const ancestor = "Go to folder in path position 1";
+    const partialPath = thinOffer()?.controls.find(({ label }) => label === ancestor)?.id ?? "";
+    expect(partialPath).not.toBe("");
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Open .* in position|Internal storage|Unindexed download/u);
+    await actThin("Files options");
+    await expect.element(refreshItem).toBeEnabled();
+    await pressBeforeRead("Refresh");
+    expect(thinBridge()?.perform(partialPath)).toBe("refused");
+    await pressBeforeRead(ancestor);
+    await expect.element(downloadFolder).toBeVisible();
     library.files.listMost = listingLimit;
     library.files.changed();
     await expect.element(partialListing).not.toBeInTheDocument();
+    await downloadFolder.click();
     await expect.element(downloadRow).toBeEnabled();
 
     const nested = thinOffer();

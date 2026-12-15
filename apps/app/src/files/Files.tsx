@@ -294,7 +294,7 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
           && !isScreenTargetProtected(element) && browse(live) === "AtTop" && live.storage.ticket === from.ticket
           && live.volumes[from.index]?.id === from.move.target && thinScreenRowAt(group, element, from.index);
         const { depth } = from.move;
-        return group === from.path && group.parentElement === source && !live.inCategory && !live.handed && !live.partial
+        return group === from.path && group.parentElement === source && !live.inCategory && !live.handed
           && live.trail[depth - 1] === from.handle && thinScreenRowAt(group, element, depth - 1);
       };
       if (!current(before)) return undefined;
@@ -1373,7 +1373,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, preview, filtering, 
   const unblockedLibrary = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined;
   const navigationVisit = unblockedLibrary && settledLibrary(state) ? filterVisit : undefined;
   const listPositionVisit = !atTop && (!state.inCategory || groupedCategory) && !state.handed && !state.partial ? navigationVisit : undefined;
-  const folderVisit = standalone && !state.inCategory ? listPositionVisit : undefined;
+  const folderVisit = standalone && !atTop && !state.inCategory && !state.handed ? navigationVisit : undefined;
   const display = listingDisplayVisit(state);
   const folderNavigation = useMemo(() => listPositionVisit === undefined ? undefined
     : { library: libraryRef, visit: listPositionVisit, standalone, display, folderGroups }, [listPositionVisit, standalone, display, folderGroups]);

@@ -398,6 +398,8 @@ from the storage root, including ancestors outside the visible part of the
 path. The same mounted button must still represent that ancestor in the
 same visit. The press goes directly to the ancestor and confirms after its
 own listing is mounted and settled. The offer includes no breadcrumb names.
+If a child listing is partial, its complete folder path still allows a
+return to an ancestor. Positions within the partial listing stay private.
 
 In an ordinary loaded standalone Files listing, Ask Alpha can press Open
 folder in position N for a fully visible folder card. The position counts
