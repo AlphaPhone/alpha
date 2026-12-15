@@ -9,7 +9,7 @@ import {
   viewHostServiceKey,
 } from "@elizaos/agent-host";
 import {
-  AgentRuntime,
+  type AgentRuntime,
   ChannelType,
   ModelType,
   stringToUuid,
@@ -28,6 +28,7 @@ import { createAlphaAppsPlugin } from "../src/plugins/index.ts";
 import { HOST_NOTE_SEPARATOR } from "../src/plugins/local-compactor.ts";
 import { exactScreenTool, planScreenTurn } from "../src/plugins/screen-premodel.ts";
 import type { AgentAction } from "../src/plugins/types.ts";
+import { createDeviceRuntime } from "./fakes/device-runtime.ts";
 
 const SETTINGS_VIEW_IDS = [
   "home",
@@ -54,6 +55,22 @@ const DECLARED_NAMES = launchViews.flatMap((view) => [
   view.label.toLowerCase(),
   ...view.aliases.map((alias) => alias.toLowerCase()),
 ]);
+
+async function beginSettingsTurn(
+  port: ReturnType<typeof deviceTurnPort>,
+  message: Memory & { readonly id: UUID },
+  headers = new Map([[capabilitiesHeader, "screen.control.v1"]]),
+) {
+  const session = await port.begin({
+    headers,
+    conversationId: message.roomId,
+    requestId: message.id,
+    message,
+    signal: new AbortController().signal,
+  });
+  if (!session) throw new Error("Expected a live device turn");
+  return session;
+}
 
 function createFakeViewsAction(preparedViews: Array<{ readonly viewId: string; readonly label: string }>): AgentAction {
   const action: AgentAction = {
@@ -119,43 +136,8 @@ function createFakeViewsAction(preparedViews: Array<{ readonly viewId: string; r
 
 describe("Settings view routing guard (SET02)", () => {
   it("guides and guards VIEWS on Open Sound settings so a misrouted display call is coached to sound end-to-end", async () => {
-    const agentId = stringToUuid("set02-e2e-agent");
-    const ownerId = stringToUuid("set02-e2e-owner");
-    const roomId = stringToUuid("set02-e2e-room");
-    const worldId = stringToUuid("set02-e2e-world");
+    const { runtime, agentId, ownerId, roomId, worldId, storedMemories } = createDeviceRuntime("set02-e2e");
     const clientId = "alpha-headless-client";
-
-    const cache = new Map<string, unknown>();
-    const storedMemories: Memory[] = [];
-
-    const runtime = new AgentRuntime({
-      agentId,
-      character: { name: "Alpha", bio: [], system: "You are Alpha." },
-      settings: { ELIZA_ADMIN_ENTITY_ID: ownerId },
-    });
-
-    runtime.getCache = <T>(key: string) => Promise.resolve(cache.get(key) as T | undefined);
-    runtime.setCache = (key: string, value: unknown) => {
-      cache.set(key, value);
-      return Promise.resolve(true);
-    };
-    runtime.getRoom = () => Promise.resolve({ id: roomId, source: "device", type: ChannelType.DM, worldId });
-    runtime.getWorld = () => Promise.resolve({
-      id: worldId,
-      agentId,
-      metadata: { ownership: { ownerId }, roles: { [ownerId]: "OWNER" } },
-    });
-    runtime.getParticipantsForRoom = () => Promise.resolve([ownerId, agentId]);
-    runtime.getEntityById = () => Promise.resolve(null);
-    runtime.getMemories = () => Promise.resolve([...storedMemories].reverse());
-    runtime.countMemories = () => Promise.resolve(storedMemories.length);
-    runtime.composeState = () => Promise.resolve({ values: {}, data: {}, text: "" });
-    runtime.adapter = {
-      createLogs: () => Promise.resolve(),
-      updateMemories: () => Promise.resolve([]),
-      getMemoriesByIds: (ids: UUID[]) => Promise.resolve(storedMemories.filter((m) => m.id !== undefined && ids.includes(m.id))),
-    } as unknown as AgentRuntime["adapter"];
-
     const preparedViews: Array<{ readonly viewId: string; readonly label: string }> = [];
     const viewsAction = createFakeViewsAction(preparedViews);
     runtime.registerAction(viewsAction);
@@ -242,14 +224,7 @@ describe("Settings view routing guard (SET02)", () => {
     };
     storedMemories.push(message);
 
-    const session = await port.begin({
-      headers: new Map([[capabilitiesHeader, "screen.control.v1"]]),
-      conversationId: roomId,
-      requestId: msgId,
-      message,
-      signal: new AbortController().signal,
-    });
-    if (!session) throw new Error("Expected a live device turn");
+    const session = await beginSettingsTurn(port, message);
 
     const delivered: Memory[] = [];
     try {
@@ -345,14 +320,7 @@ describe("Settings view routing guard (SET02)", () => {
         ...(overrides.createdAt === undefined ? {} : { createdAt: overrides.createdAt }),
         content: { source: "device", text, metadata, ...overrides.content },
       } as unknown as Memory & { readonly id: UUID };
-      const session = await port.begin({
-        headers,
-        conversationId: roomId,
-        requestId: id,
-        message,
-        signal: new AbortController().signal,
-      });
-      if (!session) throw new Error("Expected a live device turn");
+      const session = await beginSettingsTurn(port, message, headers);
       try {
         return await session.run(async () => ({
           note: turnNotes.get(viewsAction as never)?.(runtime, message),
@@ -548,14 +516,7 @@ describe("Settings view routing guard (SET02)", () => {
       },
     };
 
-    const session = await port.begin({
-      headers: new Map([[capabilitiesHeader, "screen.control.v1"]]),
-      conversationId: roomId,
-      requestId: msgId,
-      message,
-      signal: new AbortController().signal,
-    });
-    if (!session) throw new Error("Expected a live device turn");
+    const session = await beginSettingsTurn(port, message);
 
     const { runWithTrajectoryContext } = await import("@elizaos/core");
     try {
@@ -621,14 +582,7 @@ describe("Settings view routing guard (SET02)", () => {
         viewsAllowed: true,
         completesReads: false,
       });
-      const rtSession = await rtPort.begin({
-        headers: new Map([[capabilitiesHeader, "screen.control.v1"]]),
-        conversationId: roomId,
-        requestId: turnId,
-        message: turnMsg,
-        signal: new AbortController().signal,
-      });
-      if (!rtSession) throw new Error("Expected a live device turn");
+      const rtSession = await beginSettingsTurn(rtPort, turnMsg);
       const hostedParams: Record<string, unknown> = {
         toolChoice: "auto",
         tools: [viewsTool],
