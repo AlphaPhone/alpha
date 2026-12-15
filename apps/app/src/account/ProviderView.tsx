@@ -3,7 +3,7 @@ import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListG
 import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, Play, QrCode, Trash2, Volume2 } from "lucide-react";
 import { Schema } from "effect";
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
-import { sends, shows, type Kind, type Mode, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
+import { shows, type Kind, type Mode, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import { Schemas as ProviderSchemas } from "../../gen/app__account__provider.effect.vibe";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
@@ -68,10 +68,11 @@ const troubleText: Partial<Record<Trouble, string>> = {
 };
 
 function offerDescription(offer: Offer): string {
+  if (offer === "SaveText") return "Keep your current language model. If you select this key later, Cerebras receives your key, message, conversation and the context you allow.";
   const details = shows(offer);
   if (details.recipient === "AlphaCloud") return "Alpha Cloud receives your message, conversation and the context you allow.";
   if (details.recipient === "Cerebras") return "Cerebras receives your key, message, conversation and the context you allow.";
-  if (details.recipient === "VoiceProvider") return "Sends voice audio with your voice key.";
+  if (details.recipient === "VoiceProvider") return "Save the checked Cartesia key on this phone. Saving it leaves your Voice setting unchanged and sends no audio or text to Cartesia.";
   return "No AI provider selected.";
 }
 
@@ -3093,6 +3094,10 @@ function VoiceModeCard({
   readonly onBeginSignIn: () => void;
 }) {
   const localSpeechReady = nativeReadingAvailable();
+  // spec/app/voice/index.md, "The owner can agree to network speech, or withdraw, in Settings while no conversation runs"
+  const choice = runtime.cachedContext === undefined ? undefined : runtime.runSync(AccountShelf).voiceChoice;
+  const busy = () => choice?.get()?.busy() ?? false;
+  const locked = useSyncExternalStore(choice?.subscribe ?? noopSubscribe, busy, busy);
   const voiceCloudFallback = voiceMode === "cloud" && !signedIn;
   const voiceDotStatus: "ok" | "warn" = voiceCloudFallback ? "warn" : "ok";
   const voiceDotLabel = voiceMode === "local"
@@ -3106,13 +3111,15 @@ function VoiceModeCard({
         <CardTitle>Voice</CardTitle>
         <StatusDot status={voiceDotStatus} label={voiceDotLabel} showLabel />
       </div>
+      {locked ? <p className="text-caption text-muted-foreground">Finish Talk or dictation before changing voice.</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button
           variant={voiceMode === "local" ? "primary" : "secondary"}
           size="sm"
           aria-label="Local voice: On-Device (Paradee)"
           aria-pressed={voiceMode === "local"}
-          onClick={() => { void setAccountVoiceMode(runtime, "local"); }}
+          disabled={locked}
+          onClick={() => { if (!busy()) void setAccountVoiceMode(runtime, "local"); }}
         >
           On-Device (Paradee)
         </Button>
@@ -3121,7 +3128,8 @@ function VoiceModeCard({
           size="sm"
           aria-label="Cloud voice: Alpha Cloud"
           aria-pressed={voiceMode === "cloud"}
-          onClick={() => { void setAccountVoiceMode(runtime, "cloud"); }}
+          disabled={locked}
+          onClick={() => { if (!busy()) void setAccountVoiceMode(runtime, "cloud"); }}
         >
           Alpha Cloud
         </Button>
@@ -3157,7 +3165,8 @@ function ProviderKeyForm({ provider }: { readonly provider: ReturnType<typeof us
   const state = provider.state;
   if (!state?.form) return null;
   const enterKeyEvent = { type: "enterKey", key: Schema.decodeUnknownSync(ProviderSchemas.SecretKey)(keyInput) } as const;
-  const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
+  const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent) &&
+    (!registered("AlphaProviderKeys") || state.report.status === "Loaded");
 
   return (
     <Card className="space-y-3 p-4">
@@ -3173,6 +3182,11 @@ function ProviderKeyForm({ provider }: { readonly provider: ReturnType<typeof us
         }}
       >
         <div className="space-y-1.5">
+          {registered("AlphaProviderKeys") ? (
+            <p className="text-sm text-muted-foreground">
+              {state.kind === "VoiceKey" ? "Cartesia" : "Cerebras"} will receive this key to check it. You decide whether to save it after the check.
+            </p>
+          ) : null}
           <Label htmlFor="account-provider-key">
             {state.kind === "VoiceKey" ? "Voice API key" : "Cerebras API key"}
           </Label>
@@ -3183,7 +3197,7 @@ function ProviderKeyForm({ provider }: { readonly provider: ReturnType<typeof us
             autoCapitalize="none"
             spellCheck={false}
             disabled={state.work === "CheckingKey"}
-            placeholder={state.kind === "VoiceKey" ? "vk-..." : "csk-..."}
+            placeholder={state.kind === "VoiceKey" ? "sk_car_..." : "csk-..."}
             value={keyInput}
             onChange={(event) => setKeyInput(event.target.value)}
           />
@@ -3222,7 +3236,6 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const state = provider.state;
   if (!state) return null;
 
-  const activeSends = sends(state.mode);
   const currentError = troubleText[state.trouble];
   const choose = (busy: boolean) => ({ type: "choose", busy, origin: "ByOwner", now: untimed } as const);
   const confirmChoice = provider.can(choose(turn.busy)) ? () => { void provider.send(choose(turn.replying())); } : undefined;
@@ -3254,11 +3267,17 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
 
   const llmNeedsSignIn = aiMode === "cloud" && !signedIn;
   const selectedNeedsRam = insufficientLocalModelRam(localLlm.catalog, shelf.localModel);
-  const llmDotStatus: "ok" | "warn" = llmNeedsSignIn || (aiMode === "local" && selectedNeedsRam) ? "warn" : "ok";
-  const llmDotLabel = aiMode === "local"
+  const unknown = registered("AlphaProviderKeys") && state.report.status !== "Loaded";
+  const checking = state.report.status === "Loading";
+  const pendingLabel = checking ? "Checking…" : "Unconfirmed";
+  const directEngine = aiMode === "own-key";
+  const saveOnly = { type: "saveOnly", directEngine } as const;
+  const missingTextKey = directEngine && !state.text && !shelf.otherTextKey;
+  const llmDotStatus: "ok" | "warn" = unknown || llmNeedsSignIn || missingTextKey || (aiMode === "local" && selectedNeedsRam) ? "warn" : "ok";
+  const llmDotLabel = unknown ? pendingLabel : missingTextKey ? "Key needed" : aiMode === "local"
     ? selectedNeedsRam ? "Needs more RAM" : "On-device"
-    : aiMode === "own-key" || activeSends.recipient === "Cerebras"
-      ? "Own key"
+    : aiMode === "own-key"
+      ? shelf.otherTextKey ? "Another provider" : "Own key selected"
       : llmNeedsSignIn
         ? "Sign in needed"
         : "Alpha Cloud";
@@ -3267,6 +3286,14 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
     <div className="space-y-3">
       {currentError ? <Banner variant="destructive">{currentError}</Banner> : null}
 
+      {unknown && !checking ? (
+        <Banner
+          variant="info"
+          action={<Button size="sm" variant="secondary" disabled={!provider.can({ type: "askReport" })} onClick={() => { void provider.send({ type: "askReport" }); }}>Refresh provider</Button>}
+        >
+          Could not confirm which provider and keys are saved.
+        </Banner>
+      ) : null}
       <Card className="space-y-3 p-4" data-alpha-llm-selector="">
         <div className="flex items-center justify-between gap-2">
           <CardTitle>Language Model</CardTitle>
@@ -3305,9 +3332,9 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "own-key" ? "primary" : "secondary"}
             size="sm"
             aria-pressed={aiMode === "own-key"}
-            disabled={state.text
+            disabled={unknown || shelf.otherTextKey || (state.text
               ? turn.busy || !provider.can(useOwnEvent) || (aiMode === "own-key" && state.mode === "OwnKey")
-              : !provider.can(openTextEvent)}
+              : !provider.can(openTextEvent))}
             onClick={() => {
               if (state.text) {
                 if (!turn.replying() && provider.can(useOwnEvent)) void provider.send(useOwnEvent);
@@ -3342,18 +3369,18 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       <ListGroup heading="Saved keys">
         <ListRow
           title="Cerebras text key"
-          trailing={<StatusDot status={state.text ? "ok" : "off"} label={state.text ? "Saved" : "None"} showLabel />}
+          trailing={<StatusDot status={unknown ? "warn" : state.text ? "ok" : "off"} label={unknown ? pendingLabel : shelf.otherTextKey ? "Another provider" : state.text ? "Saved" : "None"} showLabel />}
         />
         <div className="flex flex-wrap gap-2 px-4 py-2">
           <Button
             variant="secondary"
             size="sm"
-            disabled={!provider.can(openTextEvent)}
+            disabled={unknown || shelf.otherTextKey || !provider.can(openTextEvent)}
             onClick={() => { void provider.send(openTextEvent); }}
           >
-            {state.text ? "Replace" : "Add key"}
+            {!unknown && state.text ? "Replace" : "Add key"}
           </Button>
-          {state.text ? (
+          {!unknown && state.text ? (
             <Button
               variant="ghost"
               size="sm"
@@ -3367,18 +3394,18 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
 
         <ListRow
           title="Voice key"
-          trailing={<StatusDot status={state.voice ? "ok" : "off"} label={state.voice ? "Saved" : "None"} showLabel />}
+          trailing={<StatusDot status={unknown ? "warn" : state.voice ? "ok" : "off"} label={unknown ? pendingLabel : shelf.otherVoiceKey ? "Another provider" : state.voice ? "Saved" : "None"} showLabel />}
         />
         <div className="flex flex-wrap gap-2 px-4 py-2">
           <Button
             variant="secondary"
             size="sm"
-            disabled={!provider.can(openVoiceEvent)}
+            disabled={unknown || shelf.otherVoiceKey || !provider.can(openVoiceEvent)}
             onClick={() => { void provider.send(openVoiceEvent); }}
           >
-            {state.voice ? "Replace" : "Add key"}
+            {!unknown && state.voice ? "Replace" : "Add key"}
           </Button>
-          {state.voice ? (
+          {!unknown && state.voice ? (
             <Button
               variant="ghost"
               size="sm"
@@ -3404,7 +3431,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
 
       <ConfirmDialog
         open={state.choice.showing}
-        title={state.offer === "UseCloud" ? "Switch to Alpha Cloud?" : state.offer === "UseVoice" ? "Save voice key?" : state.offer === "SaveText" ? "Save Cerebras key beside Cloud?" : "Use your Cerebras key?"}
+        title={state.offer === "UseCloud" ? "Switch to Alpha Cloud?" : state.offer === "UseVoice" ? "Save voice key?" : state.offer === "SaveText" ? "Save Cerebras key without switching?" : "Use your Cerebras key?"}
         {...(confirmChoice ? {
           confirmLabel: state.offer === "UseVoice" ? "Save voice key" : state.offer === "SaveText" ? "Save key" : "Confirm",
           onConfirm: confirmChoice,
@@ -3413,9 +3440,9 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       >
         <div className="space-y-2">
           <p>{offerDescription(state.offer)}</p>
-          {provider.can({ type: "saveOnly" }) ? (
-            <Button size="sm" variant="secondary" onClick={() => { void provider.send({ type: "saveOnly" }); }}>
-              Save without switching from Cloud
+          {provider.can(saveOnly) ? (
+            <Button size="sm" variant="secondary" onClick={() => { void provider.send(saveOnly); }}>
+              Save without switching
             </Button>
           ) : null}
         </div>

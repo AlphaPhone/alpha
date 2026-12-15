@@ -100,7 +100,9 @@ export function nativePressTarget(offer: NativeScreenOffer, words: string): Scre
   const label = explicitPress.exec(words.trim())?.[1]
   if (label === undefined) return undefined
   const requested = normalLabel(label)
-  const lens = offer.view === "camera" && offer.layer === "camera-mode" && /^switch to (?:front|back) camera$/u.test(requested)
+  const lens = offer.view === "camera"
+    && (offer.layer === "camera-mode" || offer.layer === "camera-photo" || offer.layer === "camera-video")
+    && /^switch to (?:front|back) camera$/u.test(requested)
   const choice = chooseScreenControl(offer.controls, label, false)
   if (choice.kind !== "one" || normalLabel(choice.control.label) !== requested) {
     return lens || requested === normalLabel(offer.text ?? "") ? "unavailable" : undefined
@@ -467,6 +469,8 @@ const publicNativeChoices: readonly {
   role: "option" | "toggle" | "tab"
   labels?: ReadonlySet<string>
 }[] = [
+  { view: "camera", layer: "camera-photo", role: "option", labels: new Set(["Flash off", "Flash auto", "Flash on"]) },
+  { view: "camera", layer: "camera-video", role: "option", labels: new Set(["Light off", "Light on"]) },
   { view: "clock", layer: "clock-new-alarm", role: "toggle", labels: alarmSwitches },
   { view: "clock", layer: "clock-edit-alarm", role: "toggle", labels: alarmSwitches },
   { view: "clock", layer: "clock-snooze", role: "option", labels: new Set(["5m", "10m", "15m", "20m", "30m"]) },
@@ -559,10 +563,13 @@ function runs(found: Named, reviewed: string | boolean | undefined): boolean {
 }
 
 /** The control `operation` names, found again once Ask Alpha, standing at full height over the view, has lowered to its sheet as Back lowers it. */
-effect function uncovered(operation: ScreenOperation, visit: ScreenVisit) {
+effect function uncovered(operation: ScreenOperation, visit: ScreenVisit, current: () => Promise<boolean>) {
   const shell = try Shell
   if ((try shell.get()).assistant === "Full") try contained(shell.send({ type: "goBack" }, (live) => live.assistant === "Full"), "lowering Ask Alpha to its sheet")
   try sleep(Duration.millis(settleMillis))
+  const still = tryPromise(current) catch () => false
+  const { context } = try (try Conversation).get()
+  if (!still || context.sensitive || context.revision !== visit.revision || viewNamed(context.showing) !== visit.view) return undefined
   return named(operation, visit)
 }
 
@@ -633,7 +640,7 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   }
   const before = named(operation, visit)
   if (before === undefined || !runs(before, reviewed)) return refused
-  const found = screenCovered(before.target.element) ? try uncovered(operation, visit) : before
+  const found = screenCovered(before.target.element) ? try uncovered(operation, visit, current) : before
   if (found === undefined || isScreenTargetProtected(found.target.element) || !runs(found, reviewed)) return refused
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null

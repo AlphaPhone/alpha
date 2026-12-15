@@ -1,17 +1,28 @@
 package ai.alphacompute.nativeapp.maps
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import androidx.compose.ui.geometry.Rect
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +30,493 @@ import org.junit.Test
 class MapsTransportTest {
     private val origin = GeoPoint(36.0, -122.0)
     private val target = GeoPoint(37.0, -121.0)
+
+    // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+    @Test
+    fun reviewedRecenterTakesOneLiveFixOrCancelsAndCanRecover() = runTest {
+        val requests = ReviewedRecenter()
+        var current = true
+        fun waitForFix() = async(start = CoroutineStart.UNDISPATCHED) { requests.next(100L) { current } }
+        val first = waitForFix()
+        assertNull(requests.next(100L) { true })
+        assertNull(requests.take(null, 110L))
+        assertNull(requests.take(100L, 110L))
+        assertNull(requests.take(120L, 110L))
+        assertFalse(first.isCompleted)
+        current = false
+        assertNull(requests.take(105L, 110L))
+        assertNull(first.await())
+        assertNull(waitForFix().await())
+        current = true
+        val paused = waitForFix()
+        requests.cancel()
+        assertNull(paused.await())
+        assertNull(requests.take(110L, 112L))
+        val timedOut = waitForFix()
+        assertNull(requests.take(110L, 3_000_000_101L))
+        assertNull(timedOut.await())
+        val cancelled = waitForFix()
+        cancelled.cancel()
+        assertNull(requests.take(110L, 112L))
+        cancelled.join()
+        val boundary = waitForFix()
+        val last = requireNotNull(requests.take(3_000_000_100L, 3_000_000_100L))
+        assertTrue(last.complete(null))
+        assertNull(boundary.await())
+        val resumed = waitForFix()
+        val reading = requireNotNull(requests.take(110L, 112L))
+        assertNull(requests.take(111L, 112L))
+        val centered = MapsUiState(cameraCenter = target)
+        assertTrue(reading.complete(centered))
+        assertTrue(resumed.await() === centered)
+    }
+
+    // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+    @Test
+    fun recenterRequiresTheVisibleDotAndTheSameGrantedMapEvenAfterReview() = runTest {
+        val canvas = Rect(0f, 0f, 400f, 800f)
+        val top = Rect(0f, 0f, 400f, 370f)
+        val bottom = Rect(0f, 430f, 400f, 800f)
+        assertTrue(visibleCenter(canvas, top, bottom, 430f))
+        assertFalse(visibleCenter(canvas, null, bottom, 430f))
+        assertFalse(visibleCenter(canvas, Rect(0f, 0f, 400f, 371f), bottom, 430f))
+        assertFalse(visibleCenter(canvas, top, Rect(0f, 429f, 400f, 800f), 430f))
+        assertFalse(visibleCenter(canvas, top, bottom, 429f))
+
+        val store = MapsStore(HybridMapsRemoteService(Probe { null }, Fallback()), elapsedMs = { 1_000L })
+        val pills = SearchPillFrames<MapsUiState> { it.searchQuery }
+        pills.foregroundChanged(true)
+        pills.placed(MountedSearchPill {
+            SearchPillDrawing("", clearVisible = false, emptyHintVisible = true)
+        }, true)
+        val screens = MapsScreenFrames()
+        var visit = categoryOwner()
+        var map = Any()
+        var granted: Boolean? = false
+        var complete = true
+        var visible = true
+        var held = false
+        var dot: MapsLocationFix? = null
+        fun draw(): MapsScreenFrame {
+            val state = store.uiState.value
+            val targets = buildSet<MapsPlacement.Target> {
+                add(state.searchPane?.size?.next ?: MapsPlacement.Button.OPEN_SEARCH)
+                if (complete) add(MapsPlacement.Credits(map))
+                if (visible) add(MapsPlacement.Recenter(map, dot, granted))
+            }
+            return requireNotNull(screens.capture(state, MapTileStyle.LIGHT, pills.capture(state),
+                targets.associateWith { it }, visit, held = held))
+        }
+        var presses = 0
+        val caller = Any()
+        val actions = ScreenActions<Any, MapsScreenFrame> { before ->
+            store.mapsScreenSurface(before, screens, recenter = { frame, button ->
+                presses++
+                store.onUserLocationUpdated(target, 16f, true, 999L, recenterOnce = true)
+                val moved = store.uiState.value
+                assertEquals(target, moved.cameraCenter)
+                assertFalse(moved.isFollowingUser)
+                assertFalse(draw().centeredFrom(frame, button))
+                dot = moved.userFix?.copy()
+                assertFalse(draw().centeredFrom(frame, button))
+                dot = moved.userFix
+                val same = map
+                map = Any()
+                assertFalse(draw().centeredFrom(frame, button))
+                map = same
+                granted = null
+                assertFalse(draw().centeredFrom(frame, button))
+                granted = false
+                true.takeIf { draw().centeredFrom(frame, button) }
+            }) { _, _ -> null }
+        }
+        fun recenter() = actions.offer(caller, draw())?.targets?.singleOrNull { it.label == RECENTER_LABEL }
+        assertNull(recenter())
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(origin, 4f, true, 500L)
+        val stale = requireNotNull(recenter())
+        granted = null
+        assertEquals(false, actions.perform(caller, draw(), stale.id, ScreenInput.Press))
+        assertNull(recenter())
+        granted = false
+        complete = false
+        assertNull(recenter())
+        complete = true
+        visible = false
+        assertNull(recenter())
+        visible = true
+        held = true
+        assertNull(recenter())
+        held = false
+        val old = requireNotNull(recenter())
+        visit = categoryOwner()
+        assertEquals(false, actions.perform(caller, draw(), old.id, ScreenInput.Press))
+        assertEquals(0, presses)
+        requireNotNull(store.openSearchPane(store.uiState.value))
+        assertNull(recenter())
+        requireNotNull(store.resizeSearch(store.uiState.value, MapsPlacement.Resize.FULL))
+        assertNull(recenter())
+        requireNotNull(store.resizeSearch(store.uiState.value, MapsPlacement.Resize.PEEK))
+        val action = requireNotNull(recenter())
+        assertEquals(true, actions.perform(caller, draw(), action.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(caller, draw(), action.id, ScreenInput.Press))
+        assertEquals(1, presses)
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    fun aCategoryCompletingBeforeFirstDrawStillNeedsTheOriginalSheetQueryAndRequest() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val remote = HybridMapsRemoteService(Probe { request ->
+            if (request.method == "GET") CloudProxyResponse(request.callId, 200, ready) else {
+                gate.await()
+                CloudProxyResponse(request.callId, 200, categoryReply(shop))
+            }
+        }, Fallback())
+        val provider = requireNotNull(remote.categories(categoryOwner()))
+        val store = MapsStore(remote)
+        val pane = requireNotNull(store.openSearchPane(store.uiState.value)?.searchPane)
+        val request = store.retireRequest()
+        val result = async(start = CoroutineStart.UNDISPATCHED) {
+            store.search("coffee", request, pane = pane, category = provider)
+        }
+        val loading = store.uiState.value
+        assertTrue(loading.isSearching)
+        gate.complete(Unit)
+        assertEquals("N123", result.await().single().id)
+        val loaded = store.uiState.value
+        assertEquals(MapsSheet.SEARCH_RESULTS, loaded.activeSheet)
+        assertTrue(store.matchesMountedState(loading, loaded, request))
+        assertFalse(store.matchesMountedState(loading, loaded.copy(searchPane = MapsSearchPane()), request))
+        assertFalse(store.matchesMountedState(loading, loaded.copy(searchQuery = "food"), request))
+        store.clearSearch()
+        assertFalse(store.matchesMountedState(loading, loaded, request))
+    }
+
+    private fun categoryOwner(): MapsVisits.Visit {
+        val session = requireNotNull(ResidentSession.read(
+            """{"state":"running","ownerScope":"${"a".repeat(64)}","epoch":7}""",
+        ))
+        return MapsVisits.Visit(session, session.ownerScope)
+    }
+
+    private val credit = "© OpenStreetMap contributors (ODbL). Search: Nominatim. Routing: GraphHopper."
+    private val ready = """{"available":true,"providerId":"osm","attribution":"$credit","capabilities":{"search":true}}"""
+    private val shop = """{"id":"N123","name":"Shop","providerId":"osm","coordinate":{"latitude":37.775,"longitude":-122.419},
+        "attribution":"$credit","fetchedAt":1700000000000}"""
+    private fun categoryReply(rows: String = "") = """{"providerId":"osm","attribution":"$credit","places":[$rows]}"""
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    fun categoryRowsAreBoundToTheirOpenProviderAndPlace() = runTest {
+        var answer = categoryReply()
+        val fallback = Fallback()
+        val remote = HybridMapsRemoteService(Probe {
+            CloudProxyResponse(it.callId, 200, if (it.method == "GET") ready else answer)
+        }, fallback)
+        val provider = requireNotNull(remote.categories(categoryOwner()))
+        val way = shop.replace("N123", "W123")
+        val relation = shop.replace("N123", "R123")
+        answer = categoryReply("$shop,$way,$relation,$shop")
+        val found = provider.lookup("coffee", null)
+        assertEquals(credit, found.attribution)
+        assertEquals(listOf("N123", "W123", "R123"), found.places.map { it.id })
+        assertTrue(found.places.all { it.canKeepOrShare && it.canRequestDirections })
+        val first = found.places.first()
+        assertFalse(mapResultKey(0, first) == mapResultKey(1, first))
+        for (wrong in listOf(
+            "null", "{}", shop.replace("providerId", "unrelated"),
+            shop.replace("\"osm\"", "null"), shop.replace("\"osm\"", "17"), shop.replace("osm", " "),
+            shop.replace("osm", "google"), shop.replace("osm", "other"), shop.replace("osm", "osm\",\"provider\":\"other"),
+            shop.replace(credit, "Google Maps"), shop.replace(credit, ""), shop.replace(credit, "Other credit"),
+            shop.replace("N123", "N0"), shop.replace("N123", "near"), shop.replace("N123", "N123\",\"placeId\":\"W123"),
+            shop.replace("37.775", "91"), shop.replace("Shop", "Elsewhere"),
+        )) {
+            answer = categoryReply("$shop,$wrong")
+            assertTrue(wrong, runCatching { provider.lookup("coffee", null) }.isFailure)
+        }
+        assertEquals(0, fallback.calls)
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    fun retiringASearchCancelsItsPendingDispatchWithoutCancellingTheOwner() = runTest {
+        for (retire in listOf<(MapsStore) -> Unit>(
+            { it.goBack() }, { it.clearSearch() }, { it.updateSearchQuery("new") },
+            { it.setLocationPermissionGranted(false) }, { it.forgetVisit() },
+        )) {
+            val gate = CompletableDeferred<Unit>()
+            var queued = false
+            var sent = 0
+            val fallback = Fallback()
+            val remote = HybridMapsRemoteService(Probe { request ->
+                if (request.method == "GET") CloudProxyResponse(request.callId, 200, ready) else {
+                    queued = true
+                    gate.await()
+                    sent++
+                    CloudProxyResponse(request.callId, 200, categoryReply(shop))
+                }
+            }, fallback)
+            val provider = requireNotNull(remote.categories(categoryOwner()))
+            val store = MapsStore(remote)
+            store.setLocationPermissionGranted(true)
+            val pane = requireNotNull(store.openSearchPane(store.uiState.value)?.searchPane)
+            val pending = launch(start = CoroutineStart.UNDISPATCHED) {
+                store.search("coffee", store.retireRequest(), pane = pane, category = provider)
+            }
+            assertTrue(queued && store.uiState.value.isSearching)
+            retire(store)
+            val next = store.uiState.value
+            gate.complete(Unit)
+            pending.join()
+            assertTrue(pending.isCancelled)
+            assertEquals(0, sent)
+            assertTrue(next === store.uiState.value && !next.isSearching && next.searchResults.isEmpty())
+            assertEquals(0, fallback.calls)
+        }
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    fun visibleSearchDropsDisconnectedCategoriesAndChecksEachNewBindingOnce() = runTest {
+        val owner = categoryOwner()
+        val bindings = MutableStateFlow<Any?>(null)
+        val delayed = CompletableDeferred<Unit>()
+        var reads = 0
+        var connects = 0
+        val probe = object : MapsCloudBrokerProbe {
+            override val bindingIdentity get() = bindings.value
+            override val isConnected get() = bindingIdentity != null
+            override fun connect() { connects++ }
+            override fun disconnect() = Unit
+            override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse {
+                assertEquals("GET", request.method)
+                assertEquals(MapsCloudContract.PATH_CAPABILITIES, request.path)
+                assertTrue(request.resident === owner.session)
+                if (++reads == 2) delayed.await()
+                return CloudProxyResponse(request.callId, 200, ready)
+            }
+        }
+        val remote = HybridMapsRemoteService(probe, Fallback())
+        var shown: MapsCategoryProvider? = null
+        val watcher = launch { remote.watchCategories(owner, bindings) { shown = it } }
+        try {
+            testScheduler.runCurrent()
+            assertEquals(1, connects)
+            assertEquals(0, reads)
+            bindings.value = Any()
+            testScheduler.runCurrent()
+            val first = requireNotNull(shown)
+            assertTrue(first.available())
+            assertEquals(1, reads)
+            bindings.value = null
+            assertFalse(first.available())
+            testScheduler.runCurrent()
+            assertNull(shown)
+            assertEquals(2, connects)
+            bindings.value = Any()
+            testScheduler.runCurrent()
+            assertEquals(2, reads)
+            assertNull(shown)
+            bindings.value = Any()
+            testScheduler.runCurrent()
+            val replacement = requireNotNull(shown)
+            delayed.complete(Unit)
+            testScheduler.runCurrent()
+            assertTrue(shown === replacement && replacement.available() && !first.available())
+            assertEquals(3, reads)
+        } finally {
+            watcher.cancel()
+        }
+        watcher.join()
+        bindings.value = Any()
+        testScheduler.runCurrent()
+        assertEquals(3, reads)
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    fun aCategoryAnswerAfterBrokerReplacementIsNotAccepted() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val probe = Probe { request ->
+            if (request.method == "GET") CloudProxyResponse(request.callId, 200, ready) else {
+                gate.await()
+                CloudProxyResponse(request.callId, 200, categoryReply(shop))
+            }
+        }
+        val remote = HybridMapsRemoteService(probe, Fallback())
+        val provider = requireNotNull(remote.categories(categoryOwner()))
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { provider.lookup("coffee", null) }
+        }
+        probe.bindingIdentity = Any()
+        gate.complete(Unit)
+        assertTrue(pending.await().isFailure)
+        assertFalse(provider.available())
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    fun categoryCoverageAndSearchUseTheSameSignedProviderWithoutFallback() = runTest {
+        val owner = categoryOwner()
+        val calls = mutableListOf<CloudProxyRequest>()
+        val fallback = Fallback()
+        var answer = ready
+        val remote = HybridMapsRemoteService(Probe {
+            calls.add(it)
+            CloudProxyResponse(it.callId, 200, answer)
+        }, fallback)
+        assertNull(remote.categories(MapsVisits.Visit(null, owner.owner)))
+        assertTrue(calls.isEmpty())
+        for (wrong in listOf("{}", ready.replace("true", "false"), ready.replace("osm", "google"),
+            ready.replace("search", "map"), ready.replace("true", "\"true\""),
+            ready.replace(credit, ""), ready.replace(credit, "Google Maps"))
+        ) {
+            answer = wrong
+            assertNull(remote.categories(owner))
+        }
+        answer = ready
+        val provider = requireNotNull(remote.categories(owner))
+        assertEquals("GET", calls.last().method)
+        assertNull(calls.last().bodyJson)
+        answer = categoryReply()
+        for ((category, query) in MapsPlacement.Category.entries.zip(
+            listOf("coffee", "food", "gas station", "pharmacy", "groceries", "gym")
+        )) {
+            assertEquals(query, category.query)
+            provider.lookup(query, null)
+            assertEquals("POST", calls.last().method)
+            assertEquals(MapsCloudContract.PATH_PLACES_SEARCH, calls.last().path)
+            assertEquals(MapsJsonCodec.buildCloudSearchBody(query, null), calls.last().bodyJson)
+        }
+        assertTrue(calls.all { it.resident === owner.session })
+        answer = categoryReply().replace("osm", "other")
+        assertTrue(runCatching { provider.lookup("coffee", origin) }.isFailure)
+        remote.disconnect()
+        assertFalse(provider.available())
+        val sent = calls.size
+        assertTrue(runCatching { provider.lookup("coffee", origin) }.isFailure)
+        assertEquals(sent, calls.size)
+        assertEquals(0, fallback.calls)
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+    @Test
+    fun onlyTheCurrentEmptySheetAndDrawnMapOfferCategoriesAndCredits() = runTest {
+        val owner = categoryOwner()
+        val release = CompletableDeferred<Unit>()
+        val calls = mutableListOf<CloudProxyRequest>()
+        val remote = HybridMapsRemoteService(Probe { request ->
+            calls.add(request)
+            if (request.method == "GET") CloudProxyResponse(request.callId, 200, ready) else {
+                release.await()
+                CloudProxyResponse(request.callId, 200, categoryReply())
+            }
+        }, Fallback())
+        val provider = requireNotNull(remote.categories(owner))
+        var stops = 0
+        val store = MapsStore(remote, cancelFinder = { stops++ })
+        val pills = SearchPillFrames<MapsUiState> { it.searchQuery }
+        var text = ""
+        pills.foregroundChanged(true)
+        pills.placed(MountedSearchPill {
+            SearchPillDrawing(text, clearVisible = text.isNotEmpty(), emptyHintVisible = text.isEmpty())
+        }, true)
+        val frames = MapsScreenFrames()
+        val info = MapsPlacement.Credits(Any())
+        var visible = true
+        var visit = owner
+        var served = true
+        var held = false
+        fun draw(): MapsScreenFrame {
+            val state = store.uiState.value
+            val pane = state.searchPane
+            val targets = buildSet<MapsPlacement.Target> {
+                if (visible) add(info)
+                frames.credits?.let { add(MapsPlacement.CloseCredits(it)) }
+                if (pane == null) add(MapsPlacement.Button.OPEN_SEARCH) else {
+                    add(pane.size.next)
+                    if (visible) add(MapsPlacement.Category.GAS)
+                }
+            }
+            return requireNotNull(frames.capture(state, MapTileStyle.LIGHT, pills.capture(state),
+                targets.associateWith { it }, visit, provider = provider.takeIf { served }, held = held))
+        }
+        val caller = Any()
+        val actions = ScreenActions<Any, MapsScreenFrame> { before ->
+            store.mapsScreenSurface(before, frames, { frame, category ->
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    store.search(category.query, store.retireRequest(), pane = frame.state.searchPane, category = frame.provider)
+                }
+                true
+            }) { expected, matches ->
+                text = expected.searchQuery
+                true.takeIf { matches(draw()) }
+            }
+        }
+        fun offer() = requireNotNull(actions.offer(caller, draw()))
+        fun id(label: String) = offer().targets.single { it.label == label }.id
+        suspend fun press(label: String): Boolean? {
+            val action = id(label)
+            return actions.perform(caller, draw(), action, ScreenInput.Press)
+        }
+        assertTrue(offer().targets.none { it.label == "Gas" })
+        assertEquals(true, press("Search Maps"))
+        assertEquals("maps-search", offer().layer)
+        val stale = id("Gas")
+        assertEquals(true, press("Raise the search"))
+        assertEquals(false, actions.perform(caller, draw(), stale, ScreenInput.Press))
+        assertEquals(true, press("Lower the search"))
+        assertTrue(offer().targets.none { it.label == "Gas" })
+        assertEquals(true, press("Show half the search"))
+        assertEquals(true, press("Map credits"))
+        assertEquals("maps-credits", offer().layer)
+        assertEquals(listOf("Map credits"), offer().targets.map { it.label })
+        val close = id("Map credits")
+        assertEquals(true, press("Map credits"))
+        assertEquals(true, press("Map credits"))
+        assertEquals(false, actions.perform(caller, draw(), close, ScreenInput.Press))
+        assertEquals(true, press("Map credits"))
+        assertEquals(0, stops)
+        assertTrue(store.uiState.value.autoCenterOnFirstFix)
+        visible = false
+        assertTrue(offer().targets.none { it.label == "Gas" || it.label == "Map credits" })
+        visible = true
+        served = false
+        assertTrue(offer().targets.none { it.label == "Gas" })
+        served = true
+        val paused = id("Gas")
+        held = true
+        assertEquals(false, actions.perform(caller, draw(), paused, ScreenInput.Press))
+        assertTrue(offer().targets.none { it.label == "Gas" || it.label == "Map credits" || it.label == "Raise the search" })
+        held = false
+        val account = id("Gas")
+        visit = categoryOwner()
+        assertEquals(false, actions.perform(caller, draw(), account, ScreenInput.Press))
+        assertTrue(offer().targets.none { it.label == "Gas" })
+        visit = owner
+        val edited = id("Gas")
+        text = "Private"
+        store.updateSearchQuery(text)
+        assertEquals(false, actions.perform(caller, draw(), edited, ScreenInput.Press))
+        assertTrue(offer().targets.none { it.label == "Gas" || it.label.contains(text) })
+        store.clearSearch()
+        text = ""
+        val before = stops
+        assertEquals(true, press("Gas"))
+        assertEquals("gas station", store.uiState.value.searchQuery)
+        assertTrue(store.uiState.value.isSearching)
+        assertEquals(before + 1, stops)
+        assertFalse(store.uiState.value.autoCenterOnFirstFix)
+        assertNull(actions.offer(caller, draw()))
+        assertEquals(1, calls.count { it.method == "POST" })
+        store.goBack()
+        release.complete(Unit)
+        assertNull(store.uiState.value.searchPane)
+        assertTrue(store.uiState.value.searchQuery.isEmpty())
+    }
 
     // spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"
     @Test
@@ -1028,8 +1526,241 @@ class MapsTransportTest {
         assertEquals(3, attempts)
     }
 
+    // spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge"
+    @Test
+    fun googleRasterCapabilitiesEnableVerifiedGoogleDirectionsAndKeepSaveShareOff() = runTest {
+        val capsJson = """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps",
+            "sources":{"data":"Google Maps","search":"Google Places API","routing":"Google Routes API"},
+            "disclosure":{"recipients":[{"role":"gateway","name":"Cloud maps","operator":"Alpha Cloud"},
+                {"role":"search","name":"Google Places API","operator":"Google"}]},
+            "capabilities":{"map":true,"search":true,"placeDetails":true,"modes":["drive","walk","bicycle","transit"]},
+            "tiles":{"urlTemplate":"/api/v1/maps/tiles/{z}/{x}/{y}","tileSize":256,"minZoom":0,"maxZoom":22,"attribution":"Map data © Google"}}"""
+        val noTilesCaps = """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps",
+            "capabilities":{"map":false,"search":true,"modes":["drive"]}}"""
+        // Empty modes is an unoffered deployment (spec/app/maps/connection.md:130-147).
+        assertNull(
+            MapsJsonCodec.parseCloudCapabilities(
+                """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps","capabilities":{"map":true,"search":true,"modes":[]},"tiles":{"urlTemplate":"/api/v1/maps/tiles/{z}/{x}/{y}","tileSize":256,"minZoom":0,"maxZoom":22}}""",
+            ),
+        )
+        // Invalid minZoom > maxZoom or unexpected urlTemplate refuses Cloud raster tiles.
+        assertFalse(
+            requireNotNull(
+                MapsJsonCodec.parseCloudCapabilities(
+                    """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps","capabilities":{"map":true,"search":true,"modes":["drive"]},"tiles":{"urlTemplate":"/api/v1/maps/tiles/{z}/{x}/{y}","tileSize":256,"minZoom":16,"maxZoom":10}}""",
+                ),
+            ).drawsGoogleMap,
+        )
+        assertFalse(
+            requireNotNull(
+                MapsJsonCodec.parseCloudCapabilities(
+                    """{"available":true,"providerId":"eliza-cloud-google","attribution":"Google Maps","capabilities":{"map":true,"search":true,"modes":["drive"]},"tiles":{"urlTemplate":"https://evil.example/{z}/{x}/{y}","tileSize":256,"minZoom":0,"maxZoom":22}}""",
+                ),
+            ).drawsGoogleMap,
+        )
+        // visibleTiles clamps tile zoom to provider minTileZoom..maxTileZoom.
+        assertTrue(MapsProjection.visibleTiles(origin, 19.0, 400f, 400f, minTileZoom = 2, maxTileZoom = 16).all { it.coord.z == 16 })
+        assertTrue(MapsProjection.visibleTiles(origin, 2.0, 400f, 400f, minTileZoom = 4, maxTileZoom = 16).all { it.coord.z == 4 })
+        val surface = requireNotNull(MapsJsonCodec.parseCloudCapabilities(capsJson))
+        assertTrue(surface.drawsGoogleMap)
+        assertEquals("eliza-cloud-google", surface.providerId)
+        assertEquals(setOf(TravelMode.DRIVE, TravelMode.WALK, TravelMode.BICYCLE, TravelMode.TRANSIT), surface.modes)
+        assertEquals(listOf("Cloud maps · Alpha Cloud", "Google Places API · Google"), surface.disclosureLines)
+        val untiledSurface = requireNotNull(MapsJsonCodec.parseCloudCapabilities(noTilesCaps))
+        assertFalse(untiledSurface.drawsGoogleMap)
+        assertTrue(MapsUiState(cloudSurface = untiledSurface).googleMapMissing)
+        assertFalse(MapsUiState(cloudSurface = surface).googleMapMissing)
+
+        val stanfordCoord = """{"latitude":37.4274745,"longitude":-122.169719}"""
+        val from = """{"latitude":36.000000,"longitude":-122.000000}"""
+        val to = """{"latitude":37.427475,"longitude":-122.169719}"""
+        val googlePlaceDetails = """{"providerId":"eliza-cloud-google","attribution":"Google Maps","place":{
+            "id":"ChIJ_xkgOm3kj4AR-1h3v2x2lE0","name":"Stanford University","address":"450 Jane Stanford Way",
+            "coordinate":$stanfordCoord,"providerId":"eliza-cloud-google","attribution":"Google Maps"}}"""
+        val googleRouteReply = """{"providerId":"eliza-cloud-google","attribution":"Google Maps","routes":[{
+            "providerId":"eliza-cloud-google","attribution":"Google Maps","mode":"drive","from":$from,"to":$to,
+            "distanceMeters":160000,"durationSeconds":5400,"geometry":[$from,$to],
+            "steps":[{"instruction":"Head north on US-101","coordinate":$from,"distanceMeters":160000}]}]}"""
+        val calls = mutableListOf<CloudProxyRequest>()
+        val fallback = Fallback()
+        val remote = HybridMapsRemoteService(Probe { request ->
+            calls += request
+            val body = when (request.path) {
+                MapsCloudContract.PATH_CAPABILITIES -> capsJson
+                MapsCloudContract.PATH_PLACES_DETAILS -> googlePlaceDetails
+                MapsCloudContract.PATH_ROUTES -> googleRouteReply
+                MapsCloudContract.PATH_TILES_VIEWPORT -> """{"providerId":"eliza-cloud-google","copyright":"Map data ©2026 Google"}"""
+                else -> error("Unexpected path: ${request.path}")
+            }
+            CloudProxyResponse(request.callId, 200, body)
+        }, fallback)
+        val db = InMemorySavedPlacesPersistence()
+        val store = MapsStore(remote, db, elapsedMs = { 1_000L })
+        store.setCloudSurface(requireNotNull(remote.loadCapabilities()))
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(origin, 8f)
+
+        // Works both with explicit provider=eliza-cloud-google and with omitted provider when Google raster map is active.
+        for (extra in listOf(""","provider":"eliza-cloud-google"""", "")) {
+            val navHandoff = VerifiedAgentOpen(
+                "alpha://maps/navigate?lat=37.4274745&lng=-122.169719&providerPlaceId=ChIJ_xkgOm3kj4AR-1h3v2x2lE0&name=Stanford",
+                "claim", 1, "nonce",
+                """{"providerPlaceId":"ChIJ_xkgOm3kj4AR-1h3v2x2lE0","lat":37.4274745,"lng":-122.169719$extra}""",
+            )
+            assertTrue(MapsAgentOpenHandler.apply(store, navHandoff))
+            val state = store.uiState.value
+            assertFalse(state.googleMapMissing)
+            assertTrue(state.hasGoogleRasterMap)
+            val place = requireNotNull(state.selectedPlace)
+            assertTrue(place.google)
+            assertFalse(place.unverifiedReference)
+            assertTrue(state.canRequestDirections(place))
+            assertTrue(state.canDrawPlaceOnMap(place))
+            assertFalse(place.canKeepOrShare)
+            assertFalse(state.mayExport(place))
+            assertNull(store.saveSelectedPlace(SavedPlaceSlot.FAVORITE))
+            assertTrue(db.loadAll().isEmpty())
+            val route = requireNotNull(state.activeRoute)
+            assertTrue(route.google)
+            assertFalse(route.mixedProvider)
+            assertTrue(state.supportsGuidance(route))
+            assertTrue(store.startNavigation())
+            assertTrue(store.uiState.value.isNavigating)
+            store.stopNavigation()
+        }
+
+        // Viewport copyright only applies to the matching provider.
+        val copyright = remote.fetchViewportCopyright(14, 37.5, 37.3, -122.1, -122.2, "eliza-cloud-google")
+        assertEquals("Map data ©2026 Google", copyright)
+        store.setViewportCopyright("other-provider", "Wrong")
+        assertEquals("", store.uiState.value.viewportCopyright)
+        store.setViewportCopyright("eliza-cloud-google", requireNotNull(copyright))
+        assertEquals("Map data ©2026 Google", store.uiState.value.viewportCopyright)
+        // Moving camera / failed fetch clears stale viewport copyright (spec/app/maps/credits.md:204-205, 224).
+        store.clearViewportCopyright()
+        assertEquals("", store.uiState.value.viewportCopyright)
+        store.setViewportCopyright("eliza-cloud-google", requireNotNull(copyright))
+        store.setViewportCopyright("eliza-cloud-google", null)
+        assertEquals("", store.uiState.value.viewportCopyright)
+
+        // Account switch forgets Google cloud surface & viewport copyright.
+        store.forgetVisit()
+        assertNull(store.uiState.value.cloudSurface)
+        assertEquals("", store.uiState.value.viewportCopyright)
+        assertEquals(0, fallback.calls)
+    }
+
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
+    @Test
+    fun cloudTileMemoryCacheEnforcesMaxAgeCapLruEphemeralAndAccountClear() = runTest {
+        assertEquals(0, MapsJsonCodec.parseCacheMaxAgeSeconds(null))
+        assertEquals(0, MapsJsonCodec.parseCacheMaxAgeSeconds("no-store"))
+        assertEquals(0, MapsJsonCodec.parseCacheMaxAgeSeconds("private, no-cache, max-age=300"))
+        assertEquals(60, MapsJsonCodec.parseCacheMaxAgeSeconds("private, max-age=60"))
+        assertEquals(86_400, MapsJsonCodec.parseCacheMaxAgeSeconds("public, max-age=999999"))
+        assertEquals(1, TileDownload.cloudSampleSize("image/png", 256, 256))
+        assertEquals(1, TileDownload.cloudSampleSize("image/jpeg", 256, 256))
+        assertEquals(2, TileDownload.cloudSampleSize("image/webp", 512, 512))
+        assertNull(TileDownload.cloudSampleSize("image/gif", 256, 256))
+
+        var clockMs = 1_000L
+        val cache = CloudTileMemoryCache<ByteArray>(maxBytes = 10, sizeOf = { it.size }, nowMs = { clockMs })
+        val c1 = TileCoord(12, 1, 1)
+        val c2 = TileCoord(12, 1, 2)
+        val c3 = TileCoord(12, 1, 3)
+        cache.put(c1, ByteArray(6), maxAgeSeconds = 60, takenAtMs = clockMs)
+        cache.put(c2, ByteArray(6), maxAgeSeconds = 999_999, takenAtMs = clockMs)
+        assertNull(cache.get(c1)) // LRU evicted to stay <= 10 bytes
+        assertNotNull(cache.get(c2))
+        clockMs += 86_400_000L // capped at 1 day
+        assertNull(cache.get(c2))
+
+        // maxAge=0 tiles are ephemeral to the visible viewport only and cleared on leave/account change.
+        cache.put(c3, ByteArray(4), maxAgeSeconds = 0, takenAtMs = clockMs)
+        assertNotNull(cache.get(c3))
+        cache.retainVisible(setOf(c1))
+        assertNull(cache.get(c3))
+        cache.put(c3, ByteArray(4), maxAgeSeconds = 60, takenAtMs = clockMs)
+        cache.clear()
+        assertNull(cache.get(c3))
+        assertEquals(0, cache.totalBytes())
+
+        // Tile 429 affects that tile alone; 503 with short retry retries once; 402 allowance_exhausted holds Maps globally.
+        var tileStatus = 200
+        var tileBody = ""
+        var tileBytes: ByteArray? = byteArrayOf(1, 2, 3)
+        var tileAttempts = 0
+        var viewportHeaders: String? = null
+        val remote = HybridMapsRemoteService(Probe { req ->
+            if (req.path == MapsCloudContract.PATH_TILES_VIEWPORT) {
+                viewportHeaders = req.headersJson
+                return@Probe CloudProxyResponse(
+                    req.callId,
+                    200,
+                    """{"providerId":"eliza-cloud-google","copyright":"Map data ©2026 Google"}""",
+                )
+            }
+            assertTrue(req.expectsBinary)
+            assertEquals("/api/v1/maps/tiles/12/1/1", req.path)
+            assertTrue(req.headersJson.contains("Idempotency-Key"))
+            assertFalse(req.headersJson.contains("accept", ignoreCase = true))
+            tileAttempts++
+            if (tileStatus == 503 && tileAttempts == 2) {
+                return@Probe CloudProxyResponse(req.callId, 200, "", bodyBytes = byteArrayOf(9, 8), contentType = "image/png", cacheControl = "private, max-age=60")
+            }
+            CloudProxyResponse(req.callId, tileStatus, tileBody, bodyBytes = tileBytes, contentType = "image/png", cacheControl = "private, max-age=120")
+        }, Fallback(), nowMs = { 10_000L }, elapsedMs = { 5_000L })
+        val copyright = remote.fetchViewportCopyright(12, 37.8, 37.7, -122.3, -122.5, "eliza-cloud-google")
+        assertEquals("Map data ©2026 Google", copyright)
+        assertFalse(viewportHeaders.orEmpty().contains("Idempotency-Key", ignoreCase = true))
+
+        val ok = requireNotNull(remote.fetchCloudTile(c1))
+        assertEquals(120, ok.maxAgeSeconds)
+        assertEquals(3, ok.bytes.size)
+
+        // 503 with short retryAt (<= 3000ms) retries once and succeeds without holding Maps globally.
+        tileAttempts = 0
+        tileStatus = 503
+        tileBody = """{"error":"service_unavailable","retryAt":10100}"""
+        tileBytes = null
+        val retried = requireNotNull(remote.fetchCloudTile(c1))
+        assertEquals(2, tileAttempts)
+        assertEquals(2, retried.bytes.size)
+        assertEquals(60, retried.maxAgeSeconds)
+        assertNull(remote.cloudWait.value)
+
+        // 503 with retryAt <= now (clock skew / transit lag) still retries once immediately (spec/app/maps/connection.md:408-410).
+        tileAttempts = 0
+        tileStatus = 503
+        tileBody = """{"error":"service_unavailable","retryAt":9800}"""
+        val skewed = requireNotNull(remote.fetchCloudTile(c1))
+        assertEquals(2, tileAttempts)
+        assertEquals(2, skewed.bytes.size)
+        assertNull(remote.cloudWait.value)
+
+        // 503 with retryAt > now + 3000ms does NOT retry.
+        tileAttempts = 0
+        tileStatus = 503
+        tileBody = """{"error":"service_unavailable","retryAt":15000}"""
+        assertNull(remote.fetchCloudTile(c1))
+        assertEquals(1, tileAttempts)
+        assertNull(remote.cloudWait.value)
+
+        tileStatus = 429
+        tileBody = """{"error":"rate_limited","retryAt":70000}"""
+        tileBytes = null
+        assertNull(remote.fetchCloudTile(c1))
+        assertNull(remote.cloudWait.value) // 429 on tile does NOT hold Maps globally
+
+        tileStatus = 402
+        tileBody = """{"error":"allowance_exhausted","resetsAt":96400000}"""
+        assertNull(remote.fetchCloudTile(c1))
+        assertNotNull(remote.cloudWait.value) // 402 allowance_exhausted DOES hold Maps globally
+    }
+
     private class Probe(private val reply: suspend (CloudProxyRequest) -> CloudProxyResponse?) : MapsCloudBrokerProbe {
         override val isConnected = true
+        override var bindingIdentity: Any = Any()
         override fun connect() = Unit
         override fun disconnect() = Unit
         override suspend fun request(request: CloudProxyRequest, timeoutMs: Long) = reply(request)

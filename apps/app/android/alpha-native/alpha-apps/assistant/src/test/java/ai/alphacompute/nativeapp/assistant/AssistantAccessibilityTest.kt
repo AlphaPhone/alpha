@@ -1,12 +1,15 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.AgentConnectionState
 import ai.alphacompute.nativeapp.common.ui.ComposerInput
 import ai.alphacompute.nativeapp.common.ui.rememberComposerInput
 import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
@@ -23,6 +26,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModelProvider
 import java.time.Duration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -314,6 +321,96 @@ class AssistantAccessibilityTest {
                 assertTrue(control(name).config[SemanticsActions.OnClick].action!!.invoke())
             }
             assertEquals(listOf("next", "previous", "start", "unmute", "stop", "item"), actions)
+        }
+    }
+
+    @Test
+    fun openThreadsRequestOpensDrawerToSettledThreadsPanelBeforeConsumingNonce() {
+        for (coldStart in listOf(false, true)) {
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
+                val frameClock = BroadcastFrameClock()
+                val scope = CoroutineScope(Dispatchers.Unconfined + frameClock)
+                val recomposer = Recomposer(scope.coroutineContext)
+                scope.launch { recomposer.runRecomposeAndApplyChanges() }
+                try {
+                    val screen = ComposeView(controller.get())
+                    screen.setParentCompositionContext(recomposer)
+                    controller.get().setContentView(screen)
+                    val state = mutableStateOf(
+                        AssistantUiState(
+                            openThreadsRequestNonce = if (coldStart) 1L else 0L,
+                        ),
+                    )
+                    val handled = mutableListOf<Long>()
+                    val navigation = AssistantScreenNavigation(
+                        { state.value },
+                        {},
+                        { _, _ -> false },
+                        { true },
+                        { null },
+                        {},
+                    )
+                    screen.setContent {
+                        AssistantScreen(
+                            uiState = state.value,
+                            connectionState = AgentConnectionState(),
+                            inferenceProvider = null,
+                            navigation = navigation,
+                            keyboardViewportBottom = { 640 },
+                            onSelectThread = {},
+                            onNewThread = {},
+                            onComposerChange = {},
+                            onSendPrompt = {},
+                            onOpenVoice = {},
+                            onCloseVoice = { _, _ -> true },
+                            onStopVoice = {},
+                            onInterruptVoice = {},
+                            onVoiceTranscriptChange = { _, _ -> },
+                            onSubmitVoiceTranscript = { _, _ -> },
+                            onCopyMessage = { true },
+                            onRuntimeSheetOpenChange = {},
+                            onOpenThreadsHandled = { nonce ->
+                                handled.add(nonce)
+                                if (state.value.openThreadsRequestNonce == nonce) {
+                                    state.value = state.value.copy(openThreadsRequestNonce = 0L)
+                                }
+                            },
+                            onRetryLastPrompt = {},
+                        )
+                    }
+                    var frame = 0L
+                    fun layoutScreen() {
+                        screen.measure(
+                            View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                        )
+                        screen.layout(0, 0, 320, 640)
+                    }
+                    layoutScreen()
+                    val root = screen.getChildAt(0) as ViewRootForTest
+                    fun pump(frames: Int) {
+                        repeat(frames) {
+                            Snapshot.sendApplyNotifications()
+                            frameClock.sendFrame(++frame * 16_666_667L)
+                            Snapshot.sendApplyNotifications()
+                            if (screen.isLayoutRequested) layoutScreen()
+                            root.measureAndLayoutForTest()
+                        }
+                    }
+                    pump(5)
+                    if (!coldStart) {
+                        assertEquals(AssistantPanel.CHAT, navigation.current()?.panel)
+                        state.value = state.value.copy(openThreadsRequestNonce = 1L)
+                    }
+                    pump(45)
+                    assertEquals("coldStart=$coldStart", listOf(1L), handled)
+                    assertEquals("coldStart=$coldStart", 0L, state.value.openThreadsRequestNonce)
+                    assertEquals("coldStart=$coldStart", AssistantPanel.THREADS, navigation.current()?.panel)
+                } finally {
+                    recomposer.cancel()
+                    scope.cancel()
+                }
+            }
         }
     }
 }

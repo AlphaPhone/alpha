@@ -234,17 +234,22 @@ enum class CellularSimStatus {
 object CellularSecurityPolicy {
     const val REASON_ENABLE_2G_FALLBACK: Int = 3
     private const val BITMASK_CDMA: Long = 1L shl 3
+    private const val BITMASK_1XRTT: Long = 1L shl 6
     private const val BITMASK_IDEN: Long = 1L shl 10
+    private fun radioBit(networkType: Int): Long = 1L shl (networkType - 1)
+
     val NETWORK_TYPE_BITMASK_2G: Long =
-        TelephonyManager.NETWORK_TYPE_BITMASK_GSM or
-            TelephonyManager.NETWORK_TYPE_BITMASK_GPRS or
-            TelephonyManager.NETWORK_TYPE_BITMASK_EDGE or
+        radioBit(TelephonyManager.NETWORK_TYPE_GSM) or
+            radioBit(TelephonyManager.NETWORK_TYPE_GPRS) or
+            radioBit(TelephonyManager.NETWORK_TYPE_EDGE) or
             BITMASK_CDMA or
-            TelephonyManager.NETWORK_TYPE_BITMASK_1xRTT or
+            BITMASK_1XRTT or
             BITMASK_IDEN
 
+    internal fun usableAllowedMask(mask: Long?): Long? = mask?.takeIf { it > 0L }
+
     fun is2gDisabledInBitmask(allowedBitmask: Long): Boolean {
-        return (allowedBitmask and NETWORK_TYPE_BITMASK_2G) == 0L
+        return usableAllowedMask(allowedBitmask) != null && (allowedBitmask and NETWORK_TYPE_BITMASK_2G) == 0L
     }
 
     fun applyDisable2gBitmask(currentAllowedBitmask: Long, disable2g: Boolean): Long {
@@ -565,7 +570,9 @@ class AndroidDevicePrivacyAdapter(
         val telephony = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return false
         val reason = resolveEnable2gReason()
         val currentAllowed = readAllowedNetworkTypesForReason(telephony, reason) ?: return false
-        val updatedAllowed = CellularSecurityPolicy.applyDisable2gBitmask(currentAllowed, disabled)
+        val updatedAllowed = CellularSecurityPolicy.usableAllowedMask(
+            CellularSecurityPolicy.applyDisable2gBitmask(currentAllowed, disabled),
+        ) ?: return false
         return runCatching {
             val setter = TelephonyManager::class.java.getMethod(
                 "setAllowedNetworkTypesForReason",
@@ -715,7 +722,7 @@ class AndroidDevicePrivacyAdapter(
                 "getAllowedNetworkTypesForReason",
                 Int::class.javaPrimitiveType,
             )
-            (getter.invoke(telephony, reason) as? Number)?.toLong()
+            CellularSecurityPolicy.usableAllowedMask(getter.invoke(telephony, reason) as? Long)
         }.getOrNull()
     }
 

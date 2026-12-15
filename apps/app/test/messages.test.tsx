@@ -7,7 +7,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
-import { Machine as Composer } from "../gen/app__messages__composer.effect.vibe";
+import { Machine as Composer, agentDrafted, canSuggest, suggested } from "../gen/app__messages__composer.effect.vibe";
 import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
@@ -18,12 +18,12 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as FilesBrowser } from "../gen/app__files.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
-import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import files from "../src/files/index.tsx";
 import { readAgentSms } from "../src/messages/agent-send.vibe";
 import { answerReading } from "../src/contacts/reads.vibe";
-import { Drafts } from "../src/messages/composer.vibe";
+import { Drafts, attachAll, offerMessageDraft } from "../src/messages/composer.vibe";
 import { Rows } from "../src/contacts/contacts.vibe";
 import { idOf, Pages } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
@@ -254,6 +254,7 @@ describe("Messages on an Alpha image", () => {
     await drawn(() => attachTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect([...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((one) => one.textContent)).toEqual(["Add media", "Camera"]);
     await press("Close message attachments");
+    expect(world.telephony.asked).toEqual([]);
 
     // spec/app/messages/composer.md, "Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is"; spec/app/messages/composer.md, "Undo takes Alpha's draft away"
     await alpha.runtime.runPromise(Composer.use((machine) => machine.send({ type: "suggest" })));
@@ -281,6 +282,13 @@ describe("Messages on an Alpha image", () => {
 
     // spec/app/messages/index.md, "Returning from Phone restores the conversation the Ask Alpha stage held"
     await ready(alpha.runtime, Composer, "The message draft is saved", (state) => state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    const call = button("Call Maya Chen");
+    const draftSend = document.querySelector<HTMLButtonElement>("[data-alpha-draft-send]");
+    if (!call || !draftSend) throw new Error("Missing the contact's Call or the draft's Send");
+    expect(isScreenTargetProtected(call)).toBe(true);
+    expect(isScreenTargetProtected(draftSend)).toBe(true);
+    expect(seeScreen(document)?.controls.some(({ element }) => element === call || element === draftSend)).toBe(false);
     const beforePhone = alpha.runtime.runSync(Messages.use((machine) => machine.get()));
     await press("Call Maya Chen");
     await ready(alpha.runtime, Shell, "Phone on the same Ask Alpha sheet", (state) => state.trail.at(-1) === "Phone" && state.assistant === "Sheet");
@@ -332,6 +340,10 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Composer, "The dictated draft is saved again", (state) => state.slot.author === "OwnerWrote" && state.slot.draft.sync === "Kept");
 
     // spec/app/messages/composer.md, "Only the owner's Send sends: a draft or a picture, with send access, a SIM where there is a choice, and never during a call that may be an emergency call"
+    const replySend = document.querySelector<HTMLButtonElement>("[data-alpha-bar-send]");
+    if (!replySend) throw new Error("Missing the reply's Send");
+    expect(isScreenTargetProtected(replySend)).toBe(true);
+    expect(seeScreen(document)?.controls.some(({ element }) => element === replySend)).toBe(false);
     await press("Send");
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.outgoing.op.outcome === "Confirmed" && s.slot.author === "Nobody");
     expect(world.telephony.sent.map(({ recipients, body }) => ({ recipients, body }))).toEqual([{ recipients: ["+14155550100"], body: dictated }]);
@@ -721,6 +733,38 @@ describe("Messages on an Alpha image", () => {
     expect(button("Undo")).toBeUndefined();
     expect(world.telephony.staged).toMatchObject(staged ? [{ kind: "message", phase: "queued", target: { id: "sms:1" } }] : []);
     expect(world.telephony.deletionAttempts).toEqual(["sms:1"]);
+  });
+
+  it('Keeps a picture-only draft when a suggestion arrives (spec/app/messages/composer.md, "Story: Let Alpha suggest a draft")', async () => {
+    const world = image();
+    const gate = Promise.withResolvers<void>();
+    world.telephony.replyDraftGate = gate.promise;
+    const { alpha } = await openImage(world);
+    await openMessages(alpha);
+    await ready(alpha.runtime, Messages, "conversation list", (state) => state.list.status === "Loaded" && state.threads === 1);
+    await press("Maya Chen");
+    await ready(alpha.runtime, Messages, "Maya's messages", (state) => state.page.status === "Loaded" && state.shown.rows === 1);
+    await ready(alpha.runtime, Composer, "empty conversation", (state) => state.thread > 0 && canSuggest(state));
+    const current = () => alpha.runtime.runPromise(Effect.flatMap(Composer, (machine) => machine.get()));
+    try {
+      await alpha.runtime.runPromise(Composer.use((machine) => machine.send({ type: "suggest" })));
+      await ready(alpha.runtime, Composer, "suggestion requested", (state) => state.suggestion.status === "Loading" && world.telephony.asked.length === 1);
+      const bytes = Uint8Array.from(atob("R0lGODlhAQABAAAAACwAAAAAAQABAAA="), (byte) => byte.charCodeAt(0));
+      await alpha.runtime.runPromise(attachAll([new File([bytes], "photo.gif", { type: "image/gif" })]));
+      const busy = await current();
+      expect([busy.pictures, busy.slot.author, busy.suggestion.status]).toEqual([1, "Nobody", "Loading"]);
+      expect(suggested(busy, busy.suggestion.ticket, true).slot).toEqual(busy.slot);
+    } finally {
+      gate.resolve();
+    }
+    await ready(alpha.runtime, Composer, "late suggestion refused", (state) => state.suggestion.status === "Failed" && state.slot.draft.sync === "Kept");
+    const saved = await current();
+    expect(canSuggest(saved)).toBe(false);
+    expect(agentDrafted(saved, saved.thread)).toEqual(saved);
+    expect(await alpha.runtime.runPromise(offerMessageDraft(saved.thread, "Another reply"))).toBe(false);
+    const body = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (drafts) => drafts.text(saved.thread)));
+    expect([saved.pictures, saved.slot.author, body, world.telephony.asked.length, world.telephony.sent, world.telephony.mmsAttempts])
+      .toEqual([1, "Nobody", "", 1, [], []]);
   });
 
   it('Checks the original picture message after a restart (spec/app/messages/composer.md, "The owner attaches up to five pictures, and removes them one by one"; spec/app/messages/composer.md, "A restart closes the conversation and keeps the saved drafts, the send and its pending clear, access and the SIMs the phone has"; spec/app/messages/sending.md, "The journal read back settles an unknown outcome: sent, or never sent")', async () => {

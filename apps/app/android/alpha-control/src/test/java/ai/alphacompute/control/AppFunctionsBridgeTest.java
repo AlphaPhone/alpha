@@ -82,6 +82,39 @@ public final class AppFunctionsBridgeTest {
     }
 
     @Test
+    public void testMissingAppFunctionsRuntimeRefusesBeforeDispatch() {
+        FakeBackend absent = new FakeBackend() {
+            @Override
+            public boolean isAvailable() {
+                throw new NoClassDefFoundError("AppFunctionManager");
+            }
+        };
+        String pkg = "org.mozilla.firefox";
+        String fn = "browser.openTab";
+        AppFunctionsBridge bridge = new AppFunctionsBridge(absent, 2_000L);
+        check(!bridge.isAvailable(), "An incomplete API 36 runtime is unavailable");
+        check("APP_FUNCTIONS_UNAVAILABLE".equals(bridge.discover(pkg).refusalCode), "Missing discovery service");
+        check("APP_FUNCTIONS_UNAVAILABLE".equals(bridge.execute(pkg, fn, new JSONObject()).refusalCode), "Missing executor");
+        check(absent.lastExecutedFunction == null, "Do not dispatch to a missing service");
+
+        FakeBackend partial = new FakeBackend() {
+            @Override
+            public List<Map<String, Object>> queryMetadataDocuments(String targetPackage) {
+                throw new NoSuchMethodError("query");
+            }
+
+            @Override
+            public CompletableFuture<Boolean> checkFunctionEnabledAsync(String targetPackage, String functionId) {
+                throw new NoSuchMethodError("isAppFunctionEnabled");
+            }
+        };
+        bridge = new AppFunctionsBridge(partial, 2_000L);
+        check("APP_FUNCTIONS_FAILED".equals(bridge.discover(pkg).refusalCode), "Refuse missing metadata query");
+        check("APP_FUNCTION_EXECUTION_FAILED".equals(bridge.execute(pkg, fn, new JSONObject()).refusalCode), "Missing preflight");
+        check(partial.lastExecutedFunction == null, "Never execute an unconfirmed function");
+    }
+
+    @Test
     public void testDiscoveryFilteringCompactScopingAndBlockedPackages() throws Exception {
         FakeBackend backend = new FakeBackend();
         backend.apiLevel = 37;

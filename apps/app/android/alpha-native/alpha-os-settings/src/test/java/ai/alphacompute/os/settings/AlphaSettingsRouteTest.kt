@@ -29,6 +29,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlphaSettingsRouteTest {
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    @Test fun privateCarrierPageIsNeitherAnExternalShortcutNorAScreenAction() {
+        assertEquals(AlphaSettingsRoute.HUB, AlphaSettingsHubActivity.shortcutRoute("carrier", null))
+        val hub = SettingsHubVisit(current = { true }, navigate = { null })
+        SettingsHubLink.entries.forEach { hub.placed(MountedSettingsHubLink(it)) { true } }
+        val visible = requireNotNull(hub.frame()).visibleLinks.map { it.link.label }
+        assertTrue(SettingsHubLink.UPDATES.label in visible)
+        assertFalse("Carrier & SIM setup" in visible)
+    }
+
     // spec/app/account/signIn.md, "Story: Change my mind"
     @Test
     fun onlyLeavingAccountClosesSignInAcrossRestoredDestinations() {
@@ -279,6 +289,9 @@ class AlphaSettingsRouteTest {
         assertEquals(listOf("Back", label), offer.targets.map { it.label })
         assertTrue(NativeSettingsScreen.Panel.PHONE_USE.admitsPress(label))
         assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Apply"))
+        assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Apply Focus Mode"))
+        assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Apply Recording Mode"))
+        assertFalse(NativeSettingsScreen.Panel.PHONE_USE.admitsPress("Retry restore"))
         val press = async { actions.perform(assistant, visit.frame(), offer.targets.last().id, ScreenInput.Press) }
         invoked.await()
         assertFalse(press.isCompleted)

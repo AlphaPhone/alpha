@@ -7,6 +7,7 @@ import ai.alphacompute.ipc.IAlphaBrowserPageReply
 import ai.alphacompute.ipc.IAlphaBrowserPageSource
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
@@ -122,6 +123,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 dismissBrowserReview()
                 screenRendered(screenFrames.capture(null))
             },
+            leaseRenewalMs = AlphaContextContract.DEFAULT_LEASE_MS * 3 / 4,
+            renew = { if (topVisit.active) contextPublisher?.publish(it, force = true) },
         )
         webViewPool = BrowserWebViewPool(
             context = this,
@@ -290,13 +293,16 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 if (ok && result != "ready") {
                     tabs = null
                     val expected = host.store.uiState.value
-                    val drawn = if (result == "browser_tab_switch" && before != expected.activeTabId) {
-                        expected.activeTab?.let { tab ->
-                            host.webViewPool.retainedPage(tab)?.let { page ->
-                                host.screenFrames.awaitSelection(expected, tab, page)
-                            }
-                        } == true
-                    } else withTimeoutOrNull(750L) { host.displayedState.first { it === expected } } != null
+                    val drawn = awaitTabChangeConfirmation(
+                        result = result,
+                        beforeActiveTabId = before,
+                        expected = expected,
+                        retainedPage = host.webViewPool::retainedPage,
+                        awaitSelection = host.screenFrames::awaitSelection,
+                        awaitDisplayed = { target ->
+                            withTimeoutOrNull(750L) { host.displayedState.first { it === target } } != null
+                        },
+                    )
                     if (!drawn || host.store.uiState.value !== expected || !current()) {
                         runCatching { reply.onResult(ticket, false, null, "Unconfirmed") }
                         return@launch
@@ -328,7 +334,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 host.store, host.currentScreen(), host.transport.ownerSession.value,
                 id, operation, target, privateTab, commit,
             ) { tab ->
-                host.pageSharing.permitsSelection(tab) && host.webViewPool.retainedPage(tab) != null
+                if (tab.id == host.store.uiState.value.activeTabId) {
+                    host.pageSharing.permitsSelection(tab) && host.webViewPool.retainedPage(tab) != null
+                } else {
+                    host.pageSharing.permitsTabTarget(tab)
+                }
             } == true
         }
 
@@ -662,12 +672,28 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun openDownloadsManager() {
-        runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+        val alphaFiles = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            setPackage(NATIVE_FILES_PACKAGE)
+        }
+        val openedAlpha = runCatching {
+            if (alphaFiles.resolveActivity(packageManager) != null) {
+                startActivity(alphaFiles)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!openedAlpha) {
+            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }.onFailure {
+                Toast.makeText(this, "No downloads app available.", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     companion object {
         const val ACTION_OS_SETTINGS_OPEN = "ai.alphacompute.os.settings.OPEN"
         const val OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings"
+        const val NATIVE_FILES_PACKAGE = "ai.alphacompute.native.files"
         const val EXTRA_SETTINGS_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val ROUTE_PASSWORDS = "passwords"
     }
@@ -676,15 +702,21 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         pendingSearch?.cancel()
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            if (verified.parseTarget()?.isBrowserSearch() != true) {
+            val target = verified.parseTarget()
+            if (target?.requiresLiveOwner() != true) {
                 BrowserAgentOpenHandler.apply(store, verified, existingWindow = existingWindow)
+                return
+            }
+            val immediateOwner = transport.ownerSession.value?.takeIf { verified.matchesSession(it) }
+            if (!target.isBrowserSearch() && immediateOwner != null && AlphaCrossAppIntents.isUnlocked(this)) {
+                BrowserAgentOpenHandler.apply(store, verified, immediateOwner, existingWindow = existingWindow)
                 return
             }
             pendingSearch = lifecycleScope.launch {
                 try {
                     val owner = store.awaitSearchOwner(verified::matchesSession)
                     if (owner != null && AlphaCrossAppIntents.isUnlocked(this@BrowserActivity)) {
-                        BrowserAgentOpenHandler.apply(store, verified, owner)
+                        BrowserAgentOpenHandler.apply(store, verified, owner, existingWindow = existingWindow)
                     } else {
                         verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                     }

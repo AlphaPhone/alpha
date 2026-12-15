@@ -11,10 +11,13 @@ import android.Manifest;
 import android.app.Notification;
 import android.content.Context;
 import android.content.pm.ServiceInfo;
+import android.media.AudioManager;
 import android.os.Looper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -46,6 +49,42 @@ public final class AlphaOverlayReadAloudForegroundTest {
         assertTrue((types & ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) != 0);
     }
 
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    @Test
+    public void aCallDuringSynthesisStopsTheReplyAndDoesNotPlayItsLateAnswer() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var service = Robolectric.buildService(AlphaFloatingOverlayService.class).create();
+        var audio = service.get().getSystemService(AudioManager.class);
+        var handler = shadowOf(Looper.getMainLooper());
+        var client = AlphaFloatingOverlayController.shared(service.get()).chatClientForTest();
+        var calls = new ArrayList<String>();
+        var pending = new AtomicReference<Consumer<JSONObject>>();
+        var previous = audio.getMode();
+        try {
+            handler.idle();
+            client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+                calls.add(method);
+                if ("synthesizeLocal".equals(method)) pending.set(resolve);
+                else resolve.accept(new JSONObject());
+                return true;
+            });
+            assertTrue(client.speakText("The meeting is at four."));
+            assertTrue(client.isVoicePlaybackActive());
+            audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            handler.idle();
+            assertFalse(client.isVoiceActivityActive());
+            audio.setMode(AudioManager.MODE_NORMAL);
+            handler.idle();
+            pending.get().accept(new JSONObject(Map.of("playbackId", "retired")));
+            assertFalse(client.isVoiceActivityActive());
+            assertEquals(List.of("synthesizeLocal", "cancel", "stopPlayback"), calls);
+        } finally {
+            service.destroy();
+            client.setSpeechDispatchForTest(null);
+            audio.setMode(previous);
+        }
+    }
+
     // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
     @Test
     public void replacementPreservesTheConversationButLosingTheCurrentHostReleasesCapture() {
@@ -54,6 +93,7 @@ public final class AlphaOverlayReadAloudForegroundTest {
         var client = AlphaFloatingOverlayController.shared(first.get()).chatClientForTest();
         var calls = new ArrayList<String>();
         client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             resolve.accept("startRecording".equals(method)
                 ? new JSONObject(Map.of("recordingId", id, "status", "recording")) : new JSONObject());

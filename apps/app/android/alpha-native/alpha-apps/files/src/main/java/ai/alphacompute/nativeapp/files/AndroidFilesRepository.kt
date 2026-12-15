@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.files
 
+import ai.alphacompute.notifications.NotificationPrivacyFilter
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
@@ -24,6 +25,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
@@ -52,7 +54,8 @@ data class TextPreviewLoaded(
 internal class FilesPreviewChanged : IllegalStateException("File changed. Reopen it before renaming.")
 
 object AndroidFilesRepository {
-    private const val MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+    internal const val MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+    private val credentialAssignment = Regex("""(?i)(?:\b|_)(?:password|passcode|pin|token|secret|(?:api|secret|private)[_-]?key)["']?\s*[:=]|\bbearer\s+\S+""")
 
     fun externalRootPath(): String =
         runCatching { Environment.getExternalStorageDirectory().absolutePath }
@@ -252,6 +255,26 @@ object AndroidFilesRepository {
         context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
             uri.takeIf { descriptor.statSize < 0L || entry.sizeBytes == 0L || descriptor.statSize == entry.sizeBytes }
         }
+    }
+
+    // spec/app/files/preview.md, "Story: Look at a file"
+    internal suspend fun readListedText(entry: FileEntry): TextPreviewLoaded? = withContext(Dispatchers.IO) {
+        val path = entry.path ?: return@withContext null
+        if (!entry.isListedText || entry.previewIdentity == null) return@withContext null
+        runCatching {
+            if (requestedEntry(path) != entry) return@runCatching null
+            val bytes = openLocalFile(entry)?.use { input ->
+                val data = ByteArray(entry.sizeBytes.toInt())
+                DataInputStream(input).readFully(data)
+                if (input.read() != -1 || Os.fstat(input.fd).identity() != entry.previewIdentity) return@runCatching null
+                data
+            } ?: return@runCatching null
+            val text = bytes.decodeToString(throwOnInvalidSequence = true)
+            if (text.any { it.isISOControl() && it !in "\n\t\r" } || NotificationPrivacyFilter.isSensitiveText(text) ||
+                credentialAssignment.containsMatchIn(text) || requestedEntry(path) != entry
+            ) return@runCatching null
+            TextPreviewLoaded(text, truncated = false)
+        }.getOrNull()
     }
 
     suspend fun readTextPreview(context: Context, entry: FileEntry): TextPreviewLoaded? =
@@ -563,7 +586,7 @@ object AndroidFilesRepository {
         val kind = FilesOrganizer.classifyKind(file.name, mime, isDir)
         val identity = if (kind == FileKind.IMAGE || kind == FileKind.PDF) previewIdentity(file.absolutePath) else null
         val count = if (isDir) runCatching { file.list()?.size }.getOrNull() else null
-        return FileEntry(
+        val entry = FileEntry(
             id = "file:${file.absolutePath}",
             name = file.name,
             path = file.absolutePath,
@@ -578,6 +601,9 @@ object AndroidFilesRepository {
             isMediaStore = false,
             previewIdentity = identity,
         )
+        if (!entry.isListedText) return entry
+        val listed = previewIdentity(file.absolutePath)?.takeIf { it.size == entry.sizeBytes } ?: return entry
+        return entry.copy(previewIdentity = listed)
     }
 
     private fun queryDocumentFiles(context: Context, limit: Int): List<FileEntry> {
@@ -652,13 +678,15 @@ object AndroidFilesRepository {
         return null
     }
 
+    private fun openLocalFile(entry: FileEntry) = entry.path?.let { path ->
+        val file = File(path)
+        if (file.isFile && file.canRead()) runCatching { file.inputStream().forRevision(entry) { fd } }.getOrNull() else null
+    }
+
     private fun openInputStream(context: Context, entry: FileEntry) =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->
             runCatching { context.contentResolver.openInputStream(raw.toUri()) }.getOrNull()
-        } ?: entry.path?.let { path ->
-            val file = File(path)
-            if (file.isFile && file.canRead()) runCatching { file.inputStream().forRevision(entry) { fd } }.getOrNull() else null
-        }
+        } ?: openLocalFile(entry)
 
     private fun openReadOnlyPfd(context: Context, entry: FileEntry): ParcelFileDescriptor? =
         entry.uriString?.takeIf { it.startsWith("content://", ignoreCase = true) }?.let { raw ->

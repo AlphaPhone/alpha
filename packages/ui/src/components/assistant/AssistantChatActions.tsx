@@ -1,7 +1,7 @@
 import { Camera, Image, Paperclip, Plus, Search } from "lucide-react";
-import { type ReactNode, memo, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, memo, useRef, useState } from "react";
 import { Button } from "../Button.tsx";
-import { AttachMediaSheet, type AttachSheetTile } from "../messaging/AttachMediaSheet.tsx";
+import { AttachMediaSheet, type AttachMediaSheetProps, type AttachSheetTile } from "../messaging/AttachMediaSheet.tsx";
 
 type ChatActionsPlacement = "bar" | "sheet" | "comms";
 
@@ -27,6 +27,11 @@ interface ChatActionsSheetProps {
   footerHint?: ReactNode;
 }
 
+function LocalChatActionsSheet(props: ChatActionsSheetProps) {
+  const [open, setOpen] = useState(false);
+  return <ChatActionsSheet {...props} open={open} setOpen={setOpen} />;
+}
+
 /**
  * The + trigger and its unified Alpha bottom sheet. Opened by a touch or click, it returns focus to + without a
  * visible ring when closed by selection; opened from the keyboard, or closed by Escape, the focus ring stays visible.
@@ -37,12 +42,18 @@ function ChatActionsSheet({
   closeLabel,
   sheetDataAttr,
   screen,
+  thin,
+  open,
+  setOpen,
   triggerId,
   disabled,
   tiles,
   footerHint,
-}: ChatActionsSheetProps) {
-  const [open, setOpen] = useState(false);
+}: ChatActionsSheetProps & {
+  open: boolean;
+  setOpen: (next: boolean) => void;
+  thin?: MessageAttachmentsMenuProps["thin"];
+}) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const pointerRef = useRef(false);
 
@@ -58,7 +69,11 @@ function ChatActionsSheet({
   return (
     <>
       <Button
-        ref={triggerRef}
+        ref={thin?.trigger ? (element) => {
+          triggerRef.current = element;
+          return thin.trigger?.ref(element);
+        } : triggerRef}
+        data-alpha-thin-control={thin?.trigger?.["data-alpha-thin-control"]}
         id={triggerId}
         variant="ghost"
         size="icon"
@@ -86,6 +101,7 @@ function ChatActionsSheet({
         closeLabel={closeLabel}
         sheetDataAttr={sheetDataAttr}
         screen={screen}
+        thinClose={thin?.close}
         menuRole
         menuLabel={label}
         tiles={wrap(tiles)}
@@ -107,7 +123,7 @@ export function AssistantChatActions({ triggerId, disabled, onAttach, onSearch }
     ...(onSearch ? [{ id: "search", label: "Search chat", icon: <Search aria-hidden className="size-5 text-primary" />, onSelect: onSearch }] : []),
   ];
   return (
-    <ChatActionsSheet
+    <LocalChatActionsSheet
       label="Chat actions"
       title="Ask Alpha"
       closeLabel="Close chat actions"
@@ -123,24 +139,28 @@ export function AssistantChatActions({ triggerId, disabled, onAttach, onSearch }
 export interface MessageAttachmentsMenuProps {
   privateSheet?: boolean;
   media?: { camera: () => void; files: () => void };
+  thin?: {
+    readonly open: boolean;
+    readonly onOpen: () => void;
+    readonly onClose: () => void;
+    readonly trigger: { readonly ref: RefCallback<HTMLButtonElement>; readonly "data-alpha-thin-control": string } | undefined;
+    readonly close: AttachMediaSheetProps["thinClose"];
+  } | undefined;
 }
 
 /** The media actions beside a text field, when the current message can use them. Pass a stable `media` object so typing does not draw the sheet trigger again. */
-export const MessageAttachmentsMenu = memo(function MessageAttachmentsMenu({ media, privateSheet }: MessageAttachmentsMenuProps) {
+export const MessageAttachmentsMenu = memo(function MessageAttachmentsMenu({ media, privateSheet, thin }: MessageAttachmentsMenuProps) {
   if (!media) return null;
   const tiles: AttachSheetTile[] = [
     { id: "media", label: "Add media", icon: <Image aria-hidden className="size-5 text-primary" />, onSelect: media.files },
     { id: "camera", label: "Camera", icon: <Camera aria-hidden className="size-5 text-primary" />, onSelect: media.camera },
   ];
-  return (
-    <ChatActionsSheet
-      label="Message attachments"
-      title="Add to message"
-      closeLabel="Close message attachments"
-      sheetDataAttr="messages"
-      screen={privateSheet ? "withheld" : undefined}
-      tiles={tiles}
-      footerHint={<span>Up to 5 pictures per MMS message</span>}
-    />
-  );
+  const sheet: ChatActionsSheetProps = {
+    label: "Message attachments", title: "Add to message", closeLabel: "Close message attachments",
+    sheetDataAttr: "messages", screen: privateSheet && !thin?.close ? "withheld" : undefined,
+    tiles, footerHint: <span>Up to 5 pictures per MMS message</span>,
+  };
+  return thin
+    ? <ChatActionsSheet {...sheet} thin={thin} open={thin.open} setOpen={(next) => next ? thin.onOpen() : thin.onClose()} />
+    : <LocalChatActionsSheet {...sheet} />;
 });

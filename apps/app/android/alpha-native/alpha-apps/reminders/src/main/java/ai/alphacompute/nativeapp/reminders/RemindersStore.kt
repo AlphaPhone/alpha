@@ -484,7 +484,7 @@ class RemindersStore(
         onPersisted()
         val remoteSnapshot = agentClient.createItem(item)
         if (remoteSnapshot != null) {
-            applyRemoteSnapshot(remoteSnapshot, emptyList())
+            applyRemoteSnapshot(remoteSnapshot, emptyList(), created = item.takeIf { it.dueDate != null })
         }
         return _uiState.value.items.firstOrNull { it.id == item.id } ?: item
     }
@@ -505,11 +505,24 @@ class RemindersStore(
         return true
     }
 
+    private fun keepLocalFiring(local: ReminderItem, remote: ReminderItem, zone: ZoneId): Boolean {
+        if (local.notifiedAtMs == null) return false
+        if (local.revision == remote.revision) {
+            return ReminderTimeMath.alertTriggerMs(local, zone) == ReminderTimeMath.alertTriggerMs(remote, zone)
+        }
+        return remote.notifiedAtMs == null && !local.completed && !remote.completed &&
+            local.createdAtMs == remote.createdAtMs && local.history == remote.history &&
+            local.dueDate == remote.dueDate && local.dueMinute == remote.dueMinute &&
+            local.alertMinutes == remote.alertMinutes && local.recurrence == remote.recurrence &&
+            local.snoozedUntilMs == remote.snoozedUntilMs
+    }
+
     private fun retireBanner(before: ReminderItem, after: ReminderItem?) {
         val occurrence = before.notifiedAtMs
         val replaced = occurrence != null && after?.notifiedAtMs != null &&
             !ReminderAlarmContract.matchesBanner(after, before.revision, occurrence)
-        if (after == null || replaced) alarmScheduler.cancel(before.id)
+        if (after == null) alarmScheduler.cancel(before.id)
+        else if (replaced) alarmScheduler.cancel(after)
     }
 
     suspend fun updateReminder(
@@ -985,12 +998,13 @@ class RemindersStore(
     private fun applyRemoteSnapshot(
         snapshot: RemindersSnapshot,
         scheduledTasks: List<ScheduledReminderTask>,
+        created: ReminderItem? = null,
     ) {
         if (!sourceCurrent()) return
         val now = nowProvider()
         val zone = zoneProvider()
         val (localItems, byId) = persistence.atomic {
-            commitRemote(snapshot, scheduledTasks, now, zone)
+            commitRemote(snapshot, scheduledTasks, now, zone, created)
         } ?: run {
             if (sourceCurrent()) refreshFromPersistence(notice = null)
             return
@@ -1021,6 +1035,7 @@ class RemindersStore(
         scheduledTasks: List<ScheduledReminderTask>,
         now: Long,
         zone: ZoneId,
+        created: ReminderItem?,
     ): Pair<Map<String, ReminderItem>, Map<String, ReminderItem>>? {
         val prior = persistence.loadRevisions()
         if (snapshot.version < prior.version) return null
@@ -1037,6 +1052,10 @@ class RemindersStore(
             ) lists[id] = local
         }
         val localItems = persistence.loadItems().associateBy { it.id }
+        if (created != null && (created.id in prior.items ||
+                localItems[created.id]?.copy(notifiedAtMs = null) != created ||
+                snapshot.items.singleOrNull { it.id == created.id }?.matchesCreation(created) != true)
+        ) return null
         val deletedTaskIds = snapshot.deletedAgentTaskIds.toSet()
         val byId = LinkedHashMap<String, ReminderItem>()
         for (item in snapshot.items) {
@@ -1051,11 +1070,10 @@ class RemindersStore(
                     ((acknowledged == null && local.agentTaskId == null) ||
                         (acknowledged != null && local.revision > acknowledged))
                 ) byId[local.id] = local
-            } else if (local.revision == remote.revision && local.notifiedAtMs != null &&
-                ReminderTimeMath.alertTriggerMs(local, zone) == ReminderTimeMath.alertTriggerMs(remote, zone)) {
-                byId[local.id] = remote.copy(notifiedAtMs = local.notifiedAtMs)
             } else if (local.revision > remote.revision) {
                 byId[local.id] = local
+            } else if ((created?.id == local.id && local.notifiedAtMs != null) || keepLocalFiring(local, remote, zone)) {
+                byId[local.id] = remote.copy(notifiedAtMs = local.notifiedAtMs)
             }
         }
         mergeTasksIntoMap(byId, scheduledTasks, deletedTaskIds, now, zone)

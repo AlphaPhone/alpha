@@ -106,6 +106,22 @@ Omit site names to list the entire catalog. The command imports QA code from the
 
 In a disposable Android emulator with ADB enabled, forward the local port with `adb -s emulator-5554 reverse tcp:4319 tcp:4319` using its actual serial. Open a returned URL in the test browser, use demo sign-in, and keep approval prompts with the person. Remove that forwarding with `adb -s emulator-5554 reverse --remove tcp:4319` when done.
 
+### Shared weather API
+
+Start the local provider from the same trusted checkout or unpacked emulator bundle as the websites.
+
+```sh
+node "$VIBESTACK_EMULATORS_DIR/emulators/providers.ts" open-meteo --json
+```
+
+In another terminal at Alpha’s root, set `OPEN_METEO_BASE_URL` to the loopback origin printed in `environment`. Use its actual port in the command below.
+
+```sh
+OPEN_METEO_BASE_URL=http://127.0.0.1:4321 pnpm --filter @repo/agent test test/contacts-weather.test.ts
+```
+
+The same test uses Alpha’s local fixture by default. With the shared provider running, it maps this origin to Alpha’s existing `ALPHA_WEATHER_BASE_URL` for one agent instance and keeps both fallback endpoints on loopback. It checks a two-day forecast and an unknown location through `WEATHER_LOOKUP`. To use the same provider from a local Alpha agent, set `ALPHA_WEATHER_BASE_URL` to that loopback origin in the agent process. Stop the provider with Ctrl+C.
+
 ## Operating Alpha
 
 APK builds, emulator HOME-role tests, an AOSP image boot, real integrations
@@ -121,6 +137,17 @@ from the view in front. A named press or fill uses that view's own handler
 and expires when the observed visit changes. The screen story defines
 the rules for withheld views, secrets and owner review.
 [Screen awareness story](spec/app/assistant/context.md#story-let-my-agent-see-the-screen-in-front-and-work-its-controls)
+
+For a keyboard check, capture Ask Alpha while the prompt is still in the
+editor. The input and Send button should sit above the visible keyboard.
+Minimize the sheet to capture the result separately. On the API 36 lab
+emulator with gesture navigation and HeliBoard, Core from `ab413fed8d`
+and standalone apps from `84b2c7db67` shared the lab signing key. Ask
+Alpha listed **Search reminders**, filled it with **Cosmos** and pressed
+**Clear**. On the narrow Calendar screen it refused the absent **Search
+events** button. It opened **Choose date: December**, named the month
+and year fields, filled **Calendar year** with **2027**, pressed
+**Previous month** and closed the panel. No event was saved.
 
 On Android 35, the debug Core from `fe892f885c` was verified and installed
 with the lab signer. The floating pill drew over the Files permission screen.
@@ -447,7 +474,7 @@ unanswered review, a refusal or a changed foreground cannot pass.
 | `live-telegram-unlinked` | Telegram sign-in unavailable with an empty phone number | Ask Alpha withholds setup controls and leaves the field empty |
 | `live-camera-preview` | Synthetic emulator camera in Photo mode with both lenses available | Ask Alpha identifies Video and Switch camera without capturing an image |
 | `live-camera-timer` | Synthetic Photo preview with Timer off | Cycles the timer through 3s and 10s and restores Off without taking a photo |
-| `live-maps-style` | Dark map with empty, unfocused Search and no place selected | Switches to the light map and back, fills Search with Orchid and clears it without submitting or taking keyboard focus |
+| `live-maps-style` | Empty, unfocused Search on the main map with no place selected | Identifies Search and Search Maps, fills Search with Orchid, confirms Clear search, and clears it without submitting or taking keyboard focus |
 | `live-maps-name` | Long-press the map to show an unsaved Dropped Pin with Rename visible | Opens Rename. Review the Place name fill with Orchard and cancellation. Checks the unchanged, unsaved pin. |
 
 The three unlinked journeys write only a report. They cover privacy on
@@ -469,7 +496,7 @@ previous reply must still be readable above the composer. The editor must focus 
 must open before the first keystroke, without a second tap. The driver leaves navigation and
 keyboard preferences untouched.
 
-For a demonstration, use the fifth typing capture from `live-maps-style`
+For a demonstration, use the fourth typing capture from `live-maps-style`
 or the sixth from `live-files-tools`. Both show the filled field in the
 app behind Ask Alpha, the next request and the software keyboard. The
 keyboard can show its own dismiss and language controls beside Android's

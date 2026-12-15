@@ -83,17 +83,22 @@ object BrowserPageExtractionCodec {
           const fields = document.querySelectorAll('input[type=search],input[role=searchbox],form[role=search] input[type=text]');
           if (late()) return null;
           if (!fields.length) return {missing:true};
+          let collapsed = null;
           for (const field of fields) {
             if (late()) return null;
             const form = field.form;
             if (!form || field.disabled || field.readOnly || !/^(q|search|query)$/.test(field.name) ||
-                !/^(search|text)$/.test(field.type) || field.closest('[hidden],[inert],[data-secret]') || !shown(field)) continue;
+                !/^(search|text)$/.test(field.type) || field.closest('[hidden],[inert],[data-secret]')) continue;
             if (form.method !== 'get' || (form.target && form.target !== '_self')) continue;
             const target = new URL(form.action, location.href);
-            if (target.origin === location.origin && !target.username && !target.password && !target.search && !target.hash)
-                return {address:target.href, field:field.name};
+            if (target.origin !== location.origin || target.username || target.password || target.search || target.hash) continue;
+            const candidate = {address:target.href, field:field.name};
+            if (shown(field)) return candidate;
+            if (!collapsed && (field.type === 'search' || field.getAttribute('role') === 'searchbox' || field.closest('form[role=search]'))) {
+              collapsed = candidate;
+            }
           }
-          return null;
+          return collapsed || {missing:true};
         })()
     """.trimIndent()
 
@@ -620,6 +625,9 @@ class BrowserWebViewPool(
                             managed.pendingSearch
                         ) {
                             managed.pendingSearch = false
+                            if (isCurrentSearch(tabId, command.seq)) {
+                                onSearchForm(tabId, command.seq, null, null)
+                            }
                         }
                     }, 10_000L)
                 }

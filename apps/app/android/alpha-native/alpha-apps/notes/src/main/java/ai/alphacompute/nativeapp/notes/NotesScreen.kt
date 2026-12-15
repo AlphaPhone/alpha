@@ -294,6 +294,7 @@ internal fun NotesScreen(
     onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
     onUpdateBody: (String, String) -> Unit,
+    onDictateBody: (() -> Unit)? = null,
     onTogglePin: (String) -> Unit,
     onPrepareShare: (NoteEntry) -> NoteEntry? = { it },
     onSetTint: (String, NoteTint) -> Unit,
@@ -313,9 +314,11 @@ internal fun NotesScreen(
     onAppendAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
     onToggleVoiceRecording: (String) -> Unit = {},
     onRecordingAction: (VoiceRecordingUiState, RecordingAction) -> Unit = { _, _ -> },
+    meter: ((VoiceRecordingUiState) -> VoiceRecordingUiState?)? = null,
     onTogglePlayVoiceClip: (VoiceNoteClip) -> Unit = {},
     onSeekVoiceClip: (String, Long) -> Unit = { _, _ -> },
     onTranscribeVoiceClip: (String, String) -> Unit = { _, _ -> },
+    onAddTranscript: (NoteEntry, VoiceNoteClip, NotesEditorVisit) -> Unit = { _, _, _ -> },
     onDeleteVoiceClip: (String, String) -> Unit = { _, _ -> },
     onDismissVoiceStatus: () -> Unit = {},
     onSelectFolder: (String?) -> Unit = {},
@@ -372,6 +375,8 @@ internal fun NotesScreen(
                 voiceRecording = uiState.voiceRecording,
                 voicePlayback = uiState.voicePlayback,
                 transcribingClipId = uiState.transcribingClipId,
+                retryTranscription = uiState.retryTranscription,
+                onAddTranscript = onAddTranscript,
                 voiceStatusMessage = uiState.voiceStatusMessage,
                 onOverflowChange = onEditorMenuChange,
                 reportControl = { control, coordinates, current -> onControlPlaced(control, editor.visit, coordinates, current) },
@@ -380,6 +385,7 @@ internal fun NotesScreen(
                 onBack = onCloseEditor,
                 onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
                 onUpdateBody = { onUpdateBody(editingNote.id, it) },
+                onDictateBody = onDictateBody,
                 onTogglePin = { onTogglePin(editingNote.id) },
                 onPrepareShare = onPrepareShare,
                 onSetTint = { onSetTint(editingNote.id, it) },
@@ -396,6 +402,7 @@ internal fun NotesScreen(
                 onAppendAlphaAnalysis = { ready?.let(onAppendAlphaAnalysis) },
                 onToggleVoiceRecording = { onToggleVoiceRecording(editingNote.id) },
                 onRecordingAction = onRecordingAction,
+                meter = meter,
                 onTogglePlayVoiceClip = onTogglePlayVoiceClip,
                 onSeekVoiceClip = onSeekVoiceClip,
                 onTranscribeVoiceClip = { clipId -> onTranscribeVoiceClip(editingNote.id, clipId) },
@@ -827,34 +834,30 @@ private fun NotesHomeScreen(
                                                 onClick = onToggleLayoutMode,
                                             )
                                         }
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = palette.divider,
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                        )
+                                        NotesOverflowMenuItem(
+                                            label = when {
+                                                accountSelected -> "Phone notes"
+                                                accountAvailable -> "Account notes"
+                                                else -> "Connect to Alpha"
+                                            },
+                                            icon = Icons.Outlined.Description,
+                                            palette = palette,
+                                            onClick = {
+                                                onListModeChange(NotesListMode.LIST)
+                                                onSwitchStorage()
+                                            },
+                                        )
                                     }
                                 }
                         }
                     }
                 }
 
-                if (!isSelecting && !showSearchBar) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (accountSelected) "Account notes" else "On this phone only",
-                            color = palette.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onSwitchStorage) {
-                            Text(
-                                text = when {
-                                    accountSelected -> "See phone notes"
-                                    accountAvailable -> "See account notes"
-                                    else -> "Connect to Alpha"
-                                },
-                            )
-                        }
-                    }
-                }
                 if (!isSelecting && uiState.folders.isNotEmpty()) {
                     val activeFolder = uiState.selectedFolder
                     if (activeFolder != null) {
@@ -1852,6 +1855,8 @@ private fun NoteEditorScreen(
     voiceRecording: VoiceRecordingUiState?,
     voicePlayback: VoicePlaybackUiState,
     transcribingClipId: String?,
+    retryTranscription: String?,
+    onAddTranscript: (NoteEntry, VoiceNoteClip, NotesEditorVisit) -> Unit,
     voiceStatusMessage: String?,
     onOverflowChange: (Boolean) -> Unit,
     reportControl: (NotesScreenControl, LayoutCoordinates, () -> Boolean) -> Unit,
@@ -1860,6 +1865,7 @@ private fun NoteEditorScreen(
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateBody: (String) -> Unit,
+    onDictateBody: (() -> Unit)?,
     onTogglePin: () -> Unit,
     onPrepareShare: (NoteEntry) -> NoteEntry?,
     onSetTint: (NoteTint) -> Unit,
@@ -1876,6 +1882,7 @@ private fun NoteEditorScreen(
     onAppendAlphaAnalysis: () -> Unit,
     onToggleVoiceRecording: () -> Unit,
     onRecordingAction: (VoiceRecordingUiState, RecordingAction) -> Unit,
+    meter: ((VoiceRecordingUiState) -> VoiceRecordingUiState?)?,
     onTogglePlayVoiceClip: (VoiceNoteClip) -> Unit,
     onSeekVoiceClip: (String, Long) -> Unit,
     onTranscribeVoiceClip: (String) -> Unit,
@@ -1892,7 +1899,8 @@ private fun NoteEditorScreen(
             NotesScreenControl.BODY -> "body"
             NotesScreenControl.MOVE_CHIP -> "note-folder-pill"
             NotesScreenControl.ADD_ITEM -> "add-checklist-item"
-            NotesScreenControl.KEEP_RECORDING, NotesScreenControl.STOP_RECORDING -> "voice-recording-banner"
+            NotesScreenControl.KEEP_RECORDING, NotesScreenControl.STOP_RECORDING,
+            NotesScreenControl.PAUSE_RECORDING, NotesScreenControl.RESUME_RECORDING -> "voice-recording-banner"
             is NotesScreenControl.ChecklistField -> control.itemId
             is NotesScreenControl.ChecklistToggle -> control.itemId
             else -> null
@@ -1904,6 +1912,7 @@ private fun NoteEditorScreen(
     val currentFolder = remember(note.folderId, folders) {
         note.folderId?.let { id -> folders.firstOrNull { it.id == id } }
     }
+    var transcript by remember(editor.visit, note) { mutableStateOf<VoiceNoteClip?>(null) }
     val isRecordingThisNote = voiceRecording?.isRecording == true && voiceRecording.noteId == note.id
     val surfaceColor = resolveTintColor(note.tint, palette, forCard = false)
 
@@ -1940,7 +1949,7 @@ private fun NoteEditorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        if (isRecordingThisNote) {
+                        if (isRecordingThisNote && voiceRecording?.damaged != true) {
                             IconButton(onClick = onToggleVoiceRecording) {
                                 Icon(
                                     imageVector = Icons.Rounded.StopCircle,
@@ -1999,7 +2008,13 @@ private fun NoteEditorScreen(
                                         onTogglePin()
                                     },
                                 )
-                                NotesOverflowMenuItem(
+                                if (onDictateBody != null) NotesOverflowMenuItem(
+                                    label = "Dictate text",
+                                    icon = Icons.Outlined.Mic,
+                                    palette = palette,
+                                    onClick = onDictateBody,
+                                )
+                                if (voiceRecording?.damaged != true) NotesOverflowMenuItem(
                                     label = if (isRecordingThisNote) "Stop recording" else "Record voice",
                                     icon = if (isRecordingThisNote) Icons.Rounded.StopCircle else Icons.Outlined.Mic,
                                     palette = palette,
@@ -2312,6 +2327,7 @@ private fun NoteEditorScreen(
                         palette = palette,
                         onStopAndSave = onToggleVoiceRecording,
                         onAction = { onRecordingAction(activeRecording, it) },
+                        meter = meter,
                         onControlPlaced = onControlPlaced,
                     )
                 }
@@ -2383,12 +2399,36 @@ private fun NoteEditorScreen(
                         isTranscribing = transcribingClipId == clip.id,
                         onTogglePlay = { onTogglePlayVoiceClip(clip) },
                         onSeek = { positionMs -> onSeekVoiceClip(clip.id, positionMs) },
-                        onTranscribe = { onTranscribeVoiceClip(clip.id) },
+                        retry = retryTranscription == clip.id,
+                        available = transcribingClipId == clip.id || (transcribingClipId == null && !isRecordingThisNote &&
+                            (!voicePlayback.isPlaying || clip.draftTranscript.isNotEmpty())),
+                        onTranscribe = {
+                            if (clip.draftTranscript.isNotEmpty()) transcript = clip
+                            else onTranscribeVoiceClip(clip.id)
+                        },
                         onDelete = { onDeleteVoiceClip(clip.id) },
                     )
                 }
             }
         }
+    }
+
+    transcript?.let { reviewed ->
+        val cover = remember(editor.visit) { NotesScreenCover.Transcript(editor.visit) }
+        NotesCover(cover, onCoverChanged)
+        AlertDialog(
+            onDismissRequest = { transcript = null },
+            properties = androidx.compose.ui.window.DialogProperties(securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+            title = { Text("Review transcript") },
+            text = { Text(reviewed.draftTranscript, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = {
+                TextButton(onClick = {
+                    transcript = null
+                    onAddTranscript(note, reviewed, editor.visit)
+                }) { Text("Add to note") }
+            },
+            dismissButton = { TextButton(onClick = { transcript = null }) { Text("Cancel") } },
+        )
     }
 
     val ready = editor.readyAnalysis
@@ -2869,8 +2909,17 @@ private fun VoiceRecordingBanner(
     palette: NotesPalette,
     onStopAndSave: () -> Unit,
     onAction: (RecordingAction) -> Unit,
+    meter: ((VoiceRecordingUiState) -> VoiceRecordingUiState?)?,
     onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
 ) {
+    var reading by remember(recording.take) { mutableStateOf(recording) }
+    LaunchedEffect(recording, meter) {
+        if (meter == null || recording.paused) return@LaunchedEffect
+        while (true) {
+            reading = meter(reading) ?: break
+            kotlinx.coroutines.delay(60L)
+        }
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = palette.elevated,
@@ -2900,13 +2949,17 @@ private fun VoiceRecordingBanner(
                     )
                     Text(
                         text = if (recording.paused) "Paused" else "Recording",
+                        modifier = if (recording.recoveredClip != null) Modifier.semantics {
+                            contentDescription = if (recording.damaged) "Damaged recording. Discard only."
+                            else "Recovered recording, paused."
+                        } else Modifier,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.foreground,
                     )
                 }
                 Text(
-                    text = NotesTranscriptionCodec.formatDuration(recording.elapsedMs),
+                    text = NotesTranscriptionCodec.formatDuration(maxOf(recording.elapsedMs, reading.elapsedMs)),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.danger,
@@ -2914,7 +2967,7 @@ private fun VoiceRecordingBanner(
             }
 
             VoiceWaveformStrip(
-                levels = if (recording.paused) recording.levels.map { 0.08f } else recording.levels,
+                levels = if (recording.paused) reading.levels.map { 0.08f } else reading.levels,
                 palette = palette,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2939,11 +2992,15 @@ private fun VoiceRecordingBanner(
                         Text("Discard", color = palette.muted)
                     }
                 }
-                TextButton(
-                    enabled = !recording.resumeBlocked,
-                    onClick = { onAction(if (recording.paused) RecordingAction.RESUME else RecordingAction.PAUSE) },
-                ) { Text(if (recording.paused) "Resume" else "Pause") }
-                Button(
+                if (!recording.damaged) key(recording.take, recording.paused) {
+                    val control = if (recording.paused) NotesScreenControl.RESUME_RECORDING else NotesScreenControl.PAUSE_RECORDING
+                    TextButton(
+                        enabled = !recording.resumeBlocked,
+                        onClick = { onAction(if (recording.paused) RecordingAction.RESUME else RecordingAction.PAUSE) },
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(control, it) },
+                    ) { Text(control.label) }
+                }
+                if (!recording.damaged) Button(
                     onClick = onStopAndSave,
                     modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.STOP_RECORDING, it) },
                     colors = ButtonDefaults.buttonColors(
@@ -3043,6 +3100,8 @@ private fun VoiceClipCard(
     palette: NotesPalette,
     playback: VoicePlaybackUiState,
     isTranscribing: Boolean,
+    retry: Boolean,
+    available: Boolean,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
     onTranscribe: () -> Unit,
@@ -3166,7 +3225,7 @@ private fun VoiceClipCard(
             ) {
                 OutlinedButton(
                     onClick = onTranscribe,
-                    enabled = !isTranscribing,
+                    enabled = available,
                     border = BorderStroke(0.75.dp, palette.border),
                     shape = RoundedCornerShape(999.dp),
                 ) {
@@ -3177,7 +3236,7 @@ private fun VoiceClipCard(
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Transcribing...", color = palette.foreground)
+                        Text("Cancel transcription", color = palette.foreground)
                     } else {
                         Icon(
                             imageVector = Icons.Outlined.GraphicEq,
@@ -3187,7 +3246,12 @@ private fun VoiceClipCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (clip.transcript.isBlank()) "Transcribe" else "Re-transcribe",
+                            text = when {
+                                clip.draftTranscript.isNotEmpty() -> "Review transcript"
+                                retry -> "Try again"
+                                clip.transcript.isBlank() -> "Generate transcript"
+                                else -> "Re-transcribe"
+                            },
                             color = palette.foreground,
                         )
                     }

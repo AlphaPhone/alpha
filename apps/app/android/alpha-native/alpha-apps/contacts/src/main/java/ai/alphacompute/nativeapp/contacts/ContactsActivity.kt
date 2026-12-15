@@ -51,6 +51,7 @@ internal class ContactsTask(application: Application) : AndroidViewModel(applica
     val providerDispatcher = Dispatchers.IO.limitedParallelism(1)
     var writing by mutableStateOf(false)
     var opened = false
+    var returnToCaller = false
 }
 
 class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
@@ -112,11 +113,18 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                             uiState.selectedContactId != null ||
                             uiState.searchQuery.isNotEmpty(),
                     ) {
+                        if (writing) return@BackHandler
                         when {
                             uiState.pendingDeleteContactId != null -> store.cancelDeleteContact()
                             uiState.pendingDisambiguation != null -> store.dismissDisambiguation()
-                            uiState.draft != null -> store.closeDraft()
-                            uiState.selectedContactId != null -> store.closeDetail()
+                            uiState.draft != null -> {
+                                val hadDetail = uiState.selectedContactId != null
+                                if (store.closeDraft() && task.returnToCaller && !hadDetail) finish()
+                            }
+                            uiState.selectedContactId != null -> {
+                                store.closeDetail()
+                                if (task.returnToCaller) finish()
+                            }
                             uiState.searchQuery.isNotEmpty() -> store.updateSearch("")
                         }
                     }
@@ -141,7 +149,12 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                                 store.openContact(contact.id)
                             }
                         },
-                        onCloseDetail = store::closeDetail,
+                        onCloseDetail = {
+                            if (!writing) {
+                                store.closeDetail()
+                                if (task.returnToCaller) finish()
+                            }
+                        },
                         onToggleFavorite = { id ->
                             lifecycleScope.launch { performWrite(uiState) { store.toggleFavorite(id) } }
                         },
@@ -151,14 +164,26 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                         onDraftPhoneKindChange = store::updateDraftPhoneKind,
                         onDraftEmailKindChange = store::updateDraftEmailKind,
                         onDraftToggleFavorite = store::toggleDraftFavorite,
-                        onCloseDraft = { store.closeDraft(it) },
+                        onCloseDraft = { visit ->
+                            if (!writing && store.closeDraft(visit) && task.returnToCaller && uiState.selectedContactId == null) {
+                                finish()
+                            }
+                        },
                         onSaveDraft = { visit ->
-                            lifecycleScope.launch { performWrite(uiState) { store.saveDraft(visit) != null } }
+                            lifecycleScope.launch {
+                                if (performWrite(uiState) { store.saveDraft(visit) != null } && task.returnToCaller) {
+                                    finish()
+                                }
+                            }
                         },
                         onRequestDelete = { store.requestDeleteContact(it) },
                         onCancelDelete = store::cancelDeleteContact,
                         onConfirmDelete = { id ->
-                            lifecycleScope.launch { performWrite(uiState) { store.confirmDeleteContact(id) } }
+                            lifecycleScope.launch {
+                                if (performWrite(uiState) { store.confirmDeleteContact(id) } && task.returnToCaller) {
+                                    finish()
+                                }
+                            }
                         },
                         onSelectDisambiguation = { store.selectDisambiguatedContact(it) },
                         onDismissDisambiguation = store::dismissDisambiguation,
@@ -301,6 +326,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+            task.returnToCaller = false
             ContactsAgentOpenHandler.apply(store, verified)
             return
         }
@@ -312,11 +338,17 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
             emailExtra = intent.getStringExtra(ContactsContract.Intents.Insert.EMAIL),
             companyExtra = intent.getStringExtra(ContactsContract.Intents.Insert.COMPANY),
             notesExtra = intent.getStringExtra(ContactsContract.Intents.Insert.NOTES),
-        ) ?: return
+        )
+        if (parsed == null) {
+            task.returnToCaller = false
+            return
+        }
 
         if (!store.acceptsExternalNavigation()) return
+        val shouldReturn = intent.getBooleanExtra(ContactsIntentParser.EXTRA_FINISH_ON_SAVE_COMPLETED, false)
         when (parsed.mode) {
             ParsedContactsIntent.Mode.PICK_CONTACT -> {
+                task.returnToCaller = false
                 store.setPickerMode(true)
             }
             ParsedContactsIntent.Mode.INSERT_CONTACT -> {
@@ -328,10 +360,33 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
                     prefillCompany = parsed.prefillCompany,
                     prefillNotes = parsed.prefillNotes,
                 )
+                task.returnToCaller = shouldReturn
             }
             ParsedContactsIntent.Mode.VIEW_CONTACT -> {
                 store.setPickerMode(false)
-                parsed.contactId?.let { store.openContact(it) }
+                val opened = parsed.contactId?.let { store.openContact(it) } == true
+                task.returnToCaller = shouldReturn && opened
+            }
+            ParsedContactsIntent.Mode.SHOW_OR_CREATE_CONTACT -> {
+                store.setPickerMode(false)
+                if (!store.uiState.value.permissions.readContacts) {
+                    task.returnToCaller = false
+                    return
+                }
+                val matchedId = store.findContactIdByPhone(parsed.prefillPhone)
+                val opened = if (matchedId != null) {
+                    store.openContact(matchedId)
+                } else {
+                    store.openNewContactDraft(
+                        prefillName = parsed.prefillName,
+                        prefillPhone = parsed.prefillPhone,
+                        prefillEmail = parsed.prefillEmail,
+                        prefillCompany = parsed.prefillCompany,
+                        prefillNotes = parsed.prefillNotes,
+                    )
+                    true
+                }
+                task.returnToCaller = shouldReturn && opened
             }
         }
     }

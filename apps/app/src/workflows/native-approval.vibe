@@ -6,6 +6,7 @@ import { type WorkflowApproval, type WorkflowApprovalOffer, type WorkflowRun, ty
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import * as Listing from "../../gen/app__workflows__list.effect.vibe"
+import { sameNoticeVisit } from "../../gen/app__workflows__approvals.effect.vibe"
 import { say } from "../notices/index.vibe"
 import { Agent } from "../platform/index.vibe"
 import { Device, registered } from "../platform/index.vibe"
@@ -44,7 +45,10 @@ function sameOwner(first: NoticeOwnerIdentity, current: Partial<NoticeOwnerIdent
 }
 
 function sameSession(first: Session, current: Session | null | undefined): boolean {
-  return current != null && current.epoch === first.epoch && sameOwner(first.owner, current.owner)
+  return current != null && sameNoticeVisit(
+    { ...first.owner, scope: first.scope, epoch: first.epoch },
+    { ...current.owner, scope: current.scope, epoch: current.epoch },
+  )
 }
 
 export service ApprovalPresentation {
@@ -198,7 +202,12 @@ const opening = started(effect {
   const shown = Stream.filter(Stream.concat(Stream.fromEffect(device.showing()), device.visible), (visible) => visible)
   const ready = Stream.catch(Stream.filter(life.changes, (status) => status.available && status.state === "running"), () => Stream.empty)
   const exposed = Stream.filter(Stream.changes(Stream.map(layers.changes, (state) => !Layers.pageInert(state))), (open) => open)
-  const signals = Stream.merge(taps, Stream.merge(Stream.as(shown, undefined), Stream.as(Stream.merge(Stream.as(ready, undefined), Stream.as(exposed, undefined)), undefined)))
+  const listingReady = Stream.filter(Stream.changes(Stream.map(listing.changes,
+    (state) => state.place.tag === "ListingRows" && !state.sheet)), (ready) => ready)
+  const chatClear = Stream.filter(Stream.changes(Stream.map(shell.changes, (state) => state.assistant === "Bar")), (clear) => clear)
+  const available = Stream.merge(Stream.as(ready, undefined), Stream.as(exposed, undefined))
+  const uncovered = Stream.merge(Stream.as(listingReady, undefined), Stream.as(chatClear, undefined))
+  const signals = Stream.merge(taps, Stream.merge(Stream.as(shown, undefined), Stream.merge(available, uncovered)))
   const clearView = effect {
     const place = try listing.get()
     return (try device.showing()) && (try shell.get()).assistant === "Bar" && !Layers.pageInert(try layers.get()) && place.place.tag === "ListingRows" && !place.sheet

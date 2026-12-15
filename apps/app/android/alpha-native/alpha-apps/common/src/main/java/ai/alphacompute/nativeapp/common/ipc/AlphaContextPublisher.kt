@@ -568,7 +568,7 @@ class AlphaContextPublisher(
         flushPendingLocked()
     }
 
-    fun publish(snapshot: ForegroundContextSnapshot, topSinceNanos: Long = 0L) {
+    fun publish(snapshot: ForegroundContextSnapshot, topSinceNanos: Long = 0L, force: Boolean = false) {
         val targetView = snapshot.view.ifBlank { view }
         val encoded = EncodedSnapshot(
             topSinceNanos = topSinceNanos,
@@ -581,11 +581,24 @@ class AlphaContextPublisher(
         val shouldDispatch = synchronized(lock) {
             foreground = true
             pending = encoded
-            lastDelivered != encoded
+            if (force) lastDelivered = null
+            force || lastDelivered != encoded
         }
         if (shouldDispatch) {
             dispatch { flushPendingLocked() }
         }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    internal fun protectCurrentVisit(topSinceNanos: Long) {
+        synchronized(lock) {
+            val current = pending ?: return
+            if (!foreground || current.topSinceNanos != topSinceNanos || current.sensitive) return
+            pending = current.copy(route = "/", snapshotJson = "{}", sensitive = true)
+            lastDelivered = null
+            clearPending = clearPending ?: Clear.WITHDRAW
+        }
+        dispatch { flushPendingLocked() }
     }
 
     fun clear(release: Boolean = false) {

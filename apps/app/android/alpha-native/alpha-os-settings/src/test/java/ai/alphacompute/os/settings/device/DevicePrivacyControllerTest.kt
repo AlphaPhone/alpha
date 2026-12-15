@@ -665,6 +665,17 @@ class DevicePrivacyControllerTest {
 
     @Test
     fun cellularSecurityBitmaskAndSimStateMappingMatchAospContract() {
+        val framework2g = TelephonyManager.NETWORK_TYPE_BITMASK_GSM or
+            TelephonyManager.NETWORK_TYPE_BITMASK_GPRS or TelephonyManager.NETWORK_TYPE_BITMASK_EDGE or
+            TelephonyManager.NETWORK_TYPE_BITMASK_1xRTT or (1L shl 3) or (1L shl 10)
+        assertEquals(framework2g, CellularSecurityPolicy.NETWORK_TYPE_BITMASK_2G)
+        assertNull(CellularSecurityPolicy.usableAllowedMask(null))
+        assertNull(CellularSecurityPolicy.usableAllowedMask(-1L))
+        assertNull(CellularSecurityPolicy.usableAllowedMask(TelephonyManager.NETWORK_TYPE_BITMASK_UNKNOWN))
+        assertFalse(CellularSecurityPolicy.is2gDisabledInBitmask(0L))
+        assertNull(CellularSecurityPolicy.usableAllowedMask(
+            CellularSecurityPolicy.applyDisable2gBitmask(framework2g, disable2g = true),
+        ))
         val lteAndNrMask = TelephonyManager.NETWORK_TYPE_BITMASK_LTE or
             TelephonyManager.NETWORK_TYPE_BITMASK_NR
         val fullMask = lteAndNrMask or CellularSecurityPolicy.NETWORK_TYPE_BITMASK_2G

@@ -30,7 +30,6 @@ import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemSettingsPages;
 import android.Manifest;
 import android.app.ActivityOptions;
-import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
@@ -49,7 +48,6 @@ import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
-import android.service.notification.StatusBarNotification;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
@@ -61,14 +59,13 @@ import com.getcapacitor.JSObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -457,11 +454,16 @@ public final class AlphaCorePluginDispatch {
         String resolvedCaller = (callingPackage == null || callingPackage.isBlank())
             ? AlphaIpcContract.CORE_PACKAGE
             : callingPackage;
-        if (("ElizaDirectLlm".equals(pluginName)
-            || "ElizaDirectVoice".equals(pluginName)
-            || ("AlphaLocalLlm".equals(pluginName) && "setMode".equals(method) && args.has("directConfig")))
+        boolean modeChange = "AlphaLocalLlm".equals(pluginName) && "setMode".equals(method);
+        boolean direct = "ElizaDirectLlm".equals(pluginName) || "ElizaDirectVoice".equals(pluginName);
+        if ((direct || modeChange && args.has("directConfig"))
             && !AlphaPlatformBrokerService.isDirectConfigControlAllowed(resolvedCaller)) {
             reject.accept("UNAUTHORIZED", "Direct provider key controls require Alpha Settings.");
+            return true;
+        }
+        // spec/app/account/provider.md, "Erasing Alpha leaves no key and no provider, and refuses every answer still in flight"
+        if ((direct || modeChange) && AlphaDirectConfigStore.resetPending(appContext)) {
+            reject.accept("UNAVAILABLE", "Provider settings are unavailable during reset.");
             return true;
         }
         switch (pluginName) {
@@ -516,7 +518,7 @@ public final class AlphaCorePluginDispatch {
             }
             case "ElizaNotifications" -> {
                 boolean settingsOnly = switch (method) {
-                    case "notificationApps", "notificationHistory", "setNotificationPolicy", "resumeCrossApp",
+                    case "crossAppStatus", "notificationApps", "notificationHistory", "setNotificationPolicy", "resumeCrossApp",
                          "pauseCrossApp", "clearNotificationHistory" -> true;
                     default -> false;
                 };
@@ -530,7 +532,20 @@ public final class AlphaCorePluginDispatch {
                     reject.accept("LOCKED", "Unlock the phone to review notification settings");
                     return true;
                 }
-                handleNotifications(appContext, method, args, resolve, reject);
+                if (settingsOnly) {
+                    var currentVisit = AlphaNotificationOwner.currentVisit();
+                    handleNotifications(appContext, method, args, result -> {
+                        if (!AlphaAssistActivity.unlocked(appContext)) {
+                            reject.accept("LOCKED", "Unlock the phone to review notification settings");
+                        } else if (!currentVisit.getAsBoolean()) {
+                            reject.accept("UNAVAILABLE", "Notification settings are no longer available");
+                        } else {
+                            resolve.accept(result);
+                        }
+                    }, reject);
+                } else {
+                    handleNotifications(appContext, method, args, resolve, reject);
+                }
                 return true;
             }
             case "ElizaPasswords" -> {
@@ -558,7 +573,14 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "AlphaHostedDigestDelivery" -> {
-                handleHostedDigestDelivery(appContext, method, args, resolve, reject);
+                if (!AlphaIpcContract.CORE_PACKAGE.equals(callingPackage) && !"ai.alphacompute.workflows".equals(callingPackage)
+                    && !"ai.alphacompute.native.workflows".equals(callingPackage)) {
+                    reject.accept("UNAUTHORIZED", "Digest delivery requires Workflows");
+                } else if (!AlphaAssistActivity.unlocked(appContext)) {
+                    reject.accept("LOCKED", "Unlock the phone to review digests");
+                } else {
+                    handleHostedDigestDelivery(appContext, method, args, resolve, reject);
+                }
                 return true;
             }
             case "AlphaInboxNotices" -> {
@@ -693,13 +715,11 @@ public final class AlphaCorePluginDispatch {
                     resolve.accept(AlphaDirectConfigStore.readVoiceSummaryJson(context));
                 case "saveVoiceConfig", "setDirectVoiceConfig" -> {
                     JSONObject config = AlphaDirectConfigStore.saveVoice(context, options);
-                    AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
                 case "clearVoiceConfig", "clearVoiceConfigIfCurrent" -> {
                     JSONObject config = AlphaDirectConfigStore.clearVoice(
                         context, "clearVoiceConfig".equals(method) ? null : options);
-                    AlphaAgentService.onDirectConfigChanged(context);
                     resolve.accept(new JSONObject().put("ok", true).put("config", config));
                 }
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaDirectVoice method: " + method);
@@ -1203,7 +1223,6 @@ public final class AlphaCorePluginDispatch {
         }
         try {
             switch (method) {
-                case "workflowPresentationCapabilities" -> resolve.accept(jsonPair("protocol", 2));
                 case "status" -> {
                     JSONObject out = new JSONObject();
                     JSONArray channels = new JSONArray();
@@ -1265,46 +1284,6 @@ public final class AlphaCorePluginDispatch {
                     }
                     resolve.accept(jsonPair("opened", opened));
                 }
-                case "list" -> {
-                    JSONArray items = new JSONArray();
-                    boolean locked = !AlphaAssistActivity.unlocked(context);
-                    String label = context.getString(R.string.app_name);
-                    StatusBarNotification[] rows = manager.getActiveNotifications();
-                    Arrays.sort(rows, Comparator.comparingLong(StatusBarNotification::getPostTime).reversed());
-                    for (StatusBarNotification row : rows) {
-                        Notification n = row.getNotification();
-                        boolean hidden = locked || n.visibility == Notification.VISIBILITY_SECRET;
-                        String id = row.getKey() + ":" + row.getPostTime();
-                        JSONObject item = new JSONObject();
-                        item.put("id", id);
-                        item.put("revision", id);
-                        item.put("source", "own");
-                        item.put("kind", "other");
-                        item.put("appLabel", label);
-                        item.put("title", hidden
-                            ? label + " notification"
-                            : NotificationMirrorPolicy.bounded(n.extras.getCharSequence(Notification.EXTRA_TITLE), NotificationMirrorPolicy.TITLE_LIMIT));
-                        item.put("text", hidden
-                            ? (locked ? "Unlock to view" : "Content hidden")
-                            : NotificationMirrorPolicy.bounded(
-                                n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT, n.extras.getCharSequence(Notification.EXTRA_TEXT)),
-                                NotificationMirrorPolicy.TEXT_LIMIT
-                            ));
-                        item.put("at", row.getPostTime());
-                        item.put("clearable", row.isClearable());
-                        item.put("canOpen", !hidden && n.contentIntent != null);
-                        items.put(item);
-                    }
-                    try {
-                        JSONArray external = AlphaNotificationsPlugin.MIRROR.list(context);
-                        for (int i = 0; i < external.length(); i++) {
-                            items.put(external.get(i));
-                        }
-                    } catch (Exception ignored) {
-                    }
-                    resolve.accept(new JSONObject().put("items", items).put("scope", "alpha-phone"));
-                }
-                case "pendingWorkflowTap" -> resolve.accept(new JSONObject());
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaNotifications method: " + method);
             }
         } catch (Exception failed) {
@@ -1458,11 +1437,21 @@ public final class AlphaCorePluginDispatch {
         Context context,
         String method,
         JSONObject options,
-        Consumer<JSONObject> resolve,
+        Consumer<JSONObject> deliver,
         BiConsumer<String, String> reject
     ) {
         try {
-            HostedDigestDelivery delivery = HostedDigestDelivery.get();
+            HostedDigestDelivery delivery = HostedDigestDelivery.running();
+            if (delivery == null) {
+                reject.accept("UNAVAILABLE", "Hosted digest delivery is unavailable");
+                return;
+            }
+            var visit = delivery.visit();
+            visit.check();
+            Consumer<JSONObject> resolve = result -> {
+                visit.check();
+                deliver.accept(result);
+            };
             switch (method) {
                 case "read" -> {
                     JSONObject snapshot = delivery.read();
@@ -1478,7 +1467,7 @@ public final class AlphaCorePluginDispatch {
                         reject.accept("INVALID", "Invalid digest view");
                         return;
                     }
-                    delivery.syncManual(lease);
+                    delivery.syncManual(lease, visit);
                     resolve.accept(new JSONObject());
                 }
                 case "setBackground" -> {
@@ -1491,14 +1480,10 @@ public final class AlphaCorePluginDispatch {
                         reject.accept("INVALID", "Invalid digest view");
                         return;
                     }
-                    delivery.setBackground(enabled, lease);
+                    delivery.setBackground(enabled, lease, visit);
                     resolve.accept(new JSONObject());
                 }
                 case "enableNotifications" -> {
-                    if (!AlphaAssistActivity.unlocked(context)) {
-                        reject.accept("LOCKED", "Unlock Alpha to open digest notification settings");
-                        return;
-                    }
                     String lease = options.optString("lease", "");
                     if (!lease.matches("[a-f0-9-]{36}")) {
                         reject.accept("INVALID", "Invalid digest view");
@@ -1511,23 +1496,18 @@ public final class AlphaCorePluginDispatch {
                         .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     if (granted) intent.putExtra(Settings.EXTRA_CHANNEL_ID, HostedDigestNotices.CHANNEL);
+                    visit.check();
                     context.startActivity(intent);
-                    delivery.refreshNotices();
+                    HostedDigestDelivery.refreshNotices();
                     resolve.accept(new JSONObject());
                 }
                 case "settleNotice" -> {
-                    String token = options.optString("token", "");
-                    if (!token.matches("[a-f0-9-]{36}")) {
-                        reject.accept("INVALID", "Invalid digest notice");
+                    var receipt = HostedDigestDelivery.Settlement.parse(options);
+                    if (receipt == null) {
+                        reject.accept("INVALID", "Invalid digest notice or view");
                         return;
                     }
-                    String lease = options.has("questionLease") && !options.isNull("questionLease")
-                        ? options.optString("questionLease", null) : null;
-                    if (lease != null && !lease.matches("[a-f0-9-]{36}")) {
-                        reject.accept("INVALID", "Invalid digest question lease");
-                        return;
-                    }
-                    delivery.settleNotice(token, lease);
+                    delivery.settleNotice(receipt, visit);
                     resolve.accept(new JSONObject());
                 }
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported AlphaHostedDigestDelivery method: " + method);
@@ -1638,29 +1618,15 @@ public final class AlphaCorePluginDispatch {
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
+        if ("read".equals(method) || "readEid".equals(method)) {
+            reject.accept("UNAUTHORIZED", "Carrier identifiers require the Settings visit.");
+            return;
+        }
         if (!AlphaAssistActivity.unlocked(context)) {
-            reject.accept("LOCKED", "Unlock Alpha before reading carrier setup.");
+            reject.accept("LOCKED", "Unlock Alpha before opening carrier settings.");
             return;
         }
         switch (method) {
-            case "read" -> {
-                try {
-                    resolve.accept(readCarrierSetup(context));
-                } catch (RuntimeException unavailable) {
-                    reject.accept("UNAVAILABLE", "Carrier setup is unavailable.");
-                }
-            }
-            case "readEid" -> {
-                try {
-                    EuiccManager esim = context.getSystemService(EuiccManager.class);
-                    JSObject result = esim == null
-                        ? AlphaCarrierSetupPlugin.field(() -> { throw new UnsupportedOperationException(); })
-                        : AlphaCarrierSetupPlugin.field(esim::getEid);
-                    resolve.accept(result);
-                } catch (RuntimeException unavailable) {
-                    reject.accept("UNAVAILABLE", "EID is unavailable.");
-                }
-            }
             case "openSettings" -> {
                 String page = options.optString("page", "");
                 String[] actions = AlphaCarrierSetupPlugin.settingsActions(page, Build.VERSION.SDK_INT);
@@ -1679,7 +1645,26 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
-    private static JSObject readCarrierSetup(Context context) {
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    public static JSONObject readCarrierSetup(Context context, String caller, boolean eidOnly, BooleanSupplier current) {
+        if (!"ai.alphacompute.settings".equals(caller) && !AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(caller)) {
+            throw new SecurityException();
+        }
+        if (!current.getAsBoolean()) throw new SecurityException();
+        JSObject result;
+        if (eidOnly) {
+            EuiccManager esim = context.getSystemService(EuiccManager.class);
+            result = esim == null
+                ? AlphaCarrierSetupPlugin.field(() -> { throw new UnsupportedOperationException(); })
+                : AlphaCarrierSetupPlugin.field(esim::getEid);
+        } else {
+            result = readCarrierFields(context, current);
+        }
+        if (result == null || !current.getAsBoolean()) throw new SecurityException();
+        return result;
+    }
+
+    private static JSObject readCarrierFields(Context context, BooleanSupplier current) {
         JSObject out = new JSObject();
         out.put("status", "ready");
         out.put("aospImage", AlphaImageCapability.verified(context));
@@ -1715,6 +1700,7 @@ public final class AlphaCorePluginDispatch {
             final int slot = index;
             JSObject row = new JSObject();
             row.put("slotIndex", slot);
+            if (!current.getAsBoolean()) return null;
             row.put("imei", AlphaCarrierSetupPlugin.field(() -> phone.getImei(slot)));
             row.put("simState", AlphaCarrierSetupPlugin.field(() -> carrierSimState(phone.getSimState(slot))));
             slots.put(row);
@@ -1731,6 +1717,7 @@ public final class AlphaCorePluginDispatch {
             if (manager == null) {
                 subscriptions.put("status", "unavailable");
             } else {
+                if (!current.getAsBoolean()) return null;
                 List<SubscriptionInfo> active = manager.getActiveSubscriptionInfoList();
                 subscriptions.put("status", active == null ? "unavailable" : "available");
                 if (active != null) {
@@ -1742,6 +1729,7 @@ public final class AlphaCorePluginDispatch {
                         row.put("embedded", sub.isEmbedded());
                         row.put("carrier", AlphaCarrierSetupPlugin.field(sub::getCarrierName));
                         row.put("name", AlphaCarrierSetupPlugin.field(sub::getDisplayName));
+                        if (!current.getAsBoolean()) return null;
                         row.put("iccid", AlphaCarrierSetupPlugin.field(sub::getIccId));
                         TelephonyManager line = phone == null ? null : phone.createForSubscriptionId(id);
                         row.put("operator", line == null ? carrierUnavailable() : AlphaCarrierSetupPlugin.field(line::getNetworkOperatorName));

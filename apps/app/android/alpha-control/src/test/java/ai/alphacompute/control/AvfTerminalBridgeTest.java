@@ -148,6 +148,38 @@ public final class AvfTerminalBridgeTest {
     }
 
     @Test
+    public void androidCapabilityBitsIdentifyEachVmTypeIndependently() {
+        FakeEnvironment env = new FakeEnvironment();
+        env.avfFeature = false;
+        env.kvmDevice = false;
+        AvfTerminalBridge bridge = new AvfTerminalBridge(env);
+
+        env.capabilities = 1;
+        AvfTerminalBridge.Status protectedOnly = bridge.probe();
+        assertEquals(AvfTerminalBridge.Availability.READY, protectedOnly.availability());
+        assertTrue(protectedOnly.protectedVmSupported());
+        assertFalse(protectedOnly.nonProtectedVmSupported());
+
+        env.capabilities = 2;
+        AvfTerminalBridge.Status nonProtectedOnly = bridge.probe();
+        assertEquals(AvfTerminalBridge.Availability.READY, nonProtectedOnly.availability());
+        assertFalse(nonProtectedOnly.protectedVmSupported());
+        assertTrue(nonProtectedOnly.nonProtectedVmSupported());
+    }
+
+    @Test
+    public void publicFeatureAloneAllowsTerminalLaunchWithoutClaimingVmCapabilities() {
+        FakeEnvironment env = new FakeEnvironment();
+        env.capabilities = 0;
+        env.kvmDevice = false;
+        AvfTerminalBridge.LaunchOutcome outcome = new AvfTerminalBridge(env).prepareAndLaunch(() -> true);
+
+        assertTrue(outcome.launched());
+        assertFalse(outcome.status().protectedVmSupported());
+        assertFalse(outcome.status().nonProtectedVmSupported());
+    }
+
+    @Test
     public void missingPackageAndUnsupportedHardwareRefuseCleanlyAndSupportPropertyFallback() {
         FakeEnvironment env = new FakeEnvironment();
         env.capabilities = 0;

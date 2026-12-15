@@ -25,7 +25,7 @@ public final class AlphaDriveReviewTest {
 
     private static final class Session implements AlphaHeadlessReviewCoordinator.ReviewPresenter {
         final List<JSONObject> requests = new ArrayList<>();
-        final CompletableFuture<AgentChannel.Response> prepare = new CompletableFuture<>();
+        final List<CompletableFuture<AgentChannel.Response>> prepares = new ArrayList<>();
         final AlphaDriveReview review;
         boolean live = true;
         String title, detail, visibleId, dismissed;
@@ -35,12 +35,19 @@ public final class AlphaDriveReviewTest {
             review = new AlphaDriveReview(TURN, ROOM, () -> live, (method, path, body) -> {
                 assertEquals("POST", method);
                 assertEquals("/api/alpha-runtime/drive-review", path);
+                JSONObject req;
                 try {
-                    requests.add(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                    req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                    requests.add(req);
                 } catch (Exception invalid) {
                     throw new AssertionError(invalid);
                 }
-                return requests.size() == 1 ? prepare : CompletableFuture.completedFuture(null);
+                if ("prepare".equals(req.optString("phase"))) {
+                    CompletableFuture<AgentChannel.Response> future = new CompletableFuture<>();
+                    prepares.add(future);
+                    return future;
+                }
+                return CompletableFuture.completedFuture(null);
             }, this);
         }
 
@@ -59,17 +66,34 @@ public final class AlphaDriveReviewTest {
         }
 
         String answer(JSONObject card, boolean changed) throws Exception {
+            assertFalse("Expected pending prepare RPC", prepares.isEmpty());
             String raw = card.toString();
             String digest = AlphaHeadlessDeviceActionClient.sha256Hex(raw);
             JSONObject response = new JSONObject().put("card", changed ? raw + " " : raw).put("digest", digest);
-            prepare.complete(new AgentChannel.Response(200, response.toString().getBytes(StandardCharsets.UTF_8)));
+            prepares.get(prepares.size() - 1).complete(
+                new AgentChannel.Response(200, response.toString().getBytes(StandardCharsets.UTF_8)));
             return digest;
+        }
+
+        void answerStatus(int status) {
+            assertFalse("Expected pending prepare RPC", prepares.isEmpty());
+            prepares.get(prepares.size() - 1).complete(
+                new AgentChannel.Response(status, "{}".getBytes(StandardCharsets.UTF_8)));
         }
     }
 
+    private static JSONObject steps(JSONObject... entries) throws Exception {
+        JSONArray array = new JSONArray();
+        for (JSONObject entry : entries) array.put(entry);
+        return new JSONObject().put("type", "steps").put("steps", array);
+    }
+
+    private static JSONObject stepEntry(String name, String status) throws Exception {
+        return new JSONObject().put("name", name).put("label", "Drive").put("status", status);
+    }
+
     private static JSONObject step(String name, String status) throws Exception {
-        return new JSONObject().put("type", "steps").put("steps", new JSONArray()
-            .put(new JSONObject().put("name", name).put("label", "Drive").put("status", status)));
+        return steps(stepEntry(name, status));
     }
 
     private static JSONObject card(String name) throws Exception {
@@ -224,5 +248,135 @@ public final class AlphaDriveReviewTest {
             s.tap.accept(null);
             assertFalse(s.requests.get(1).getBoolean("approved"));
         }
+    }
+
+    @Test public void formatsHumanReadableCardsWithoutInternalNoise() throws Exception {
+        Session list = offer("DRIVE_LIST_FILES", new JSONObject()
+            .put("action", "list_files")
+            .put("accountId", "d0456832-1111-2222-3333-444455556666")
+            .put("limit", 25));
+        assertEquals("List Drive files", list.title);
+        assertEquals("Account: owner@example.test\nLimit: up to 25 items", list.detail);
+        assertFalse(list.detail.contains("accountId"));
+        assertFalse(list.detail.contains("action ="));
+        assertFalse(list.detail.contains("d0456832"));
+
+        Session search = offer("DRIVE_SEARCH_FILES", new JSONObject()
+            .put("action", "search_files")
+            .put("accountId", "connection-1")
+            .put("query", "Q4 budget\nPublic link")
+            .put("limit", 10));
+        assertEquals("Search Drive", search.title);
+        assertTrue(search.detail.contains("Account: owner@example.test"));
+        assertTrue(search.detail.contains("Search: Q4 budget Public link"));
+        assertTrue(search.detail.contains("Limit: up to 10 items"));
+        assertFalse(search.detail.contains("\nPublic link"));
+    }
+
+    @Test public void supportsSequentialMultiStepDriveCardsInOneTurnWithoutDuplicatePrepares() throws Exception {
+        Session s = new Session();
+        // Step 1: search files
+        s.review.onProgress(step("DRIVE_SEARCH_FILES", "running"));
+        assertEquals(1, s.requests.size());
+        JSONObject searchCard = card("DRIVE_SEARCH_FILES").put("parameters", new JSONObject()
+            .put("accountId", "connection-1").put("query", "Q4 roadmap").put("limit", 10));
+        String digest1 = s.answer(searchCard, false);
+        assertEquals("Search Drive", s.title);
+        Consumer<Boolean> firstTap = s.tap;
+
+        // Approve Step 1
+        firstTap.accept(true);
+        assertEquals(2, s.requests.size());
+        assertEquals("decide", s.requests.get(1).getString("phase"));
+        assertEquals(digest1, s.requests.get(1).getString("digest"));
+        assertTrue(s.requests.get(1).getBoolean("approved"));
+
+        // Repeated progress events while Step 1 is still running must NOT issue a duplicate prepare.
+        s.review.onProgress(step("DRIVE_SEARCH_FILES", "running"));
+        s.review.onProgress(new JSONObject().put("type", "tool").put("name", "DRIVE_SEARCH_FILES"));
+        assertEquals(2, s.requests.size());
+
+        // Step 1 completes and Step 2 (read file) begins in the same turn.
+        s.review.onProgress(steps(
+            stepEntry("DRIVE_SEARCH_FILES", "done"),
+            stepEntry("DRIVE_READ_FILE", "running")));
+        assertEquals(3, s.requests.size());
+        assertEquals("prepare", s.requests.get(2).getString("phase"));
+        assertEquals("DRIVE_READ_FILE", s.requests.get(2).getString("action"));
+
+        JSONObject readCard = card("DRIVE_READ_FILE").put("parameters", new JSONObject()
+            .put("accountId", "connection-1").put("fileId", "doc1"));
+        String digest2 = s.answer(readCard, false);
+        assertEquals("Read Drive file", s.title);
+
+        // Stale tap from Card #1 must never settle Card #2.
+        firstTap.accept(false);
+        assertEquals(3, s.requests.size());
+
+        // Approve Step 2
+        s.tap.accept(true);
+        assertEquals(4, s.requests.size());
+        assertEquals("decide", s.requests.get(3).getString("phase"));
+        assertEquals("DRIVE_READ_FILE", s.requests.get(3).getString("action"));
+        assertEquals(digest2, s.requests.get(3).getString("digest"));
+        assertTrue(s.requests.get(3).getBoolean("approved"));
+    }
+
+    @Test public void supportsSameActionTwiceInOneTurnAfterFirstStepCompletes() throws Exception {
+        Session s = new Session();
+        s.review.onProgress(step("DRIVE_READ_FILE", "running"));
+        JSONObject firstCard = card("DRIVE_READ_FILE").put("parameters", new JSONObject()
+            .put("accountId", "connection-1").put("fileId", "doc1"));
+        s.answer(firstCard, false);
+        s.tap.accept(true);
+        assertEquals(2, s.requests.size());
+
+        // Second DRIVE_READ_FILE in the same turn after first finishes.
+        s.review.onProgress(steps(
+            stepEntry("DRIVE_READ_FILE", "done"),
+            stepEntry("DRIVE_READ_FILE", "running")));
+        assertEquals(3, s.requests.size());
+        assertEquals("prepare", s.requests.get(2).getString("phase"));
+        assertEquals("DRIVE_READ_FILE", s.requests.get(2).getString("action"));
+        JSONObject secondCard = card("DRIVE_READ_FILE").put("parameters", new JSONObject()
+            .put("accountId", "connection-1").put("fileId", "doc2"));
+        String digest2 = s.answer(secondCard, false);
+        assertTrue(s.detail.contains("doc2"));
+        s.tap.accept(true);
+        assertEquals(4, s.requests.size());
+        assertEquals(digest2, s.requests.get(3).getString("digest"));
+    }
+
+    @Test public void decliningFirstCardBlocksSubsequentCardsAndNonReviewed409DoesNotWedgeTurn() throws Exception {
+        // Declining Step 1 closes the review for the rest of the turn.
+        Session declined = new Session();
+        declined.review.onProgress(step("DRIVE_SEARCH_FILES", "running"));
+        declined.answer(card("DRIVE_SEARCH_FILES").put("parameters", new JSONObject()
+            .put("accountId", "connection-1").put("query", "budget")), false);
+        declined.tap.accept(false);
+        assertEquals(2, declined.requests.size());
+        assertFalse(declined.requests.get(1).getBoolean("approved"));
+        declined.review.onProgress(steps(
+            stepEntry("DRIVE_SEARCH_FILES", "done"),
+            stepEntry("DRIVE_READ_FILE", "running")));
+        assertEquals(2, declined.requests.size());
+
+        // A 409 for a step with no review card (e.g. direct DRIVE_SHOW_DRIVE) must not wedge a later reviewed step.
+        Session directThenRead = new Session();
+        directThenRead.review.onProgress(step("DRIVE_SHOW_DRIVE", "running"));
+        assertEquals(1, directThenRead.requests.size());
+        directThenRead.answerStatus(409);
+        assertNull(directThenRead.tap);
+        directThenRead.review.onProgress(step("DRIVE_SHOW_DRIVE", "running"));
+        assertEquals(1, directThenRead.requests.size());
+        directThenRead.review.onProgress(steps(
+            stepEntry("DRIVE_SHOW_DRIVE", "done"),
+            stepEntry("DRIVE_READ_FILE", "running")));
+        assertEquals(2, directThenRead.requests.size());
+        directThenRead.answer(card("DRIVE_READ_FILE").put("parameters", new JSONObject()
+            .put("accountId", "connection-1").put("fileId", "doc1")), false);
+        assertNotNull(directThenRead.tap);
+        directThenRead.review.close();
+        assertEquals(directThenRead.visibleId, directThenRead.dismissed);
     }
 }

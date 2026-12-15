@@ -32,7 +32,7 @@ export type SettingsGeneralPageProps = SettingsAndroidProps &
     /** Opens a page that hangs from this one. */
     onOpen?: (page: SettingsPageName) => void;
     /** Binds a row to the mounted page it opens and its place on return. */
-    generalOpen?: (name: "display" | "phone", row: number) => SettingsPageProps["backRef"];
+    generalOpen?: (name: "carrier" | "display" | "phone", row: number) => SettingsPageProps["backRef"];
     /** Alpha runs on the phone itself, so Android settings and Erase all data can be offered here. */
     onPhone?: boolean;
     /** Whether Carrier & SIM setup is shown on this host. */
@@ -71,13 +71,18 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
   const displayButton = generalOpen?.("display", displayRow);
   const phoneRow = 4;
   const phoneButton = image ? generalOpen?.("phone", phoneRow) : undefined;
+  const carrierRow = 13;
+  const carrierButton = onPhone && showCarrier ? generalOpen?.("carrier", carrierRow) : undefined;
   const android = { starting, onAndroid };
   return (
     <SettingsPage title="General" told={told} onBack={onBack} backLabel="Back to Settings" backLayer="settings-top" actions={actions}>
       {said ? <SettingsResetNotice said={said} /> : null}
       {showCarrier ? (
         <ListGroup>
-          <SettingsNavRow title="Carrier & SIM setup" data-screen-label="Carrier & SIM setup" detail="IMEI, SIM status and activation" icon={<CardSim />} onOpen={onOpen && (() => onOpen("carrier"))} {...at(13)} />
+          <SettingsNavRow title="Carrier & SIM setup" data-screen-label="Carrier & SIM setup" detail="IMEI, SIM status and activation" icon={<CardSim />}
+            data-story='spec/app/settings/index.md, "Story: Find a setting and come back"' data-quint="open"
+            ref={carrierButton} data-alpha-thin-control={carrierButton ? "settings-carrier" : undefined}
+            onOpen={onOpen && (() => onOpen("carrier"))} {...at(carrierRow)} />
         </ListGroup>
       ) : null}
       <ListGroup>

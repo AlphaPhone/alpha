@@ -5,6 +5,8 @@ import ai.alphacompute.os.settings.account.AccountBillingController
 import ai.alphacompute.os.settings.bridge.AndroidSettingsPlatformBridge
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import ai.alphacompute.os.settings.byok.AlphaByokKeyStore
+import ai.alphacompute.os.settings.byok.ConfirmedTextKey
+import ai.alphacompute.os.settings.bridge.CorePluginReply
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -29,13 +31,8 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
         if (isUpgradeTrigger && prefs.isUpgradePromptedV1()) {
             return
         }
-        val hasByokFile = AlphaByokKeyStore.hasConfiguredKeysFile(appContext)
-        val alreadyConfiguredLocal = AlphaOobePolicy.isDeviceAlreadyConfigured(
-            signedIn = false,
-            hasByokKey = hasByokFile,
-            hasInstalledLocalModel = false,
-            cachedConfiguredFlag = prefs.isDeviceConfiguredFlag(),
-        )
+        val keys = AlphaByokKeyStore.forAndroid(appContext)
+        val alreadyConfiguredLocal = keys.mayUseSetupFlag() && prefs.isDeviceConfiguredFlag()
         if (prefs.isOobeCompleted() || alreadyConfiguredLocal) {
             if (!prefs.isOobeCompleted() && alreadyConfiguredLocal) {
                 prefs.setOobeCompleted(completed = true, completedAtMs = System.currentTimeMillis())
@@ -59,14 +56,19 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
                 } else if (!awaitUserSetupComplete(systemAdapter)) {
                     return@launch
                 }
-                val liveConfigured = checkLiveCoreConfigured(bridge)
+                val reviewed = keys.confirmedTextKey()
+                val liveConfigured = checkLiveCoreConfigured(bridge, reviewed)
+                if (reviewed != null && !liveConfigured.ownKey) {
+                    runCatching { keys.forgetSelection(reviewed) }
+                }
                 val shouldLaunch = evaluateAndApplyTrigger(
                     action = action,
                     prefs = prefs,
                     systemAdapter = systemAdapter,
-                    hasByokKey = hasByokFile,
-                    liveSignedIn = liveConfigured.first,
-                    liveInstalledLocalModel = liveConfigured.second,
+                    hasByokKey = liveConfigured.ownKey && reviewed != null && keys.confirmedTextKey() == reviewed,
+                    liveSignedIn = liveConfigured.signedIn,
+                    liveInstalledLocalModel = liveConfigured.installed,
+                    useConfiguredFlag = keys.mayUseSetupFlag(),
                 )
                 if (shouldLaunch) {
                     val welcome = Intent(AlphaOobeContract.ACTION_WELCOME_SETUP)
@@ -106,21 +108,38 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
             return systemAdapter.isUserSetupComplete()
         }
 
+        internal data class SetupStatus(val signedIn: Boolean, val installed: Boolean, val ownKey: Boolean)
+
+        private fun CorePluginReply?.unavailable() = this == null ||
+            !ok && (disconnected || errorCode == "DISCONNECTED" || errorCode == "BROKER_ERROR")
+
+        // spec/app/account/provider.md, "Story: Restart or erase"
         internal suspend fun checkLiveCoreConfigured(
             bridge: SettingsPlatformBridge,
-        ): Pair<Boolean, Boolean> = withTimeoutOrNull(LIVE_PROBE_TIMEOUT_MS) {
-            bridge.start()
-            val signInRaw = runCatching {
-                bridge.signInCall("status", """{"environment":"production"}""")
-            }.getOrNull()
-            val signedIn = AccountBillingController.parseSignInStatus(signInRaw).signedIn
-
-            val localReply = runCatching {
-                bridge.corePluginCall("AlphaLocalLlm", "status", "{}")
-            }.getOrNull()
-            val installedLocal = localReply?.ok == true && hasInstalledLocalModel(localReply.result)
-            signedIn to installedLocal
-        } ?: (false to false)
+            reviewed: ConfirmedTextKey? = null,
+        ): SetupStatus {
+            var own = reviewed != null
+            var installed = false
+            var signedIn = false
+            withTimeoutOrNull(LIVE_PROBE_TIMEOUT_MS) {
+                bridge.start()
+                val local = runCatching { bridge.corePluginCall("AlphaLocalLlm", "status", "{}") }.getOrNull()
+                val mode = local?.result?.str("mode")
+                installed = local?.ok == true && (mode == "local" || mode == null) && hasInstalledLocalModel(local.result)
+                if (reviewed != null && !local.unavailable()) {
+                    own = local?.ok == true && mode == "own-key"
+                    if (own) {
+                        val current = runCatching { bridge.corePluginCall("ElizaDirectLlm", "getConfig", "{}") }.getOrNull()
+                        own = current.unavailable() || (current?.ok == true && reviewed.matches(current.result))
+                    }
+                }
+                val signInRaw = runCatching {
+                    bridge.signInCall("status", """{"environment":"production"}""")
+                }.getOrNull()
+                signedIn = AccountBillingController.parseSignInStatus(signInRaw).signedIn
+            }
+            return SetupStatus(signedIn, installed, own)
+        }
 
         internal fun hasInstalledLocalModel(
             result: ai.alphacompute.os.settings.bridge.SettingsJsonValue.Obj?,
@@ -155,13 +174,14 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
             liveSignedIn: Boolean,
             liveInstalledLocalModel: Boolean,
             nowMs: Long = System.currentTimeMillis(),
+            useConfiguredFlag: Boolean = true,
         ): Boolean {
             val isUpgrade = AlphaOobePolicy.isUpgradeAction(action)
             val alreadyConfigured = AlphaOobePolicy.isDeviceAlreadyConfigured(
                 signedIn = liveSignedIn,
                 hasByokKey = hasByokKey,
                 hasInstalledLocalModel = liveInstalledLocalModel,
-                cachedConfiguredFlag = prefs.isDeviceConfiguredFlag(),
+                cachedConfiguredFlag = useConfiguredFlag && prefs.isDeviceConfiguredFlag(),
             )
             if (alreadyConfigured) {
                 prefs.setDeviceConfiguredFlag(true)

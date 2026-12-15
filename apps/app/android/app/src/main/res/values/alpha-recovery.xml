@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+ <string name="alpha_records_title">Review kept records</string>
+ <string name="alpha_records_reading">Checking records…</string>
+ <string name="alpha_records_archiving">Archiving records…</string>
+ <string name="alpha_records_confirm">Archive and restart</string>
+ <string name="alpha_records_close">Close review</string>
+ <string name="alpha_records_failed">Alpha could not confirm the recovery. Close this review and try again.</string>
+ <string name="alpha_records_archived">Records archived. Check the agent in Account.</string>
+ <string name="alpha_records_requested">Records archived. Alpha requested a restart.</string>
+ <string name="alpha_records_unknown">Archive unconfirmed. Restart your phone.</string>
+ <plurals name="alpha_records_kept">
+  <item quantity="one">The agent kept %1$d record after a storage failure. Archiving moves it aside on this phone so the agent can start again.</item>
+  <item quantity="other">The agent kept %1$d records after a storage failure. Archiving moves them aside on this phone so the agent can start again.</item>
+ </plurals>
+</resources>

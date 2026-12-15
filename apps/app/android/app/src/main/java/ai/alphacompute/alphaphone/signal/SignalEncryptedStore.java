@@ -89,8 +89,31 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         int pniRegistrationId,
         String aciIdentityKeyPairBase64,
         String pniIdentityKeyPairBase64,
-        long lastSyncAt
+        long lastSyncAt,
+        String storageKeyBase64,
+        long storageManifestVersion
     ) {
+        public AccountState(
+            String aci,
+            String pni,
+            String number,
+            int deviceId,
+            String deviceName,
+            String password,
+            String profileKeyBase64,
+            int aciRegistrationId,
+            int pniRegistrationId,
+            String aciIdentityKeyPairBase64,
+            String pniIdentityKeyPairBase64,
+            long lastSyncAt
+        ) {
+            this(
+                aci, pni, number, deviceId, deviceName, password, profileKeyBase64,
+                aciRegistrationId, pniRegistrationId, aciIdentityKeyPairBase64,
+                pniIdentityKeyPairBase64, lastSyncAt, null, 0L
+            );
+        }
+
         public boolean isLinked() {
             return aci != null && !aci.isBlank()
                 && password != null && !password.isBlank()
@@ -98,6 +121,69 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 && aciIdentityKeyPairBase64 != null && !aciIdentityKeyPairBase64.isBlank();
         }
     }
+
+    private enum NameSource { PROFILE, CONTACT_SYNC, SYSTEM, NICKNAME }
+
+    private record DirectoryName(String text, NameSource source) {
+        private static final DirectoryName EMPTY = new DirectoryName(null, NameSource.PROFILE);
+
+        static DirectoryName from(ContactDirectoryEntry entry) {
+            return entry == null ? EMPTY : entry.name();
+        }
+
+        static DirectoryName read(JSONObject obj) {
+            String text = sanitizeDisplayName(optNullableString(obj, "displayName"));
+            if (text == null) return EMPTY;
+            NameSource source = switch (obj.optString("nameSource", "")) {
+                case "PROFILE" -> NameSource.PROFILE;
+                case "CONTACT_SYNC" -> NameSource.CONTACT_SYNC;
+                case "NICKNAME" -> NameSource.NICKNAME;
+                default -> NameSource.SYSTEM;
+            };
+            return new DirectoryName(text, source);
+        }
+
+        DirectoryName withContact(String name) {
+            return name == null || source == NameSource.NICKNAME ? this : new DirectoryName(name, NameSource.CONTACT_SYNC);
+        }
+
+        DirectoryName withStorage(SignalStorageService.StorageContact contact) {
+            String candidate = contact.bestDisplayName();
+            // The owner can delete a nickname even when the peer has no other name.
+            if (candidate == null && source == NameSource.NICKNAME) return EMPTY;
+            String name = sanitizeDisplayName(candidate);
+            if (name == null) return this;
+            if (contact.nickname() != null) return new DirectoryName(name, NameSource.NICKNAME);
+            if (contact.systemName() != null) return new DirectoryName(name, NameSource.SYSTEM);
+            return source == NameSource.CONTACT_SYNC ? this : new DirectoryName(name, NameSource.PROFILE);
+        }
+
+        DirectoryName withProfile(String name) {
+            return name == null || source != NameSource.PROFILE ? this : new DirectoryName(name, NameSource.PROFILE);
+        }
+    }
+
+    /** Encrypted contact directory cache entry (keyed by normalized lowercase bare ACI). */
+    record ContactDirectoryEntry(
+        String aci,
+        String number,
+        DirectoryName name,
+        String profileKeyBase64,
+        SignalThumbnail thumbnail,
+        String thumbnailSource,
+        long profileFetchedAt
+    ) {
+        String displayName() { return name.text(); }
+    }
+
+    /** Candidate peer whose Signal profile/avatar should be fetched via {@code AuthProfilesService}. */
+    record ProfileRefreshCandidate(
+        String aci,
+        byte[] profileKey,
+        boolean needsName,
+        boolean needsAvatar,
+        long lastFetchedAt
+    ) {}
 
     /** Persisted Signal conversation summary and settings. */
     public record ChatRecord(
@@ -398,12 +484,24 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         JSONObject toPublicJson(SignalEncryptedStore ownerStore) throws JSONException {
             // The plugin sends numeric IDs back as Signal target timestamps. Preserve the
             // opaque server GUID separately for deduplication and existing readers.
+            String resolvedSenderName = senderName;
+            if (ownerStore != null && "inbound".equals(direction)
+                && isRawIdentifierTitle(resolvedSenderName, chatId, null, null, senderId, null, senderId)) {
+                String lookedUp = ownerStore.resolveContactDisplayName(senderId);
+                if (lookedUp != null) resolvedSenderName = lookedUp;
+            }
+            String resolvedQuoteAuthor = quoteAuthor;
+            if (ownerStore != null && resolvedQuoteAuthor != null && !resolvedQuoteAuthor.isBlank()
+                && isRawIdentifierTitle(resolvedQuoteAuthor, null, null, null, resolvedQuoteAuthor, null, null)) {
+                String lookedUpQuoteAuthor = ownerStore.resolveAuthorLabel(resolvedQuoteAuthor);
+                if (lookedUpQuoteAuthor != null) resolvedQuoteAuthor = lookedUpQuoteAuthor;
+            }
             JSONObject obj = new JSONObject()
                 .put("id", timestamp)
                 .put("messageId", id)
                 .put("chatId", chatId)
                 .put("senderId", senderId)
-                .put("senderName", senderName)
+                .put("senderName", resolvedSenderName)
                 .put("direction", direction)
                 .put("text", text)
                 .put("timestamp", timestamp)
@@ -418,7 +516,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 obj.put("replyTo", replyToTimestamp);
                 obj.put("quote", new JSONObject()
                     .put("id", replyToTimestamp)
-                    .put("author", quoteAuthor == null ? JSONObject.NULL : quoteAuthor)
+                    .put("author", resolvedQuoteAuthor == null ? JSONObject.NULL : resolvedQuoteAuthor)
                     .put("text", quoteText == null ? "" : quoteText));
             }
             if (!reactions.isEmpty()) {
@@ -493,7 +591,14 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private final Map<String, String> senderKeys = new LinkedHashMap<>();
     private final Map<String, ChatRecord> chats = new LinkedHashMap<>();
     private final Map<String, SignalThumbnail> thumbnails = new LinkedHashMap<>();
-    private static final int MAX_THUMBNAILS = 128;
+    private final Map<String, String> thumbnailSources = new LinkedHashMap<>();
+    private final Map<String, ContactDirectoryEntry> contactDirectory = new LinkedHashMap<>();
+    private static final int MAX_THUMBNAILS = 256;
+    private static final int MAX_CONTACT_DIRECTORY = 1000;
+    private static final int MAX_DIRECTORY_THUMBNAILS = 256;
+    private static final int NATIVE_THUMBNAIL_BUDGET_BYTES = 192 * 1024;
+    private static final String THUMBNAIL_SOURCE_SYNC = "sync";
+    private static final String THUMBNAIL_SOURCE_PROFILE = "profile";
     private final Map<String, List<MessageRecord>> messagesByChat = new LinkedHashMap<>();
     private final Map<String, AttachmentRecord> attachmentsById = new LinkedHashMap<>();
     private final List<JSONObject> liveEvents = new ArrayList<>();
@@ -633,12 +738,20 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             requireCurrent();
             AccountState prior = account;
             var previousImages = new LinkedHashMap<>(thumbnails);
-            if (!matchesLinkedDevice(next)) thumbnails.clear();
+            var previousSources = new LinkedHashMap<>(thumbnailSources);
+            var previousDirectory = new LinkedHashMap<>(contactDirectory);
+            if (!matchesLinkedDevice(next)) {
+                thumbnails.clear();
+                thumbnailSources.clear();
+                contactDirectory.clear();
+            }
             account = next;
             try {
                 persistLocked();
             } catch (RuntimeException failed) {
                 thumbnails.putAll(previousImages);
+                thumbnailSources.putAll(previousSources);
+                contactDirectory.putAll(previousDirectory);
                 account = prior;
                 throw failed;
             }
@@ -661,9 +774,45 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 account.pniRegistrationId(),
                 account.aciIdentityKeyPairBase64(),
                 account.pniIdentityKeyPairBase64(),
-                epochMs
+                epochMs,
+                account.storageKeyBase64(),
+                account.storageManifestVersion()
             );
             persistLocked();
+        }
+    }
+
+    /** Persists derived Storage Service key and/or manifest version on the current linked account. */
+    boolean updateAccountStorageState(AccountState expected, String storageKeyBase64, Long manifestVersion) {
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return false;
+            String nextKey = (storageKeyBase64 != null && !storageKeyBase64.isBlank())
+                ? storageKeyBase64.trim()
+                : account.storageKeyBase64();
+            long nextVer = (manifestVersion != null && manifestVersion > account.storageManifestVersion())
+                ? manifestVersion
+                : account.storageManifestVersion();
+            if (Objects.equals(nextKey, account.storageKeyBase64()) && nextVer == account.storageManifestVersion()) {
+                return false;
+            }
+            account = new AccountState(
+                account.aci(),
+                account.pni(),
+                account.number(),
+                account.deviceId(),
+                account.deviceName(),
+                account.password(),
+                account.profileKeyBase64(),
+                account.aciRegistrationId(),
+                account.pniRegistrationId(),
+                account.aciIdentityKeyPairBase64(),
+                account.pniIdentityKeyPairBase64(),
+                account.lastSyncAt(),
+                nextKey,
+                nextVer
+            );
+            persistLocked();
+            return true;
         }
     }
 
@@ -759,11 +908,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             }
             List<AttachmentRecord> safeAttachments = attachments == null ? List.of() : List.copyOf(attachments);
             String initialReceipt = "outbound".equals(direction) ? (read ? "read" : "sent") : "received";
+            String resolvedSenderName = (senderName == null || senderName.isBlank()) ? resolvedChatId : senderName;
+            if ("inbound".equals(direction)
+                && isRawIdentifierTitle(resolvedSenderName, resolvedChatId, null, null, senderId, chatNumber, senderId)) {
+                String knownSender = resolveContactDisplayNameLocked(senderId);
+                if (knownSender != null) resolvedSenderName = knownSender;
+            }
             MessageRecord record = new MessageRecord(
                 resolvedMsgId,
                 resolvedChatId,
                 senderId == null ? "" : senderId,
-                senderName == null || senderName.isBlank() ? resolvedChatId : senderName,
+                resolvedSenderName,
                 direction,
                 text == null ? "" : text,
                 resolvedTs,
@@ -827,9 +982,32 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     chatNumber,
                     senderId
                 );
+            String finalNumber = "group".equals(finalType)
+                ? null
+                : ((chatNumber != null && !chatNumber.isBlank()) ? chatNumber : (prior != null ? prior.number() : null));
+            String finalAci = "group".equals(finalType)
+                ? null
+                : ((chatAci != null && !chatAci.isBlank()) ? chatAci : (prior != null ? prior.aci() : null));
+            String normalizedFinalAci = "group".equals(finalType) ? null : contactAci(finalAci != null ? finalAci : resolvedChatId);
+            if ("direct".equals(finalType) && finalNumber == null && normalizedFinalAci != null) {
+                ContactDirectoryEntry dirEntry = contactDirectory.get(normalizedFinalAci);
+                if (dirEntry != null && dirEntry.number() != null) {
+                    finalNumber = dirEntry.number();
+                }
+            }
+            String cleanSelfAci = account != null ? contactAci(account.aci()) : null;
+            boolean isSelfDirect = "direct".equals(finalType) && cleanSelfAci != null
+                && normalizedFinalAci != null && cleanSelfAci.equals(normalizedFinalAci);
             String finalTitle;
             if (priorHasDisplayName && incomingIsRawId) {
                 finalTitle = prior.title();
+            } else if (!incomingIsRawId && chatTitle != null && !chatTitle.isBlank()) {
+                finalTitle = chatTitle;
+            } else if (isSelfDirect) {
+                finalTitle = "Note to Self";
+            } else if ("direct".equals(finalType) && normalizedFinalAci != null
+                && resolveContactDisplayNameLocked(normalizedFinalAci) != null) {
+                finalTitle = resolveContactDisplayNameLocked(normalizedFinalAci);
             } else if (chatTitle != null && !chatTitle.isBlank()) {
                 finalTitle = chatTitle;
             } else if (prior != null && prior.title() != null && !prior.title().isBlank()) {
@@ -837,12 +1015,16 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             } else {
                 finalTitle = resolvedChatId;
             }
-            String finalNumber = "group".equals(finalType)
-                ? null
-                : ((chatNumber != null && !chatNumber.isBlank()) ? chatNumber : (prior != null ? prior.number() : null));
-            String finalAci = "group".equals(finalType)
-                ? null
-                : ((chatAci != null && !chatAci.isBlank()) ? chatAci : (prior != null ? prior.aci() : null));
+            if ("direct".equals(finalType) && normalizedFinalAci != null && !thumbnails.containsKey(resolvedChatId)) {
+                ContactDirectoryEntry dirEntry = contactDirectory.get(normalizedFinalAci);
+                if (dirEntry != null && dirEntry.thumbnail() != null && thumbnails.size() < MAX_THUMBNAILS) {
+                    thumbnails.put(resolvedChatId, dirEntry.thumbnail());
+                    thumbnailSources.put(
+                        resolvedChatId,
+                        dirEntry.thumbnailSource() != null ? dirEntry.thumbnailSource() : THUMBNAIL_SOURCE_PROFILE
+                    );
+                }
+            }
             long lastTs = prior == null ? resolvedTs : Math.max(prior.lastMessageAt(), resolvedTs);
             String previewText = formatMessagePreview(record);
             String lastText = (prior == null || resolvedTs >= prior.lastMessageAt()) ? previewText : prior.lastMessage();
@@ -1112,6 +1294,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 }
             }
             thumbnails.remove(key);
+            thumbnailSources.remove(key);
             boolean existed = chats.remove(key) != null || removed != null;
             if (existed) {
                 persistLocked();
@@ -1231,7 +1414,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             for (ChatRecord row : chats.values()) indexChat(addresses, row);
             String key = contactChatId(addresses, aci, number == null || number.isBlank() ? null : number);
             // Never borrow another thread based on the number alone, including after number reassignment.
-            return key != null && key.equals(addresses.get(aci)) ? key : id;
+            return key != null && key.equals(addresses.get(aci)) ? key : aci;
         }
     }
 
@@ -1261,6 +1444,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     ) {
         Set<String> names = new LinkedHashSet<>();
         Map<String, SignalThumbnail> photos = new LinkedHashMap<>();
+        Map<String, byte[]> profileKeys = new LinkedHashMap<>();
         int timer = 0;
         boolean archived = false;
         boolean blocked = false;
@@ -1268,6 +1452,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         for (var row : rows) {
             if (!isRawIdentifierTitle(row.name(), aci, null, null, aci, number, null)) names.add(row.name().trim());
             if (row.thumbnail() != null) photos.put(row.thumbnail().encoded, row.thumbnail());
+            byte[] pk = row.profileKey();
+            if (pk != null && pk.length == SignalProtoWire.PROFILE_KEY_BYTES) {
+                profileKeys.put(Base64.getEncoder().encodeToString(pk), pk);
+            }
             if (row.hasInboxPosition() && (position == null || row.inboxPosition() < position)) {
                 position = row.inboxPosition();
             }
@@ -1277,7 +1465,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
         return new SignalProtoWire.ContactDetails(aci, number, names.size() == 1 ? names.iterator().next() : null,
             timer, blocked, position == null ? 0 : position, archived, position != null,
-            photos.size() == 1 ? photos.values().iterator().next() : null);
+            photos.size() == 1 ? photos.values().iterator().next() : null,
+            profileKeys.size() == 1 ? profileKeys.values().iterator().next() : null);
     }
 
     private static List<SignalProtoWire.ContactDetails> contactBatch(
@@ -1330,20 +1519,42 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             for (ChatRecord row : chats.values()) indexChat(addresses, row);
             Map<String, ChatRecord> originals = new LinkedHashMap<>();
             Map<String, SignalThumbnail> images = new LinkedHashMap<>();
+            var previousDirectory = new LinkedHashMap<>(contactDirectory);
+            boolean directoryChanged = false;
             for (var contact : contactBatch(contacts, Math.min(maxContacts, contacts.size()))) {
                 String cleanAci = contactAci(contact.aci());
                 String cleanNumber = contact.number() == null ? null : contact.number().trim();
+                String sanitizedName = sanitizeDisplayName(contact.name());
+                byte[] pkBytes = contact.profileKey();
+                String pkB64 = (pkBytes != null && pkBytes.length == SignalProtoWire.PROFILE_KEY_BYTES)
+                    ? Base64.getEncoder().encodeToString(pkBytes)
+                    : null;
+
+                // Always cache unambiguous contacts (even without inboxPosition) in the encrypted directory
+                // so incoming DMs and group senders immediately resolve to real names/keys without cluttering the inbox.
+                if (cleanAci != null) {
+                    directoryChanged |= upsertDirectoryFromSyncLocked(
+                        cleanAci,
+                        cleanNumber,
+                        sanitizedName,
+                        pkB64,
+                        contact.thumbnail()
+                    );
+                }
+
                 String chatId = contactChatId(addresses, cleanAci, cleanNumber);
                 if (chatId == null || originals.containsKey(chatId)) continue;
                 ChatRecord prior = chats.get(chatId);
                 if (prior == null && !contact.hasInboxPosition() && !contact.archived()) continue;
-                String cleanName = contact.name() == null ? null : contact.name().trim();
+                String cleanName = sanitizedName != null && cleanAci != null
+                    ? resolveDirectoryDisplayNameLocked(cleanAci) : sanitizedName;
                 if (isRawIdentifierTitle(cleanName, chatId, prior == null ? null : prior.aci(),
                     prior == null ? null : prior.number(), cleanAci, cleanNumber, null)) cleanName = null;
 
                 boolean isSelf = cleanSelfAci != null && cleanAci != null && cleanSelfAci.equalsIgnoreCase(cleanAci);
                 String finalNumber = cleanNumber != null ? cleanNumber : (prior != null ? prior.number() : null);
                 String finalAci = cleanAci != null ? cleanAci : (prior != null ? prior.aci() : null);
+                String dirName = cleanAci != null ? resolveDirectoryDisplayNameLocked(cleanAci) : null;
                 String finalTitle;
                 if (cleanName != null) {
                     finalTitle = cleanName;
@@ -1352,6 +1563,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 } else if (prior != null && prior.title() != null && !prior.title().isBlank()
                     && !isRawIdentifierTitle(prior.title(), chatId, prior.aci(), prior.number(), cleanAci, cleanNumber, null)) {
                     finalTitle = prior.title();
+                } else if (dirName != null) {
+                    finalTitle = dirName;
                 } else if (finalNumber != null) {
                     finalTitle = finalNumber;
                 } else {
@@ -1393,17 +1606,45 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 indexChat(addresses, next);
                 images.put(chatId, contact.thumbnail());
             }
-            return commitSyncedChats(originals, images, "contacts_synced");
+            if (originals.isEmpty()) {
+                if (directoryChanged) {
+                    try {
+                        persistLocked();
+                    } catch (RuntimeException failed) {
+                        contactDirectory.clear();
+                        contactDirectory.putAll(previousDirectory);
+                        throw failed;
+                    }
+                }
+                return 0;
+            }
+            try {
+                return commitSyncedChats(originals, images, "contacts_synced");
+            } catch (RuntimeException failed) {
+                contactDirectory.clear();
+                contactDirectory.putAll(previousDirectory);
+                throw failed;
+            }
         }
     }
 
     private int commitSyncedChats(Map<String, ChatRecord> originals, Map<String, SignalThumbnail> images, String event) {
         if (originals.isEmpty()) return 0;
         var previousImages = new LinkedHashMap<>(thumbnails);
+        var previousSources = new LinkedHashMap<>(thumbnailSources);
         for (var entry : images.entrySet()) {
-            thumbnails.remove(entry.getKey());
-            if (entry.getValue() != null && thumbnails.size() < MAX_THUMBNAILS) {
-                thumbnails.put(entry.getKey(), entry.getValue());
+            String key = entry.getKey();
+            SignalThumbnail nextThumb = entry.getValue();
+            if (nextThumb != null) {
+                if (thumbnails.containsKey(key) || thumbnails.size() < MAX_THUMBNAILS) {
+                    thumbnails.put(key, nextThumb);
+                    thumbnailSources.put(key, THUMBNAIL_SOURCE_SYNC);
+                }
+            } else if (!THUMBNAIL_SOURCE_PROFILE.equals(thumbnailSources.get(key))) {
+                // Only clear sync-sourced thumbnails when a subsequent contact sync omits them;
+                // never erase real CDN-fetched Signal profile avatars.
+                thumbnails.remove(key);
+                thumbnailSources.remove(key);
             }
         }
         try {
@@ -1411,6 +1652,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         } catch (RuntimeException failed) {
             thumbnails.clear();
             thumbnails.putAll(previousImages);
+            thumbnailSources.clear();
+            thumbnailSources.putAll(previousSources);
             originals.forEach((id, previous) -> {
                 if (previous == null) chats.remove(id);
                 else chats.put(id, previous);
@@ -1489,6 +1732,631 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 images.put(chatId, group.thumbnail());
             }
             return commitSyncedChats(originals, images, "groups_synced");
+        }
+    }
+
+    // ---- Encrypted Contact Directory, Peer Profiles & Groups V2 Metadata ----
+
+    /** Sanitizes a peer or contact display name, rejecting blank, control chars, oversized strings, UUIDs, and E.164s. */
+    static String sanitizeDisplayName(String raw) {
+        if (raw == null) return null;
+        StringBuilder cleaned = new StringBuilder(Math.min(raw.length(), 129));
+        boolean prevSpace = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (Character.isISOControl(ch)) return null;
+            if (Character.isWhitespace(ch)) {
+                if (!prevSpace && cleaned.length() > 0) {
+                    cleaned.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                cleaned.append(ch);
+                prevSpace = false;
+            }
+            if (cleaned.length() > 128) return null;
+        }
+        String result = cleaned.toString().trim();
+        if (result.isEmpty() || result.length() > 128) return null;
+        if (SERVICE_LABEL.matcher(result).matches() || E164.matcher(result).matches()) return null;
+        if ("Signal contact".equalsIgnoreCase(result)) return null;
+        return result;
+    }
+
+    static String combineProfileName(String givenName, String familyName) {
+        String g = givenName == null ? "" : givenName.trim();
+        String f = familyName == null ? "" : familyName.trim();
+        if (!g.isEmpty() && !f.isEmpty()) return sanitizeDisplayName(g + " " + f);
+        if (!g.isEmpty()) return sanitizeDisplayName(g);
+        if (!f.isEmpty()) return sanitizeDisplayName(f);
+        return null;
+    }
+
+    private static String sanitizeGroupTitle(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 128) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (Character.isISOControl(trimmed.charAt(i))) return null;
+        }
+        return trimmed;
+    }
+
+    ContactDirectoryEntry lookupContactDirectory(String aciOrServiceId) {
+        String aci = contactAci(aciOrServiceId);
+        if (aci == null) return null;
+        synchronized (lock) {
+            return contactDirectory.get(aci);
+        }
+    }
+
+    /** Resolves a verified human display name for an ACI from the encrypted directory or an unambiguous direct chat. */
+    String resolveContactDisplayName(String aciOrServiceId) {
+        synchronized (lock) {
+            return resolveContactDisplayNameLocked(aciOrServiceId);
+        }
+    }
+
+    /** Resolves an author ACI to {@code "You"} for the linked self account or to a real contact display name. */
+    String resolveAuthorLabel(String aciOrServiceId) {
+        synchronized (lock) {
+            String aci = contactAci(aciOrServiceId);
+            if (aci == null) return null;
+            if (account != null && aci.equals(contactAci(account.aci()))) return "You";
+            return resolveContactDisplayNameLocked(aci);
+        }
+    }
+
+    private String resolveDirectoryDisplayNameLocked(String normalizedAci) {
+        ContactDirectoryEntry entry = contactDirectory.get(normalizedAci);
+        return entry == null ? null : sanitizeDisplayName(entry.displayName());
+    }
+
+    private String resolveContactDisplayNameLocked(String aciOrServiceId) {
+        String aci = contactAci(aciOrServiceId);
+        if (aci == null) return null;
+        String fromDir = resolveDirectoryDisplayNameLocked(aci);
+        if (fromDir != null) return fromDir;
+        Map<String, String> addresses = new LinkedHashMap<>();
+        for (ChatRecord row : chats.values()) indexChat(addresses, row);
+        String key = addresses.get(aci);
+        if (key == null || key.isEmpty()) return null;
+        ChatRecord chat = chats.get(key);
+        if (chat == null || !"direct".equals(chat.type()) || chat.blocked()) return null;
+        if (chat.aci() != null && !aci.equals(contactAci(chat.aci()))) return null;
+        return sanitizeDisplayName(chat.title());
+    }
+
+    private int directoryThumbnailCountLocked() {
+        int count = 0;
+        for (ContactDirectoryEntry entry : contactDirectory.values()) {
+            if (entry.thumbnail() != null) count += 1;
+        }
+        return count;
+    }
+
+    private void putDirectoryEntryLocked(ContactDirectoryEntry entry) {
+        if (!contactDirectory.containsKey(entry.aci()) && contactDirectory.size() >= MAX_CONTACT_DIRECTORY) {
+            String victim = null;
+            for (String candidateAci : contactDirectory.keySet()) {
+                if (findDirectChatKeyForAciLocked(candidateAci) == null) {
+                    victim = candidateAci;
+                    break;
+                }
+            }
+            if (victim == null) {
+                Iterator<String> it = contactDirectory.keySet().iterator();
+                if (it.hasNext()) victim = it.next();
+            }
+            if (victim != null) contactDirectory.remove(victim);
+        }
+        contactDirectory.put(entry.aci(), entry);
+    }
+
+    private String findDirectChatKeyForAciLocked(String normalizedAci) {
+        if (normalizedAci == null) return null;
+        Map<String, String> addresses = new LinkedHashMap<>();
+        for (ChatRecord row : chats.values()) indexChat(addresses, row);
+        String key = addresses.get(normalizedAci);
+        if (key == null || key.isEmpty()) return null;
+        ChatRecord chat = chats.get(key);
+        if (chat == null || !"direct".equals(chat.type())) return null;
+        if (chat.aci() != null && !normalizedAci.equals(contactAci(chat.aci()))) return null;
+        return key;
+    }
+
+    private boolean upsertDirectoryFromSyncLocked(
+        String cleanAci,
+        String cleanNumber,
+        String cleanName,
+        String pkB64,
+        SignalThumbnail syncThumb
+    ) {
+        ContactDirectoryEntry prior = contactDirectory.get(cleanAci);
+        String nextNumber = (cleanNumber != null && E164.matcher(cleanNumber).matches())
+            ? cleanNumber
+            : (prior != null ? prior.number() : null);
+        DirectoryName nextName = DirectoryName.from(prior).withContact(cleanName);
+        boolean keyChanged = pkB64 != null && (prior == null || !pkB64.equals(prior.profileKeyBase64()));
+        String nextPk = pkB64 != null ? pkB64 : (prior != null ? prior.profileKeyBase64() : null);
+        SignalThumbnail nextThumb;
+        String nextThumbSource;
+        if (syncThumb != null) {
+            boolean canStore = (prior != null && prior.thumbnail() != null)
+                || directoryThumbnailCountLocked() < MAX_DIRECTORY_THUMBNAILS;
+            nextThumb = canStore ? syncThumb : (prior != null ? prior.thumbnail() : null);
+            nextThumbSource = canStore ? THUMBNAIL_SOURCE_SYNC : (prior != null ? prior.thumbnailSource() : null);
+        } else if (prior != null && THUMBNAIL_SOURCE_PROFILE.equals(prior.thumbnailSource())) {
+            nextThumb = prior.thumbnail();
+            nextThumbSource = THUMBNAIL_SOURCE_PROFILE;
+        } else {
+            nextThumb = null;
+            nextThumbSource = null;
+        }
+        long nextFetchedAt = keyChanged ? 0L : (prior != null ? prior.profileFetchedAt() : 0L);
+        if (nextNumber == null && nextName.text() == null && nextPk == null && nextThumb == null && prior == null) {
+            return false;
+        }
+        ContactDirectoryEntry updated = new ContactDirectoryEntry(
+            cleanAci, nextNumber, nextName, nextPk, nextThumb, nextThumbSource, nextFetchedAt
+        );
+        if (updated.equals(prior)) return false;
+        putDirectoryEntryLocked(updated);
+        return true;
+    }
+
+    /** Records a peer's 32-byte profile key (from DataMessage, ContactDetails, or Groups V2) in the encrypted directory. */
+    boolean recordPeerProfileKey(AccountState expected, String rawAci, byte[] profileKey32, String optionalE164) {
+        if (profileKey32 == null || profileKey32.length != SignalProtoWire.PROFILE_KEY_BYTES) return false;
+        String aci = contactAci(rawAci);
+        if (aci == null) return false;
+        String pkB64 = Base64.getEncoder().encodeToString(profileKey32);
+        String cleanNumber = (optionalE164 != null && E164.matcher(optionalE164.trim()).matches())
+            ? optionalE164.trim()
+            : null;
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return false;
+            ContactDirectoryEntry prior = contactDirectory.get(aci);
+            boolean keyChanged = prior == null || !pkB64.equals(prior.profileKeyBase64());
+            String nextNumber = cleanNumber != null ? cleanNumber : (prior != null ? prior.number() : null);
+            if (!keyChanged && Objects.equals(nextNumber, prior.number())) return false;
+            ContactDirectoryEntry updated = new ContactDirectoryEntry(
+                aci,
+                nextNumber,
+                DirectoryName.from(prior),
+                pkB64,
+                prior != null ? prior.thumbnail() : null,
+                prior != null ? prior.thumbnailSource() : null,
+                keyChanged ? 0L : prior.profileFetchedAt()
+            );
+            putDirectoryEntryLocked(updated);
+            persistLocked();
+            return true;
+        }
+    }
+
+    /**
+     * Persists a fetched Signal peer profile name and/or CDN-decrypted avatar thumbnail into the encrypted
+     * contact directory and upgrades any unambiguous direct chat for that ACI.
+     */
+    boolean applyPeerProfile(
+        AccountState expected,
+        String rawAci,
+        String displayName,
+        SignalThumbnail avatarThumbnail,
+        long fetchedAtMs
+    ) {
+        String aci = contactAci(rawAci);
+        if (aci == null) return false;
+        String cleanName = sanitizeDisplayName(displayName);
+        long timestamp = fetchedAtMs > 0L ? fetchedAtMs : System.currentTimeMillis();
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return false;
+            String selfAci = contactAci(expected.aci());
+            ContactDirectoryEntry prior = contactDirectory.get(aci);
+            String priorDirName = prior != null ? prior.displayName() : null;
+            DirectoryName nextName = DirectoryName.from(prior).withProfile(cleanName);
+            SignalThumbnail nextThumb = prior != null ? prior.thumbnail() : null;
+            String nextThumbSource = prior != null ? prior.thumbnailSource() : null;
+            if (avatarThumbnail != null) {
+                boolean canStore = (prior != null && prior.thumbnail() != null)
+                    || directoryThumbnailCountLocked() < MAX_DIRECTORY_THUMBNAILS;
+                if (canStore) {
+                    nextThumb = avatarThumbnail;
+                    nextThumbSource = THUMBNAIL_SOURCE_PROFILE;
+                }
+            }
+            ContactDirectoryEntry updatedEntry = new ContactDirectoryEntry(
+                aci,
+                prior != null ? prior.number() : null,
+                nextName,
+                prior != null ? prior.profileKeyBase64() : null,
+                nextThumb,
+                nextThumbSource,
+                timestamp
+            );
+            boolean changed = !updatedEntry.equals(prior);
+            putDirectoryEntryLocked(updatedEntry);
+
+            String updatedChatId = null;
+            if (!aci.equals(selfAci)) {
+                String chatKey = findDirectChatKeyForAciLocked(aci);
+                if (chatKey != null) {
+                    ChatRecord chat = chats.get(chatKey);
+                    if (chat != null) {
+                        boolean titleWasRaw = isRawIdentifierTitle(
+                            chat.title(), chatKey, chat.aci(), chat.number(), aci, updatedEntry.number(), null
+                        );
+                        boolean titleMatchesPriorName = priorDirName != null && priorDirName.equals(chat.title());
+                        String nextChatTitle = (nextName.text() != null && (titleWasRaw || titleMatchesPriorName))
+                            ? nextName.text()
+                            : chat.title();
+                        if (!Objects.equals(nextChatTitle, chat.title())) {
+                            chats.put(chatKey, copyChatWith(
+                                chat, nextChatTitle, null, null, null, null, null, null, null, null, null, null, null
+                            ));
+                            updatedChatId = chatKey;
+                            changed = true;
+                        }
+                        if (avatarThumbnail != null && (thumbnails.containsKey(chatKey) || thumbnails.size() < MAX_THUMBNAILS)) {
+                            SignalThumbnail existingThumb = thumbnails.get(chatKey);
+                            if (existingThumb == null || !existingThumb.encoded.equals(avatarThumbnail.encoded)
+                                || !THUMBNAIL_SOURCE_PROFILE.equals(thumbnailSources.get(chatKey))) {
+                                thumbnails.put(chatKey, avatarThumbnail);
+                                thumbnailSources.put(chatKey, THUMBNAIL_SOURCE_PROFILE);
+                                updatedChatId = chatKey;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (changed) {
+                persistLocked();
+                if (updatedChatId != null) {
+                    appendEventLocked("chat_updated", updatedChatId, null, timestamp);
+                }
+            }
+            return changed;
+        }
+    }
+
+    /**
+     * Merges decrypted Storage Service contacts and group records into the encrypted directory and enriches
+     * existing conversations without cluttering the inbox with unmessaged address-book entries.
+     */
+    int upsertStorageContactsAndGroups(
+        AccountState expected,
+        List<SignalStorageService.StorageContact> contacts,
+        List<SignalStorageService.StorageGroup> groups,
+        long manifestVersion
+    ) {
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return 0;
+            String selfAci = contactAci(expected.aci());
+            Map<String, String> addresses = new LinkedHashMap<>();
+            for (ChatRecord row : chats.values()) indexChat(addresses, row);
+            int enrichedCount = 0;
+            boolean dirty = false;
+
+            if (contacts != null) {
+                for (SignalStorageService.StorageContact c : contacts) {
+                    if (c == null) continue;
+                    String aci = contactAci(c.aci());
+                    String e164 = (c.e164() != null && E164.matcher(c.e164().trim()).matches())
+                        ? c.e164().trim()
+                        : null;
+                    byte[] pk = c.profileKey();
+                    String pkB64 = (pk != null && pk.length == SignalProtoWire.PROFILE_KEY_BYTES)
+                        ? Base64.getEncoder().encodeToString(pk)
+                        : null;
+                    if (aci != null) {
+                        ContactDirectoryEntry prior = contactDirectory.get(aci);
+                        boolean keyChanged = pkB64 != null && (prior == null || !pkB64.equals(prior.profileKeyBase64()));
+                        String nextNumber = e164 != null ? e164 : (prior != null ? prior.number() : null);
+                        DirectoryName nextName = DirectoryName.from(prior).withStorage(c);
+                        String nextPk = pkB64 != null ? pkB64 : (prior != null ? prior.profileKeyBase64() : null);
+                        ContactDirectoryEntry nextEntry = new ContactDirectoryEntry(
+                            aci,
+                            nextNumber,
+                            nextName,
+                            nextPk,
+                            prior != null ? prior.thumbnail() : null,
+                            prior != null ? prior.thumbnailSource() : null,
+                            keyChanged ? 0L : (prior != null ? prior.profileFetchedAt() : 0L)
+                        );
+                        if (!nextEntry.equals(prior)
+                            && (prior != null || nextNumber != null || nextName.text() != null || nextPk != null)) {
+                            putDirectoryEntryLocked(nextEntry);
+                            dirty = true;
+                            enrichedCount += 1;
+                        }
+                        String chatKey = contactChatId(addresses, aci, e164);
+                        ChatRecord chat = chatKey == null ? null : chats.get(chatKey);
+                        if (chat != null && "direct".equals(chat.type())) {
+                            boolean isSelf = aci.equals(selfAci);
+                            boolean rawTitle = isRawIdentifierTitle(
+                                chat.title(), chatKey, chat.aci(), chat.number(), aci, e164, null
+                            );
+                            boolean matchesPriorDir = prior != null && prior.displayName() != null
+                                && prior.displayName().equals(chat.title());
+                            String nextChatNum = e164 != null ? e164 : chat.number();
+                            String nextTitle = chat.title();
+                            if (isSelf && rawTitle) {
+                                nextTitle = "Note to Self";
+                            } else if (!isSelf && nextName.text() != null && (rawTitle || matchesPriorDir)) {
+                                nextTitle = nextName.text();
+                            } else if (!isSelf && matchesPriorDir && nextName.text() == null) {
+                                nextTitle = nextChatNum != null ? nextChatNum : chatKey;
+                            }
+                            String nextChatAci = chat.aci() != null ? chat.aci() : aci;
+                            boolean nextBlocked = c.blocked() || chat.blocked();
+                            boolean nextArchived = c.archived() || chat.archived();
+                            if (!Objects.equals(nextTitle, chat.title())
+                                || !Objects.equals(nextChatNum, chat.number())
+                                || !Objects.equals(nextChatAci, chat.aci())
+                                || nextBlocked != chat.blocked()
+                                || nextArchived != chat.archived()) {
+                                ChatRecord updatedChat = new ChatRecord(
+                                    chat.id(), chat.type(), nextTitle, nextChatNum, nextChatAci,
+                                    chat.lastMessage(), chat.lastMessageAt(), chat.unreadCount(),
+                                    chat.pinned(), chat.muted(), nextArchived, nextBlocked,
+                                    chat.disappearingSeconds(), chat.safetyState(), chat.memberIds(),
+                                    chat.adminIds(), chat.adminOnly(), chat.description(),
+                                    chat.inboxPosition(), chat.hasInboxPosition()
+                                );
+                                chats.put(chatKey, updatedChat);
+                                indexChat(addresses, updatedChat);
+                                dirty = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (groups != null) {
+                for (SignalStorageService.StorageGroup g : groups) {
+                    if (g == null || g.masterKey() == null || g.masterKey().length != GROUP_MASTER_KEY_BYTES) continue;
+                    String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(g.masterKey());
+                    ChatRecord prior = chats.get(chatId);
+                    if (prior != null && "group".equals(prior.type())) {
+                        boolean nextBlocked = g.blocked() || prior.blocked();
+                        boolean nextArchived = g.archived() || prior.archived();
+                        if (nextBlocked != prior.blocked() || nextArchived != prior.archived()) {
+                            chats.put(chatId, copyChatWith(
+                                prior, null, null, null, nextArchived, nextBlocked, null, null, null, null, null, null, null
+                            ));
+                            dirty = true;
+                        }
+                    }
+                }
+            }
+
+            if (manifestVersion > account.storageManifestVersion()) {
+                account = new AccountState(
+                    account.aci(), account.pni(), account.number(), account.deviceId(), account.deviceName(),
+                    account.password(), account.profileKeyBase64(), account.aciRegistrationId(),
+                    account.pniRegistrationId(), account.aciIdentityKeyPairBase64(),
+                    account.pniIdentityKeyPairBase64(), account.lastSyncAt(),
+                    account.storageKeyBase64(), manifestVersion
+                );
+                dirty = true;
+            }
+            if (dirty) {
+                persistLocked();
+                if (enrichedCount > 0) {
+                    appendEventLocked("contacts_synced", null, null, System.currentTimeMillis());
+                }
+            }
+            return enrichedCount;
+        }
+    }
+
+    /**
+     * Applies decrypted Groups V2 metadata (title, description, disappearing timer, members/admins, avatar)
+     * and records every group member's {@code profileKey} into the encrypted contact directory.
+     */
+    boolean applyGroupV2Metadata(
+        AccountState expected,
+        SignalStorageService.GroupV2Details details,
+        SignalThumbnail avatarThumbnail,
+        boolean createIfMissing
+    ) {
+        if (details == null || details.masterKey() == null || details.masterKey().length != GROUP_MASTER_KEY_BYTES) {
+            return false;
+        }
+        String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(details.masterKey());
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return false;
+            String selfAci = contactAci(expected.aci());
+            boolean dirty = false;
+            boolean selfIsMember = false;
+            List<String> memberIds = new ArrayList<>();
+            List<String> adminIds = new ArrayList<>();
+            for (SignalStorageService.GroupMemberInfo m : details.members()) {
+                String memberAci = contactAci(m.aci());
+                if (memberAci == null) continue;
+                if (memberAci.equals(selfAci)) selfIsMember = true;
+                if (!memberIds.contains(memberAci)) memberIds.add(memberAci);
+                if (m.admin() && !adminIds.contains(memberAci)) adminIds.add(memberAci);
+                byte[] pk = m.profileKey();
+                if (pk != null && pk.length == SignalProtoWire.PROFILE_KEY_BYTES) {
+                    String pkB64 = Base64.getEncoder().encodeToString(pk);
+                    ContactDirectoryEntry priorDir = contactDirectory.get(memberAci);
+                    boolean keyChanged = priorDir == null || !pkB64.equals(priorDir.profileKeyBase64());
+                    if (keyChanged) {
+                        putDirectoryEntryLocked(new ContactDirectoryEntry(
+                            memberAci,
+                            priorDir != null ? priorDir.number() : null,
+                            DirectoryName.from(priorDir),
+                            pkB64,
+                            priorDir != null ? priorDir.thumbnail() : null,
+                            priorDir != null ? priorDir.thumbnailSource() : null,
+                            0L
+                        ));
+                        dirty = true;
+                    }
+                }
+            }
+
+            ChatRecord prior = chats.get(chatId);
+            if (prior == null && (!createIfMissing || details.terminated() || !selfIsMember)) {
+                if (dirty) persistLocked();
+                return dirty;
+            }
+            if (prior != null && !"group".equals(prior.type())) {
+                if (dirty) persistLocked();
+                return dirty;
+            }
+
+            String cleanTitle = sanitizeGroupTitle(details.title());
+            String finalTitle = cleanTitle != null
+                ? cleanTitle
+                : (prior != null && prior.title() != null && !prior.title().isBlank() ? prior.title() : "Signal Group");
+            String finalDesc = details.description() != null
+                ? details.description()
+                : (prior != null ? prior.description() : null);
+            int finalTimer = details.disappearingSeconds() > 0
+                ? details.disappearingSeconds()
+                : (prior != null ? prior.disappearingSeconds() : 0);
+            List<String> finalMembers = !memberIds.isEmpty()
+                ? memberIds
+                : (prior != null ? prior.memberIds() : List.of());
+            List<String> finalAdmins = !adminIds.isEmpty()
+                ? adminIds
+                : (prior != null ? prior.adminIds() : List.of());
+
+            ChatRecord next = new ChatRecord(
+                chatId,
+                "group",
+                finalTitle,
+                null,
+                null,
+                prior != null ? prior.lastMessage() : null,
+                prior != null ? prior.lastMessageAt() : 0L,
+                prior != null ? prior.unreadCount() : 0,
+                prior != null && prior.pinned(),
+                prior != null && prior.muted(),
+                prior != null && prior.archived(),
+                prior != null && prior.blocked(),
+                Math.max(0, finalTimer),
+                prior != null ? prior.safetyState() : "unverified",
+                finalMembers,
+                finalAdmins,
+                details.announcementsOnly(),
+                finalDesc,
+                prior != null ? prior.inboxPosition() : 0,
+                prior != null && prior.hasInboxPosition()
+            );
+            boolean chatChanged = !next.equals(prior);
+            if (chatChanged) {
+                chats.put(chatId, next);
+                dirty = true;
+            }
+            if (avatarThumbnail != null && (thumbnails.containsKey(chatId) || thumbnails.size() < MAX_THUMBNAILS)) {
+                SignalThumbnail existingThumb = thumbnails.get(chatId);
+                if (existingThumb == null || !existingThumb.encoded.equals(avatarThumbnail.encoded)
+                    || !THUMBNAIL_SOURCE_PROFILE.equals(thumbnailSources.get(chatId))) {
+                    thumbnails.put(chatId, avatarThumbnail);
+                    thumbnailSources.put(chatId, THUMBNAIL_SOURCE_PROFILE);
+                    chatChanged = true;
+                    dirty = true;
+                }
+            }
+            if (dirty) {
+                persistLocked();
+                if (chatChanged) {
+                    appendEventLocked("group_updated", chatId, null, System.currentTimeMillis());
+                }
+            }
+            return dirty;
+        }
+    }
+
+    /** Lists peer ACIs with stored 32-byte profile keys that need profile name or avatar refresh. */
+    List<ProfileRefreshCandidate> listProfileRefreshCandidates(
+        AccountState expected,
+        int maxCount,
+        long refreshTtlMs,
+        long nowMs
+    ) {
+        if (maxCount <= 0) return List.of();
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return List.of();
+            String selfAci = contactAci(expected.aci());
+            Set<String> prioritizedAcis = new LinkedHashSet<>();
+            for (ChatRecord chat : listChats(200)) {
+                if ("direct".equals(chat.type())) {
+                    String aci = contactAci(chat.aci() != null ? chat.aci() : chat.id());
+                    if (aci != null && !aci.equals(selfAci)) prioritizedAcis.add(aci);
+                } else if ("group".equals(chat.type())) {
+                    for (String member : chat.memberIds()) {
+                        String aci = contactAci(member);
+                        if (aci != null && !aci.equals(selfAci)) prioritizedAcis.add(aci);
+                    }
+                }
+            }
+            for (String aci : contactDirectory.keySet()) {
+                if (!aci.equals(selfAci)) prioritizedAcis.add(aci);
+            }
+            List<ProfileRefreshCandidate> out = new ArrayList<>();
+            for (String aci : prioritizedAcis) {
+                if (out.size() >= maxCount) break;
+                ContactDirectoryEntry entry = contactDirectory.get(aci);
+                if (entry == null || entry.profileKeyBase64() == null || entry.profileKeyBase64().isBlank()) continue;
+                byte[] pk;
+                try {
+                    pk = Base64.getDecoder().decode(entry.profileKeyBase64());
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                }
+                if (pk.length != SignalProtoWire.PROFILE_KEY_BYTES) continue;
+                boolean needsName = sanitizeDisplayName(entry.displayName()) == null;
+                boolean needsAvatar = entry.thumbnail() == null;
+                boolean stale = entry.profileFetchedAt() <= 0L || (nowMs - entry.profileFetchedAt()) >= refreshTtlMs;
+                if (needsName || needsAvatar || stale) {
+                    out.add(new ProfileRefreshCandidate(aci, pk, needsName, needsAvatar, entry.profileFetchedAt()));
+                }
+            }
+            return out;
+        }
+    }
+
+    /** Lists stored group master keys needing Groups V2 metadata (unnamed, sparse members, or missing avatar). */
+    List<byte[]> listGroupRefreshCandidates(AccountState expected, int maxCount) {
+        if (maxCount <= 0) return List.of();
+        synchronized (lock) {
+            if (!matchesLinkedDevice(expected)) return List.of();
+            List<byte[]> urgent = new ArrayList<>();
+            List<byte[]> secondary = new ArrayList<>();
+            for (ChatRecord chat : listChats(200)) {
+                if (!"group".equals(chat.type()) || chat.id() == null || !chat.id().startsWith("group:")) continue;
+                byte[] masterKey;
+                try {
+                    masterKey = Base64.getUrlDecoder().decode(chat.id().substring("group:".length()));
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                }
+                if (masterKey.length != GROUP_MASTER_KEY_BYTES) continue;
+                boolean unnamed = chat.title() == null || chat.title().isBlank() || "Signal Group".equals(chat.title());
+                boolean sparseMembers = chat.memberIds().size() <= 1;
+                boolean missingThumb = !thumbnails.containsKey(chat.id());
+                if (unnamed || sparseMembers) {
+                    urgent.add(masterKey);
+                } else if (missingThumb) {
+                    secondary.add(masterKey);
+                }
+            }
+            List<byte[]> out = new ArrayList<>(Math.min(maxCount, urgent.size() + secondary.size()));
+            for (byte[] key : urgent) {
+                if (out.size() >= maxCount) break;
+                out.add(key);
+            }
+            for (byte[] key : secondary) {
+                if (out.size() >= maxCount) break;
+                out.add(key);
+            }
+            return out;
         }
     }
 
@@ -1946,7 +2814,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             JSONObject reply = new JSONObject(new String(original, java.nio.charset.StandardCharsets.UTF_8));
             JSONArray rows = reply.optJSONArray("chats");
             if (rows == null || rows.length() > 200 || !reply.optBoolean("ok", true)) return original;
-            int budget = 32 * 1024;
+            int budget = NATIVE_THUMBNAIL_BUDGET_BYTES;
             boolean changed = false;
             synchronized (lock) {
                 boolean linked = matchesLinkedDevice(expected);
@@ -1994,6 +2862,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         changed = true;
                     }
                     SignalThumbnail picture = thumbnails.get(key);
+                    if (picture == null && !group && identity != null) {
+                        ContactDirectoryEntry dirEntry = contactDirectory.get(identity);
+                        if (dirEntry != null) picture = dirEntry.thumbnail();
+                    }
                     if (picture == null || picture.encoded.length() > budget) continue;
                     row.put("nativeContactThumbnail", picture.encoded);
                     budget -= picture.encoded.length();
@@ -2070,14 +2942,22 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         int max = Math.max(1, Math.min(limit, 100));
         List<MessageRecord> hits = new ArrayList<>();
         Map<String, String> titles = new LinkedHashMap<>();
+        Map<String, String> resolvedSenders = new LinkedHashMap<>();
         synchronized (lock) {
             for (Map.Entry<String, List<MessageRecord>> entry : messagesByChat.entrySet()) {
                 ChatRecord chat = chats.get(entry.getKey());
                 String title = chat != null ? chat.title() : entry.getKey();
                 titles.put(entry.getKey(), title);
                 for (MessageRecord msg : entry.getValue()) {
-                    if (matchesSearchQuery(msg, needle)) {
+                    String resolvedSender = msg.senderName();
+                    if ("inbound".equals(msg.direction())
+                        && isRawIdentifierTitle(resolvedSender, msg.chatId(), null, null, msg.senderId(), null, msg.senderId())) {
+                        String lookedUp = resolveContactDisplayNameLocked(msg.senderId());
+                        if (lookedUp != null) resolvedSender = lookedUp;
+                    }
+                    if (matchesSearchQuery(msg, resolvedSender, needle)) {
                         hits.add(msg);
+                        resolvedSenders.put(msg.id(), resolvedSender);
                     }
                 }
             }
@@ -2095,7 +2975,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     .put("direction", hit.direction())
                     .put("messageId", hit.id())
                     .put("senderId", hit.senderId())
-                    .put("senderName", hit.senderName())
+                    .put("senderName", resolvedSenders.getOrDefault(hit.id(), hit.senderName()))
                     .put("text", formatMessagePreview(hit))
                     .put("timestamp", hit.timestamp())
             );
@@ -2103,9 +2983,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return results;
     }
 
-    private static boolean matchesSearchQuery(MessageRecord msg, String needle) {
+    private static boolean matchesSearchQuery(MessageRecord msg, String resolvedSenderName, String needle) {
         if (msg.text().toLowerCase(Locale.ROOT).contains(needle)
-            || msg.senderName().toLowerCase(Locale.ROOT).contains(needle)) {
+            || msg.senderName().toLowerCase(Locale.ROOT).contains(needle)
+            || (resolvedSenderName != null && resolvedSenderName.toLowerCase(Locale.ROOT).contains(needle))) {
             return true;
         }
         for (AttachmentRecord att : msg.attachments()) {
@@ -2202,6 +3083,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             senderKeys.clear();
             chats.clear();
             thumbnails.clear();
+            thumbnailSources.clear();
+            contactDirectory.clear();
             messagesByChat.clear();
             attachmentsById.clear();
             liveEvents.clear();
@@ -2641,6 +3524,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 readStringMap(root.optJSONObject("kyberUsedBaseKeys"), kyberUsedBaseKeys);
                 readStringMap(root.optJSONObject("senderKeys"), senderKeys);
                 readChats(root.optJSONArray("chats"));
+                readContactDirectory(root.optJSONArray("contactDirectory"));
                 repairMisaddressedSelfSessionLocked();
                 readMessages(root.optJSONObject("messagesByChat"));
                 int maxExisting = 0;
@@ -2682,10 +3566,33 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 JSONObject stored = chat.toJson();
                 if (chat.inboxPosition() == 0 && chat.hasInboxPosition()) stored.put("explicitInboxZero", true);
                 SignalThumbnail image = thumbnails.get(chat.id());
-                if (image != null) stored.put("contactThumbnail", image.encoded);
+                if (image != null) {
+                    stored.put("contactThumbnail", image.encoded);
+                    String source = thumbnailSources.get(chat.id());
+                    if (source != null && !source.isBlank()) stored.put("contactThumbnailSource", source);
+                }
                 chatsArr.put(stored);
             }
             root.put("chats", chatsArr);
+            if (!contactDirectory.isEmpty()) {
+                JSONArray dirArr = new JSONArray();
+                for (ContactDirectoryEntry entry : contactDirectory.values()) {
+                    JSONObject item = new JSONObject().put("aci", entry.aci());
+                    if (entry.number() != null) item.put("number", entry.number());
+                    if (entry.displayName() != null) {
+                        item.put("displayName", entry.displayName());
+                        item.put("nameSource", entry.name().source().name());
+                    }
+                    if (entry.profileKeyBase64() != null) item.put("profileKeyBase64", entry.profileKeyBase64());
+                    if (entry.thumbnail() != null) {
+                        item.put("thumbnail", entry.thumbnail().encoded);
+                        if (entry.thumbnailSource() != null) item.put("thumbnailSource", entry.thumbnailSource());
+                    }
+                    if (entry.profileFetchedAt() > 0L) item.put("profileFetchedAt", entry.profileFetchedAt());
+                    dirArr.put(item);
+                }
+                root.put("contactDirectory", dirArr);
+            }
             JSONObject msgRoot = new JSONObject();
             for (Map.Entry<String, List<MessageRecord>> entry : messagesByChat.entrySet()) {
                 JSONArray arr = new JSONArray();
@@ -2716,12 +3623,14 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             obj.optInt("pniRegistrationId", 0),
             optNullableString(obj, "aciIdentityKeyPairBase64"),
             optNullableString(obj, "pniIdentityKeyPairBase64"),
-            obj.optLong("lastSyncAt", 0L)
+            obj.optLong("lastSyncAt", 0L),
+            optNullableString(obj, "storageKeyBase64"),
+            Math.max(0L, obj.optLong("storageManifestVersion", 0L))
         );
     }
 
     private static JSONObject writeAccount(AccountState state) throws JSONException {
-        return new JSONObject()
+        JSONObject out = new JSONObject()
             .put("aci", state.aci() == null ? JSONObject.NULL : state.aci())
             .put("pni", state.pni() == null ? JSONObject.NULL : state.pni())
             .put("number", state.number() == null ? JSONObject.NULL : state.number())
@@ -2734,6 +3643,13 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             .put("aciIdentityKeyPairBase64", state.aciIdentityKeyPairBase64() == null ? JSONObject.NULL : state.aciIdentityKeyPairBase64())
             .put("pniIdentityKeyPairBase64", state.pniIdentityKeyPairBase64() == null ? JSONObject.NULL : state.pniIdentityKeyPairBase64())
             .put("lastSyncAt", state.lastSyncAt());
+        if (state.storageKeyBase64() != null && !state.storageKeyBase64().isBlank()) {
+            out.put("storageKeyBase64", state.storageKeyBase64());
+        }
+        if (state.storageManifestVersion() > 0L) {
+            out.put("storageManifestVersion", state.storageManifestVersion());
+        }
+        return out;
     }
 
     private static void readStringMap(JSONObject obj, Map<String, String> target) {
@@ -2839,7 +3755,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             String id = obj.optString("id", "");
             if (id.isEmpty()) continue;
             SignalThumbnail image = SignalThumbnail.stored(obj.optString("contactThumbnail", null));
-            if (image != null && thumbnails.size() < MAX_THUMBNAILS) thumbnails.put(id, image);
+            if (image != null && thumbnails.size() < MAX_THUMBNAILS) {
+                thumbnails.put(id, image);
+                String src = optNullableString(obj, "contactThumbnailSource");
+                thumbnailSources.put(id, THUMBNAIL_SOURCE_PROFILE.equals(src) ? THUMBNAIL_SOURCE_PROFILE : THUMBNAIL_SOURCE_SYNC);
+            }
             chats.put(
                 id,
                 new ChatRecord(
@@ -2865,6 +3785,41 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     obj.optBoolean("explicitInboxZero", false)
                 )
             );
+        }
+    }
+
+    private void readContactDirectory(JSONArray arr) {
+        if (arr == null) return;
+        int thumbCount = 0;
+        for (int i = 0; i < arr.length() && contactDirectory.size() < MAX_CONTACT_DIRECTORY; i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            String aci = contactAci(optNullableString(obj, "aci"));
+            if (aci == null) continue;
+            String number = optNullableString(obj, "number");
+            if (number != null && !E164.matcher(number).matches()) number = null;
+            DirectoryName name = DirectoryName.read(obj);
+            String pkB64 = optNullableString(obj, "profileKeyBase64");
+            if (pkB64 != null) {
+                try {
+                    if (Base64.getDecoder().decode(pkB64).length != SignalProtoWire.PROFILE_KEY_BYTES) pkB64 = null;
+                } catch (IllegalArgumentException invalid) {
+                    pkB64 = null;
+                }
+            }
+            SignalThumbnail thumb = SignalThumbnail.stored(optNullableString(obj, "thumbnail"));
+            String thumbSource = null;
+            if (thumb != null) {
+                if (thumbCount < MAX_DIRECTORY_THUMBNAILS) {
+                    thumbCount += 1;
+                    String rawSource = optNullableString(obj, "thumbnailSource");
+                    thumbSource = THUMBNAIL_SOURCE_SYNC.equals(rawSource) ? THUMBNAIL_SOURCE_SYNC : THUMBNAIL_SOURCE_PROFILE;
+                } else {
+                    thumb = null;
+                }
+            }
+            long fetchedAt = Math.max(0L, obj.optLong("profileFetchedAt", 0L));
+            contactDirectory.put(aci, new ContactDirectoryEntry(aci, number, name, pkB64, thumb, thumbSource, fetchedAt));
         }
     }
 

@@ -3,7 +3,7 @@ import { NOT_DISPATCHED } from "@elizaos/agent"
 import { type DeviceOperation, type OperationResultOf, readResult } from "@elizaos/agent"
 import { MMS_MAX_BODY, threadIdOf, type MessageRow, type ThreadId } from "@elizaos/os-bridges"
 import { normalizePhoneNumber, type PhoneNumber } from "@elizaos/os-bridges"
-import { Machine as Composer, bound } from "../../gen/app__messages__composer.effect.vibe"
+import { Machine as Composer, emptyForAlpha } from "../../gen/app__messages__composer.effect.vibe"
 import { Machine as Messages, removing } from "../../gen/app__messages.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
@@ -181,7 +181,7 @@ effect function stage(body: string, thread: number, check: boolean!!Telephony, t
     if (!where.front || where.pane !== "Conversation" || where.confirming || removing(where) || where.thread !== thread
         || where.sms.grant !== "Granted" || where.page.status !== "Loaded" || where.page.ticket !== read.page.ticket
         || (target !== undefined && where.page.ticket !== target.ticket) || shown.messagesThread !== thread
-        || draft.thread !== thread || draft.slot.author !== "Nobody" || draft.pictures > 0 || bound(draft)) return false
+        || draft.thread !== thread || !emptyForAlpha(draft)) return false
     if (destination !== undefined) {
       const conversation = try (try Conversations).get(thread)
       if (Option.isNone(conversation) || !soleNumber(conversation.value.addresses, destination.number)) return false

@@ -28,6 +28,8 @@ pure val signedOut: Route =
 pure val rValues: Set[Route] =
   Set(signedOut)
     .union(Set({ ...signedOut, account: CloudAccount, key: 1, consent: true }))
+    .union(Set({ ...signedOut, account: CloudAccount, consent: true }))
+    .union(Set({ ...signedOut, account: CloudAccount, key: 1, consent: true, declined: true }))
     .union(Set({ ...signedOut, account: CloudAccount, key: 1, limited: true, consent: true }))
     .union(Set({ ...signedOut, account: OwnKey, key: 2, limited: true, consent: true }))
     .union(Set({ ...signedOut, account: CloudAccount, key: 1, holdKey: 1, holdUntil: 60000 }))
@@ -66,22 +68,24 @@ The disclosure says what is sent, and to whom. Declining keeps speech on the
 phone and is not asked again for that account; a new account or key starts
 unanswered. Signing in to Alpha Cloud is itself the answer for that account,
 as in the existing app ([Voice](./index.md)), so only a new key of the
-owner's own asks afresh.
+owner's own asks afresh. A missing key identifier or contradictory stored
+answers keep speech on the phone and cannot authorize a relay.
 
 ```quint
-pure def way(r: Route, now: int): Way = if (r.consent) wanted(r, now) else OnPhone
+pure def way(r: Route, now: int): Way =
+  if (r.key > 0 and r.consent and not(r.declined)) wanted(r, now) else OnPhone
 
-pure def asksConsent(r: Route, now: int): bool = wanted(r, now) != OnPhone and not(r.consent) and not(r.declined)
+pure def asksConsent(r: Route, now: int): bool = r.key > 0 and wanted(r, now) != OnPhone and not(r.consent) and not(r.declined)
 
 pure def decide(r: Route, agree: bool): Route = { ...r, consent: agree, declined: not(agree) }
 
 pure def changeAccount(r: Route, account: Account, key: int): Route =
-  { ...r, account: account, key: key, consent: false, declined: false }
+  { ...signedOut, account: account, key: key }
 
 pure def limit(r: Route, limited: bool): Route = { ...r, limited: limited }
 
 pure def lawAudioLeavesThePhoneOnlyWithConsent(r: Route, now: int): bool =
-  way(r, now) != OnPhone implies r.consent
+  way(r, now) != OnPhone implies (r.key > 0 and r.consent and not(r.declined))
 
 pure def lawTheDisclosureIsAnsweredOnce(r: Route, agree: bool, now: int): bool =
   not(asksConsent(decide(r, agree), now))
@@ -94,10 +98,18 @@ pure def lawANewAccountAsksAgain(r: Route, account: Account, key: int, now: int)
 
 A hold lasts at most an hour and lifts by itself, so Privacy names the
 route the owner chose, as Alpha's earlier build named it on its Voice row,
-and it is where speech goes whenever no hold is in force.
+and it is where speech goes whenever no hold is in force and the chosen
+service is available. A saved provider preference remains distinct from
+the speech bridge the phone can use. Privacy names the on-device fallback
+when direct speech is unavailable. Cloud never stands in for a provider
+key ([Voice](./index.md)). When Privacy names Alpha Cloud for Talk,
+it also says that the phone transcribes dictation locally.
 
 ```quint
-pure def chosen(r: Route): Way = if (r.consent) wanted({ ...r, holdUntil: 0 }, 0) else OnPhone
+pure def chosen(r: Route): Way = way({ ...r, holdUntil: 0 }, 0)
+
+pure def lawProviderSpeechNeverChoosesCloud(r: Route, now: int): bool =
+  (r.account == OwnKey or r.account == OwnKeyWithoutVoice) implies way(r, now) != ViaCloud
 
 pure def lawSettingsNamesWhereSpeechGoesWithoutAHold(r: Route, now: int): bool =
   not(held(r, now)) implies chosen(r) == way(r, now)
@@ -161,9 +173,14 @@ pure def lawAHoldLapses(r: Route): bool = not(held(r, r.holdUntil))
 
 ### A hold belongs to the account or key it was placed for
 
+Changing sign-ins clears both the previous service hold and its Cloud
+limit. Two sign-ins can share a numeric route identifier. Refreshing the
+same owner does not count as changing accounts.
+
 ```quint
 pure def lawAHoldBelongsToItsAccount(r: Route, account: Account, key: int, now: int): bool =
-  key != r.holdKey implies not(held(changeAccount(r, account, key), now))
+  val fresh = changeAccount(r, account, key)
+  not(held(fresh, now)) and fresh.holdKey == 0 and fresh.holdUntil == 0 and not(fresh.limited)
 ```
 
 ### When the phone's own speech is unavailable, nothing is held, since the network is all there is

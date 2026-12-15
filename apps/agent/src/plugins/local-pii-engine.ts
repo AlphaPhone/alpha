@@ -288,11 +288,11 @@ export function localInferenceEngineFor(
   if (socket === undefined || socket === "") return speechEngine;
   const client = new PersistentNdjsonUdsClient(socket);
 
-  const piiPaths = (models: PiiModelsLike): { readonly detectorPath: string; readonly routerPath?: string } | undefined => {
+  const piiPaths = (models: PiiModelsLike) => {
     const detectorPath = resolveGgufPath(models.detector);
     if (detectorPath === undefined) return undefined;
     const routerPath = models.router === undefined ? undefined : resolveGgufPath(models.router);
-    return routerPath === undefined ? { detectorPath } : { detectorPath, routerPath };
+    return { detectorPath, file: detectorPath, ...(routerPath === undefined ? {} : { routerPath, routerFile: routerPath }) };
   };
 
   const askPii = (frame: Record<string, unknown>) =>
@@ -317,9 +317,7 @@ export function localInferenceEngineFor(
     const recallFirst = request.mode !== "argmax";
     return askPii({
       ...payload,
-      detectorPath: paths.detectorPath,
-      file: paths.detectorPath,
-      ...(paths.routerPath === undefined ? {} : { routerPath: paths.routerPath, routerFile: paths.routerPath }),
+      ...paths,
       ...(request.routeThreshold === undefined ? {} : { routeThreshold: request.routeThreshold }),
       ...(request.nerThreshold === undefined ? {} : { nerThreshold: request.nerThreshold }),
       mode: recallFirst ? "recall_first" : "argmax",
@@ -335,12 +333,7 @@ export function localInferenceEngineFor(
     warmPii: (models) => {
       const paths = piiPaths(models);
       if (paths === undefined) return Effect.fail(engineUnavailable("pii", `${models.detector.model.name} has no GGUF file`));
-      return askPii({
-        op: "warmPii",
-        detectorPath: paths.detectorPath,
-        file: paths.detectorPath,
-        ...(paths.routerPath === undefined ? {} : { routerPath: paths.routerPath, routerFile: paths.routerPath }),
-      }).pipe(Effect.asVoid);
+      return askPii({ op: "warmPii", ...paths }).pipe(Effect.asVoid);
     },
     unloadPii: () =>
       Effect.tryPromise({

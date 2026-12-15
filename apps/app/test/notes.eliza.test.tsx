@@ -191,7 +191,13 @@ it('Open Notes, write two notes, and organize a named note with the resident age
     expect(receipts).toEqual([{ operation, acknowledged: true }]);
   });
 
-  await send("Put the test note note into the main notes folder", "NOTES_MOVE", { content: title, folder }, "I moved test note into the folder.");
+  const movePrompt = "Put the test note note into the main notes folder";
+  await send(movePrompt, "NOTES_MOVE", { content: title, folder }, "I moved test note into the folder.");
+  const moveUserPrompt = (await mine.asked())
+    .flatMap((call) => call)
+    .findLast((message) => message.role === "user" && typeof message.content === "string" && message.content.startsWith(movePrompt))
+    ?.content;
+  expect(typeof moveUserPrompt === "string" ? moveUserPrompt : "").toContain(`Notes folders on this device (1): ${JSON.stringify(folder)}.`);
   const moved = await findNote();
   expect(moved?.id).toBe(saved?.id);
   expect(noteFolderId(moved?.format)).toBeDefined();

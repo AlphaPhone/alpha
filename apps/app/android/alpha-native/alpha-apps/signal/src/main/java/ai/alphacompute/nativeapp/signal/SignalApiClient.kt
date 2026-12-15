@@ -250,7 +250,7 @@ class SignalApiClient(
                 val json = res.json ?: return invalid
                 if ("ok" in json.fields && json.boolOrNull("ok") != true) return invalid
                 val rows = json.arrayOrNull("chats") ?: return invalid
-                var imageBudget = 32 * 1024
+                var imageBudget = 192 * 1024
                 val chats = rows.items.map { row ->
                     val item = row as? JsonObject ?: return invalid
                     val chat = parseChat(item)?.copy(

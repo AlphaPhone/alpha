@@ -43,11 +43,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -144,6 +146,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -1341,12 +1344,13 @@ private fun SignalChatsListScreen(
             }
         },
     ) { innerPadding ->
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = navBottom + 112.dp),
         ) {
             if (uiState.filter !in railFilters) {
                 item(key = "sig-off-rail-hdr") {
@@ -1600,7 +1604,7 @@ private fun rememberSignalDisplay(chat: SignalChat, owner: String?, loader: Alph
         chat.signalPattern(owner)
     } ?: return SignalDisplay(title, null)
     val icon = remember(pattern) {
-        val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(96, 96)
         bitmap.eraseColor(pattern.color)
         val canvas = android.graphics.Canvas(bitmap)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
@@ -1866,7 +1870,11 @@ private fun SignalConversationScreen(
                         onClear = onCancelEdit,
                     )
                 } ?: uiState.replyingToMessage?.let { replying ->
-                    val replySender = if (replying.isOutbound) "You" else signalPersonLabel(replying.senderName, if (chat.isGroup) "Signal contact" else displayTitle)
+                    val replySender = when {
+                        replying.isOutbound -> "You"
+                        chat.isGroup -> uiState.groupSenderLabel(replying)
+                        else -> signalPersonLabel(replying.senderName, displayTitle)
+                    }
                     SignalComposerContextBanner(
                         title = "Replying to $replySender",
                         detail = replying.previewLabel,
@@ -2101,7 +2109,11 @@ private fun SignalConversationScreen(
                         uiState.messages.firstOrNull { it.id == refId }?.let { ref ->
                             SignalQuote(
                                 id = ref.id,
-                                author = if (ref.isOutbound) "You" else signalPersonLabel(ref.senderName, if (chat.isGroup) "Signal contact" else displayTitle),
+                                author = when {
+                                    ref.isOutbound -> "You"
+                                    chat.isGroup -> uiState.groupSenderLabel(ref)
+                                    else -> signalPersonLabel(ref.senderName, displayTitle)
+                                },
                                 text = ref.previewLabel,
                             )
                         }
