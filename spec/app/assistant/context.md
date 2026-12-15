@@ -791,6 +791,14 @@ Slack offers Back to conversations for a loaded conversation in the
 current workspace's list with an empty draft. If the owner types while
 Slack is closing, the phone keeps the new draft open. A return settles
 when the same account's list and its original filter are drawn again.
+In a current Slack or Telegram conversation with an empty draft,
+**Attach media** can open the attachment chooser. **Close attachments**
+returns to that same composer while the chooser remains untouched.
+In standalone Messages an empty, eligible reply offers **Message attachments**
+when the phone supports pictures. **Close message attachments** returns to
+that same empty reply from the untouched picker.
+The owner chooses what to attach. Ask Alpha receives no media, file
+names or picker choices.
 Ask Alpha can open Slack options from the unfiltered workspace or Conversation
 options in a loaded conversation with an empty draft. The button must still
 belong to that workspace and visit, and the open menu must belong to that
@@ -843,7 +851,10 @@ mailbox, Inbox can open Search email, fill its visible Search mail draft and
 go Back to inbox. The owner submits a search. Once the submitted results
 have loaded, even when empty, Ask Alpha can replace the local draft with
 a nonempty search, press Clear search on a nonempty field or go Back to inbox.
-The offer omits the query and result rows. Clearing an unsubmitted draft
+The offer omits the query and the contents of result rows. A fully visible
+email on a loaded list or search can be [opened by position](../inbox/message.md)
+after the owner reviews that it may mark mail read and load remote images.
+Clearing an unsubmitted draft
 leaves the folder read alone. Clearing after submission or going Back waits
 for the same mailbox and folder to load and draw the first page. Clear keeps
 the empty field open. Neither action submits another search. The elected Assistant carries these
@@ -1085,6 +1096,9 @@ The event and the reads behind the list must still match. Editing or
 resetting Search retires the previous offer. Event details, search
 words and identities stay on the phone. The matching event card must
 appear before Ask Alpha reports success.
+The [invitation cards above the days](../calendar/index.md) have their
+own positions. **Open invitation in position N** shows the invitation
+and leaves Accept and Decline to the owner.
 Calendar can also open its date chooser, fill its month or year, and
 pick a day without changing any event. A standalone new-event draft for
 This phone's calendar can offer its Video link switch. The owner completes

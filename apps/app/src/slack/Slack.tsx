@@ -48,7 +48,7 @@ import { Bell, BellOff, ChevronDown, Copy, Ellipsis, FileText, Hash, Image, Info
 import { type ChangeEvent, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, screenControlVisit } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenMenu } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenMenu, useChatAttachments } from "../assistant/thin-web-screen.ts";
 import { BackButton, CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
@@ -752,15 +752,19 @@ function useSlackConversationControls({ runtime, desk, shown, closing, thinList,
     && current.screen.repliesTicket === screen.repliesTicket && !current.screen.repliesLoading && current.screen.sending === 0
     && !current.drafts.some((draft) => awaitingReview(draft, dismissed));
   const conversationVisit = JSON.stringify([thinList, screen.channel, screen.historyTicket]);
+  const available = (current: SlackShown) => desk.can(closing) && sameConversation(current) && current.screen.thread === 0
+    && current.screen.sending === 0 && !current.drafts.some((draft) => awaitingReview(draft, dismissed));
   const currentConversation = (button: HTMLButtonElement) => {
     const source = button.closest("[data-alpha-slack-conversation]");
     const field = draftFieldRef.current;
-    const current = desk.shown.get();
-    return source && field && source.contains(field) && field.value === "" && desk.can(closing)
-      && sameConversation(current) && current.screen.thread === 0 && current.screen.sending === 0
-      && !current.drafts.some((draft) => awaitingReview(draft, dismissed)) ? source : undefined;
+    return source && field && source.contains(field) && field.value === "" && available(desk.shown.get()) ? source : undefined;
   };
-  const options = offersBack && screen.sending === 0 && !shown.commandSending ? thinScreenMenu({
+  const eligible = offersBack && screen.sending === 0 && !shown.commandSending;
+  const attachments = useChatAttachments("slack", eligible ? conversationVisit : undefined, () => {
+    const latest = desk.shown.get();
+    return available(latest) && !latest.commandSending && desk.can({ type: "send" });
+  });
+  const options = eligible && !attachments.open ? thinScreenMenu({
     layer: "slack-conversation-options",
     source: conversationVisit,
     current: (button) => currentConversation(button) !== undefined && !desk.shown.get().commandSending,
@@ -805,7 +809,7 @@ function useSlackConversationControls({ runtime, desk, shown, closing, thinList,
     onClearEdit();
     run(runtime, (d) => d.act(closing, stillOpen));
   };
-  return { draftFieldRef, bindBack, bindThreadBack, close, options };
+  return { draftFieldRef, bindBack, bindThreadBack, close, options, attachments };
 }
 
 function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: {
@@ -819,7 +823,6 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<Editing | undefined>(undefined);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [attachOpen, setAttachOpen] = useState(false);
   const { toast, notify, copy } = useCopyToast(runtime);
   const { screen, open } = shown;
   const account = desk.accountShown();
@@ -835,14 +838,14 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   const sendable = draft.trim() !== "" && !shown.commandSending && (editing !== undefined || canSend);
   const [profile, setProfile] = useState<SlackUserView | undefined>(undefined);
   const ordinaryComposer = account !== undefined && open !== undefined && editing === undefined
-    && !infoOpen && !attachOpen && profile === undefined && canSend
+    && !infoOpen && profile === undefined && canSend
     && !shown.drafts.some((draft) => awaitingReview(draft, dismissed));
   const thinDraft = ordinaryComposer && !isThread;
   const offersBack = thinList !== undefined && thinDraft && draft === "" && canClose && !screen.historyLoading
     && shown.conversations.some(({ id }) => id === open?.id);
   const offersThreadBack = thinList !== undefined && ordinaryComposer && isThread && draft === "" && canClose
     && !screen.historyLoading && !screen.repliesLoading && screen.repliesTicket !== 0 && screen.sending === 0;
-  const { draftFieldRef, bindBack, bindThreadBack, close, options } = useSlackConversationControls({
+  const { draftFieldRef, bindBack, bindThreadBack, close, options, attachments } = useSlackConversationControls({
     runtime, desk, shown, closing, thinList, offersBack, offersThreadBack, dismissed, onClearEdit: () => setEditing(undefined),
   });
   const directory = directoryOf(shown, desk);
@@ -886,7 +889,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
   return (
     <div
       data-alpha-slack-conversation
-      data-alpha-thin-layer={thinDraft ? "slack-composer" : offersThreadBack ? "slack-thread" : undefined}
+      data-alpha-thin-layer={attachments.open ? undefined : thinDraft ? "slack-composer" : offersThreadBack ? "slack-thread" : undefined}
       className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
       <AppHeader
@@ -986,7 +989,8 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
       />
       <Profile runtime={runtime} desk={desk} shown={shown} person={profile} onCopyHandle={copyHandle} onClose={() => setProfile(undefined)} />
       <SlackAttachSheet
-        open={attachOpen}
+        open={attachments.open}
+        thinClose={attachments.close}
         title={title}
         isThread={isThread}
         threadExcerpt={isThread && messages[0] !== undefined ? formatSlackText(messages[0].text, mentionText(directory)) : undefined}
@@ -996,7 +1000,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
           mimeType: upload.mimeType,
           ...(caption === "" ? {} : { comment: caption }),
         }))}
-        onClose={() => setAttachOpen(false)}
+        onClose={attachments.onClose}
       />
       <CopyToast message={toast} />
       {!editing ? (
@@ -1011,11 +1015,12 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
       ) : null}
       <ChatComposer
         unified
-        thinDraft={thinDraft}
+        thinDraft={thinDraft && !attachments.open}
+        thinAttach={attachments.trigger}
         fieldRef={draftFieldRef}
         onSwapTarget={openAlpha}
         targetAvatar={{ name: title }}
-        onAttach={!editing && canSend ? () => setAttachOpen(true) : undefined}
+        onAttach={!editing && canSend ? attachments.onOpen : undefined}
         attachLabel="Attach media"
         value={draft}
         placeholder={isThread ? "Reply..." : "Message"}
@@ -1052,6 +1057,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss, thinList }: 
 
 function SlackAttachSheet({
   open,
+  thinClose,
   title,
   isThread,
   threadExcerpt,
@@ -1059,6 +1065,7 @@ function SlackAttachSheet({
   onClose,
 }: {
   open: boolean;
+  thinClose: ReturnType<typeof useChatAttachments>["close"];
   title: string;
   isThread: boolean;
   threadExcerpt?: string | undefined;
@@ -1111,6 +1118,7 @@ function SlackAttachSheet({
   return (
     <AttachMediaSheet
       open={open}
+      thinClose={sending || caption !== "" ? undefined : thinClose}
       onOpenChange={(next) => {
         if (!next) {
           reset();

@@ -109,6 +109,19 @@ pure def reading(position: int, remote: bool, place: ReadPlace, s: MessageView):
 
 ### Opening a row reads the exact message chosen while its account may be read
 
+In standalone Inbox, **Open email in position N** opens one fully visible
+message in a loaded folder or its search results. Count from the first
+row, including rows scrolled out of sight. The owner reviews this press
+because Gmail may mark the message read and their image preference still
+applies. Alpha shares only the position. The request belongs to the same
+account, grant, folder, list read, search draft, message and row position.
+A change to any of them retires it. A saved list, a selection, a draft
+folder or an open reader offers no row press. A receipt waits for the
+requested body to load and its reader to appear. On a wide screen
+the list can stay beside that reader. Only the reader offers controls
+while it is open. **Back to the list**
+returns to that same folder or search, retaining any unsubmitted query.
+
 The message body can be shown before the shell finds its place among the
 other messages. The answer that finds its place keeps the same message
 and cannot change another read or a review.

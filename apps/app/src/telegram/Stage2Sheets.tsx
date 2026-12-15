@@ -690,6 +690,7 @@ export function PinnedMessageBanner({
  */
 export function AttachMediaSheet({
   open,
+  thinClose,
   chatTitle,
   replySender,
   replyExcerpt,
@@ -697,6 +698,7 @@ export function AttachMediaSheet({
   onClose,
 }: {
   open: boolean;
+  thinClose: Parameters<typeof AttachSheet>[0]["thinClose"];
   chatTitle: string;
   replySender?: string | undefined;
   replyExcerpt?: string | undefined;
@@ -779,6 +781,7 @@ export function AttachMediaSheet({
   return (
     <AttachSheet
       open={open}
+      thinClose={recording || sending || caption !== "" ? undefined : thinClose}
       onOpenChange={(next) => {
         if (!next) {
           reset();

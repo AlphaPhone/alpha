@@ -1,6 +1,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, closedChoice } from "@repo/ui";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
@@ -111,6 +112,55 @@ export function thinScreenMenu({ layer, source, current }: {
   return {
     trigger: { ref, [controlMarker]: layer },
     menu: { [layerMarker]: layer, [descriptionMarker]: "" },
+  };
+}
+
+/** Only an untouched attachment chooser can return to its original empty composer. */
+export function useChatAttachments(view: "slack" | "telegram" | "messages", visit: string | undefined, current: () => boolean) {
+  const composer = view === "messages" ? "messages-conversation" : view + "-composer";
+  const layer = view + "-attachments";
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const close = useRef<HTMLButtonElement | null>(null);
+  const capture = (button: HTMLButtonElement | null) => {
+    const chat = button?.closest(`[${layerMarker}='${composer}']`);
+    const field = chat?.querySelector<HTMLTextAreaElement>(`textarea[${controlMarker}]`);
+    if (!button || !chat || !field || field.value !== "" || button.disabled || button.getAttribute(controlMarker) !== layer
+      || visit === undefined || !current()) return undefined;
+    return { visit, chat, button, field };
+  };
+  type Source = NonNullable<ReturnType<typeof capture>>;
+  const [opened, setOpened] = useState<Source | "owner">();
+  const same = (source: Source) => source.visit === visit && source.chat.isConnected && source.chat.contains(source.button)
+    && source.chat.contains(source.field) && !source.button.disabled && source.field.value === "" && current();
+  const bindTrigger = (button: HTMLButtonElement | null) => {
+    trigger.current = button;
+    if (!button) return;
+    const unbind = thinScreenDestination(button, () => {
+      const source = capture(button);
+      if (!source) return undefined;
+      return (anchor) => same(source) && anchor.matches("[role='dialog'][data-state='open']")
+        && close.current !== null && anchor.contains(close.current) && screenFullyVisible(close.current);
+    }, visit);
+    return () => { trigger.current = null; unbind(); };
+  };
+  const bindClose = (button: HTMLButtonElement | null) => {
+    close.current = button;
+    if (!button || !opened || opened === "owner") return;
+    const unbind = thinScreenDestination(button, () => {
+      const sheet = button.closest("[role='dialog'][data-state='open']");
+      if (!sheet || !same(opened)) return undefined;
+      return (anchor) => !sheet.isConnected && anchor === opened.chat && same(opened)
+        && opened.field.hasAttribute(controlMarker) && opened.button.getAttribute(controlMarker) === layer;
+    }, opened);
+    return () => { close.current = null; unbind(); };
+  };
+  return {
+    open: opened !== undefined,
+    onOpen: () => setOpened(capture(trigger.current) ?? "owner"),
+    onClose: () => setOpened(undefined),
+    trigger: !opened && visit !== undefined ? { ref: bindTrigger, [controlMarker]: layer } : undefined,
+    close: opened && opened !== "owner" && opened.visit === visit
+      ? { layer, button: { ref: bindClose, [controlMarker]: composer }, takeOver: () => setOpened("owner") } : undefined,
   };
 }
 
@@ -254,7 +304,9 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
   return ["Notes", ...new Set(labels)];
 }
 
-function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+function ownerReviewConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "inbox" && (layer === "inbox-search" || layer === "inbox-list") && role === "button"
+    && /^Open email in position [1-9][0-9]{0,8}$/u.test(label)) return "destructive";
   if (view === "reminders" && layer === "reminders-task-list" && role === "button"
     && /^Select list in position (?:[1-9]|[12][0-9]|3[0-2])$/u.test(label)) return "destructive";
   if (view === "clock" && layer === "clock-alarm-edit" && role === "field" && label === "Alarm label") return "destructive";
@@ -299,6 +351,7 @@ function composerControl(view: string, seen: SeenControl): boolean {
   const destination = seen.element.getAttribute(controlMarker);
   return seen.control.role === "button" && destinations.has(seen.element)
     && ((back !== undefined && seen.control.label === back.label && destination === back.layer)
+      || (seen.control.label === "Attach media" && destination === view + "-attachments")
       || (view === "telegram" && seen.control.label === "Chat options" && destination === "telegram-chat-options")
       || (view === "slack" && seen.control.label === "Conversation options" && destination === "slack-conversation-options"));
 }
@@ -375,7 +428,7 @@ function buildThinRead(
     const { role, disabled } = seen.control;
     const draftField = messageComposer && messageField(seen);
     const label = draftField ? "Message" : seen.control.label;
-    const reviewed = draftField ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
+    const reviewed = draftField ? "destructive" : ownerReviewConsequence(wireView, displayed.layer, seen.control);
     const consequence = reviewed ?? seen.control.consequence;
     const action = actionOf(seen, reviewed !== undefined);
     const id = action ? host.crypto.randomUUID() : undefined;
@@ -507,7 +560,7 @@ export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void)
       const displayed = current();
       if (!displayed) return null;
       const messageComposer = isMessageComposer(wireView, displayed.layer);
-      if (messageComposer && (displayed.controls.length > 3
+      if (messageComposer && (displayed.controls.length > 4
         || new Set(displayed.controls.map(({ control }) => control.label)).size !== displayed.controls.length
         || displayed.controls.filter(messageField).length !== 1 || !displayed.controls.every((seen) => composerControl(wireView, seen)))) return null;
       const { capture, response } = buildThinRead(host, wireView, displayed, ++revision);

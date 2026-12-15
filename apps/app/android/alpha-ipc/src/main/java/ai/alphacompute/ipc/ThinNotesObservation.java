@@ -95,6 +95,8 @@ public final class ThinNotesObservation {
     private static final Pattern WORKFLOWS_RUN_POSITION_LABEL = Pattern.compile(WORKFLOWS_RUN_POSITION + " [1-9][0-9]{0,8}");
     private static final String CALENDAR_EVENT_POSITION = "Open event in position";
     private static final Pattern CALENDAR_EVENT_POSITION_LABEL = Pattern.compile(CALENDAR_EVENT_POSITION + " [1-9][0-9]{0,8}");
+    private static final String CALENDAR_INVITATION_POSITION = "Open invitation in position";
+    private static final Pattern CALENDAR_INVITATION_POSITION_LABEL = Pattern.compile(CALENDAR_INVITATION_POSITION + " ([1-9][0-9]{0,8})");
     private static final String RESUME_EVENT_DRAFT = "Resume event draft";
     private static final Pattern CLIP_SECONDS = Pattern.compile("[0-9]+(?:\\.[0-9])?");
     private static final String VIDEO_POSITION = "Video position";
@@ -390,9 +392,25 @@ public final class ThinNotesObservation {
             && ("messages-list".equals(layer) || "messages-search".equals(layer)) && "button".equals(role) && "Retry".equals(label);
     }
 
+    private static final String INBOX_EMAIL_POSITION = "Open email in position";
+    private static final Pattern INBOX_EMAIL_LABEL = Pattern.compile(INBOX_EMAIL_POSITION + " [1-9][0-9]{0,8}");
+
+    private static boolean signedInboxApp(Profile profile) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
+            && "inbox".equals(profile.app().id()) && "ai.alphacompute.inbox".equals(profile.app().applicationId());
+    }
+
+    public static boolean isInboxEmailPosition(String layer, String role, String label) {
+        return ("inbox-list".equals(layer) || "inbox-search".equals(layer)) && "button".equals(role)
+            && label != null && INBOX_EMAIL_LABEL.matcher(label).matches();
+    }
+
+    public static boolean opensInboxEmail(Profile profile, String layer, String role, String label) {
+        return signedInboxApp(profile) && isInboxEmailPosition(layer, role, label);
+    }
+
     public static boolean loadsMoreInbox(Profile profile, String layer, String role, String label) {
-        return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && "inbox-list".equals(layer) && "button".equals(role) && "Load more".equals(label);
+        return signedInboxApp(profile) && "inbox-list".equals(layer) && "button".equals(role) && "Load more".equals(label);
     }
 
     private static boolean inboxPrimaryFolder(String label) {
@@ -400,16 +418,18 @@ public final class ThinNotesObservation {
     }
 
     private static final Set<String> INBOX_MORE_FOLDERS = Set.of("Starred", "All mail", "Drafts", "Spam", "Trash");
+    private static final Set<String> INBOX_LIST_BUTTONS = Set.of("Search email", "Compose", "Mail options", "Load more",
+        "More folders", "Starred, more folders", "All mail, more folders", "Drafts, more folders", "Spam, more folders", "Trash, more folders");
 
     public static boolean readsInboxFolder(Profile profile, String layer, String role, String label) {
-        return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
+        return signedInboxApp(profile)
             && ("inbox-list".equals(layer) && "toggle".equals(role) && inboxPrimaryFolder(label)
                 || "inbox-folders".equals(layer) && "option".equals(role) && label != null && INBOX_MORE_FOLDERS.contains(label));
     }
 
     public static boolean refreshesInbox(Profile profile, String layer, String role, String label) {
-        return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && "button".equals(role) && ("inbox-options".equals(layer) && "Refresh".equals(label)
+        return signedInboxApp(profile) && "button".equals(role)
+            && ("inbox-options".equals(layer) && "Refresh".equals(label)
                 || "inbox-list-unreachable".equals(layer) && "Try again".equals(label)
                 || "inbox-search".equals(layer) && ("Back to inbox".equals(label) || "Clear search".equals(label)));
     }
@@ -844,7 +864,7 @@ public final class ThinNotesObservation {
             boolean photoScanText = PHOTO_SCAN_TEXT.equals(layer);
             boolean photoScanReturn = PHOTO_SCAN_RETURN.equals(layer);
             boolean photoSearchableReview = PHOTO_SEARCHABLE_PDF.equals(layer);
-            boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            boolean inbox = signedInboxApp(profile);
             if ("inbox-signed-out".equals(layer)) {
                 return inbox && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), "Sign in to Alpha") : null;
@@ -865,7 +885,9 @@ public final class ThinNotesObservation {
             boolean newMessage = "messages-new".equals(layer);
             if (newMessage && (!messages || controls.length() > 4)) return null;
             boolean messageConversation = "messages-conversation".equals(layer);
-            if (messageConversation && (!messages || controls.length() > 2)) return null;
+            boolean messageAttachments = "messages-attachments".equals(layer);
+            if (messageConversation && (!messages || controls.length() > 3)) return null;
+            if (messageAttachments && (!messages || controls.length() != 1)) return null;
             boolean telegramApp = "telegram".equals(profile.app().id());
             boolean telegram = telegramApp && APP_ACTION.equals(profile.carrier());
             boolean telegramChat = "telegram-chat".equals(layer);
@@ -889,6 +911,7 @@ public final class ThinNotesObservation {
             boolean slackSections = "slack-sections".equals(layer);
             boolean slackNewDm = SLACK_NEW_DM.equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
+            boolean chatAttachments = "slack-attachments".equals(layer) || "telegram-attachments".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
             boolean mapsCredits = "maps-credits".equals(layer);
             boolean mapsPlace = "maps-place".equals(layer);
@@ -970,12 +993,14 @@ public final class ThinNotesObservation {
             if (inboxList && !inbox) return null;
             if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
-            if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
+            if (inboxSearch && (!inbox || controls.length() < 2)) return null;
             if (slackSections && (!slack || controls.length() > SLACK_LIST_FILTERS.size() + 3)) return null;
             if (slackNewDm && (!slack || controls.length() != SLACK_NEW_DM_ROLES.size())) return null;
             if (slackThread && (!slack || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
-            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 3)) return null;
+            if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 4)) return null;
+            if (chatAttachments && (!(slack || telegram) || !layer.equals(profile.app().id() + "-attachments")
+                || controls.length() != 1)) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
             if (automationDraft && (!workflows || controls.length() > 4)) return null;
             if (workflowsClock && (!workflows || controls.length() < 1
@@ -1085,7 +1110,9 @@ public final class ThinNotesObservation {
                 case "messages-search" -> "Search conversations";
                 case "messages-new", SLACK_NEW_DM -> "New message";
                 case "messages-conversation" -> "Conversation";
+                case "messages-attachments" -> "Add to message";
                 case "slack-thread" -> "Thread";
+                case "slack-attachments", "telegram-attachments" -> "Attachments";
                 case "telegram-chat" -> "Chat";
                 case "telegram-chat-options" -> "Chat options";
                 case "telegram-chat-search" -> "Search in chat";
@@ -1124,8 +1151,10 @@ public final class ThinNotesObservation {
             boolean videoSoundSeen = false;
             int scannerControls = 0;
             int browserTabPositions = 0;
+            int lastEmail = 0;
             int lastMapResult = 0;
             int lastEvent = 0;
+            int lastInvitation = 0;
             int lastListChoice = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
@@ -1151,6 +1180,10 @@ public final class ThinNotesObservation {
                 } else if (slackApp && SLACK_NEW_DM_ROLES.containsKey(label)) return null;
                 if ("Telegram options".equals(label) && !(telegramList && namedButton)) return null;
                 if ("Conversation options".equals(label) && !(slackApp && "slack-composer".equals(layer) && namedButton)) return null;
+                if ("Attach media".equals(label) && !(composerBack != null && namedButton)) return null;
+                if (chatAttachments != "Close attachments".equals(label) || (chatAttachments && !namedButton)) return null;
+                if ("Message attachments".equals(label) && !(messageConversation && namedButton)) return null;
+                if (messageAttachments != "Close message attachments".equals(label) || (messageAttachments && !namedButton)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
                 if ("Close add city".equals(label) && !cityPicker) return null;
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
@@ -1191,6 +1224,15 @@ public final class ThinNotesObservation {
                     && !retriesWorkflowRun(profile, layer, role, label)) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
+                boolean emailPosition = opensInboxEmail(profile, layer, role, label);
+                if (emailPosition) {
+                    if (control.length() != 4 || id == null || !"destructive".equals(consequence)) return null;
+                    int position = Integer.parseInt(label.substring(INBOX_EMAIL_POSITION.length() + 1));
+                    if (position <= lastEmail) return null;
+                    lastEmail = position;
+                } else if (label.stripLeading().regionMatches(true, 0, INBOX_EMAIL_POSITION, 0, INBOX_EMAIL_POSITION.length())) return null;
+                if (inboxList && !emailPosition && !(namedButton && INBOX_LIST_BUTTONS.contains(label))
+                    && !readsInboxFolder(profile, layer, role, label)) return null;
                 if (workflowActions && (!"button".equals(role) || control.length() != 3 || switch (label) {
                     case "Change" -> id == null;
                     case "Remove workflow" -> id != null || !"destructive".equals(consequence);
@@ -1208,6 +1250,13 @@ public final class ThinNotesObservation {
                     int position = Integer.parseInt(label.substring(CALENDAR_EVENT_POSITION.length() + 1));
                     if (position <= lastEvent) return null;
                     lastEvent = position;
+                }
+                if (label.stripLeading().regionMatches(true, 0, CALENDAR_INVITATION_POSITION, 0, CALENDAR_INVITATION_POSITION.length())) {
+                    var row = CALENDAR_INVITATION_POSITION_LABEL.matcher(label);
+                    if (!signedCalendarApp(profile) || !"calendar-day".equals(layer) || !namedButton || !row.matches()) return null;
+                    int position = Integer.parseInt(row.group(1));
+                    if (position <= lastInvitation) return null;
+                    lastInvitation = position;
                 }
                 if (label.stripLeading().regionMatches(true, 0, RESUME_EVENT_DRAFT, 0, RESUME_EVENT_DRAFT.length())
                     && (!resumesCalendarEventDraft(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
@@ -1342,7 +1391,7 @@ public final class ThinNotesObservation {
                 String wireValue = repeatsWorkflowDay ? repeatValue : null;
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 boolean chatTools = (telegram && id != null && "button".equals(role) && telegramChatTools(layer, label))
-                    || (slackApp && "Conversation options".equals(label));
+                    || (slackApp && "Conversation options".equals(label)) || "Attach media".equals(label);
                 boolean notesMore = (notesEditor(profile, layer) || notesDetail || notesChecklist) && "More".equals(label) && "button".equals(role)
                     && id != null && !disabled && consequence == null;
                 boolean notesDone = finishesNotesEditor(profile, layer, role, label);
@@ -1472,7 +1521,7 @@ public final class ThinNotesObservation {
                         && (!photos || !clipControlLayer.equals(layer) || id == null || !"button".equals(role)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (inboxAttachment && (id == null || disabled || consequence != null || !"button".equals(role) || !"Close".equals(label)))
-                    || (inboxSearch && (id == null || disabled || consequence != null
+                    || (inboxSearch && !emailPosition && (id == null || disabled || consequence != null
                         || !("button".equals(role) && ("Back to inbox".equals(label) || "Clear search".equals(label))
                         || "field".equals(role) && "Search mail".equals(label))))
                     || ("inbox".equals(profile.app().id()) && "Clear search".equals(label) && !inboxSearch)
@@ -1501,6 +1550,7 @@ public final class ThinNotesObservation {
                     || ("Older conversations".equals(label) && !loadsOlderConversations(profile, layer, role, label))
                     || ("New message".equals(label) && messages && (!"messages-list".equals(layer) || !"button".equals(role) || id == null))
                     || (messageConversation && (id == null || !("button".equals(role) && "Back".equals(label)
+                        || "Message attachments".equals(label)
                         || messageDraftField(profile, layer, role, label))))
                     || (telegramChat && !chatTools)
                     || (telegramMenu && (id == null || !"button".equals(role) || !"Search in chat".equals(label)))
@@ -1609,6 +1659,7 @@ public final class ThinNotesObservation {
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
+            if (messageConversation && labels.contains("press Message attachments") && !labels.contains("field Message")) return null;
             if (slackSections && labels.contains("press Clear search") && (labels.contains("press Slack options")
                 || labels.contains("press New message") || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
@@ -1625,6 +1676,7 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (opensInboxEmail(profile, layer, role, label)) return "destructive";
         if (selectsReminderList(layer, role, label) && signedRemindersApp(profile)) return "destructive";
         if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
         if (WORKFLOWS_RENAME_EDITED.equals(layer)) {

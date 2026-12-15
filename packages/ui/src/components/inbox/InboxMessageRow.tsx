@@ -1,4 +1,4 @@
-import { type MouseEvent, type PointerEvent, useRef } from "react";
+import { type MouseEvent, type PointerEvent, type RefCallback, useRef } from "react";
 import { Archive, Check, Paperclip } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
@@ -25,6 +25,8 @@ export type InboxMessageRowProps = {
   selecting?: boolean;
   /** Opens the message. */
   onOpen?: () => void;
+  /** Identifies this fully drawn message by its position for an owner-reviewed opening. */
+  thinOpen?: { readonly label: string; readonly bind: RefCallback<HTMLButtonElement> };
   /** Chooses or unchooses the message while selecting from a list read afresh. */
   onChosenChange?: (chosen: boolean) => void;
   /** Called by a left swipe, which chooses the message alone for archive review. */
@@ -39,7 +41,7 @@ const swipeDistance = 72;
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxMessageRow({ sender, initial, subject, snippet, time, unread = false, attachment = false, chosen = false, current = false, selecting = false, onOpen, onChosenChange, onSwipe }: InboxMessageRowProps) {
+export function InboxMessageRow({ sender, initial, subject, snippet, time, unread = false, attachment = false, chosen = false, current = false, selecting = false, onOpen, thinOpen, onChosenChange, onSwipe }: InboxMessageRowProps) {
   const swipeFromRef = useRef<{ pointer: number; x: number; y: number; canArchive: boolean } | undefined>(undefined);
   const suppressClickRef = useRef(false);
   const start = (event: PointerEvent<HTMLButtonElement>) => {
@@ -68,6 +70,8 @@ export function InboxMessageRow({ sender, initial, subject, snippet, time, unrea
     <div className="relative touch-pan-y overflow-hidden">
       <span aria-hidden className="absolute inset-0 flex items-center justify-end bg-secondary px-6 text-muted-foreground"><Archive className="size-5.5" /></span>
       <button type="button" role={selecting ? "checkbox" : undefined} aria-checked={selecting ? chosen : undefined} aria-current={current || undefined}
+        ref={thinOpen?.bind} data-screen-label={thinOpen?.label} data-screen-value-withheld=""
+        data-alpha-thin-control={thinOpen ? "inbox-message" : undefined} data-screen-fully-visible={thinOpen ? "" : undefined}
         disabled={selecting ? !onChosenChange : !onOpen} onClick={activate}
         onPointerDown={start} onPointerUp={end} onPointerCancel={() => { swipeFromRef.current = undefined; }} onLostPointerCapture={() => { swipeFromRef.current = undefined; }}
         className={cn(focusRing, "relative flex w-full touch-pan-y items-start gap-3.5 bg-background px-5 py-3.25 text-left focus-visible:-outline-offset-focus disabled:opacity-50", current && "bg-secondary")}

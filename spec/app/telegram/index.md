@@ -157,6 +157,14 @@ text and results stay with the owner. Opening a photo, profile, profile
 editor or forwarding sheet withdraws the underlying chat controls and
 context. The same applies while saving a profile, forwarding or pinning.
 
+In a loaded standalone chat that accepts messages, with an empty composer
+and no reply, edit or search open, Ask Alpha can press **Attach media**.
+The untouched picker offers only **Close attachments**. Closing must
+return to that same empty composer and account. Starting any file, photo
+or voice choice ends the offer. Only the fixed title Attachments and
+control labels reach Ask Alpha. Chat identity, files, captions, recording
+and sending stay with the owner.
+
 ```quint
 import read as R from "../../kit/read"
 

@@ -14,7 +14,7 @@ import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe
 import { useMachine as useMarks } from "../../gen/app__inbox__marking.react.ts";
 import type { Event as Showing, Fault, Handling, MessageView } from "../../gen/app__inbox__message.ts";
 import { Machine as Shown } from "../../gen/app__inbox__message.effect.vibe";
-import { imagesLoad } from "../../gen/app__inbox__message.ts";
+import { imagesLoad, open as readMessage } from "../../gen/app__inbox__message.ts";
 import { useMachine as useMessage } from "../../gen/app__inbox__message.react.ts";
 import type { Machine as Changes } from "../../gen/app__inbox__sending.effect.vibe";
 import { type Kind, type Operations, aside, checksSelection } from "../../gen/app__inbox__sending.ts";
@@ -34,7 +34,7 @@ import { useMachine as usePreferences } from "../../gen/app__settings__preferenc
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
-import { bindScreenControlVisit, bindScreenFill, fillElement } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, fillElement, isScreenTargetProtected, screenFullyVisible } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { useStandaloneAppSurface } from "../shell/ui.tsx";
@@ -147,7 +147,7 @@ function openingOf(list: Mailbox, message: number, remote: boolean, can: (event:
 
 /** What a row of the list does when pressed, swiped or chosen. */
 interface RowActions {
-  readonly open: () => void;
+  readonly open: (current?: (message: MessageView) => boolean) => void;
   readonly edit: () => void;
   readonly choose: (chosen: boolean) => void;
   readonly swipe: () => void;
@@ -164,11 +164,12 @@ function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can
     const listed = () => runtime.runSync(Effect.flatMap(List, (list) => list.get()));
     const { message: number, card, draftId } = letter;
     return {
-      open: () => {
+      open: (current) => {
         const opening = openingOf(listed(), number, remote, openable);
         if (!opening) return;
         openingRowRef.current = number;
-        void show(opening);
+        if (!current) void show(opening);
+        else if (opening.type === "open") void runtime.runPromiseExit(Effect.flatMap(Shown, (machine) => machine.send(opening, current)));
       },
       edit: () => {
         if (draftId === undefined) return;
@@ -438,6 +439,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
   const loaded = state.body.status === "Loaded" && read !== undefined;
   const savedBody = state.fromPhone ? mail.savedBody(list, state.message) : undefined;
   const close = { type: "close" } as const;
+  const searching = searchOpen(list);
   const visit = thinList !== undefined && (loaded || savedBody !== undefined) && ordinaryMessage(state)
     && changes.state?.review.showing === false && can(close) ? messageVisitOf(state, card) : undefined;
   const bindBack = (button: HTMLButtonElement | null) => {
@@ -451,11 +453,12 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
         Effect.flatMap(List, (machine) => machine.get()),
       ]));
       const available = current.fromPhone ? mail.savedBody(selected, current.message) : mail.body(current.body.ticket);
-      if (available === undefined || !ordinaryMessage(current) || searchOpen(selected)) return undefined;
+      if (available === undefined || !ordinaryMessage(current) || searchOpen(selected) !== searching) return undefined;
       const currentCard = mail.card(current.message) ?? (typeof available === "string" ? undefined : available.message);
       const owner = mail.generation(), generation = mail.generation(current.account);
       if (messageVisitOf(current, currentCard) !== visit || listVisitOf(selected, owner, generation) !== thinList.visit) return undefined;
-      return (anchor) => anchor === retained && thinList.pane.current === retained
+      return (anchor) => (searching ? anchor.parentElement === retained && anchor.querySelector("input[type='search']") !== null : anchor === retained)
+        && thinList.pane.current === retained
         && retained.dataset.alphaThinReady === thinList.visit && !retained.inert && !source.isConnected
         && mail.ownerConfirmed() && mail.generation() === owner && mail.generation(current.account) === generation;
     }, JSON.stringify([thinList.visit, visit]));
@@ -584,7 +587,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
     <>
       <InboxMessageScreen
         readerRef={readerRef}
-        thinBack={visit === undefined ? undefined : bindBack}
+        thinBack={visit === undefined ? undefined : { to: searching ? "inbox-search" : "inbox-list", bind: bindBack }}
         subject={card?.subject || "(no subject)"}
         sender={senderName(card?.from ?? "")}
         address={from}
@@ -748,6 +751,56 @@ function useInboxFolderActions({ runtime, can, send, setSelection }: Pick<InboxT
   return { selectFolder, armFolder };
 }
 
+// spec/app/inbox/message.md, "Opening a row reads the exact message chosen while its account may be read"
+function messageRows(
+  { runtime, mail, retainedListRef }: Pick<InboxThinInput, "runtime" | "mail" | "retainedListRef">,
+  source: { readonly searchVisit: string | undefined },
+  currentList: (state: Mailbox) => boolean,
+) {
+  return (letter: Letter, position: number, opening: Extract<Showing, { type: "open" }>, open: RowActions["open"]) => {
+    if (position >= 999_999_999) return undefined;
+    let approved: Parameters<RowActions["open"]>[0];
+    const bind: RefCallback<HTMLButtonElement> = (button) => {
+      if (!button) return;
+      return thinScreenDestination(button, () => {
+        const pane = retainedListRef.current;
+        const rows = button.closest("ul[aria-label='Email messages']");
+        if (!pane || !rows) return undefined;
+        const reader = runtime.runSync(Shown);
+        const list = runtime.runSync(List);
+        const before = runtime.runSync(reader.get());
+        const current = (message: MessageView) => {
+          const now = runtime.runSync(list.get());
+          if (message !== before || message.message !== 0 || !currentList(now)
+            || pane !== retainedListRef.current || pane.inert || !pane.contains(rows)
+            || pane.dataset.inboxSearchVisit !== source.searchVisit || button.disabled || isScreenTargetProtected(button) || !screenFullyVisible(button)) return false;
+          const shown = mail.shown(now);
+          return shown[position] === letter && listedMessageNodes(rows, shown)?.[position]?.contains(button) === true;
+        };
+        if (!current(before)) return undefined;
+        const ticket = readMessage(before, opening.access, opening.account, letter.message, opening.remote).state.body.ticket;
+        approved = current;
+        return (anchor) => {
+          const after = runtime.runSync(reader.get());
+          const selected = runtime.runSync(list.get());
+          return pane === retainedListRef.current && !pane.hasAttribute("data-alpha-thin-layer") && pane.parentElement?.contains(anchor) === true
+            && anchor.closest("[data-alpha-subview='inbox-detail']") !== null
+            && currentList(selected) && after.account === opening.account && after.message === letter.message && ordinaryMessage(after)
+            && after.body.ticket === ticket && after.body.status === "Loaded" && mail.body(ticket)?.message.id === letter.card.id;
+        };
+      }, source, "read");
+    };
+    return {
+      thinOpen: { label: `Open email in position ${position + 1}`, bind },
+      onOpen: () => {
+        const guard = approved;
+        approved = undefined;
+        open(guard);
+      },
+    };
+  };
+}
+
 function useInboxThinBindings({
   runtime, mail, state, standaloneInbox, launcher, readerOpen, covered, selecting, reviewShowing,
   searching, account, folder, listVisit, hiddenCount, canRefresh, canLoadMore, can, send, setSelection, retainedListRef,
@@ -786,6 +839,8 @@ function useInboxThinBindings({
       && current.selected.query === state.selected.query && current.revision === state.revision
       && listVisitOf(current, owner, generation) === searchVisit;
   const searchInput = "input[type='search'][data-alpha-thin-control]";
+  const bindMessage = searchVisit && grant && hiddenCount === 0 && freshPage(state)
+    ? messageRows({ runtime, mail, retainedListRef }, searchSource, (now) => searchIsCurrent(searching, now) && freshPage(now)) : undefined;
   const bindSearchVisit: RefCallback<HTMLButtonElement> = (button) => {
     if (button === null || searchVisit === undefined) return;
     return thinScreenDestination(button, () => {
@@ -982,7 +1037,7 @@ function useInboxThinBindings({
   };
   return {
     refresh, requestNextPage, selectFolder,
-    searchVisit, onCloseSearch, onSearchChange, bindSearchVisit, bindSearchForm, bindSearchClear,
+    searchVisit, onCloseSearch, onSearchChange, bindSearchVisit, bindSearchForm, bindSearchClear, bindMessage,
     folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh,
     pagingVisit, bindNextPage, bindFolder, bindMenuFolder,
   };
@@ -1100,18 +1155,20 @@ function InboxReady({
   const folderKey = `${account}/${folder}`;
   const searching = searchOpen(state); // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
   const selecting = !draftsFolder && selection === folderKey && !searching && readable(state) && !state.saved && state.pages > 0;
-  const listVisit = standaloneInbox && !searching && !draftsFolder && account !== 0
+  const listVisit = standaloneInbox && !draftsFolder && account !== 0
     ? listVisitOf(state, mail.generation(), mail.generation(account)) : undefined;
   const chosenMessages = new Set(state.chosen);
   const today = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))).toDateString();
   const editable = draftsFolder && !selectingDrafts && !state.saved && readable(state);
   const swipeable = !selecting && !draftsFolder && folder !== "Archived" && folder !== "Trashed";
-  const row = (letter: Letter): InboxListRow => {
+  const row = (letter: Letter, position: number): InboxListRow => {
     const { message: number, card, draftId } = letter;
     const actions = rowActions.get(letter) ?? actionsFor(letter);
     const chosen = chosenMessages.has(number);
     const toggle = chosen ? ({ type: "unchoose", message: number } as const) : ({ type: "choose", message: number } as const);
     const archivable = swipeable && can({ type: "swipe", message: number }) && changes.can(changeOf(state, "Archive", [number], revisionOf(card)), "Owner");
+    const opening = !draftsFolder && openingOf(state, number, remote, message.can);
+    const thin = opening && opening.type === "open" && bindMessage?.(letter, position, opening, actions.open);
     return {
       id: String(number),
       sender: draftsFolder ? (card.to.length ? `Draft to ${card.to.join(", ")}` : "Draft (no recipients)")
@@ -1119,7 +1176,8 @@ function InboxReady({
       initial: draftsFolder ? "D" : folder === "Sent" ? (card.to[0] ?? "?").slice(0, 1).toUpperCase() : undefined,
       subject: card.subject || "(no subject)", snippet: card.snippet,
       time: arrived(card.receivedAt, today), unread: card.isUnread, attachment: showsAttachment(card.hasAttachments === true), chosen, selecting, current: openMessage === number,
-      onOpen: editable && draftId !== undefined ? actions.edit : !draftsFolder && openingOf(state, number, remote, message.can) ? actions.open : undefined,
+      onOpen: editable && draftId !== undefined ? actions.edit : opening ? actions.open : undefined,
+      ...thin,
       onChosenChange: selecting && can(toggle) ? actions.choose : undefined,
       onSwipe: archivable ? actions.swipe : undefined,
     };
@@ -1138,7 +1196,7 @@ function InboxReady({
   const nextPage = { type: "loadMore" } as const;
   const canLoadMore = can(nextPage);
   const {
-    refresh, requestNextPage, selectFolder, searchVisit, onCloseSearch, onSearchChange, bindSearchVisit, bindSearchForm, bindSearchClear,
+    refresh, requestNextPage, selectFolder, searchVisit, onCloseSearch, onSearchChange, bindSearchVisit, bindSearchForm, bindSearchClear, bindMessage,
     folderReadVisit, failedListVisit, bindListRetry, optionsVisit, bindOptions, bindRefresh, pagingVisit, bindNextPage, bindFolder, bindMenuFolder,
   } = useInboxThinBindings({
     runtime, mail, state, standaloneInbox, launcher: canvas.launcher, readerOpen, covered, selecting,
@@ -1182,7 +1240,7 @@ function InboxReady({
     && account === 0 && accounts.length === 0 && rows.length === 0 && !loadingList;
   const describeSavedList = listVisit !== undefined && !readerOpen && !covered && changes.state?.review.showing === false
     && state.saved && state.accounts.status === "Failed" && state.failure === "Fine" && !readable(state) && rows.length > 0;
-  const listLayer = searching ? undefined : describeSignedOut ? "inbox-signed-out" : failedListVisit === undefined ? "inbox-list" : "inbox-list-unreachable";
+  const listLayer = searching || readerOpen ? undefined : describeSignedOut ? "inbox-signed-out" : failedListVisit === undefined ? "inbox-list" : "inbox-list-unreachable";
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <div className="flex min-h-0 min-w-0 flex-1">
@@ -1258,7 +1316,7 @@ function InboxReady({
         {readerOpen ? <div ref={readerPaneRef} data-alpha-subview="inbox-detail" tabIndex={-1}
           onFocusCapture={() => { lastPaneRef.current = "reader"; }} className="min-h-0 min-w-0 flex-1">
           <Opened runtime={runtime} list={state} onRefresh={refresh} onBegin={onBegin}
-            thinList={listVisit === undefined || split || selecting || selectingDrafts ? undefined : { pane: retainedListRef, visit: listVisit }} />
+            thinList={listVisit === undefined || selecting || selectingDrafts ? undefined : { pane: retainedListRef, visit: listVisit }} />
         </div> : null}
         {composingNow ? <Compose runtime={runtime} list={state} backLayer={openMessage === 0 ? "inbox-list" : undefined} /> : null}
       </div>
