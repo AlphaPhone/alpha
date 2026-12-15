@@ -357,8 +357,15 @@ automatically. Follow the [launcher release runs](https://github.com/AlphaPhone/
 for its version. Before recording the release, the workflow checks the anonymous APK,
 the exact public manifest, GitHub’s retained digests and the release floor. It retries
 the APK download on HTTP 404, 429 and 5xx responses. Recording the publication
-starts [the Pixel workflow](../.github/workflows/release-pixel.yml).
-It checks that the public launcher channel still names that APK and records the build input. The next launcher can
+starts [the Pixel workflow](../.github/workflows/release-pixel.yml) once the signed native suite is ready and the fleet is enrolled.
+New Pixel images default to Alpha Home. The system image includes Quickstep, the
+Alpha partner layout, the launcher theme and the Alpha wallpaper. Updating Core
+and the 21 native apps alone cannot add those system components to an older
+image. New profiles start with the agenda, unread messages and mail above two
+rows of native apps. The second page holds the clock and utilities. Android
+keeps an existing Home layout across updates.
+
+The Pixel workflow checks that the public launcher channel still names that APK and records the build input. The next launcher can
 then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
 production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the production OS channel and opens the versioned downloads. The
@@ -392,10 +399,14 @@ protected Pixel inputs as the current controller. Check for an existing Pixel
 run for this publication. If one still needs to start, dispatch from current
 `main` using the run and attempt that produced the published launcher receipt.
 A rerun of an old job keeps its original controller commit.
+Set `SUITE_RUN` and `SUITE_ATTEMPT` to the successful signed
+`release-suite-apks.yml` run and attempt for the same product commit and
+published version. Production requires Headless Core and exactly 21 native apps.
 
 ```sh
 gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main \
-  -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"
+  -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT" \
+  -f suite_run="$SUITE_RUN" -f suite_attempt="$SUITE_ATTEMPT"
 ```
 
 To check what a phone can download, run
@@ -718,8 +729,9 @@ For the preserving hardware drill from the original v1508 to the original v1532,
 protected `release-pixel.yml` dispatch with `purpose=release`. The default
 `legacy_ota=none` signs the full release without opening the legacy archives.
 `original-v1508-v1532` signs only the incremental between the two versioned
-original archives. Dispatch it on green main and leave the launcher publication
-and alternate OS source empty. Its `alpha-pixel-historical-signing/v1` receipt
+original archives. Dispatch it on green main and leave the launcher publication,
+suite run and alternate OS source empty. This path ignores the new-image Home
+selection. Its `alpha-pixel-historical-signing/v1` receipt
 identifies the incremental ZIP, compatibility record and partition verification
 by generation and digest. This private selection skips public promotion. Match the handset's full source fingerprint and the sideloaded
 ZIP digest to that receipt before recording the result of the physical drill.
@@ -868,7 +880,7 @@ A production Pixel with the updater enabled discovers this durable whole archive
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
 A Pixel build for an existing launcher publication can be dispatched with
-`gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
+`gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT" -f suite_run="$SUITE_RUN" -f suite_attempt="$SUITE_ATTEMPT"`.
 A job retry uses the failed run's controller and signer revision. After a signer
 change, first check for a Pixel run already queued by the current controller for
 the public launcher. Follow that run if present. Otherwise dispatch a fresh
@@ -1146,13 +1158,16 @@ spare that actually runs the updater.
    qualified launcher's successful public release run and attempt, as for an OS-only
    release. A publication that used the original release ledger also needs its
    `delivery_run`. Once the workflow admits those inputs, it builds and signs
-   automatically. Dispatch a second run for the newer qualification image.
+   automatically. Supply the signed native suite run and attempt for Alpha Home.
+   Only a deliberate classic qualification may use `-f native_ui=false` and omit
+   the suite inputs. Dispatch a second run for the newer qualification image.
    The private signer writes a signed fastboot image, OTA, lab manifest and receipts
    into the separate bucket under `pixel-qualification/RUN/ATTEMPT/sign/`.
 
 ```sh
 gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main \
-  -f purpose=qualification -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"
+  -f purpose=qualification -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT" \
+  -f suite_run="$SUITE_RUN" -f suite_attempt="$SUITE_ATTEMPT"
 gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
   -n "pixel-qualification-sign-$PIXEL_ATTEMPT" -D "$RECEIPT_DIR"
 ```

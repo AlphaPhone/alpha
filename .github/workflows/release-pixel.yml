@@ -37,12 +37,12 @@ on:
         required: false
         type: string
       native_ui:
-        description: Opt-in normal-AOSP Alpha NEXT build (Launcher3 + Headless Core + 21 pure-native APKs)
+        description: Build Alpha Home with Headless Core and 21 native apps. Clear only for classic qualification. Ignored for retained OTAs.
         required: false
         type: boolean
-        default: false
+        default: true
       suite_run:
-        description: Successful main release-suite-apks.yml workflow_dispatch run ID (required when native_ui is true)
+        description: Signed main release-suite-apks.yml run ID for this image (required for Alpha Home)
         required: false
         type: string
       suite_attempt:
@@ -64,6 +64,22 @@ jobs:
       actions: read
       contents: write
     steps:
+      - name: Validate Pixel Home selection
+        env:
+          NATIVE_UI: ${{ inputs.native_ui }}
+          SUITE_RUN: ${{ inputs.suite_run }}
+          SUITE_ATTEMPT: ${{ inputs.suite_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$NATIVE_UI" == true ]]; then
+            [[ "$SUITE_RUN" =~ ^[1-9][0-9]*$ && "$SUITE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || {
+              echo "Alpha Home requires a signed suite_run and suite_attempt." >&2
+              exit 1
+            }
+          elif [[ "$NATIVE_UI" != false || "$PIXEL_PURPOSE" != qualification || -n "$SUITE_RUN" ]]; then
+            echo "Only classic qualification can omit Alpha Home. It takes no suite_run." >&2
+            exit 1
+          fi
       - name: Verify the successful main publication and its ancestry
         id: publication
         env:
@@ -209,11 +225,6 @@ jobs:
               (.buildFingerprint | endswith(":user/release-keys")) and
               (.buildTimestamp > $baseline[0].buildTimestamp or
               (.buildTimestamp == $baseline[0].buildTimestamp and .sha256 == $baseline[0].sha256))'
-      - name: Refuse suite_run unless native_ui is enabled
-        if: (!inputs.native_ui) && inputs.suite_run != ''
-        run: |
-          echo "suite_run requires native_ui=true." >&2
-          exit 1
       - name: Verify the successful main suite APK build and its ancestry
         id: suite
         if: inputs.native_ui
@@ -223,10 +234,6 @@ jobs:
           SUITE_ATTEMPT: ${{ inputs.suite_attempt }}
         run: |
           set -euo pipefail
-          [[ "$SUITE_RUN" =~ ^[1-9][0-9]*$ && "$SUITE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || {
-            echo "native_ui=true requires positive integer suite_run and suite_attempt." >&2
-            exit 1
-          }
           base="repos/$GITHUB_REPOSITORY/actions/runs/$SUITE_RUN/attempts/$SUITE_ATTEMPT"
           suite_sha=$(gh api "$base" | jq -er '
             select(.head_branch == "main" and .event == "workflow_dispatch" and
@@ -363,7 +370,7 @@ jobs:
       - name: Admit reviewed signed archives on the private incremental lane
         env:
           LEGACY_OTA: ${{ inputs.legacy_ota }}
-          RETAINED_INPUTS: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
+          RETAINED_INPUTS: ${{ inputs.purpose == 'release' && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
         run: |
           if [[ "$LEGACY_OTA" != original-v1508-v1532 ]]; then
             echo "The pinned signer supports only the original-v1508-v1532 private incremental." >&2
@@ -403,4 +410,4 @@ jobs:
       purpose: ${{ inputs.purpose || 'release' }}
       os_ci_run: ${{ inputs.os_ci_run }}
       os_ci_attempt: ${{ inputs.os_ci_attempt }}
-      native_ui: ${{ inputs.native_ui }}
+      native_ui: ${{ needs.admit.result == 'success' && inputs.native_ui }}

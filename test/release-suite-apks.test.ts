@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { isMap, isSeq, parseDocument } from "yaml";
 
 const workflow = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release-suite-apks.yml"), "utf8"));
+const pixel = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release-pixel.yml"), "utf8"));
 const resolved = "${{ steps.validate.outputs.resolved_version }}";
 
 function step(name: string, document = workflow, job = "build") {
@@ -45,8 +46,26 @@ describe('Suite version codes (spec/app/image/index.md, "The native Pixel build 
     expect(step("Verify unsigned suite APK versions").getIn(["env", "RESOLVED_VERSION"])).toBe(resolved);
   });
 
+  it("defaults new Pixel images to Alpha Home and reserves classic Home for explicit qualification", () => {
+    const input = (name: string) => String(pixel.getIn(["on", "workflow_dispatch", "inputs", name, "default"]));
+    const selection = step("Validate Pixel Home selection", pixel, "admit").get("run");
+    if (typeof selection !== "string") throw new Error("Missing Pixel Home selection");
+    const admit = (suite: string, purpose = input("purpose"), native = input("native_ui"), attempt = input("suite_attempt")) =>
+      spawnSync("bash", ["-c", selection], {
+        env: { PIXEL_PURPOSE: purpose, NATIVE_UI: native, SUITE_RUN: suite, SUITE_ATTEMPT: attempt },
+      }).status;
+    expect(admit("51")).toBe(0);
+    expect(admit("")).toBe(1);
+    expect(admit("51", "qualification")).toBe(0);
+    expect(admit("", "qualification")).toBe(1);
+    expect(admit("51", "release", "true", "0")).toBe(1);
+    expect(admit("", "release", "false")).toBe(1);
+    expect(admit("51", "qualification", "false")).toBe(1);
+    expect(admit("", "qualification", "false")).toBe(0);
+    expect(pixel.getIn(["jobs", "compute", "with", "native_ui"])).toBe("${{ needs.admit.result == 'success' && inputs.native_ui }}");
+  });
+
   it("rejects a retained signed suite with inconsistent versions before Pixel publication", () => {
-    const pixel = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release-pixel.yml"), "utf8"));
     const admission = step("Verify signed suite versions before production", pixel, "admit");
     expect(admission.get("if")).toBe("inputs.native_ui && inputs.purpose != 'qualification'");
     const script = admission.get("run");
