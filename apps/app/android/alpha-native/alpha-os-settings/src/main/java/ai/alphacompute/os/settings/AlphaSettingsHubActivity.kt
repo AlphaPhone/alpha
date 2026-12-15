@@ -616,19 +616,37 @@ private fun AlphaSettingsNavApp(
             val visit = foregroundVisit()
             val account = accountState.signIn
             val controls = remember(entry, owner, visit, account, routeRequestNonce) { PhoneControlReview() }
-            PhoneControlDialog(controls, owner?.epoch ?: 0L) {
+            val activity = remember(entry, owner, visit, account, routeRequestNonce) { PhoneControlActivityState() }
+            var controlRecheckNonce by remember(entry, owner, visit, account, routeRequestNonce) { mutableIntStateOf(0) }
+            val phoneUseOwnerPresent = {
                 owner != null && owner === viewModel.residentSession.value && visit != null && foregroundVisit() === visit &&
                     account.signedIn && !account.credentialId.isNullOrBlank() && account == viewModel.accountState.value.signIn &&
                     current() && !reset.active && viewModel.uiState.value.phoneUse.previewingProfile == null && previewVisit.heading == null
             }
+            PhoneControlDialog(
+                review = controls,
+                epoch = owner?.epoch ?: 0L,
+                recheckNonce = controlRecheckNonce,
+                onOpenActivity = { if (phoneUseOwnerPresent()) activity.open(phoneUseOwnerPresent) },
+                onDismissBusyNotice = { controlRecheckNonce += 1 },
+            ) {
+                phoneUseOwnerPresent() && !activity.active
+            }
+            PhoneControlActivityDialog(
+                activity = activity,
+                epoch = owner?.epoch ?: 0L,
+                current = { phoneUseOwnerPresent() && !controls.active && !controls.busyNotice },
+                onSettledClosed = { controlRecheckNonce += 1 },
+            )
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
                 covered = {
-                    controls.active || reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
+                    controls.active || controls.busyNotice || activity.active || reset.active ||
+                        viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
                 },
                 readChoices = choices::read,
                 readCovered = {
-                    if (controls.active || reset.active) null else previewVisit.frame(
+                    if (controls.active || controls.busyNotice || activity.active || reset.active) null else previewVisit.frame(
                         viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button,
                     )
                 },
@@ -637,9 +655,11 @@ private fun AlphaSettingsNavApp(
                     state = state.phoneUse,
                     reset = reset,
                     controls = controls,
+                    activity = activity,
                     seeScreenEnabled = seeScreenEnabled,
                     askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,
+                    onOpenActivity = { if (phoneUseOwnerPresent()) activity.open(phoneUseOwnerPresent) },
                     onSeeScreenToggle = viewModel::setSeeScreenEnabled,
                     onAskBeforeActingToggle = viewModel::setAskBeforeActingEnabled,
                     onExecutionModeChange = viewModel::setExecutionMode,

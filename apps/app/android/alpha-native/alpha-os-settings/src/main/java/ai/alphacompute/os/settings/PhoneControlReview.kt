@@ -33,6 +33,12 @@ import kotlinx.coroutines.withContext
 
 internal class PhoneControlReview {
     data class Offer(val token: String, val notes: Boolean, val system: Boolean)
+    data class ConfirmOutcome(val verified: Boolean, val error: String? = null)
+
+    companion object {
+        const val ERROR_DEVICE_BUSY = "device_busy"
+        const val ERROR_REGISTRATION_CHANGED = "registration_changed"
+    }
 
     private var live: Any? = null
     private var present: (() -> Boolean)? = null
@@ -43,9 +49,11 @@ internal class PhoneControlReview {
         private set
     var confirming by mutableStateOf(false)
         private set
+    var busyNotice by mutableStateOf(false)
+        private set
 
     fun start(present: () -> Boolean): Any {
-        cancel()
+        clearVisit()
         this.present = present
         return Any().also { live = it }
     }
@@ -61,7 +69,7 @@ internal class PhoneControlReview {
     }
 
     fun open(expected: Offer) {
-        if (offer === expected && !active) active = true
+        if (offer === expected && !active && !busyNotice) active = true
     }
 
     fun confirm(expected: Offer): Any? {
@@ -77,14 +85,28 @@ internal class PhoneControlReview {
         return true
     }
 
-    fun finish(visit: Any, verified: Boolean): Boolean? {
+    fun finish(visit: Any, verified: Boolean): Boolean? = finish(visit, verified, null)
+
+    fun finish(visit: Any, verified: Boolean, error: String?): Boolean? {
         if (!current(visit) || !confirming) return null
-        val success = if (onOwnerScreen(visit)) claimed && verified else null
+        val onScreen = onOwnerScreen(visit)
+        val success = if (onScreen) claimed && verified else null
+        val showBusy = onScreen && claimed && !verified && error == ERROR_DEVICE_BUSY
         cancel()
+        if (showBusy) busyNotice = true
         return success
     }
 
+    fun dismissBusyNotice() {
+        busyNotice = false
+    }
+
     fun cancel() {
+        clearVisit()
+        busyNotice = false
+    }
+
+    private fun clearVisit() {
         live = null
         present = null
         claimed = false
@@ -138,12 +160,21 @@ private suspend fun requestControls(context: Context, callback: PhoneControlVisi
     }
 
 @Composable
-internal fun PhoneControlDialog(review: PhoneControlReview, epoch: Long, current: () -> Boolean) {
+internal fun PhoneControlDialog(
+    review: PhoneControlReview,
+    epoch: Long,
+    recheckNonce: Int = 0,
+    onOpenActivity: () -> Unit = {},
+    onDismissBusyNotice: () -> Unit = {},
+    current: () -> Boolean,
+) {
     val context = LocalContext.current.applicationContext
     val present by rememberUpdatedState(current)
+    val openActivity by rememberUpdatedState(onOpenActivity)
+    val dismissBusy by rememberUpdatedState(onDismissBusyNotice)
     val scope = rememberCoroutineScope()
-    var callback by remember(review) { mutableStateOf<PhoneControlVisit?>(null) }
-    LifecycleResumeEffect(review) {
+    var callback by remember(review, recheckNonce) { mutableStateOf<PhoneControlVisit?>(null) }
+    LifecycleResumeEffect(review, recheckNonce) {
         val visit = review.start { present() }
         val job = scope.launch {
             if (!review.onOwnerScreen(visit)) return@launch
@@ -161,6 +192,35 @@ internal fun PhoneControlDialog(review: PhoneControlReview, epoch: Long, current
             callback = null
             review.cancel()
         }
+    }
+    if (review.busyNotice) {
+        AlertDialog(
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            onDismissRequest = {
+                review.dismissBusyNotice()
+                dismissBusy()
+            },
+            title = { Text("Pending phone action needs review") },
+            text = {
+                Text(
+                    "Alpha can’t restore phone controls while a previous phone action is still waiting for confirmation. " +
+                        "Review and settle it in Phone actions, then try again."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    review.dismissBusyNotice()
+                    openActivity()
+                }) { Text("Review actions") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    review.dismissBusyNotice()
+                    dismissBusy()
+                }) { Text("Cancel") }
+            },
+        )
+        return
     }
     val expected = review.offer ?: return
     val auth = callback ?: return
@@ -181,9 +241,17 @@ internal fun PhoneControlDialog(review: PhoneControlReview, epoch: Long, current
                 if (!present()) return@TextButton
                 val visit = review.confirm(expected) ?: return@TextButton
                 scope.launch {
-                    val verified = requestControls(context, auth, expected.token)?.getBoolean(AlphaIpcContract.PREF_RESULT_OK) == true
-                    val success = review.finish(visit, verified) ?: return@launch
-                    val message = if (success) "Controls restored. Ask Alpha again." else "Couldn’t verify this change. Reopen Phone use to check."
+                    val reply = requestControls(context, auth, expected.token)
+                    val verified = reply?.getBoolean(AlphaIpcContract.PREF_RESULT_OK) == true
+                    val error = reply?.getString(AlphaIpcContract.CONTROL_UPGRADE_ERROR)
+                    val success = review.finish(visit, verified, error) ?: return@launch
+                    if (!success && error == PhoneControlReview.ERROR_DEVICE_BUSY) return@launch
+                    val message = when {
+                        success -> "Controls restored. Ask Alpha again."
+                        error == PhoneControlReview.ERROR_REGISTRATION_CHANGED ->
+                            "Phone registration changed. Reopen Phone use to try again."
+                        else -> "Couldn’t verify this change. Reopen Phone use to check."
+                    }
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 }
             }) { Text("Restore") }

@@ -750,7 +750,7 @@ public final class AlphaHeadlessViewOpenHandler {
         register(map, new ViewTarget("battery", "settings", "/", "hub", false,
             Intent.ACTION_POWER_USAGE_SUMMARY, Settings.ACTION_BATTERY_SAVER_SETTINGS),
             "battery settings", "battery saver");
-        register(map, new ViewTarget("chats", "assistant", "/", null, false),
+        register(map, new ViewTarget("chats", "assistant", "/chats", null, false),
             "ask alpha chats", "previous chats", "chat history", "past chats");
         return Collections.unmodifiableMap(map);
     }
@@ -3489,6 +3489,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 case "all-files" -> obj.put("filesPlace", "All");
                 case "documents" -> obj.put("filesPlace", "Documents");
                 case "files-trash" -> obj.put("filesPlace", "Trash");
+                case "chats" -> obj.put("chats", true);
                 default -> { }
             }
             if (savedNote && savedTarget != null) {

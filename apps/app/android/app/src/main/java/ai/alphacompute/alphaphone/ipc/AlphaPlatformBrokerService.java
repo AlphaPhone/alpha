@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
+import ai.alphacompute.alphaphone.AlphaHeadlessPhoneStatus;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaWorkflowNotices;
 import ai.alphacompute.alphaphone.BillingReturn;
@@ -695,6 +696,18 @@ public final class AlphaPlatformBrokerService extends Service {
         if (!scope.current()) {
             rejectStaleCloud(cb, callId);
             return;
+        }
+        if ("GET".equalsIgnoreCase(method)
+            && AlphaHeadlessPhoneStatus.isUserProfileTarget(target)
+            && answered.status() == 200
+            && scope.owner instanceof CredentialPolicy.Custody.Active active) {
+            AlphaHeadlessPhoneStatus.recordAccountContactFromUserReply(
+                this,
+                active.account().userId(),
+                active.account().organizationId(),
+                active.credentialId(),
+                replyBytes
+            );
         }
         if (isGoogleDisconnect(method, target) && answered.status() >= 200 && answered.status() < 300) {
             try {

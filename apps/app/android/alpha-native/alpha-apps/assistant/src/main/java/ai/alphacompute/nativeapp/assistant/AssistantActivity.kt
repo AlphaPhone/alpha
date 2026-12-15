@@ -350,6 +350,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     navigation = navigation,
                     keyboardViewportBottom = ::keyboardViewportBottom,
                     onSelectThread = { if (currentEditor()) store.selectThread(it) },
+                    onOpenThreadsHandled = store::consumeOpenThreadsRequest,
                     onPage = { if (currentEditor()) readNoticeEdge(it) },
                     onNewThread = { if (currentEditor()) store.startNewThread() },
                     onComposerChange = { if (currentEditor()) store.editComposer(it, visit) },

@@ -900,7 +900,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         );
         assertEquals(List.of("home", "back", "assistant", "chats"), onlyAssistant);
 
-        assertEquals("alpha://assistant/", AlphaHeadlessViewOpenHandler.resolveViewRoute("chats").buildAlphaUri());
+        assertEquals("alpha://assistant/chats", AlphaHeadlessViewOpenHandler.resolveViewRoute("chats").buildAlphaUri());
         assertEquals("assistant", AlphaHeadlessViewOpenHandler.resolveAppKeyForView("chats"));
         assertEquals("alpha://files/trash", AlphaHeadlessViewOpenHandler.resolveViewRoute("files-trash").buildAlphaUri());
         assertEquals("alpha://files/trash", AlphaHeadlessViewOpenHandler.resolveViewRoute("trash").buildAlphaUri());
@@ -913,7 +913,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "chats", null, false, null));
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "files-trash", null, false, null));
         assertEquals(List.of("ai.alphacompute.native.assistant", "ai.alphacompute.native.files"), sysExec.agentOpenPackages);
-        assertEquals(List.of("alpha://assistant/", "alpha://files/trash"), sysExec.agentOpenUris);
+        assertEquals(List.of("alpha://assistant/chats", "alpha://files/trash"), sysExec.agentOpenUris);
 
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "general", null, false, null));
         assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "sound", null, false, null));

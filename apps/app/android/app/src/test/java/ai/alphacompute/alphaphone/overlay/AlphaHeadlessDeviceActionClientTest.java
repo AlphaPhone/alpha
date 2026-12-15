@@ -4149,6 +4149,379 @@ public final class AlphaHeadlessDeviceActionClientTest {
         }
     }
 
+    @Test public void idleStaleEnrollmentRefreshesToAddFilesBrowserWithoutAutoGrantingOwnerControls() throws Exception {
+        var exec = new FakeDeviceActionExecutor();
+        exec.installedApps.clear();
+        exec.installedApps.addAll(List.of("messages", "files", "notes"));
+        exec.display = true;
+        exec.viewOpen = false;
+        exec.telephonyReads = false;
+        exec.contactWrites = false;
+        exec.calendarReads = false;
+
+        var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true);
+        List<String> registered = new ArrayList<>(List.of("sms.compose.v1"));
+        List<String> registeredBodyCaps = new ArrayList<>();
+        AtomicBoolean revoked = new AtomicBoolean(false);
+        List<String> paths = new ArrayList<>();
+
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+            paths.add(method + " " + path);
+            try {
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    return okJson(new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", TEST_IDENTITY_ID)
+                        .put("deviceActions", new JSONObject().put("protocol", 1).put("capabilities", new JSONArray(
+                            List.of("sms.compose.v1", "files.browser.v1", "notes.organize.v1", "system.controls.v1")
+                        ))));
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    if (revoked.get()) return statusJson(401, new JSONObject().put("error", "device_unauthorized"));
+                    JSONObject ctx = new JSONObject()
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("subjectUserId", TEST_IDENTITY_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID);
+                    if ("registered-capabilities-v1".equals(headers.get("x-eliza-device-context"))) {
+                        ctx.put("registeredCapabilities", new JSONArray(registered));
+                    }
+                    return okJson(ctx);
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                    return okJson(new JSONObject().put("proposals", new JSONArray()));
+                }
+                if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REVOKE.equals(path)) {
+                    revoked.set(true);
+                    return okJson(new JSONObject().put("revoked", true));
+                }
+                if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REGISTER.equals(path)) {
+                    revoked.set(false);
+                    JSONObject parsed = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                    JSONArray bodyCaps = parsed.getJSONArray("capabilities");
+                    registered.clear();
+                    registeredBodyCaps.clear();
+                    for (int i = 0; i < bodyCaps.length(); i++) {
+                        String c = bodyCaps.getString(i).trim();
+                        if (!c.isEmpty()) {
+                            registered.add(c);
+                            registeredBodyCaps.add(c);
+                        }
+                    }
+                    String capHeader = String.valueOf(headers.get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES));
+                    assertFalse(capHeader.contains("notes.organize.v1"));
+                    assertFalse(capHeader.contains("system.controls.v1"));
+                    return okJson(new JSONObject()
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("subjectUserId", TEST_IDENTITY_ID)
+                        .put("enrollmentId", "enroll-refreshed"));
+                }
+                return statusJson(404, new JSONObject());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        };
+
+        var enrolled = client.ensureEnrolled(rpc, 1L);
+        assertNotNull(enrolled);
+        assertEquals("enroll-refreshed", enrolled.enrollmentId());
+        assertTrue(paths.contains("POST " + AlphaHeadlessDeviceActionClient.ROUTE_REVOKE));
+        assertTrue(paths.contains("POST " + AlphaHeadlessDeviceActionClient.ROUTE_REGISTER));
+        assertTrue(registeredBodyCaps.contains("files.browser.v1"));
+        assertTrue(registeredBodyCaps.contains("sms.compose.v1"));
+        assertFalse("Unconfirmed notes.organize.v1 must NEVER be auto-granted on refresh",
+            registeredBodyCaps.contains("notes.organize.v1"));
+        assertFalse("Unconfirmed system.controls.v1 must NEVER be auto-granted on refresh",
+            registeredBodyCaps.contains("system.controls.v1"));
+    }
+
+    @Test public void idleStaleEnrollmentPreservesPreviouslyGrantedOwnerControlsAndRetriesSafelyAfterRevokeFailure() throws Exception {
+        var exec = new FakeDeviceActionExecutor();
+        exec.installedApps.clear();
+        exec.installedApps.addAll(List.of("messages", "files", "notes"));
+        exec.display = true;
+        exec.viewOpen = false;
+        exec.telephonyReads = false;
+        exec.contactWrites = false;
+        exec.calendarReads = false;
+
+        var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true);
+        List<String> registered = new ArrayList<>(List.of("sms.compose.v1", "notes.organize.v1"));
+        List<String> lastRegisteredCaps = new ArrayList<>();
+        AtomicBoolean revoked = new AtomicBoolean(false);
+        AtomicBoolean failFirstRegister = new AtomicBoolean(true);
+
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+            try {
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    return okJson(new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", TEST_IDENTITY_ID)
+                        .put("deviceActions", new JSONObject().put("protocol", 1).put("capabilities", new JSONArray(
+                            List.of("sms.compose.v1", "files.browser.v1", "notes.organize.v1", "system.controls.v1")
+                        ))));
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    if (revoked.get()) return statusJson(401, new JSONObject().put("error", "device_unauthorized"));
+                    JSONObject ctx = new JSONObject()
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("subjectUserId", TEST_IDENTITY_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID);
+                    if ("registered-capabilities-v1".equals(headers.get("x-eliza-device-context"))) {
+                        ctx.put("registeredCapabilities", new JSONArray(registered));
+                    }
+                    return okJson(ctx);
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                    JSONArray terminalOnly = new JSONArray()
+                        .put(proposalJson("old-done", TEST_DIGEST, TEST_ENROLLMENT_ID, "done", "2026-12-09T17:00:00Z", new JSONObject()))
+                        .put(proposalJson("old-expired-pending", TEST_DIGEST, TEST_ENROLLMENT_ID, "pending", "2026-12-09T17:00:00Z", new JSONObject()));
+                    return okJson(new JSONObject().put("proposals", terminalOnly));
+                }
+                if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REVOKE.equals(path)) {
+                    revoked.set(true);
+                    return okJson(new JSONObject().put("revoked", true));
+                }
+                if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REGISTER.equals(path)) {
+                    if (failFirstRegister.compareAndSet(true, false)) {
+                        return statusJson(503, new JSONObject().put("error", "transient"));
+                    }
+                    revoked.set(false);
+                    lastRegisteredCaps.clear();
+                    JSONObject parsed = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                    JSONArray bodyCaps = parsed.getJSONArray("capabilities");
+                    for (int i = 0; i < bodyCaps.length(); i++) {
+                        String c = bodyCaps.getString(i).trim();
+                        if (!c.isEmpty()) lastRegisteredCaps.add(c);
+                    }
+                    String capHeader = String.valueOf(headers.get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES));
+                    assertTrue(capHeader.contains("notes.organize.v1"));
+                    assertFalse(capHeader.contains("system.controls.v1"));
+                    return okJson(new JSONObject()
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("subjectUserId", TEST_IDENTITY_ID)
+                        .put("enrollmentId", "enroll-after-retry"));
+                }
+                return statusJson(404, new JSONObject());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        };
+
+        assertNull(client.ensureEnrolled(rpc, 1L));
+        var recovered = client.ensureEnrolled(rpc, 1L);
+        assertNotNull(recovered);
+        assertEquals("enroll-after-retry", recovered.enrollmentId());
+        assertTrue(lastRegisteredCaps.contains("files.browser.v1"));
+        assertTrue("Previously granted notes.organize.v1 must be preserved", lastRegisteredCaps.contains("notes.organize.v1"));
+        assertFalse("Unconfirmed system.controls.v1 must stay ungranted even after transient revoke->register retry",
+            lastRegisteredCaps.contains("system.controls.v1"));
+    }
+
+    @Test public void busyEnrollmentWithUnsettledOrActiveProposalSkipsStaleRefresh() throws Exception {
+        for (String busyState : List.of("reconciliation_required", "executing", "pending", "approved")) {
+            var exec = new FakeDeviceActionExecutor();
+            exec.installedApps.clear();
+            exec.installedApps.addAll(List.of("messages", "files"));
+            exec.viewOpen = false;
+            exec.telephonyReads = false;
+            exec.contactWrites = false;
+            exec.calendarReads = false;
+
+            var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true);
+            AtomicBoolean revokeCalled = new AtomicBoolean(false);
+            AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+                try {
+                    if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                        return okJson(new JSONObject()
+                            .put("protocol", 1)
+                            .put("agentId", TEST_AGENT_ID)
+                            .put("identityId", TEST_IDENTITY_ID)
+                            .put("deviceActions", new JSONObject().put("protocol", 1).put("capabilities", new JSONArray(
+                                List.of("sms.compose.v1", "files.browser.v1")
+                            ))));
+                    }
+                    if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                        JSONObject ctx = new JSONObject()
+                            .put("agentId", TEST_AGENT_ID)
+                            .put("installationId", TEST_AGENT_ID)
+                            .put("subjectUserId", TEST_IDENTITY_ID)
+                            .put("enrollmentId", TEST_ENROLLMENT_ID);
+                        if ("registered-capabilities-v1".equals(headers.get("x-eliza-device-context"))) {
+                            ctx.put("registeredCapabilities", new JSONArray(List.of("sms.compose.v1")));
+                        }
+                        return okJson(ctx);
+                    }
+                    if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                        return okJson(new JSONObject().put("proposals", new JSONArray().put(
+                            proposalJson("busy-row", TEST_DIGEST, TEST_ENROLLMENT_ID, busyState, "2026-12-09T19:00:00Z", new JSONObject())
+                        )));
+                    }
+                    if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REVOKE.equals(path)) {
+                        revokeCalled.set(true);
+                        return okJson(new JSONObject().put("revoked", true));
+                    }
+                    return statusJson(404, new JSONObject());
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            };
+
+            var enrolled = client.ensureEnrolled(rpc, 1L);
+            assertNotNull("Busy state " + busyState + " should keep active enrollment", enrolled);
+            assertEquals(TEST_ENROLLMENT_ID, enrolled.enrollmentId());
+            assertFalse("Busy state " + busyState + " must never revoke enrollment", revokeCalled.get());
+        }
+    }
+
+    @Test public void durableOwnerControlStoreSurvivesNewClientRestartAfterRevokeAndAbortsRevokeWhenSaveFails() throws Exception {
+        for (List<String> initialRegistered : List.of(
+            List.of("sms.compose.v1"),
+            List.of("sms.compose.v1", "notes.organize.v1")
+        )) {
+            boolean expectNotes = initialRegistered.contains("notes.organize.v1");
+            var exec = new FakeDeviceActionExecutor();
+            exec.installedApps.clear();
+            exec.installedApps.addAll(List.of("messages", "files", "notes"));
+            exec.display = true;
+            exec.viewOpen = false;
+            exec.telephonyReads = false;
+            exec.contactWrites = false;
+            exec.calendarReads = false;
+
+            var durableStore = AlphaHeadlessDeviceActionClient.inMemoryOwnerControlStore();
+            var clientBeforeCrash = new AlphaHeadlessDeviceActionClient(
+                slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true, null, durableStore);
+            var clientAfterRestart = new AlphaHeadlessDeviceActionClient(
+                slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true, null, durableStore);
+
+            List<String> lastRegisteredCaps = new ArrayList<>();
+            AtomicBoolean revoked = new AtomicBoolean(false);
+            AtomicBoolean failFirstRegister = new AtomicBoolean(true);
+
+            AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+                try {
+                    if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                        return okJson(new JSONObject()
+                            .put("protocol", 1)
+                            .put("agentId", TEST_AGENT_ID)
+                            .put("identityId", TEST_IDENTITY_ID)
+                            .put("deviceActions", new JSONObject().put("protocol", 1).put("capabilities", new JSONArray(
+                                List.of("sms.compose.v1", "files.browser.v1", "notes.organize.v1", "system.controls.v1")
+                            ))));
+                    }
+                    if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                        if (revoked.get()) return statusJson(401, new JSONObject().put("error", "device_unauthorized"));
+                        JSONObject ctx = new JSONObject()
+                            .put("agentId", TEST_AGENT_ID)
+                            .put("installationId", TEST_AGENT_ID)
+                            .put("subjectUserId", TEST_IDENTITY_ID)
+                            .put("enrollmentId", TEST_ENROLLMENT_ID);
+                        if ("registered-capabilities-v1".equals(headers.get("x-eliza-device-context"))) {
+                            ctx.put("registeredCapabilities", new JSONArray(initialRegistered));
+                        }
+                        return okJson(ctx);
+                    }
+                    if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                        return okJson(new JSONObject().put("proposals", new JSONArray()));
+                    }
+                    if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REVOKE.equals(path)) {
+                        assertNotNull("Durable marker must be persisted BEFORE revoke", durableStore.load(TEST_AGENT_ID));
+                        revoked.set(true);
+                        return okJson(new JSONObject().put("revoked", true));
+                    }
+                    if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REGISTER.equals(path)) {
+                        if (failFirstRegister.compareAndSet(true, false)) {
+                            return statusJson(503, new JSONObject().put("error", "transient"));
+                        }
+                        revoked.set(false);
+                        lastRegisteredCaps.clear();
+                        JSONArray bodyCaps = new JSONObject(new String(body, StandardCharsets.UTF_8)).getJSONArray("capabilities");
+                        for (int i = 0; i < bodyCaps.length(); i++) lastRegisteredCaps.add(bodyCaps.getString(i));
+                        return okJson(new JSONObject()
+                            .put("agentId", TEST_AGENT_ID)
+                            .put("installationId", TEST_AGENT_ID)
+                            .put("subjectUserId", TEST_IDENTITY_ID)
+                            .put("enrollmentId", "enroll-after-restart"));
+                    }
+                    return statusJson(404, new JSONObject());
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            };
+
+            assertNull(clientBeforeCrash.ensureEnrolled(rpc, 1L));
+            assertNotNull("Marker must remain persisted after failed register", durableStore.load(TEST_AGENT_ID));
+
+            // Simulate Core restart: completely fresh AlphaHeadlessDeviceActionClient instance
+            var recovered = clientAfterRestart.ensureEnrolled(rpc, 2L);
+            assertNotNull(recovered);
+            assertEquals("enroll-after-restart", recovered.enrollmentId());
+            assertNull("Marker must be cleared after confirmed register", durableStore.load(TEST_AGENT_ID));
+            assertTrue(lastRegisteredCaps.contains("files.browser.v1"));
+            assertEquals(expectNotes, lastRegisteredCaps.contains("notes.organize.v1"));
+            assertFalse("Unconfirmed system.controls.v1 must NEVER be auto-granted after crash/restart",
+                lastRegisteredCaps.contains("system.controls.v1"));
+        }
+
+        // Failing durable save must refuse to call POST /revoke
+        var failingStore = new AlphaHeadlessDeviceActionClient.PreservedOwnerControlStore() {
+            @Override public Set<String> load(String agentId) { return null; }
+            @Override public boolean save(String agentId, Set<String> preserved) { return false; }
+            @Override public void clear(String agentId) {}
+        };
+        var exec = new FakeDeviceActionExecutor();
+        exec.installedApps.clear();
+        exec.installedApps.addAll(List.of("messages", "files"));
+        exec.viewOpen = false;
+        exec.telephonyReads = false;
+        exec.contactWrites = false;
+        exec.calendarReads = false;
+        var guardedClient = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true, null, failingStore);
+        AtomicBoolean revokeCalled = new AtomicBoolean(false);
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+            try {
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    return okJson(new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", TEST_IDENTITY_ID)
+                        .put("deviceActions", new JSONObject().put("protocol", 1).put("capabilities", new JSONArray(
+                            List.of("sms.compose.v1", "files.browser.v1")
+                        ))));
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    return okJson(new JSONObject()
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("subjectUserId", TEST_IDENTITY_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID)
+                        .put("registeredCapabilities", new JSONArray(List.of("sms.compose.v1"))));
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                    return okJson(new JSONObject().put("proposals", new JSONArray()));
+                }
+                if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REVOKE.equals(path)) {
+                    revokeCalled.set(true);
+                    return okJson(new JSONObject().put("revoked", true));
+                }
+                return statusJson(404, new JSONObject());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        };
+        var kept = guardedClient.ensureEnrolled(rpc, 1L);
+        assertNotNull(kept);
+        assertEquals(TEST_ENROLLMENT_ID, kept.enrollmentId());
+        assertFalse("Must never revoke enrollment if durable owner-control save fails", revokeCalled.get());
+    }
+
     private static CompletableFuture<AgentChannel.Response> okJson(JSONObject obj) {
         return statusJson(200, obj);
     }

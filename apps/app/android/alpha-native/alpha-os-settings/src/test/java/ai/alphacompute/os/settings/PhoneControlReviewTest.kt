@@ -69,4 +69,40 @@ class PhoneControlReviewTest {
             assertTrue(review.finish(visit, verified) == false)
         }
     }
+
+    @Test fun deviceBusyConflictRaisesBusyNoticeAndBlocksReopenUntilDismissedOrCancelled() {
+        val visit = review.start { true }
+        review.show(visit, offer)
+        review.open(offer)
+        assertSame(visit, review.confirm(offer))
+        assertTrue(review.claim(visit, true, false))
+        assertTrue(review.finish(visit, false, PhoneControlReview.ERROR_DEVICE_BUSY) == false)
+        assertTrue(review.busyNotice)
+        assertFalse(review.active)
+        assertNull(review.offer)
+
+        val next = review.start { true }
+        review.show(next, offer)
+        review.open(offer)
+        assertFalse(review.active)
+
+        review.dismissBusyNotice()
+        assertFalse(review.busyNotice)
+        review.open(offer)
+        assertTrue(review.active)
+
+        review.cancel()
+        assertFalse(review.busyNotice)
+        assertFalse(review.active)
+    }
+
+    @Test fun registrationChangedConflictDoesNotRaiseBusyNotice() {
+        val visit = review.start { true }
+        review.show(visit, offer)
+        review.open(offer)
+        assertSame(visit, review.confirm(offer))
+        assertTrue(review.claim(visit, true, false))
+        assertTrue(review.finish(visit, false, PhoneControlReview.ERROR_REGISTRATION_CHANGED) == false)
+        assertFalse(review.busyNotice)
+    }
 }
