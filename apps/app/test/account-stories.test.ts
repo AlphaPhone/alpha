@@ -836,8 +836,19 @@ describe("Account story specifications", () => {
     expect(declined.state.mode).toBe("OwnKey");
   });
 
-  it('keeps a provider change on the reviewed revision through the reply (spec/app/account/provider.md, "Story: Choose Cloud or my key")', () => {
-    const reading = Provider.askReport(Provider.initial).state;
+  it('keeps a provider change on the reviewed revision through the reply (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const stopGate = deferred();
+    const { runtime, wait } = await startAccountRuntime({ holdAgentStop: stopGate.promise });
+    await wait(Resident.Machine, (s) => s.phase === "Up");
+    await wait(Provider.Machine, (s) => s.report.status === "Loaded");
+    const stored = { mode: "Undecided", text: false, voice: false, revision: 1 } as const;
+    const updated = { ...stored, revision: 2 };
+    expect(await runtime.runPromise(AccountShelf.use((s) => s.writeProviderMeta(stored, false)))).toBe(true);
+    const requested = await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "askReport" })));
+    const current = await wait(Provider.Machine, (s) => s.report.status === "Loaded" && s.report.ticket === requested.state.report.ticket);
+    expect(current).toMatchObject(stored);
+
+    const reading = Provider.askReport(current).state;
     const loaded = Provider.reported(reading, reading.report.ticket, true, "CloudAi", true, false, 1);
     const offered = Provider.offer(loaded, "UseText", "ByOwner");
     const checking = Provider.askReport(offered).state;
@@ -853,6 +864,19 @@ describe("Account story specifications", () => {
     expect(Provider.canAskReport(selecting.state)).toBe(false);
     const refused = Provider.selected(selecting.state, selecting.state.ticket, false, 2);
     expect(refused.out.map((effect) => effect.tag)).toEqual(["ReleaseAgent", "ReadProvider"]);
+
+    try {
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseCloud", origin: "ByOwner" })));
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })));
+      await wait(Resident.Machine, (s) => s.forKey && s.phase === "Stopping");
+      expect(await runtime.runPromise(AccountShelf.use((s) => s.writeProviderMeta(updated, false)))).toBe(true);
+    } finally {
+      stopGate.release();
+    }
+    const settled = await wait(Provider.Machine, (s) => s.work === "Resting" && s.report.status === "Loaded");
+    expect(settled).toMatchObject({ ...updated, trouble: "NotSelected", holding: false });
+    await wait(Resident.Machine, (s) => !s.forKey && s.phase === "Up");
+    expect(await runtime.runPromise(AccountShelf.use((s) => s.readProviderMeta()))).toEqual(updated);
   });
 
   async function chooseTextKey(started: Awaited<ReturnType<typeof startAccountRuntime>>, voice: boolean) {
