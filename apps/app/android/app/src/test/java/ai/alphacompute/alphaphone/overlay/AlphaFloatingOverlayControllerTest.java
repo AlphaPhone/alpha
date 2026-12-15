@@ -2252,6 +2252,9 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are visible", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What controls are available?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which fields are visible?", true));
+        assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields", true));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields and press Send", true));
+        assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("List the visible fields in the document", false));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("What buttons are available on this screen?", true));
         assertTrue(AlphaNativeScreen.BrowserCommand.readsControls("Which panel is open and which fields are on it?", true));
         assertFalse(AlphaNativeScreen.BrowserCommand.readsControls("Which fields are visible? Press Send", false));
@@ -3462,6 +3465,8 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Scroll down"));
         assertSame(read, AlphaNativeScreen.AssistantCommand.parse("What view is visible right now?"));
         assertSame(read, AlphaNativeScreen.AssistantCommand.parse("Which panel is open and which fields are on it?"));
+        assertSame(read, AlphaNativeScreen.AssistantCommand.parse("Please list visible controls."));
+        assertNull(AlphaNativeScreen.AssistantCommand.parse("List the visible fields and press New"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Which panel is open and press New"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("Describe the screen door"));
         assertNull(AlphaNativeScreen.AssistantCommand.parse("What do you see on screen and where am I?"));

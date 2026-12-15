@@ -3060,7 +3060,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, listening);
-    for (const question of ["What controls are visible right now?", "Which fields are visible?", "Which panel is open and which fields are on it?"]) {
+    for (const question of ["What controls are visible right now?", "Which fields are visible?", "Which panel is open and which fields are on it?",
+      "List the visible fields", "Please list visible buttons."]) {
       const before = answers().length;
       const from = world.voice.spoken.length;
       speakUtterance(world, question);

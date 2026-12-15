@@ -157,9 +157,10 @@ public final class AlphaIpcContract {
             + "|Look at my screen|What (?:do|can) you see|What am I looking at)(?: right now)?[?.!]?"
     );
     private static final Pattern CONTROL_QUESTION = Pattern.compile(
-        "(?i)(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available)|"
+        "(?i)(?:(?:please )?list (?:the )?visible (?:controls|buttons|fields)"
+            + "|(?:what|which) (?:(?:controls|buttons|fields) (?:are (?:visible|available)|"
             + "(?:are (?:(?:visible|available) )?on|can you see on)" + SCREEN + ")(?: right now)?"
-            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?)[?.!]?"
+            + "|(?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?))[?.!]?"
     );
 
     private static final Pattern SCREEN_FOLLOW_UP = Pattern.compile(

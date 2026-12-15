@@ -191,6 +191,7 @@ public final class AlphaOverlayRichTextTest {
     @Test
     public void aChoiceCannotStartAScreenReadOrPhoneUseUnderAnUnrelatedLabel() {
         for (String command : List.of("Describe the screen", "Scroll down — what else is on this screen?",
+            "List the visible fields",
             "Press Next", "Please tap Save", "Click Search", "Fill Search with private words",
             "Fill Message Alpha with  private draft", "Please fill Message Alpha on the Ask Alpha sheet with  private draft",
             "Fill Message Alpha on the Ask Alpha sheet with:", "Fill Message Alpha with")) {

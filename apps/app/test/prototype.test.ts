@@ -380,6 +380,7 @@ it('Keeps See screen with the owner and withholds native Ask Alpha reads and pre
   await sharing.click();
   expect(await ask("What controls are visible")).toContain("Turn on See screen");
   expect(await ask("Which fields are visible?")).toContain("Turn on See screen");
+  expect(await ask("List the visible fields")).toContain("Turn on See screen");
   expect(await ask("Press Back")).toContain("Turn on See screen");
   const local = "Fill Message Alpha with private text";
   await submit(local);
@@ -822,7 +823,8 @@ it('Reviews the draft name and cancels without renaming the selected folder (spe
   const approve = phone.getByRole("button", { name: "Approve", exact: true });
   await approve.click();
   expect(await name.inputValue()).toBe("Orchard");
-  for (const question of ["Which fields are visible?", "What buttons are available?", "Which controls can you see on the current screen right now?", "Which panel is open and which fields are on it?"]) {
+  for (const question of ["Which fields are visible?", "What buttons are available?", "Which controls can you see on the current screen right now?",
+    "Which panel is open and which fields are on it?", "List the visible fields", "Please list visible controls!"]) {
     expect((await ask(question)).trim()).toBe(controls);
   }
   expect(await name.inputValue()).toBe("Orchard");

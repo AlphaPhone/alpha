@@ -885,6 +885,7 @@ function bootPrototype(config = {}) {
 
   function screenReply(text) {
     const read = /^(?:describe (?:the |this |my )?screen|what do you see(?: on (?:the )?screen)?)[.?!]?$/i.test(text)
+      || /^(?:please )?list (?:the )?visible (?:controls|buttons|fields)[?.!]?$/i.test(text)
       || /^(?:what|which) (?:controls|buttons|fields) (?:are (?:visible|available)|(?:are (?:(?:visible|available) )?on|can you see on) (?:(?:the current|the|this|my) )?screen)(?: right now)?[?.!]?$/i.test(text)
       || /^(?:which|what) (?:panel|screen|view) is (?:open|visible)(?: right now)?(?: and which fields are on it)?[?.!]?$/i.test(text);
     const press = /^(?:press|tap|click) (.+)$/i.exec(text);
