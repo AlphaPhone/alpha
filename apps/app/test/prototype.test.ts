@@ -469,6 +469,59 @@ it('Keeps a native Browser tab pick between two permitted pages and withholds a 
   expect(await offer()).toContain("can’t use this screen");
 });
 
+it.each(accountBuilds)('Keeps login details out of the %s Browser and gives filling to Android (spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site")', async build => {
+  const { page, phone } = await preview("index");
+  if (build === "native") await selectNativeBuild(page);
+  const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const offer = control("browser-autofill-bar");
+  const menu = async (id: string) => {
+    await control("br-menu-btn").click();
+    expect(await offer.count()).toBe(0);
+    await control(id).click();
+  };
+  const open = async (url: string) => {
+    await control("br-url-pill").click();
+    const address = control("browser-address-input");
+    await address.fill(url);
+    await address.press("Enter");
+    await control("browser-article").waitFor();
+  };
+  const site = "https://bank.example.com/signin";
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Browser");
+  await open(site);
+  expect(await offer.count()).toBe(0);
+  await menu("br-menu-passwords");
+  await control("pw-unlock-btn").click();
+  await control("passwords-sheet-close").click();
+  expect(await phone.innerText()).not.toContain("alex@example.com");
+  expect(await offer.count()).toBe(build === "native" ? 0 : 1);
+  await menu("br-menu-passwords");
+  await control("pw-autofill-btn").click();
+  expect(await control("pw-autofill-btn").innerText()).toContain("Use for autofill");
+  await control("passwords-sheet-close").click();
+  expect(await offer.count()).toBe(build === "native" ? 0 : 1);
+  if (build === "launcher") {
+    await offer.getByRole("button", { name: "Dismiss login autofill" }).click();
+    expect(await offer.count()).toBe(0);
+    await menu("br-menu-reload");
+    await offer.getByRole("button", { name: "Fill bank.example.com login" }).click();
+    expect(await control("passwords-sheet").count()).toBe(1);
+    await control("passwords-sheet-close").click();
+    expect(await phone.getByLabel("Site username").inputValue()).toBe("");
+    expect(await phone.getByLabel("Site password").inputValue()).toBe("");
+  }
+  for (const url of ["http://bank.example.com/signin", "https://other.bank.example.com/signin", "https://bank.example.com:8443/signin"]) {
+    await open(url);
+    expect(await offer.count()).toBe(0);
+  }
+  await menu("br-menu-private-tab");
+  const search = control("browser-newtab-search");
+  await search.fill(site);
+  await search.press("Enter");
+  await control("browser-login-form").waitFor();
+  expect(await offer.count()).toBe(0);
+});
+
 it.each(accountBuilds)('Keeps Back with the front Browser layer and selected tab in %s (spec/app/browser/index.md, "One layer at a time covers the page, and Back uncovers it"; spec/app/browser/index.md, "Picking another open tab shows it and uncovers the page")', async build => {
   const { page, phone, ask, scenario } = await preview("index");
   if (build === "native") await selectNativeBuild(page);

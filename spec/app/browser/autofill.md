@@ -1,12 +1,19 @@
 # Browser autofill assist
 
-When the owner opens a normal, committed HTTPS page in Alpha Browser, Alpha
-asks Android's encrypted `ElizaPasswords` vault a boolean-only question
-(`matchingLogin(origin)`) so the Browser never receives usernames, passwords,
-or entry identifiers. When a saved login matches the committed origin, Browser
-offers **Fill <host> login**. The owner can open Password manager there for
-autofill settings. Android handles filling. Leaving the page, switching to a
-private tab or covering the page immediately clears the offer.
+In Classic, Browser asks Android's encrypted `ElizaPasswords` vault one
+question about a normal, committed HTTPS page. `matchingLogin(origin)`
+returns a boolean. A match offers **Fill <host> login**. The owner can
+open Password manager from that offer. An unlocked vault can report a match
+even when Alpha Passwords is not the selected Autofill provider. Android
+handles filling. Leaving the page, switching to a private tab or covering
+the page retires the offer.
+
+In the native suite, Passwords opens Settings without sending the site.
+The separate Browser app never probes the vault or infers a match from
+that shortcut. On a supported normal form, the selected Android Autofill
+provider handles the request. Alpha's provider authenticates the owner
+before looking up a login. Private WebViews exclude Autofill. A disabled
+provider leaves the shortcut available without offering a match.
 
 ## Story: Offer saved login autofill on a committed HTTPS site
 
@@ -17,7 +24,7 @@ private tab or covering the page immediately clears the offer.
 
 ### Browser probes only committed HTTPS normal tabs in front and ignores stale answers
 
-The committed HTTPS document is identified by its load, native navigation
+In Classic, the committed HTTPS document is identified by its load, native navigation
 and revision, even on a return to the same origin. An empty identity means
 there is no eligible document. Every change of tab, privacy, document,
 cover or origin advances the ticket and clears the old offer. Only the
