@@ -111,6 +111,7 @@ export interface NativeApprovalNotices {
   readonly posted: PostApprovalNotice[];
   readonly results: PostResultNotice[];
   readonly consumed: string[];
+  lastUnavailableToken?: string;
   readonly withdrawn: string[];
   pending?: PendingNoticeTap;
   tap(request: PostApprovalNotice): void;
@@ -167,6 +168,7 @@ export const workflowNoticesHost = (scene: NativeApprovalNotices | undefined, sc
         return Promise.reject(rejection("Workflow tap changed"));
       }
       delete scene.pending;
+      if (unavailable) scene.lastUnavailableToken = token;
       scene.consumed.push(token);
       return Promise.resolve();
     },
@@ -274,6 +276,7 @@ export interface WorkflowsScene {
   stopReply?: Promise<Response>;
   receiptReads: number;
   approvalTitle: string;
+  approvalDeadline?: () => number | undefined;
   failingPrompts: boolean;
   /** The agent's hosted digests, none unless set: its results, and, where set, the schedules and reviewed sources it keeps, each change it was asked for applied to them. */
   hosted?: { entries: DigestResult[]; reads: number; acknowledgements: string[]; loops?: Record<string, unknown>[]; sources?: Record<string, unknown>[] };
@@ -325,7 +328,8 @@ function review(world: WorkflowsScene) {
     approvals: world.stage === "Stopped" ? [] : [{
       runId: receipt.id, workflowId: record.id, workflowVersionId: record.versionId,
       nodeId: approvalNode, iteration: 0, requestDigest: approvalDigest,
-      status: world.stage === "Done" || world.stage === "Device" ? "approved" : "pending", expiresAt: 60_000,
+      status: world.stage === "Done" || world.stage === "Device" ? "approved" : "pending",
+      expiresAt: world.approvalDeadline ? world.approvalDeadline() : 60_000,
       title: world.approvalTitle, operation: "Show preview", summary: "Review this month's statement preview.",
       target: "Monthly statement", account: "This phone", supported: true,
     }],

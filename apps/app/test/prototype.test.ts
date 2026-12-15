@@ -1690,6 +1690,20 @@ it('Edits a stopped workflow in place and turns it off only on confirmation (spe
   await rows.filter({ hasText: "Morning review" }).waitFor();
 });
 
+it('Keeps a schedule off until its owner confirms (spec/app/workflows/index.md, "Turning a schedule on, renaming, removing and restoring are reviewed first")', async () => {
+  const { phone } = await preview("workflows");
+  const toggle = phone.getByRole("switch", { name: "Toggle Evening Inbox Triage" });
+  await toggle.click();
+  expect(await toggle.getAttribute("aria-checked")).toBe("false");
+  await toggle.click();
+  const review = phone.getByRole("dialog");
+  await review.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await toggle.getAttribute("aria-checked")).toBe("false");
+  await toggle.click();
+  await review.getByRole("button", { name: "Turn on", exact: true }).click();
+  expect(await toggle.getAttribute("aria-checked")).toBe("true");
+});
+
 it('Leaves untouched steps without a draft and prevents stale edits (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
   const { action, phone, page } = await preview("workflows");
   const toggle = phone.getByRole("switch", { name: "Toggle Receipt Note Archiver" });

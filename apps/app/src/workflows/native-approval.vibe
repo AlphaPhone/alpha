@@ -2,7 +2,7 @@
 import { type DeviceOperation, type ExecutorCall, NOT_DISPATCHED } from "@elizaos/agent"
 import type { ReviewAuthority } from "../assistant/media-review.vibe"
 import { noticeOwnerOf, resolveNoticeTap, type NoticeOwnerIdentity, type SuspendedApprovalNotice } from "@elizaos/os-bridges"
-import { type WorkflowApproval, type WorkflowApprovalOffer, type WorkflowRun, type WorkflowNoticeRoute, openWorkflowNotice, revalidateWorkflowApprovalNotice, revalidateWorkflowResultNotice, workflowApprovalNoticeIdentity, workflowApprovalProposalId, workflowNoticeOffers, workflowNoticeReads, workflowResultNoticeIdentity, workflowSha } from "@elizaos/plugin-workflow-client"
+import { type WorkflowApproval, type WorkflowApprovalOffer, type WorkflowRun, type WorkflowNoticeRoute, WorkflowResponseInvalid, openWorkflowNotice, revalidateWorkflowApprovalNotice, revalidateWorkflowResultNotice, workflowApprovalNoticeIdentity, workflowApprovalProposalId, workflowNoticeOffers, workflowNoticeReads, workflowResultNoticeIdentity, workflowSha } from "@elizaos/plugin-workflow-client"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import * as Listing from "../../gen/app__workflows__list.effect.vibe"
@@ -233,7 +233,7 @@ const opening = started(effect {
           typeof tap.runId !== "string" || typeof tap.versionId !== "string") return null
         const route: WorkflowNoticeRoute = { ...session.owner, scope, workflowId: tap.workflowId, runId: tap.runId, versionId: tap.versionId }
         const target = try openWorkflowNotice(workflow, route)
-        if (target.kind === "unavailable" && target.reason === "unreadable") return try Effect.fail(new Error("The run could not be read"))
+        if (target.kind === "unavailable" && target.reason === "unreadable") throw new WorkflowResponseInvalid({ message: "The run could not be read" })
         if (target.kind !== "run" || signal.aborted) return null
         if (stepNotice) {
           return tap.question === true ? null : { route, run: target.run, duringRun: true as const }
@@ -247,9 +247,10 @@ const opening = started(effect {
         }
         if (target.run.finished || tap.question === true) return null
         for (const approval of target.pending) {
-          if (approval.expiresAt === undefined || approval.expiresAt <= at) continue
           const identity = try workflowApprovalNoticeIdentity(route, workflowApprovalProposalId(approval))
-          if (identity.id === tap.operationId && identity.bindingHash === tap.bindingHash) return { route, run: target.run, approval }
+          if (identity.id !== tap.operationId || identity.bindingHash !== tap.bindingHash) continue
+          if (approval.expiresAt === undefined) throw new WorkflowResponseInvalid({ message: "The approval deadline could not be read" })
+          if (approval.expiresAt > at) return { route, run: target.run, approval }
         }
         return null
       }, { signal }).then((target) => { checkpoint(); return target }),
