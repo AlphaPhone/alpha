@@ -122,6 +122,30 @@ and expires when the observed visit changes. The screen story defines
 the rules for withheld views, secrets and owner review.
 [Screen awareness story](spec/app/assistant/context.md#story-let-my-agent-see-the-screen-in-front-and-work-its-controls)
 
+To check a nested view, start with a fresh control inventory. This example
+visits a Maps card, the Notes selection review, a missing Files folder and
+several Workflows run outcomes. Use synthetic data for these walks.
+
+```sh
+pnpm cli capture --controls --flow maps/place,notes/select,files/edges,workflows/history --workers 2 --no-video --local --out captures/screen-controls --json
+```
+
+In `control-inventory.json`, check each step's surface, status and gaps
+against the corresponding capture. A completed walk can still have
+unbound controls. The same button can appear in several steps. A
+protected review or sign-in screen should keep its private data and
+owner actions out of the offer. Check a missing ordinary action in the
+screen's own handler, the standalone WebView binding and Core's signed
+control policy. After changing a policy, rebuild both ends.
+
+For a device replay, open Notes without opening its menu. Ask Alpha to
+**Press Notes options**, **Press New folder**, **List the visible fields**,
+**Fill Folder name with Cosmos**, then **Press Cancel**. Pause for a
+refresh interval with the keyboard up before asking for New folder.
+The menu should still work. Check the field in Notes before canceling
+and verify that the folder list is unchanged. Reopen the menu after
+a real refresh to check that the old action has expired.
+
 For a keyboard check, capture Ask Alpha while the prompt is still in the
 editor. The input and Send button should sit above the visible keyboard.
 Minimize the sheet to capture the result separately. On the API 36 lab
