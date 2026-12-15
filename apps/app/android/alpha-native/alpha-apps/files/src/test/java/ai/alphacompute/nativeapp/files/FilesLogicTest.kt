@@ -352,6 +352,9 @@ class FilesLogicTest {
         val openDoc = FilesIntentParser.parse(FilesIntentParser.ACTION_OPEN_DOCUMENT, null, "*/*")
         assertTrue(openDoc is ParsedFilesIntent.OpenDocumentPicker)
 
+        val viewDownloads = FilesIntentParser.parse(FilesIntentParser.ACTION_VIEW_DOWNLOADS, null, null)
+        assertTrue(viewDownloads is ParsedFilesIntent.ViewDownloads)
+
         val store = FilesStore()
         store.replaceEntries(sampleEntries)
         val renamed = sampleEntries[2].copy(id = "file:guide", name = "guide.md")

@@ -674,6 +674,15 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
             is ParsedFilesIntent.OpenDocumentPicker -> {
                 store.setOpenDocumentMode(true)
             }
+            is ParsedFilesIntent.ViewDownloads -> {
+                val state = store.uiState.value
+                if (!state.isOpenDocumentMode && state.selection == null && !state.hasOwnerDialog) {
+                    closePreview()
+                    store.closeInfo()
+                    store.selectSection(FilesSection.DOWNLOADS)
+                    if (isActivityResumed) refreshActiveListing()
+                }
+            }
             is ParsedFilesIntent.ViewDocument -> {
                 val uri = runCatching { parsed.uriString.toUri() }.getOrNull() ?: return
                 openUriInFiles(uri, parsed.mimeType)
