@@ -20,7 +20,7 @@ If you already use Alpha OS, keep your installation. Launcher updates arrive sep
 - [Discussions](https://github.com/AlphaPhone/alpha/discussions) — ask questions or propose ideas
 - [Contributing guide](CONTRIBUTING.md) — repository layout, conventions, and checks
 - [Security policy](SECURITY.md) — how to report vulnerabilities privately
-- [New issue](https://github.com/AlphaPhone/alpha/issues/new/choose) — file a bug report or device report
+- [Report a bug](https://github.com/AlphaPhone/alpha/issues/new?template=bug_report.yml) or [share a device report](https://github.com/AlphaPhone/alpha/issues/new?template=device_report.yml)
 
 ## This branch
 

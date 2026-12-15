@@ -1,0 +1,95 @@
+name: Device report
+description: Share how Alpha works on your Android phone
+title: "[Device report] "
+labels: ["device-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share results from a phone you already use. Leave out personal information, serial numbers and account details. [Report security problems privately](https://github.com/AlphaPhone/alpha/security/advisories/new).
+  - type: input
+    id: phone-model
+    attributes:
+      label: Phone model
+      placeholder: Pixel 8
+    validations:
+      required: true
+  - type: input
+    id: android-version
+    attributes:
+      label: Android version
+      placeholder: Android 15
+    validations:
+      required: true
+  - type: input
+    id: launcher-version
+    attributes:
+      label: Alpha launcher version
+      description: Enter the version in Settings or the release tag you tried to install.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Launcher installation
+      options:
+        - Works
+        - Does not work
+        - Not tested
+    validations:
+      required: true
+  - type: dropdown
+    id: text
+    attributes:
+      label: Ask Alpha by text
+      options:
+        - Works
+        - Does not work
+        - Not tested
+    validations:
+      required: true
+  - type: dropdown
+    id: voice
+    attributes:
+      label: Ask Alpha by voice
+      options:
+        - Works
+        - Does not work
+        - Not tested
+    validations:
+      required: true
+  - type: dropdown
+    id: screen-awareness
+    attributes:
+      label: Screen awareness
+      options:
+        - Works
+        - Does not work
+        - Not tested
+    validations:
+      required: true
+  - type: dropdown
+    id: local-mode
+    attributes:
+      label: Local mode
+      options:
+        - Works
+        - Does not work
+        - Not tested
+    validations:
+      required: true
+  - type: dropdown
+    id: updates
+    attributes:
+      label: Launcher updates
+      options:
+        - Works
+        - Does not work
+        - Not tested
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What broke?
+      description: If something failed, describe what you tried and what happened.
