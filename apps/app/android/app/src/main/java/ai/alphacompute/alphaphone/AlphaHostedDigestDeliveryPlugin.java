@@ -13,17 +13,17 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.util.function.BiConsumer;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AlphaHostedDigestDelivery",
  permissions = @Permission(alias = "notifications", strings = Manifest.permission.POST_NOTIFICATIONS))
 public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
- private HostedDigestDelivery delivery;
+ private static final String UNAVAILABLE = "Hosted digest delivery is unavailable";
  private AutoCloseable watching;
 
  @Override public void load() {
-  delivery = HostedDigestDelivery.get();
-  watching = delivery.subscribe(() -> notifyListeners("changed", new JSObject()));
+  watching = HostedDigestDelivery.subscribe(() -> notifyListeners("changed", new JSObject()));
  }
 
  @Override protected void handleOnDestroy() {
@@ -35,15 +35,28 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
   super.handleOnDestroy();
  }
 
- interface Operation { JSObject run() throws Exception; }
+ private interface Operation { JSObject run(HostedDigestDelivery delivery, HostedDigestDelivery.Visit visit) throws Exception; }
 
- private void run(PluginCall call, Operation action) {
-  try { call.resolve(action.run()); }
-  catch (Exception unavailable) { call.reject("Hosted digest delivery is unavailable"); }
+ private static HostedDigestDelivery current(PluginCall call) {
+  var delivery = HostedDigestDelivery.running();
+  if (delivery == null) call.reject(UNAVAILABLE);
+  return delivery;
  }
 
- private void execute(PluginCall call, Operation action) {
-  delivery.execute(() -> run(call, action));
+ private static void guarded(PluginCall call, BiConsumer<HostedDigestDelivery, Runnable> queue, Operation action) {
+  var delivery = current(call);
+  if (delivery == null) return;
+  var visit = delivery.visit();
+  queue.accept(delivery, () -> {
+   try {
+    visit.check();
+    JSObject result = action.run(delivery, visit);
+    visit.check();
+    call.resolve(result);
+   } catch (Exception unavailable) {
+    call.reject(UNAVAILABLE);
+   }
+  });
  }
 
  private static JSObject with(String key, JSONObject value) {
@@ -53,7 +66,7 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
  }
 
  @PluginMethod public void read(PluginCall call) {
-  delivery.executeRead(() -> run(call, () -> with("snapshot", delivery.read())));
+  guarded(call, HostedDigestDelivery::executeRead, (delivery, visit) -> with("snapshot", delivery.read()));
  }
 
  private static String viewLease(PluginCall call) {
@@ -63,8 +76,8 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
  }
 
  @PluginMethod public void syncManual(PluginCall call) {
-  execute(call, () -> {
-   delivery.syncManual(viewLease(call));
+  guarded(call, HostedDigestDelivery::execute, (delivery, visit) -> {
+   delivery.syncManual(viewLease(call), visit);
    return new JSObject();
   });
  }
@@ -75,21 +88,26 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
    call.reject("Choose whether to enable background delivery");
    return;
   }
-  execute(call, () -> {
-   delivery.setBackground(enabled, viewLease(call));
+  guarded(call, HostedDigestDelivery::execute, (delivery, visit) -> {
+   delivery.setBackground(enabled, viewLease(call), visit);
    return new JSObject();
   });
  }
 
  @PluginMethod public void enableNotifications(PluginCall call) {
+  var delivery = current(call);
+  if (delivery == null) return;
+  var visit = delivery.visit();
   delivery.executeRead(() -> {
    try {
+    visit.check();
     var guard = delivery.admitted(viewLease(call));
     var activity = getActivity();
     if (activity == null) { call.reject(LateLaunch.CLOSED); return; }
     activity.runOnUiThread(() -> {
      try {
       guard.check();
+      visit.check();
       if (activity.isDestroyed() || !activity.hasWindowFocus()) { call.reject(LateLaunch.CLOSED); return; }
       PermissionState state = getPermissionState("notifications");
       if (Build.VERSION.SDK_INT >= 33 && (state == PermissionState.PROMPT || state == PermissionState.PROMPT_WITH_RATIONALE)) {
@@ -107,33 +125,28 @@ public final class AlphaHostedDigestDeliveryPlugin extends Plugin {
      }
     });
    } catch (Exception unavailable) {
-    call.reject("Hosted digest delivery is unavailable");
+    call.reject(UNAVAILABLE);
    }
   });
  }
 
  @PermissionCallback private void notificationPermission(PluginCall call) {
-  delivery.refreshNotices();
+  HostedDigestDelivery.refreshNotices();
   call.resolve();
  }
 
  @PluginMethod public void peekNotice(PluginCall call) {
-  delivery.executeRead(() -> run(call, () -> with("notice", delivery.peekNotice())));
+  guarded(call, HostedDigestDelivery::executeRead, (delivery, visit) -> with("notice", delivery.peekNotice()));
  }
 
  @PluginMethod public void settleNotice(PluginCall call) {
-  String token = call.getString("token");
-  if (token == null || !token.matches("[a-f0-9-]{36}")) {
-   call.reject("Invalid digest notice");
+  var receipt = HostedDigestDelivery.Settlement.parse(call.getData());
+  if (receipt == null) {
+   call.reject("Invalid digest notice or view");
    return;
   }
-  String lease = call.getString("questionLease");
-  if (lease != null && !lease.matches("[a-f0-9-]{36}")) {
-   call.reject("Invalid digest question lease");
-   return;
-  }
-  execute(call, () -> {
-   delivery.settleNotice(token, lease);
+  guarded(call, HostedDigestDelivery::execute, (delivery, visit) -> {
+   delivery.settleNotice(receipt, visit);
    return new JSObject();
   });
  }

@@ -19,6 +19,8 @@ public final class AlphaSuitePolicy {
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     public static final String CALENDAR_REOPEN = "/api/alpha/calendar/reopen-reminder";
+    public static final String CALENDAR_SYNC = "/api/lifeops/calendar/sync-control";
+    private static final String SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final String CALENDAR_DAYS = "/api/alpha/calendar/reminder-days";
     private static final java.util.regex.Pattern DAYS_REQUEST = java.util.regex.Pattern.compile(
         CALENDAR_DAYS + "[?]from=([0-9]{4}-[0-9]{2}-[0-9]{2})&until=([0-9]{4}-[0-9]{2}-[0-9]{2})");
@@ -163,6 +165,8 @@ public final class AlphaSuitePolicy {
         AppRule rule = ruleForPackage(packageName);
         String normalized = normalizePath(rawPath);
         if (rule == null || normalized == null) return false;
+        if (SETTINGS_PACKAGE.equals(packageName)
+            && (normalized.equals(CALENDAR_SYNC) || normalized.startsWith(CALENDAR_SYNC + "/"))) return false;
         if (normalized.equals(CALENDAR_DAYS) || normalized.startsWith(CALENDAR_DAYS + "/")
             || normalized.equals(CALENDAR_REOPEN) || normalized.startsWith(CALENDAR_REOPEN + "/")) return false;
         if (normalized.equals(AlphaIpcContract.CONTROL_UPGRADE_ROUTE)
@@ -190,10 +194,41 @@ public final class AlphaSuitePolicy {
             && isTakeoverId(text.substring(RESUME_PREFIX.length(), text.length() - RESUME_SUFFIX.length()));
     }
 
+    // spec/app/calendar/link.md, "Story: Disconnect Google from Calendar without leaving sync running"
+    public static String calendarSyncBody(boolean pause, long revision) {
+        if (revision < 0 || revision > 9_007_199_254_740_991L) throw new IllegalArgumentException("Invalid revision");
+        String action = pause ? "pause" : "resume";
+        return "{\"operation\":\"" + action + "\",\"expectedRevision\":" + revision
+            + ",\"idempotencyKey\":\"alpha.calendar.link:" + action + ":" + revision + "\"}";
+    }
+
+    private static boolean calendarSyncChange(byte[] body) {
+        if (body == null || body.length == 0 || body.length > 160) return false;
+        String text = new String(body, StandardCharsets.US_ASCII);
+        try {
+            JSONObject request = new JSONObject(text);
+            long revision = request.getLong("expectedRevision");
+            return text.equals(calendarSyncBody("pause".equals(request.opt("operation")), revision));
+        } catch (JSONException | IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    public static boolean settingsCalendarSync(String packageName, String path) {
+        return SETTINGS_PACKAGE.equals(packageName) && CALENDAR_SYNC.equals(path);
+    }
+
     public boolean isAgentUnaryRequestAllowed(
         String packageName, String method, String path, byte[] inlineBody, boolean hasBodyDescriptor
     ) {
         String normalized = normalizePath(path);
+        if (settingsCalendarSync(packageName, normalized)) {
+            var rule = ruleForPackage(packageName);
+            return rule != null && "os_settings".equals(rule.id()) && rule.agentRoutePrefixes().contains(CALENDAR_SYNC)
+                && CALENDAR_SYNC.equals(path) && !hasBodyDescriptor
+                && (("GET".equals(method) && (inlineBody == null || inlineBody.length == 0))
+                    || ("POST".equals(method) && calendarSyncChange(inlineBody)));
+        }
         if (CALENDAR_REOPEN.equals(normalized)) {
             var rule = ruleForPackage(packageName);
             return rule != null && "native_calendar".equals(rule.id()) && rule.agentRoutePrefixes().contains(CALENDAR_REOPEN)
@@ -477,11 +512,11 @@ public final class AlphaSuitePolicy {
         put(rules, "native_messages", null, "native", "ai.alphacompute.native.messages",
             Set.of("/api/health", "/api/status", "/api/messages/reply-draft"), Set.of(), Set.of(), false);
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
-            Set.of("/api/health", "/api/status", "/api/notes/state", "/api/notes/interact", "/api/notes/trash", "/api/notes/ask", "/api/alpha/notes/transcription"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/notes/state", "/api/notes/interact", "/api/notes/trash", "/api/notes/ask"), Set.of(), Set.of(), false);
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", LOCAL_PII_PATH),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/alpha/local-llm", LOCAL_PII_PATH, CALENDAR_SYNC),
             Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status",
                 "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"),
             Set.of(), false);

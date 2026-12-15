@@ -37,7 +37,7 @@ export function InboxChangeToast({ operation, count, phase, onUndo }: InboxChang
   const text =
     phase === "refused" ? refused[operation](many)
     : phase === "outOfDate" ? "Changed since. Cannot restore."
-    : phase === "unknown" ? `Not sure ${many} ${count === 1 ? "was" : "were"} changed. Refresh the list.`
+    : phase === "unknown" ? `Not sure ${many} ${count === 1 ? "was" : "were"} changed. Dismiss this notice before sending. Refresh the list.`
     : `${verbs[operation]} ${many}`;
   const offered = (phase === "holding" || phase === "done") && onUndo;
   return <Toast onUndo={offered ? onUndo : undefined} undoLabel={phase === "done" ? "Restore" : "Undo"}>{text}</Toast>;

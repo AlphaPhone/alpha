@@ -148,6 +148,35 @@ drawn again with the history that opened the thread. Typing or reopening a
 thread retires an earlier offer. Its fixed title and Back label are shared,
 while workspace and channel names, the messages and reply draft stay on the phone.
 
+In standalone Slack, Ask Alpha can press **Slack options** on a loaded,
+unfiltered workspace list and **Conversation options** in an ordinary
+conversation with an empty draft. The owner sees the usual menu. The
+press succeeds only when that button opens its own menu in the same
+workspace and conversation. Changing the visit, searching, typing or
+opening another layer retires the offer. Only the fixed menu title is
+shared. Choosing an item stays with the owner.
+
+In that conversation, **Attach media** opens the usual picker. Ask Alpha
+can press **Close attachments** only while the picker is untouched. The
+same empty composer in the same workspace and conversation must return.
+Choosing a file or photo ends the offer immediately. Only fixed control
+labels and the title Attachments leave the phone. The recipient, file,
+preview, caption and upload stay with the owner.
+Only the current choice can supply a preview. Closing the picker or
+leaving the conversation retires that choice. A late file or upload
+result cannot change or close a picker opened again.
+
+On the same loaded, unfiltered list, Ask Alpha can press **New message**
+to open the empty person search. In the launcher, the sheet keeps Ask
+Alpha in reach above the keyboard. It can fill **Find a person** and press
+**Close new message**. Typing uses Slack’s usual workspace directory
+search. A fill confirms the text drawn in the field. A close confirms
+the return to that list. An edit, a different list or account, a pending
+review or reopening the sheet retires the previous controls. Only the
+fixed title and control labels reach Ask Alpha. The search text and
+people stay private. Only the owner can choose a person to open a
+direct message.
+
 In native Slack, a screen reader's **Show message actions** on a channel
 message or thread reply opens the same menu as a long press on that
 message. A regular tap leaves the menu closed. The thread button still
@@ -178,6 +207,13 @@ The agent numbers each change it keeps. The phone asks for the changes
 after the newest number it has seen, and takes a larger number only, so
 an answer that comes late never makes it ask again for what it saw.
 
+Only the most recent request for workspaces can replace the list.
+If an account now belongs to a different team or person, Slack drops
+the old workspace and its directory before showing the replacement.
+Changing the name in **Find a person** clears the previous choices
+immediately. Only the latest search in the same workspace for the
+same signed-in person can put people back on the screen.
+
 ```quint
 pure def slackSeenThrough(seen: int, answered: int): int = if (answered > seen) answered else seen
 pure def lawSlackNeverAsksForOlderEvents(seen: int, answered: int): bool =
@@ -204,6 +240,12 @@ and press **Clear search** in the same workspace and section. A request is
 confirmed when its accepted results or the empty state are visible. Changing
 the query, section or workspace retires the previous action. The offer
 contains the fixed control labels and leaves the query and results private.
+
+In the launcher and standalone Slack, Ask Alpha knows the **Unread** and
+**Mentions** tabs by name. The owner sees their counts, which stay out of
+the screen report. Standalone Slack offers these tabs on the loaded
+workspace list while the search is empty and no draft awaits review.
+A press succeeds when the requested tab is selected.
 
 ```quint
 import read as R from "../../kit/read"

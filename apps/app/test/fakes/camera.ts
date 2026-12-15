@@ -19,6 +19,7 @@ export interface CameraScene {
   photoGate?: Promise<void>;
   flashGate?: () => Promise<void>;
   zoomGate?: Promise<void>;
+  focusGate?: Promise<void>;
   startZoom?: number;
   refuseMode?: boolean;
   galleryVolume?: string;
@@ -187,7 +188,7 @@ export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
     },
     setFocusPoint: (point) => {
       world.focus.push(point);
-      return Promise.resolve();
+      return world.focusGate ?? Promise.resolve();
     },
     setExposurePoint: () => Promise.resolve(),
     removeAllListeners: () => Promise.resolve(),

@@ -8,7 +8,7 @@ import { HomeCardRow } from "./HomeCardRow.tsx";
 import { HomeEditBar } from "./HomeEditBar.tsx";
 import type { HomeNoticeMessage } from "./HomeNotice.tsx";
 import { HomeTileGrid, type HomeTileItem, type HomeTileMove } from "./HomeTileGrid.tsx";
-import type { LauncherHold } from "./launcherPress.ts";
+import { type LauncherHold, useLauncherPress } from "./launcherPress.ts";
 
 /** The row and the grid draw again only when what they are given changes, not each time Home does while an app is over it. */
 const CardRow = memo(HomeCardRow);
@@ -44,7 +44,7 @@ export type HomeScreenProps = {
   /** Opens the phone's installed Apps drawer. */
   onOpenDrawer?: () => void;
   /** Starts editing from a long press on a tile; left out off the phone, before the tiles are read and under a layer. */
-  onBeginEditing?: () => void;
+  onBeginEditing?: (control?: HTMLButtonElement) => void;
   /** Schedules and cancels a stationary press on a tile. */
   hold?: LauncherHold;
   /** Replaces the tiles' gesture surface when its owning frame or route changes. */
@@ -76,6 +76,14 @@ export type HomeScreenProps = {
   className?: string;
 };
 
+function EditEmptyHome({ start, hold, scope }: { start: (control?: HTMLButtonElement) => void; hold?: LauncherHold; scope?: string }) {
+  const activation = useLauncherPress(hold, start, (event) => start(event.currentTarget), scope);
+  return (
+    <Button variant="secondary" className="self-center" {...activation} data-screen-press-receipt=""
+      data-story='spec/app/home/index.md, "Story: Edit Home"' data-quint="beginEditing">Edit Home</Button>
+  );
+}
+
 /** Fit the 412-point Home proportions on narrow phones, keeping app faces at least 48px. */
 const homeSpacing = "[--alpha-home-spacing:clamp(3px,calc(100cqi/103),var(--spacing))]";
 const noop = () => undefined;
@@ -95,14 +103,15 @@ export function HomeScreen({
     row.dataset.homeFirstCard = first;
     row.scrollTo({ left: 0 });
   }, [first]);
+  const paused = covered && !portraitEditBar;
   return (
-    <div inert={(covered && !portraitEditBar) || undefined} className={cn("@container flex h-full min-h-0 flex-1 flex-col bg-background text-base text-foreground", className)}>
+    <div inert={paused || undefined} data-screen-shown={paused && cardsInert && !adding && !held ? "" : undefined} className={cn("@container flex h-full min-h-0 flex-1 flex-col bg-background text-base text-foreground", className)}>
       <div ref={scrollRef} className={cn(dockClearance, homeSpacing, "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain")}>
         <div className={cn("shrink-0", launcher ? "min-h-[max(calc(var(--alpha-home-spacing)*16),calc(var(--alpha-safe-top)+--spacing(3)))]" : "min-h-[calc(var(--alpha-safe-top)+var(--alpha-home-spacing)*3)]")}>
           {held ? null : <h1 className="sr-only">Home</h1>}
         </div>
         {editing || portraitEditBar ? <HomeEditBar key={portraitEditBar ? "portrait" : `${tileGestureScope}:${addVisit ?? ""}`} onShowHidden={onShowHidden} onDone={onDone} notice={notice} className={cn("pb-3", portraitEditBar && "relative z-assistant-sheet")} /> : null}
-        <div className="contents" inert={portraitEditBar || undefined}>
+        <div className="contents" inert={portraitEditBar || undefined} data-screen-shown={portraitEditBar ? "" : undefined}>
           {planNotice ? (
             <Alert className="mx-4 mb-3 items-center">
               <span className="flex-1">{planNotice.kind === "NeedsPlan"
@@ -138,6 +147,9 @@ export function HomeScreen({
             <div role="status" aria-label="Loading apps" aria-busy className="min-h-24" />
           )}
         </div>
+        {tiles?.length === 0 && onBeginEditing && !editing && !held && !covered ? (
+          <EditEmptyHome start={onBeginEditing} hold={hold} scope={tileGestureScope} />
+        ) : null}
         <div aria-hidden className="min-h-4 flex-1" />
       </div>
       <AddToHomeSheet open={adding} visit={addVisit} inFrame={addInFrame} apps={hidden} onAdd={onAddToHome} onClose={onCloseAdding} />

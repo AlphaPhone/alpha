@@ -61,9 +61,9 @@ export function HomeAgendaCard({ item, mark, origin, next, readLine, ...props }:
       <HomeCardText>
         <span className="line-clamp-2 font-display text-panel-title leading-tight font-light tracking-tight wrap-anywhere [font-variation-settings:'opsz'_144]">{item.title}</span>
       </HomeCardText>
-      <HomeCardText className="flex-row items-baseline gap-2">
-        <span className={cn("shrink-0 text-sm", overdue ? "font-bold" : "font-medium")}>{item.when}</span>
-        {aside ? <span className="min-w-0 flex-1 truncate text-right text-xs font-medium text-alpha-foreground/85">{aside}</span> : null}
+      <HomeCardText className="flex-row flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className={cn("max-w-full text-sm wrap-anywhere", overdue ? "font-bold" : "font-medium")}>{item.when}</span>
+        {aside ? <span className="ml-auto max-w-full text-right wrap-anywhere text-xs font-medium text-alpha-foreground/85">{aside}</span> : null}
       </HomeCardText>
       {next ? (
         <HomeCardText>

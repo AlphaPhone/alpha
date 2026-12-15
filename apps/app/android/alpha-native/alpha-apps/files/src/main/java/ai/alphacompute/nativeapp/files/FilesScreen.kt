@@ -269,6 +269,7 @@ fun FilesScreen(
     onCloseInfo: () -> Unit,
     onPreviewEntry: (FileEntry) -> Unit,
     onPreviewDrawn: (Bitmap) -> Unit = {},
+    onTextPreviewDrawn: (QuickPreviewState.Text) -> Unit = {},
     onClosePreview: () -> Unit,
     onStepPdfPage: (Int) -> Unit,
     onCopyPreviewText: (String) -> Unit,
@@ -324,6 +325,7 @@ fun FilesScreen(
             onMenuChange = onMenuChange,
             bitmap = previewBitmap,
             onPreviewDrawn = onPreviewDrawn,
+            onTextPreviewDrawn = onTextPreviewDrawn,
             onClose = onClosePreview,
             onOpenExternal = { onOpenExternal(preview.entry) },
             onShare = { onShare(preview.entry) },
@@ -2209,6 +2211,7 @@ private fun QuickPreviewScreen(
     onMenuChange: (FilesMenu?) -> Unit,
     bitmap: Bitmap?,
     onPreviewDrawn: (Bitmap) -> Unit,
+    onTextPreviewDrawn: (QuickPreviewState.Text) -> Unit,
     onClose: () -> Unit,
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
@@ -2346,7 +2349,7 @@ private fun QuickPreviewScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .then(if (previewState is QuickPreviewState.Text) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = 24.dp)
                     .padding(top = 4.dp, bottom = DockBottomClearance),
             ) {
@@ -2358,6 +2361,8 @@ private fun QuickPreviewScreen(
                     fontSize = 20.sp,
                     lineHeight = 26.sp,
                     letterSpacing = (-0.2).sp,
+                    maxLines = if (previewState is QuickPreviewState.Text) 2 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 val captionParts = buildList {
@@ -2443,24 +2448,29 @@ private fun QuickPreviewScreen(
                                 val trimmed = previewState.text.trimEnd('\r', '\n')
                                 if (trimmed.isEmpty()) listOf("(Empty file)") else trimmed.split("\n")
                             }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
                             ) {
-                                Text(
-                                    text = entry.name,
-                                    color = palette.paperForeground,
-                                    fontFamily = FontFamily.Default,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 18.sp,
-                                    lineHeight = 24.sp,
-                                    modifier = Modifier.padding(bottom = 14.dp),
-                                )
-                                lines.forEachIndexed { index, line ->
+                                item {
+                                    Text(
+                                        text = entry.name,
+                                        color = palette.paperForeground,
+                                        fontFamily = FontFamily.Default,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 18.sp,
+                                        lineHeight = 24.sp,
+                                        modifier = Modifier.padding(bottom = 14.dp),
+                                    )
+                                }
+                                itemsIndexed(lines) { index, line ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .drawWithContent {
+                                                drawContent()
+                                                if (index == 0 && size.width > 0f && size.height > 0f) onTextPreviewDrawn(previewState)
+                                            }
                                             .padding(vertical = 5.dp),
                                         verticalAlignment = Alignment.Top,
                                     ) {

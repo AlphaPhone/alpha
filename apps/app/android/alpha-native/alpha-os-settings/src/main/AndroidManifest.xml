@@ -16,6 +16,7 @@
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
         <package android:name="ai.alphacompute.os.overlay" />
+        <package android:name="ai.alphacompute.native.inbox" />
         <package android:name="proton.android.pass" />
         <intent>
             <action android:name="android.settings.LOCALE_SETTINGS" />
@@ -79,6 +80,10 @@
         android:roundIcon="@drawable/ic_alpha_adaptive_icon"
         android:supportsRtl="true"
         android:theme="@style/Theme.AlphaOsSettings">
+
+        <activity
+            android:name=".carrier.CarrierSetupActivity"
+            android:exported="false" />
 
         <!--
             Real Seeker / GrapheneOS-style AOSP System Settings homepage injection (IA_SETTINGS)
@@ -166,7 +171,8 @@
         <provider
             android:name=".AlphaThemeProvider"
             android:authorities="ai.alphacompute.os.settings.theme"
-            android:exported="true" />
+            android:exported="true"
+            android:permission="ai.alphacompute.permission.AGENT_IPC" />
 
         <provider
             android:name=".oobe.AlphaOobeStatusProvider"

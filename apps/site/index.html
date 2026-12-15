@@ -1,26 +1,164 @@
 <!doctype html>
-<html lang="en" class="light">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Your phone. Your agent. Meet Alpha, the mobile operating system with a personal agent that lives on your device." />
-    <meta property="og:title" content="Alpha — Your phone. Your agent." />
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://alphaphone.dev/" />
-    <meta property="og:description" content="Alpha is an open-source phone with a personal agent built in." />
-    <meta property="og:site_name" content="Alpha" />
-    <meta property="og:image" content="https://alphaphone.dev/og.png" />
-    <meta property="og:image:type" content="image/png" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Your phone. Your agent. Two Alpha phones: Ask Alpha answering what is on today and finding coffee, and the inbox summed up." />
-    <meta name="twitter:card" content="summary_large_image" />
-    <link rel="canonical" href="https://alphaphone.dev/" />
-    <link rel="icon" href="../../packages/design-system/brand/symbol.svg" type="image/svg+xml" />
-    <title>Alpha — Your phone. Your agent.</title>
-  </head>
-  <body class="bg-background font-sans text-foreground">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Alpha — Enterprise Edition</title>
+  <meta name="description" content="Build a secure AI phone for your team with custom hardware, a tailored OS and an agent that works across your systems.">
+  <link rel="canonical" href="https://alphaphone.dev/">
+  <meta property="og:title" content="Alpha — Enterprise Edition">
+  <meta property="og:description" content="Custom hardware, a tailored OS and an AI agent that works across your systems.">
+  <meta property="og:url" content="https://alphaphone.dev/">
+  <meta property="og:site_name" content="Alpha">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://alphaphone.dev/og.png?v=b79dcdedd3">
+  <meta property="og:image:alt" content="Alpha Enterprise Edition. A phone built for the job.">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Alpha — Enterprise Edition">
+  <meta name="twitter:description" content="Custom hardware, a tailored OS and an AI agent that works across your systems.">
+  <meta name="twitter:image" content="https://alphaphone.dev/og.png?v=b79dcdedd3">
+  <meta name="twitter:image:alt" content="Alpha Enterprise Edition. A phone built for the job.">
+  <meta name="theme-color" content="#f9faff">
+  <link rel="icon" href="../../packages/design-system/brand/symbol.svg">
+  <link rel="stylesheet" href="/enterprise/style.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+  <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="rotate" viewBox="0 0 28 26"><path d="M7.1 6.4C3.6 7.6 1.5 9.6 1.5 12c0 3.7 5.6 6.7 12.5 6.7s12.5-3 12.5-6.7c0-2.4-2.2-4.5-6-5.7M6 3l2.8 3.3L5.7 10M14 14.8v7.8"/></symbol>
+</svg>
+<header>
+  <div class="bar">
+    <a class="brand" href="#alpha" data-to="0" aria-label="Alpha home"><span class="mark"><!--MARK--></span><span>Alpha</span></a>
+    <nav id="navigation" aria-label="Main">
+      <a data-to="1" href="#alpha-os">Alpha OS</a>
+      <a data-to="2" href="#integrations">Integrations</a>
+      <a data-to="3" href="#security">Security</a>
+      <a data-to="4" href="#hardware">Hardware</a>
+      <a data-to="5" href="#roles">Make it yours</a>
+    </nav>
+    <button class="contact pill ink">Contact us <svg class="icon"><use href="#external"/></svg></button>
+    <button class="menu" aria-expanded="false" aria-label="Toggle menu" aria-controls="navigation"><span></span><span></span></button>
+  </div>
+  <div id="progress"></div>
+</header>
+<main>
+  <div id="stage">
+    <div class="sky" aria-hidden="true"></div>
+    <div class="night" aria-hidden="true"></div>
+    <div class="deep" aria-hidden="true"></div>
+    <div class="waves" aria-hidden="true"><canvas id="silk"></canvas></div>
+    <div class="shadow" aria-hidden="true"></div>
+    <div id="scene" aria-hidden="true"></div>
+    <div id="spin" role="slider" tabindex="0" aria-label="Rotate the device" aria-valuemin="0" aria-valuemax="359" aria-valuenow="0"></div>
+    <div class="hotspots"></div>
+    <section id="alpha" class="story left active">
+      <h1>A phone built<br><em>for the job.</em></h1>
+      <p>We build secure AI phones with custom hardware, a tailored OS and an agent that works across your systems.</p>
+      <div class="actions">
+        <a class="pill blue explore" href="#alpha-os" data-to="1">Enterprise Edition <svg class="icon"><use href="#arrow"/></svg></a>
+        <a class="source" href="https://github.com/AlphaPhone/alpha" target="_blank" rel="noopener noreferrer">Open Source <svg class="icon"><use href="#external"/></svg></a>
+      </div>
+    </section>
+    <section id="alpha-os" class="story left feature" inert>
+      <div class="kicker">Alpha OS</div>
+      <h2>Start the shift<br><em>one step ahead.</em></h2>
+      <p>Build the home screen around each role. A field technician can see the first job at a glance and get a morning brief from the built-in AI agent.</p>
+      <div class="switch" role="group" aria-label="Alpha OS screens">
+        <button data-screen="home" aria-pressed="true">Home screen</button>
+        <button data-screen="brief" aria-pressed="false">Daily brief</button>
+      </div>
+    </section>
+    <section id="integrations" class="story right feature" inert>
+      <div class="kicker">Custom integrations</div>
+      <h2>One question.<br><em>One clear plan.</em></h2>
+      <p id="integration-copy">Connect dispatch, files and team chat. A technician can ask for the next stop and get the work order, entry instructions and route in one answer.</p>
+      <div class="switch" role="group" aria-label="Example integrations">
+        <button data-screen="dispatch" aria-pressed="true">Dispatch</button>
+        <button data-screen="slack" aria-pressed="false">Slack</button>
+        <button data-screen="drive" aria-pressed="false">Drive</button>
+      </div>
+    </section>
+    <section id="security" class="story left feature" inert>
+      <div class="kicker">Security</div>
+      <h2>Set limits.<br><em>Keep control.</em></h2>
+      <p>Choose what the agent can see and when it needs permission. Review the message to dispatch before it leaves the phone.</p>
+      <div class="switch" role="group" aria-label="Review or adjust access">
+        <button data-screen="review" aria-pressed="true">Review message</button>
+        <button data-screen="privacy" aria-pressed="false">App access</button>
+      </div>
+      <button class="link" id="data-info">Where your data goes <svg class="icon"><use href="#arrow"/></svg></button>
+    </section>
+    <section id="hardware" class="story right feature" inert>
+      <div class="kicker">Hardware concepts</div>
+      <h2>Made to fit<br><em>the work.</em></h2>
+      <p id="device-copy">A dedicated key on a reinforced handheld can open the next work order, even with gloves on.</p>
+      <div class="switch" role="group" aria-label="Choose a form factor">
+        <button data-model="phone" aria-pressed="false">Phone</button>
+        <button data-model="rugged" aria-pressed="true">Handheld</button>
+        <button data-model="tablet" aria-pressed="false">Tablet</button>
+      </div>
+      <button class="contact link">Discuss this design <svg class="icon"><use href="#external"/></svg></button>
+    </section>
+    <section id="roles" class="story left feature" inert>
+      <div class="kicker">Alpha at work</div>
+      <h2>Make it <em>yours.</em></h2>
+      <div id="role-options" role="group" aria-label="Choose a role"></div>
+      <p id="role-copy"></p>
+    </section>
+    <section id="project" class="story closeout" inert>
+      <div class="mark"><!--MARK--></div>
+      <h2>What should your<br><em>device do?</em></h2>
+      <p>Bring us one task your team does every day. We’ll map out the software, integrations and hardware for a pilot.</p>
+      <button class="contact pill blue">Discuss your project <svg class="icon"><use href="#external"/></svg></button>
+      <a class="address" href="mailto:inquiries@alphaphone.dev?subject=Alpha%20Enterprise">inquiries@alphaphone.dev</a>
+      <div class="legal"><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
+    </section>
+    <div class="foot">
+      <button class="step"><span><svg class="icon"><use href="#arrow"/></svg></span><span class="hint">Scroll to explore</span></button>
+      <button class="turn" aria-label="Turn the device over"><svg class="icon"><use href="#rotate"/></svg><span>Drag to rotate</span></button>
+    </div>
+    <span class="visually-hidden" role="status" id="announce"></span>
+  </div>
+</main>
+<dialog aria-labelledby="project-title" id="contact">
+  <button class="close" aria-label="Close"><svg class="icon"><use href="#cross"/></svg></button>
+  <div class="kicker">Enterprise Edition</div>
+  <h2 id="project-title">Discuss <em>your project.</em></h2>
+  <p class="destination">Email <a href="mailto:inquiries@alphaphone.dev?subject=Alpha%20Enterprise">inquiries@alphaphone.dev</a> or send a project brief here.</p>
+  <form action="/api/inquiries" method="post">
+    <label class="visually-hidden" aria-hidden="true">Website<input type="text" name="website" autocomplete="off" tabindex="-1"></label>
+    <div class="fields">
+      <label>Company<input name="company" autocomplete="organization" placeholder="Company name" maxlength="80" required></label>
+      <label>Work email<input type="email" name="email" autocomplete="email" placeholder="you@company.com" maxlength="120" required></label>
+    </div>
+    <label>What do you want to build?<textarea name="job" placeholder="For example, a handheld that brings dispatch and job reports together for our field teams." rows="3" maxlength="650" required></textarea></label>
+    <div class="fields">
+      <label>Project focus<select name="focus"><option>Custom OS and hardware</option><option>Alpha OS and integrations</option><option>Custom phone</option><option>Field handheld</option><option>Tablet</option><option>Other form factor</option></select></label>
+      <label>Fleet size <span>(optional)</span><input name="count" type="text" placeholder="Approximate devices" maxlength="48"></label>
+    </div>
+    <button class="pill blue" type="submit"><span>Send inquiry</span> <svg class="icon"><use href="#arrow"/></svg></button>
+    <small id="delivery"></small>
+  </form>
+  <div role="status" id="confirmation"></div>
+</dialog>
+<dialog aria-labelledby="data-title" id="data">
+  <button class="close" aria-label="Close"><svg class="icon"><use href="#cross"/></svg></button>
+  <div class="kicker">Security</div>
+  <h2 id="data-title">Where data <em>goes.</em></h2>
+  <h3>On the device</h3>
+  <p>The agent runs on the phone, where it keeps its memory and local database. App permissions limit what it can access.</p>
+  <h3>In the cloud</h3>
+  <p>Model requests, speech and connected services can send relevant content to cloud providers. The exact data flows depend on what you connect.</p>
+  <h3>For your deployment</h3>
+  <p>Bring your security team into the design process to define permitted services, approval rules and data handling requirements.</p>
+  <button class="contact pill blue">Discuss your project <svg class="icon"><use href="#external"/></svg></button>
+</dialog>
+<script type="module" src="/enterprise/app.js"></script>
+</body>
 </html>

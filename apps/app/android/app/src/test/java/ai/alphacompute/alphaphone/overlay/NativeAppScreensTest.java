@@ -52,6 +52,7 @@ public final class NativeAppScreensTest {
 
     private static Control button(String label) { return new Control("button", label); }
     private static Control field(String label) { return new Control("field", label); }
+    private static Control selected(String label) { return new Control("selected", label); }
 
     private static DirectAction action(String view, String layer, Control control) {
         var extras = new Bundle();
@@ -99,6 +100,20 @@ public final class NativeAppScreensTest {
         } else if ("messages-thread".equals(layer) && button("Load earlier messages").equals(control)) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             actions.add(action(view, layer, button("Back")));
+        } else if ("maps".equals(view) && button("Recenter").equals(control)) {
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            actions.add(action(view, layer, field("Search")));
+            actions.add(action(view, layer, button("Map credits")));
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            actions.add(action(view, layer, button("maps-main".equals(layer) ? "Search Maps" : "Show half the search")));
+        } else if (("maps-main".equals(layer) && Set.of("Search Maps", "Map credits").contains(control.label()))
+                || ("maps-search".equals(layer) && !field("Search").equals(control))) {
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            actions.add(action(view, layer, field("Search")));
+            if (Set.of("Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym").contains(control.label())) {
+                assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+                actions.add(action(view, layer, button("Raise the search")));
+            }
         } else if ("maps-place-name".equals(layer)) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             actions.add(action(view, layer, field("Place name").equals(control) ? button("Cancel") : field("Place name")));
@@ -191,15 +206,76 @@ public final class NativeAppScreensTest {
         assertNull(AlphaNativeScreen.Offer.parse(secure, List.of(action("camera", "camera-photo", button("1x"))), 1));
     }
 
+    // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
+    // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+    @Test public void cameraFocusAndUnverifiedLocationControlsStayUnavailable() {
+        for (String layer : List.of("camera-photo", "camera-video")) {
+            assertNotNull(parse("camera", layer, button("Switch to front camera")));
+            assertNotNull(parse("camera", layer, button("Switch to back camera")));
+            assertNull(parse("camera", layer, button("Switch to front camera"), button("Switch to back camera")));
+            assertNull(parse("camera", layer, button("Switch camera")));
+            assertNull(parse("camera", layer, button("Switch to front camera"), button("Focus at center")));
+        }
+        assertNotNull(parse("maps", "maps-main", field("Search")));
+        assertNotNull(parse("maps", "maps-search", field("Search"), button("Show half the search")));
+        for (String label : List.of("Recenter", "Center on my location")) {
+            assertNull(parse("maps", "maps-main", field("Search"), button(label)));
+            assertNull(parse("maps", "maps-search", field("Search"), button("Show half the search"), button(label)));
+        }
+    }
+
+    // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+    @Test public void recenterRequiresReviewOnTheDrawnMapOrEmptyPeekOnly() throws Exception {
+        var search = field("Search");
+        var credits = button("Map credits");
+        var press = button("Recenter");
+        var open = button("Search Maps");
+        var peek = button("Show half the search");
+        for (String layer : List.of("maps-main", "maps-search")) {
+            var other = "maps-main".equals(layer) ? open : peek;
+            var offer = parse("maps", layer, search, credits, other, press);
+            assertNotNull(offer);
+            var request = new JSONObject().put("lease", "2a2892d9-1cd3-4d88-a01a-d26744f13616")
+                .put("role", "button").put("label", "Recenter");
+            var operation = AlphaNativeScreen.Operation.parse(request);
+            assertNotNull(operation);
+            assertNotNull(offer.measured(operation));
+            assertTrue(operation.draftReviewDetail("maps", layer).contains("Map providers"));
+            var controls = screen(offer).getJSONArray("controls");
+            int found = 0;
+            for (int i = 0; i < controls.length(); i++) {
+                var control = controls.getJSONObject(i);
+                if (!"Recenter".equals(control.optString("label"))) continue;
+                found++;
+                assertEquals("outward", control.getString("consequence"));
+                assertFalse(control.has("value"));
+            }
+            assertEquals(1, found);
+            assertNull(parse("maps", layer, credits, other, press));
+            assertNull(parse("maps", layer, search, other, press));
+            assertNull(parse("maps", layer, search, credits, press));
+            assertNull(parse("maps", layer, search, credits, other, button("Clear search"), press));
+            assertNull(parse("maps", layer, search, credits, other, button("Center on my location")));
+        }
+        assertNull(parse("maps", "maps-search", search, credits, button("Raise the search"), press));
+        assertNull(parse("maps", "maps-search", search, credits, peek, button("Coffee"), press));
+        assertNull(parse("maps", "maps-results", search, press));
+    }
+
     @Test public void onlyFiniteNativeEnumsAndApplicableLayersAreAccepted() {
-        for (String label : List.of("0.5x", "1x", "2x", "Flash: Auto", "Flash: On", "Flash: Off")) {
+        for (String label : List.of("0.5x", "1x", "2x")) {
             assertNotNull(parse("camera", "camera-photo", button(label)));
         }
-        for (String label : List.of("3x", "Timer: 30s", "Flash: Private data", "Open in Signal", "Call", "Copy text")) {
+        assertNotNull(parse("camera", "camera-photo", selected("Flash auto"), button("Flash off"), button("Flash on")));
+        assertNull(parse("camera", "camera-photo", button("Flash auto"), button("Flash off"), button("Flash on")));
+        assertNull(parse("camera", "camera-photo", selected("Flash auto"), selected("Flash on"), button("Flash off")));
+        assertNull(parse("camera", "camera-photo", selected("Flash auto"), button("Flash on")));
+        for (String label : List.of("3x", "Timer: 30s", "Flash: Auto", "Flash: On", "Flash: Off", "Flash: Private data", "Open in Signal", "Call", "Copy text")) {
             assertNull(parse("camera", "camera-photo", button(label)));
         }
-        assertNotNull(parse("camera", "camera-video", button("Light on")));
-        assertNull(parse("camera", "camera-photo", button("Light on")));
+        assertNotNull(parse("camera", "camera-video", selected("Light off"), button("Light on")));
+        assertNull(parse("camera", "camera-video", button("Light on")));
+        assertNull(parse("camera", "camera-photo", selected("Light off"), button("Light on")));
         assertNotNull(parse("calendar", "calendar-month", button("Schedule")));
         assertNull(parse("calendar", "calendar-agenda", button("Schedule")));
         assertNotNull(parse("reminders", "reminders-overview", button("Scheduled")));
@@ -207,7 +283,10 @@ public final class NativeAppScreensTest {
         assertNull(parse("reminders", "reminders-list", button("Reminders")));
         assertNull(parse("reminders", "reminders-overview", field("Reminders")));
         assertNull(parse("reminders", "reminders-overview", button("Private errands")));
-        assertNotNull(parse("maps", "maps-main", button("Zoom in")));
+        assertNotNull(parse("maps", "maps-main", field("Search"), button("Search Maps")));
+        for (String removed : List.of("Zoom in", "Zoom out", "Light map", "Dark map")) {
+            assertNull(parse("maps", "maps-main", field("Search"), button(removed)));
+        }
         assertNotNull(parse("photos", "photos-album", button("Back to albums")));
         assertNull(parse("photos", "photos-albums", button("Back to albums")));
         assertNotNull(parse("files", "files-library", button("Parent folder")));
@@ -588,6 +667,34 @@ public final class NativeAppScreensTest {
             .toString();
         assertFalse(AlphaNativeScreen.metadata(walletOffer, "ai.alphacompute.native.wallet", walletCtx, 5_000L)
             .getJSONObject("observation").has("selectedObject"));
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+    @Test public void mapsSearchAndCreditsOnlyAcceptTheirDrawnControlCombinations() {
+        var field = field("Search");
+        var raise = button("Raise the search");
+        var clear = button("Clear search");
+        var info = button("Map credits");
+        var open = button("Search Maps");
+        assertNull(parse("maps", "maps-main", open));
+        assertNull(parse("maps", "maps-main", field, open, clear));
+        assertNotNull(parse("maps", "maps-main", field, open, info));
+        assertNotNull(parse("maps", "maps-credits", info));
+        assertNull(parse("maps", "maps-credits", info, field));
+        assertNull(parse("maps", "maps-search", field, raise, button("Lower the search")));
+        for (String label : List.of("Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym")) {
+            var chip = button(label);
+            assertNotNull(parse("maps", "maps-search", field, raise, chip));
+            assertNull(parse("maps", "maps-search", field, clear, raise, chip));
+            assertNull(parse("maps", "maps-search", field, button("Show half the search"), chip));
+            assertNull(parse("maps", "maps-main", field, chip));
+            assertNull(parse("maps", "maps-results", field, chip));
+        }
+        for (String label : List.of("Recenter", "My location", "Use once", "Recent query", "gas station")) {
+            assertNull(parse("maps", "maps-search", field, raise, button(label)));
+        }
     }
 
     @Test public void nativeSelectionsAreBoundToTheCurrentCalendarOrMapsLayer() throws Exception {

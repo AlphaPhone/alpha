@@ -6,8 +6,9 @@ import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { contained } from "../runtime/index.vibe"
+import { sheetOwnsCatalog } from "./billing.vibe"
 import { openBillingOffers } from "./machines.vibe"
-import { accountLayer, AccountWrites, openAccount } from "./profile.vibe"
+import { accountLayer, openAccount } from "./profile.vibe"
 import { type AccountSection, type FundingVisit, shownSection } from "./sections.vibe"
 
 // spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
@@ -18,7 +19,7 @@ effect function currentCard(card: FundingVisit) {
     && Session.currentSignIn(try (try Session.Machine).get()) === card.signIn
 }
 
-/** Open the account on `section`, leaving the catalog read to the visible Billing sheet. */
+/** Open the requested section and read offers when the full panel owns Billing. */
 // spec/app/account/outside.md, "Story: Keep the agent out of my account"
 export effect function showSection(section: AccountSection, card?: FundingVisit) {
   if (card && (section !== "billing" || !(try currentCard(card)))) return false
@@ -38,6 +39,6 @@ export effect function showSection(section: AccountSection, card?: FundingVisit)
     if (!(try currentCard(card)) || Layers.top(try layers.get()).id !== accountLayer) return false
   }
   shownSection.set(section)
-  if (section === "billing" && Option.isNone(try Effect.serviceOption(AccountWrites))) try openBillingOffers()
+  if (section === "billing" && !(try sheetOwnsCatalog)) try openBillingOffers()
   return Layers.top(try layers.get()).id === accountLayer
 }

@@ -574,10 +574,19 @@ part. After a reload, it offers the saved parts only under the same Notes
 connection. A recording already bound to a canonical note uses that same
 note on retry.
 
-Alpha can also stop while the phone goes on: closing Alpha leaves the
-recording under its notification, which keeps the microphone on and writes
-a segment every 27 seconds. As in the existing app, Alpha shows such a
-recording as the phone has it when it opens again.
+Alpha can also stop while the phone goes on. Closing Alpha leaves the
+recording under its notification. The phone checkpoints audio at least
+every 27 seconds. Alpha shows the live recording when it opens again.
+
+Native Notes checkpoints complete AAC frames without interrupting the
+microphone. It keeps the journal and audio in the original Notes storage.
+After process loss, it verifies the journal, the committed length and the
+audio checksum. It leaves off an unfinished tail. A complete take waits
+paused with the microphone off. Only the owner can resume it. A damaged
+take offers only Discard. An interrupted save first checks for the same
+clip in the original store. A matching receipt closes the journal without
+saving twice. If the original note is absent, unsaved audio opens in a
+fresh draft. No recording is attached to a different open note.
 
 > As the owner, I want a recording the phone lost in the middle to be
 > waiting for me, with everything written, before I can start another, and
@@ -668,6 +677,33 @@ pure def left(r: Recorder): Recorder = { ...r, ask: NoAsk }
 
 pure def stepLeavingKeepsTheRecording(before: Recorder, via: str, after: Recorder): bool =
   (via == "back" or via == "left") implies (after.phase == before.phase and after.capture == before.capture and after.ask == NoAsk)
+```
+
+### A native recording stays under its own notification when Notes leaves the foreground
+
+Only a visible, unlocked editor with microphone permission can start
+a recording. A recording that has a live microphone service with an
+enabled notification can continue when the screen turns off or Notes
+leaves the foreground. The recording and its controls survive a change
+of activity instance. The notification shows elapsed recording time,
+never the title, transcript or note text. If notifications are unavailable,
+Notes explains that leaving will stop and save the recording. Losing
+permission or losing the service ends capture and keeps the recorded
+clip in the original storage. Changing owners ends capture and leaves
+the unfinished recording for its original owner.
+
+Pause and Stop act on the displayed take. Resume brings Notes to the
+foreground and checks the current owner, take and control again before
+reopening the microphone. A call pauses capture. Ending the call never
+resumes it automatically. Leaving closes an open discard question.
+
+```quint
+pure def nativeCaptureAllowed(ownerCurrent: bool, allowed: bool, front: bool, service: bool, visibleNotice: bool): bool =
+  ownerCurrent and allowed and (front or (service and visibleNotice))
+
+pure def lawNativeBackgroundNeedsItsNotice(ownerCurrent: bool, allowed: bool, service: bool, visibleNotice: bool): bool =
+  nativeCaptureAllowed(ownerCurrent, allowed, false, service, visibleNotice) implies
+    (ownerCurrent and allowed and service and visibleNotice)
 ```
 
 ### Numbers given to the phone are never given again

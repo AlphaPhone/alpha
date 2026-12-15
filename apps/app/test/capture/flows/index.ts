@@ -19,6 +19,7 @@ import { clock } from "./clock.ts";
 import { reminders } from "./reminders.ts";
 import { notes } from "./notes.ts";
 import { files } from "./files.ts";
+import { drive } from "./drive.ts";
 import { photos } from "./photos.ts";
 import { camera } from "./camera.ts";
 import { maps } from "./maps.ts";
@@ -26,6 +27,7 @@ import { browser } from "./browser.ts";
 import { workflows } from "./workflows.ts";
 import { kit } from "./kit.ts";
 import { agent } from "./agent.ts";
+import { control } from "./control.ts";
 import { cloud } from "./cloud.ts";
 import { release } from "./release.ts";
 import { site } from "./site.ts";
@@ -39,4 +41,4 @@ import { image } from "./image.ts";
 import { sample } from "./sample.ts";
 
 /** Every area's walks, in the order the walkthrough shows them. */
-export const areas: readonly AreaFlows[] = [startup, home, shell, assistant, ask, voice, notices, approvals, account, settings, update, inbox, messages, phone, contacts, calendar, clock, reminders, notes, files, photos, camera, maps, browser, workflows, wallet, passwords, slack, telegram, digests, platform, image, sample, kit, agent, cloud, release, site];
+export const areas: readonly AreaFlows[] = [startup, home, shell, assistant, ask, voice, control, notices, approvals, account, settings, update, inbox, messages, phone, contacts, calendar, clock, reminders, notes, files, drive, photos, camera, maps, browser, workflows, wallet, passwords, slack, telegram, digests, platform, image, sample, kit, agent, cloud, release, site];

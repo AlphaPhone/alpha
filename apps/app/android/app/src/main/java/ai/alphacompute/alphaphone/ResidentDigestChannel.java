@@ -70,6 +70,22 @@ final class ResidentDigestChannel {
    synchronized (policy) { checkLease(lease); }
   }
 
+  // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+  JSONObject approvalNotice(JSONObject input) throws Exception {
+   String workflow = id(input.getString("workflowId"));
+   String version = id(input.getString("versionId"));
+   String run = id(input.getString("runId"));
+   JSONObject scope = new JSONObject().put("epoch", epoch()).put("workflowId", workflow).put("versionId", version)
+     .put("runId", run).put("nodeId", input.get("nodeId")).put("iteration", input.get("iteration"));
+   byte[] body = scope.toString().getBytes(StandardCharsets.UTF_8);
+   if (body.length > 2048) throw new IllegalArgumentException();
+   JSONObject identity = request(lease, "POST", "/api/alpha-runtime/workflow-notice", body, SMALL_REPLY);
+   JSONObject route = AlphaNotificationsPlugin.workflowOwner(this).put("scope", identity.getString("scope"))
+     .put("workflowId", workflow).put("versionId", version).put("runId", run);
+   return new JSONObject().put("route", route).put("id", identity.getString("id"))
+     .put("bindingHash", identity.getString("bindingHash")).put("expiresAt", input.get("expiresAt"));
+  }
+
   void prepareRecordingCleanup(RecordingCleanup receipt) throws Exception {
    recordingCleanup("prepare", "pending", receipt);
   }

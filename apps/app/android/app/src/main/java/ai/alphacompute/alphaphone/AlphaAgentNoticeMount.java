@@ -22,24 +22,33 @@ final class AlphaAgentNoticeMount {
  }
 
  interface Host {
+  String presentation();
   Mounted mount(String owner) throws Exception;
   void retire(String owner) throws Exception;
   String shown();
+  String pendingExpiry();
   void shown(String owner) throws Exception;
  }
 
- record Visit(String owner, long retirement) {}
+ record Visit(String owner, long retirement, boolean known) {}
 
  private final Host host;
  private final Consumer<Exception> failed;
- private volatile Visit requested = new Visit(null, 0);
+ private volatile Visit requested = new Visit(null, 0, false);
  private volatile long retired;
+ private volatile String recorded;
  private String mountedFor;
  private Mounted mounted;
 
  AlphaAgentNoticeMount(Host host, Consumer<Exception> failed) {
   this.host = Objects.requireNonNull(host);
   this.failed = Objects.requireNonNull(failed);
+  try {
+   String previous = host.shown();
+   if (previous != null && previous.equals(host.pendingExpiry())) requested = new Visit(null, 1, false);
+   recorded = previous;
+  }
+  catch (RuntimeException unreadable) { failed.accept(unreadable); }
  }
 
  /** Whether the shade shows a notice with this link: only one that names a view of an app here. */
@@ -57,49 +66,92 @@ final class AlphaAgentNoticeMount {
  }
 
  // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+ boolean refresh(String expired) {
+  try {
+   String next = host.presentation();
+   boolean coldEnd = next == null && recorded != null && requested.owner() == null && requested.retirement() == retired;
+   return follow(next, coldEnd || expired != null && expired.equals(next));
+  } catch (RuntimeException unavailable) {
+   boolean revoke = expired != null && expired.equals(requested.owner() == null ? recorded : requested.owner());
+   if (revoke) follow(null, true);
+   suspend(unavailable);
+   return revoke;
+  }
+ }
+
+ void suspend(RuntimeException unavailable) {
+  Visit before = requested;
+  requested = new Visit(before.owner(), before.retirement(), false);
+  failed.accept(unavailable);
+ }
+
  boolean follow(String owner, boolean ended) {
   Visit before = requested;
-  if (!ended && Objects.equals(owner, before.owner())) return false;
+  if (!ended && Objects.equals(owner, before.owner())) {
+   if (!before.known()) requested = new Visit(owner, before.retirement(), true);
+   return false;
+  }
   long retirement = before.retirement() + (ended || before.owner() != null ? 1 : 0);
-  requested = new Visit(owner, retirement);
+  requested = new Visit(owner, retirement, true);
   return true;
+ }
+
+ boolean signedOut() {
+  Visit visit = requested;
+  return visit.known() && visit.owner() == null && visit.retirement() == retired;
  }
 
  Visit admitted() {
   Visit visit = requested;
-  return visit.owner() != null && visit.retirement() == retired ? visit : null;
+  return visit.known() && visit.owner() != null && visit.owner().equals(recorded) && visit.retirement() == retired ? visit : null;
  }
 
- void settle() {
+ private void leave() throws Exception {
+  Mounted leaving = mounted;
+  mounted = null;
+  mountedFor = null;
+  leaving.retire().toCompletableFuture().get();
+ }
+
+ boolean settle() {
   Visit visit = requested;
-  String wanted = visit.owner();
   boolean retiring = retired != visit.retirement();
+  if (!visit.known() && !retiring) return false;
+  String wanted = visit.known() ? visit.owner() : null;
   try {
-   if (mounted != null && (retiring || !mountedFor.equals(wanted))) {
-    Mounted leaving = mounted;
-    mounted = null;
-    mountedFor = null;
-    leaving.retire().toCompletableFuture().get();
-   }
+   if (mounted != null && (retiring || !mountedFor.equals(wanted))) leave();
    String shown = host.shown();
-   if (shown != null && (retiring || !shown.equals(wanted))) {
+   String pending = host.pendingExpiry();
+   boolean expired = shown != null && shown.equals(pending);
+   if (expired || !Objects.equals(shown, recorded)) recorded = null;
+   if (mounted != null && (expired || !mountedFor.equals(shown))) leave();
+   if (pending != null && !pending.equals(shown) && !pending.equals(wanted)) host.retire(pending);
+   if (shown != null && (retiring || expired || !shown.equals(wanted))) {
     host.retire(shown);
     host.shown(null);
+    recorded = null;
+   }
+   if (visit != requested) return false;
+   if (wanted != null && mounted == null) {
+    if (!wanted.equals(shown)) host.retire(wanted);
+    host.shown(wanted);
+    recorded = wanted;
    }
    retired = visit.retirement();
-   if (visit != requested) return;
+   if (visit != requested) return false;
    if (wanted != null && mounted == null) {
-    host.shown(wanted);
     mounted = host.mount(wanted);
     mountedFor = wanted;
    } else if (mounted != null) {
     mounted.resume();
    }
+   return visit == requested && visit.known();
   } catch (InterruptedException interrupted) {
    Thread.currentThread().interrupt();
    failed.accept(interrupted);
   } catch (Exception failure) {
    failed.accept(failure);
   }
+  return false;
  }
 }

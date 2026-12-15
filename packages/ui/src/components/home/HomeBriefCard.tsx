@@ -15,7 +15,7 @@ export type HomeBriefCardProps = Omit<ComponentProps<"button">, "children" | "ti
 /** The brief card: the latest brief and when it ran, or that its run failed; a press opens Workflows. */
 export function HomeBriefCard({ outcome, summary, status, className, ...props }: HomeBriefCardProps) {
   return (
-    <HomeCard iconLabel="Workflows" icon={<FileText />} className={cn("w-[min(100%,calc(280px_*_clamp(1,var(--alpha-text-scale,1),1.3)))] max-w-full", className)} {...props}>
+    <HomeCard data-screen-label="Latest brief" iconLabel="Workflows" icon={<FileText />} className={cn("w-[min(100%,calc(280px_*_clamp(1,var(--alpha-text-scale,1),1.3)))] max-w-full", className)} {...props}>
       <HomeCardLines lines={[{ title: "Latest brief", detail: "" }]} meta={{ text: status, tone: outcome === "RunFailed" ? "strong" : "quiet" }} />
       <HomeCardText>
         <span className="line-clamp-2 text-caption font-medium wrap-anywhere">{summary ?? "Didn't run"}</span>

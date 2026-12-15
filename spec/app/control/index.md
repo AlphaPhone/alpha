@@ -660,6 +660,11 @@ approvals (Calendar, Workflows, Wallet and Settings), the Android permission
 controllers and installers, System UI and Settings, and the listed wallets,
 password managers and authenticators. The activity rules also block the
 listed purchase, sign-in and security screens of Play and Google services.
+Drive shares its Android package with Files. Its activity stays blocked
+from screen capture and generic phone control even before sign-in or
+while reconnecting. A package name alone cannot identify Files. Its
+live observation requires the Files activity on that window and must
+still pass its own permission and privacy checks.
 A package outside these lists still has to pass the protected-screen rules.
 
 ```quint

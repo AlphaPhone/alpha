@@ -598,6 +598,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.poll(() => previewLoaded()).toBeGreaterThan(0);
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-viewer", controls: [
     expect.objectContaining({ label: "Back from photo", role: "button", id: expect.any(String) as unknown }) as unknown,
+    expect.objectContaining({ label: "Photo actions", role: "button", id: expect.any(String) as unknown }) as unknown,
     expect.objectContaining({ label: "Edit photo", role: "button", id: expect.any(String) as unknown }) as unknown,
     expect.objectContaining({ label: "Photo info", role: "button", id: expect.any(String) as unknown }) as unknown,
   ] });
@@ -812,6 +813,58 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     expect([viewer(), restored.open, restored.read.ticket, world.photos.readCount]).toEqual([showing, item.open, item.read.ticket, providerReads]);
   };
   await readInfo("Photo info", "Camera.jpg", "photos-photo-info");
+
+  const actions = page.getByRole("button", { name: "Photo actions", exact: true });
+  const share = page.getByRole("menuitem", { name: "Share", exact: true });
+  const visitActions = async () => {
+    const item = await runtime.runPromise(Effect.flatMap(Viewer, (machine) => machine.get()));
+    const reads = world.photos.readCount;
+    await expect.element(actions).toBeVisible();
+    await pressOffered("Photo actions");
+    await expect.element(share).toBeVisible();
+    const menu = bridge?.read();
+    expect(menu).toEqual({ offer: expect.objectContaining({ view: "photos", layer: "photos-viewer-actions", controls: [] }) as unknown });
+    expect(JSON.stringify(menu)).not.toMatch(/Camera\.jpg|Clip\.mp4|Original\.jpg|Share|Add to album|Ask Alpha|Email|Messages|Delete|blob:|external_primary/u);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(share).not.toBeInTheDocument();
+    await expect.element(actions).toBeVisible();
+    const restored = await runtime.runPromise(Effect.flatMap(Viewer, (machine) => machine.get()));
+    expect([restored.open, restored.read.ticket, restored.revision, world.photos.readCount, world.photos.saves, world.photos.rows])
+      .toEqual([item.open, item.read.ticket, item.revision, reads, [], originals]);
+  };
+  await visitActions();
+  const dismissed = id("Photo actions");
+  expect(dismissed).not.toBe("");
+  await actions.click();
+  await expect.element(share).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(share).not.toBeInTheDocument();
+  expect(bridge?.perform(dismissed)).toBe("refused");
+  const surface = page.getByRole("group", { name: /^Photo\. Zoom/u });
+  const hiddenActions = id("Photo actions");
+  expect(hiddenActions).not.toBe("");
+  surface.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await until(alpha, runtime, Viewer, (state) => !state.chrome);
+  expect(bridge?.perform(hiddenActions)).toBe("refused");
+  await expect.poll(offer).toMatchObject({ layer: "photos-viewer-hidden", controls: [] });
+  await userEvent.keyboard("{Enter}");
+  await until(alpha, runtime, Viewer, (state) => state.chrome);
+  const beforeSwipe = id("Photo actions");
+  expect(beforeSwipe).not.toBe("");
+  const previous = page.getByRole("button", { name: "Previous photo", exact: true });
+  const nextPhoto = page.getByRole("button", { name: "Next photo", exact: true });
+  const backwards = previous.elements().length === 1;
+  await expect.element(backwards ? previous : nextPhoto).toBeEnabled();
+  surface.element().focus();
+  await userEvent.keyboard(backwards ? "{ArrowLeft}" : "{ArrowRight}");
+  await expect.poll(async () => {
+    const moved = await runtime.runPromise(Effect.flatMap(Viewer, (machine) => machine.get()));
+    return moved.open !== after.open && moved.read.status === "Loaded" && id("Photo actions") !== "";
+  }).toBe(true);
+  expect(bridge?.perform(beforeSwipe)).toBe("refused");
+  await expect.element(share).not.toBeInTheDocument();
+  await visitActions();
 
   const grid = () => document.querySelector("[data-alpha-subview=photos-list]");
   const goBack = async () => {
@@ -1142,6 +1195,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect(mountedClip?.videoWidth).toBeGreaterThan(0);
   expect([mountedClip?.paused, mountedClip?.currentTime]).toEqual([true, 0]);
   await readInfo("Video info", "Clip.mp4", "photos-video-info");
+  await visitActions();
   await goBack();
   const returned = await runtime.runPromise(Library.use((machine) => machine.get()));
   expect([returned.tab, returned.album, world.photos.saves, world.photos.rows]).toEqual(["Albums", origin.album, [], originals]);
@@ -1570,6 +1624,7 @@ it('Open, rotate and trim a clip in standalone Photos (spec/app/photos/viewer.md
   await expect.poll(() => offeredId("Play video")).toBeTypeOf("string");
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-clip-viewer", controls: [
     { label: "Back from photo", role: "button", id: expect.any(String) as unknown },
+    { label: "Photo actions", role: "button", id: expect.any(String) as unknown },
     { label: "Play video", role: "button", id: expect.any(String) as unknown },
     { label: "Video position", role: "field", id: expect.any(String) as unknown },
     { label: "Mute video", role: "toggle", id: expect.any(String) as unknown },

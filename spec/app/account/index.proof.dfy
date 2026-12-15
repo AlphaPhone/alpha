@@ -167,10 +167,11 @@ lemma hold_ensures(s: Resident, by_: Changer)
 {
   if inv(s) && canHold(s, by_) {
     var after := hold(s, by_);
-    if s.phase.Starting? || s.phase.Up? {
+    if needsHalt(s) {
       assert after.out[1] == Effect.Unbind;
       assert Effect.Unbind in after.out;
       assert after.out[0].Halt? && after.out[0] in after.out;
+      assert after.out[0].temporary == !after.state.erasing;
     }
   }
 }
@@ -203,10 +204,11 @@ lemma erase_ensures(s: Resident)
 {
   if inv(s) && canErase(s) {
     var after := erase(s);
-    if s.phase.Starting? || s.phase.Up? {
+    if needsHalt(s) {
       assert after.out[1] == Effect.Unbind;
       assert Effect.Unbind in after.out;
       assert after.out[0].Halt? && after.out[0] in after.out;
+      assert after.out[0].temporary == !after.state.erasing;
     }
   }
 }
@@ -336,11 +338,17 @@ lemma halted_ensures(s: Resident, ticket: int, confirmed: bool, now: int)
   ensures (inv(s) ==> canHalted(s, ticket) ==> stepAnAgentWaitingForReviewStillWaitsAfterReopening(s, "halted", halted(s, ticket, confirmed, now).state))
   ensures (inv(s) ==> canHalted(s, ticket) ==> stepRecheckingNeverConfirmsAStopOrLaunches(s, "halted", halted(s, ticket, confirmed, now).state, halted(s, ticket, confirmed, now).out))
 {
-  if inv(s) && canHalted(s, ticket) && confirmed && s.why.ForChange? && !held(s) {
+  if inv(s) && canHalted(s, ticket) && confirmed {
     var after := halted(s, ticket, confirmed, now);
-    var e := after.out[0];
-    assert after.out == [e] && e in after.out && e.Launch?;
-    assert e.explicit == false;
+    if s.cancelledJoin {
+      assert after.state.phase.Down? && after.state.why.Cancelled?;
+      assert after.out == heldFor(s);
+      assert !launches(after.out);
+    } else if s.why.ForChange? && !held(s) {
+      var e := after.out[0];
+      assert after.out == [e] && e in after.out && e.Launch?;
+      assert e.explicit == false;
+    }
   }
 }
 

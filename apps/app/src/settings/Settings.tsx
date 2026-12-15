@@ -89,8 +89,10 @@ import { useMachine as useListener } from "../../gen/app__voice__listener.react.
 import type { Machine as ListenerMachine } from "../../gen/app__voice__listener.effect.vibe";
 import type { Machine as SessionMachine } from "../../gen/app__account__session.effect.vibe";
 import type { Machine as LocalPiiMachine } from "../../gen/app__settings__localPii.effect.vibe";
+import type { Machine as PaymentCardsMachine } from "../../gen/app__settings__paymentCards.effect.vibe";
 import { ListenerControls } from "./ListenerControls.tsx";
 import { LocalPiiControls } from "./LocalPiiControls.tsx";
+import { PaymentCardsSection } from "./PaymentCardsSection.tsx";
 import type { AccessSurface } from "../startup/settingsAccess.vibe";
 import { AccessReview } from "../startup/SettingsAccess.tsx";
 import { AppBack } from "../shell/ui.tsx";
@@ -110,7 +112,7 @@ import { useMachine as useBrowserAlerts } from "../../gen/app__notices__browserA
 import { From } from "../runtime/index.vibe";
 
 /** What every Settings page reads: where the owner is, the phone's facts, the hand-overs to Android, the preferences, the reset and the developer tools. */
-export type SettingsRuntime = ManagedRuntime.ManagedRuntime<PagesMachine | CalendarAccount | FactsMachine | PasswordProviderShelf | AccessSurface | ActivityMachine | RecordsMachine | AndroidMachine | PrefsMachine | ResetMachine | DeveloperMachine | ListenerMachine | LocalPiiMachine | SessionMachine | ShellMachine | LayersMachine | Time | Device | SystemSettings | InboxNotices | BrowserAlerts.Machine, unknown>;
+export type SettingsRuntime = ManagedRuntime.ManagedRuntime<PagesMachine | CalendarAccount | FactsMachine | PasswordProviderShelf | AccessSurface | ActivityMachine | RecordsMachine | AndroidMachine | PrefsMachine | ResetMachine | DeveloperMachine | ListenerMachine | LocalPiiMachine | PaymentCardsMachine | SessionMachine | ShellMachine | LayersMachine | Time | Device | SystemSettings | InboxNotices | BrowserAlerts.Machine, unknown>;
 
 /** What the frame gives each page: the runtime, Alpha's places, and the props every page shares. */
 export interface PageProps {
@@ -156,6 +158,7 @@ const navigationPanels: Readonly<Partial<Record<Page, { readonly layer: string; 
   General: { layer: "settings-general", title: "General" },
   Display: { layer: "settings-display", title: "Display" },
   NetworkPage: { layer: "settings-network", title: "Network" },
+  CarrierPage: { layer: "settings-carrier", title: "Carrier & SIM setup" },
   PhonePage: { layer: "settings-phone", title: "Phone" },
   Permissions: { layer: "settings-app-permissions", title: "App permissions" },
   PrivacyNotifications: { layer: privacyNotificationsLayer, title: "Notifications" },
@@ -562,6 +565,7 @@ function Passwords({ runtime, common, alpha }: PageProps) {
       {phone ? (
         <>
           <PasswordEntries runtime={runtime} />
+          <PaymentCardsSection runtime={runtime} />
           {service.word === "reported" ? <ListGroup heading="Autofill">
             <SettingsFactRow title="Autofill service" reading={service} />
             {canChoose ? <SettingsAndroidRow title="Use for autofill" target="password-autofill" starting={common.starting} onAndroid={common.onAndroid} /> : null}
@@ -814,7 +818,7 @@ function settingsNavigation(state: Pages, destination: Pages, mount: number, sou
         if (anchor !== frame || frame.dataset.settingsVisit !== toVisit || !leftSource) return false;
         const shown = frame.querySelector(toPanel);
         return shown !== previous && shown?.closest(concealedPanel) === null
-          && (destination.page !== "Display" || shown.hasAttribute("data-settings-settled"));
+          && ((destination.page !== "Display" && destination.page !== "CarrierPage") || shown.hasAttribute("data-settings-settled"));
       };
     }, fromVisit);
   };

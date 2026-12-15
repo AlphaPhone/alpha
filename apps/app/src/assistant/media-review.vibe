@@ -136,6 +136,7 @@ type ReviewedRead = Extract<DeviceOperation, { type: "sms_latest_sender" | "mess
 interface BoundRead { readonly origin: ReadOrigin; readonly pageTicket: number }
 
 type Proposal = typeof listed.Type.proposals[number]
+type ListedAction = Pick<Proposal, "id" | "digest" | "state" | "expiresAt" | "execution">
 
 function deviceProposal<Operation extends DeviceOperation>(proposal: Proposal, expiresAt: number, operation: Operation) {
   const { id, digest, payload: { requestMessageId } } = proposal
@@ -398,6 +399,10 @@ function reviewedRead(operation: DeviceOperation): operation is ReviewedRead {
 function readsAsAsked(operation: DeviceOperation): boolean {
   return operation.type === "calls_read_recent" || operation.type === "messages_read_recent" || operation.type === "calendar_read_day"
     || operation.type === "calendar_read_next" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
+}
+
+function opensCalendarForm(operation: DeviceOperation): boolean {
+  return operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
 }
 
 function acceptsRead(opened: Session, operation: ReviewedRead): boolean {
@@ -887,9 +892,9 @@ export service MediaReview {
   /** Builds, for Files as it now shows, the card of each Files change that waited for Files to be opened. */
   reviewInFiles(): void!!(Talk | Conversation | Chats)
   /** Same enrollment and custody as the cards, without exposing its tokens or action payloads. */
-  history(): (readonly ActivityProposal[] | undefined)!!
+  history(current: Effect.Effect<boolean>): (readonly ActivityProposal[] | undefined)!!
   /** Acts only against the exact current proposal and the local receipt the SDK can verify. */
-  settle(proposal: string, action: "decline" | "happened" | "did-not-happen"): boolean!!
+  settle(proposal: string, action: "decline" | "happened" | "did-not-happen", current: Effect.Effect<boolean>): boolean!!
 }
 
 /** Project retained camera evidence for this connection without changing the journal. */
@@ -1338,18 +1343,19 @@ function spokenReadRunner(context: SpokenReadContext): MediaReview.Shape["spoken
     for (const { proposal, operation: op, origin } of matches) {
       const expiresAt = Date.parse(proposal.expiresAt)
       const one = try lock.withPermits(1)(effect {
-        const active = effect {
-          return isLatest(opened) && (try current) && opensAtOnce(try preferences.get())
+        effect function eligible(present: boolean!!): boolean!! {
+          return isLatest(opened) && (try present) && opensAtOnce(try preferences.get())
             && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt
         }
+        const active = eligible(current)
         if (!(try active)) return undefined
-        scopes.set(proposal.id, { active })
+        scopes.set(proposal.id, { active, ...(opensCalendarForm(op) ? { continueDraft: eligible(after) } : {}) })
         const result = (tryPromise(() => opened.execute.approve(deviceProposal(proposal, expiresAt, op), {
           live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
         })) |> ensuring(%, sync(() => { scopes.delete(proposal.id) }))) catch () => undefined
         if (result?.kind === "noAuthority" || result?.kind === "invalid") return undefined
         // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
-        const stillAfter = op.type === "calendar_edit_local" || op.type === "calendar_create_local" ? after : current
+        const stillAfter = opensCalendarForm(op) ? after : current
         if (result?.kind === "settled" && result.result.tag === "Applied" && result.synced) {
           const read = try readAttempt(opened, { id: proposal.id, digest: proposal.digest, operation: op })
           if (read !== undefined && isLatest(opened) && (try stillAfter) && (try enrollmentIsCurrent(opened))) {
@@ -1559,6 +1565,19 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
   }
 }
 
+const readyToDecline = (proposal: Proposal, at: number) => proposal.state === "pending" && Date.parse(proposal.expiresAt) > at
+const toSettle = (proposal: Proposal) => proposal.state === "executing" || proposal.state === "reconciliation_required"
+
+effect function hasReceipt(opened: Session, proposal: Proposal): boolean!! {
+  if (proposal.execution === undefined) return false
+  const decoded = (tryPromise(() => journal().get(proposal.id)) |> flatMap(%, Schema.decodeUnknownEffect(journalBinding))) catch () => undefined
+  if (decoded === undefined) return false
+  const { identity } = opened
+  return decoded.proposalId === proposal.id && decoded.digest === proposal.digest && decoded.ownerId === identity.ownerId
+    && decoded.agentId === identity.agentId && decoded.origin === identity.origin && decoded.installationId === identity.installationId
+    && decoded.enrollmentId === identity.enrollmentId && decoded.agentAttemptId === proposal.execution.attemptId
+}
+
 const mediaReviewContext = effect {
   const agent = try Agent
   const { runtime, life } = agent
@@ -1697,15 +1716,6 @@ const mediaReviewContext = effect {
     const { assistant } = try shell.get()
     return showing.revision === revision && !showing.sensitive && (assistant === "Sheet" || assistant === "Full") && (try device.showing())
   }
-  effect function hasReceipt(opened: Session, proposal: Proposal): boolean!! {
-    if (proposal.execution === undefined) return false
-    const decoded = (tryPromise(() => journal().get(proposal.id)) |> flatMap(%, Schema.decodeUnknownEffect(journalBinding))) catch () => undefined
-    if (decoded === undefined) return false
-    const { identity } = opened
-    return decoded.proposalId === proposal.id && decoded.digest === proposal.digest && decoded.ownerId === identity.ownerId
-      && decoded.agentId === identity.agentId && decoded.origin === identity.origin && decoded.installationId === identity.installationId
-      && decoded.enrollmentId === identity.enrollmentId && decoded.agentAttemptId === proposal.execution.attemptId
-  }
   // spec/app/calendar/actions.md, "The next event the owner shared answers the message that asked for it"
   effect function readAttempt(opened: Session, card: Pick<MediaCard, "id" | "digest" | "operation" | "voicemail">): ({ readonly attempt: string; readonly said: string } | undefined)!! {
     if (!reviewedRead(card.operation)) return undefined
@@ -1748,51 +1758,67 @@ const mediaReviewContext = effect {
     if (response === undefined || !sameReadOrigin(response.reply, origin) || response.reply.messageId === origin.inReplyTo) return undefined
     return { messageId: response.reply.messageId, text: response.reply.text }
   }
-  const readyToDecline = (proposal: Proposal, at: number) => proposal.state === "pending" && Date.parse(proposal.expiresAt) > at
-  const toSettle = (proposal: Proposal) => proposal.state === "executing" || proposal.state === "reconciliation_required"
-  effect function recoverText(opened: Session, proposal: Proposal) {
+  effect function recoverText(opened: Session, proposal: Proposal, current: Effect.Effect<boolean>) {
     const attempt = proposal.execution?.attemptId
-    if (attempt === undefined || !(try enrollmentIsCurrent(opened))) return undefined
+    if (attempt === undefined || !(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened)) return undefined
     const recovered = tryPromise(() => opened.execute.recover(proposal.id, { attemptId: 1, agentAttemptId: attempt })) catch () => undefined
     return recovered?.kind === "settled" && recovered.synced && recovered.result.tag !== "Unknown"
       ? recovered.result.tag === "Applied" ? "Phone confirmed the text request" : "The phone did not send the text"
       : undefined
   }
+  let nextAction = 0
+  const reviewed = new WeakMap<Session, Map<string, ListedAction>>()
   const history: Pick<MediaReview.Shape, "history" | "settle"> = {
-    effect history() {
+    effect history(current) {
+      if (!(try current)) return undefined
       const opened = try session()
       if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
       const answer = try proposals(opened)
-      if (answer === undefined) return undefined
+      if (answer === undefined || new Set(answer.map((p) => p.id)).size !== answer.length || !(try current)) return undefined
+      const shown = new Map<string, ListedAction>()
       const at = try Clock.currentTimeMillis
       const rows = try Effect.forEach(answer, effect (proposal) => {
-        if (proposal.payload.workflow !== undefined) return undefined
+        if (proposal.payload.workflow !== undefined || !fromThisEnrollment(proposal, opened)) return undefined
         const outcome = outcomes[proposal.state]
         if (outcome === undefined) return undefined
         const visible = operation(proposal.payload.operation)
         const labelled = visible === undefined ? { title: "Phone action", detail: "" } : words(visible)
         const unsettled = toSettle(proposal) && (try hasReceipt(opened, proposal))
         const text = sendsText(visible)
-        const recovered = text && unsettled ? try recoverText(opened, proposal) : undefined
+        const recovered = text && unsettled ? try recoverText(opened, proposal, current) : undefined
         const reported = text && proposal.state === "reconciliation_required" ? "Phone could not confirm the send" : outcome
-        return { proposal: proposal.id, ...labelled, outcome: recovered ?? reported, declinable: readyToDecline(proposal, at), unsettled: unsettled && !text }
+        nextAction += 1
+        const ref = String(nextAction)
+        const { id, digest, state, expiresAt, execution } = proposal
+        const declinable = readyToDecline(proposal, at)
+        if (declinable || (unsettled && !text)) shown.set(ref, { id, digest, state, expiresAt, ...(execution === undefined ? {} : { execution }) })
+        return { proposal: ref, ...labelled, outcome: recovered ?? reported, declinable, unsettled: unsettled && !text }
       }, { concurrency: 4 })
-      if (!(try enrollmentIsCurrent(opened))) return undefined
+      if (!(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened)) return undefined
+      reviewed.set(opened, shown)
       return rows.filter((row) => row !== undefined)
     },
-    effect settle(id, action) {
+    effect settle(ref, action, current) {
       return try lock.withPermits(1)(effect {
+        if (!(try current)) return false
         const opened = try session()
-        if (opened === undefined || !(try enrollmentIsCurrent(opened))) return false
-        const found = (try proposals(opened))?.find((proposal) => proposal.id === id && proposal.payload.workflow === undefined)
-        if (found === undefined || !(try enrollmentIsCurrent(opened))) return false
+        if (opened === undefined) return false
+        const shown = reviewed.get(opened)
+        const row = shown?.get(ref)
+        if (shown === undefined || row === undefined || !(try enrollmentIsCurrent(opened))) return false
+        const matches = (try proposals(opened))?.filter((proposal) => proposal.id === row.id)
+        const found = matches?.[0]
+        if (found === undefined || matches?.length !== 1 || found.payload.workflow !== undefined || !fromThisEnrollment(found, opened)
+          || found.digest !== row.digest || found.state !== row.state || found.expiresAt !== row.expiresAt
+          || found.execution?.attemptId !== row.execution?.attemptId) return false
+        if (action !== "decline" && (!toSettle(found) || sendsText(operation(found.payload.operation)) || !(try hasReceipt(opened, found)))) return false
+        if (!(try enrollmentIsCurrent(opened)) || !(try current) || !isLatest(opened) || reviewed.get(opened) !== shown) return false
+        shown.delete(ref)
         if (action === "decline") {
           if (!readyToDecline(found, try Clock.currentTimeMillis)) return false
           const result = tryPromise(() => opened.decide(found.id, { digest: found.digest, approved: false })) catch () => undefined
           return result !== undefined
         }
-        if (!toSettle(found) || !(try hasReceipt(opened, found))) return false
-        if (sendsText(operation(found.payload.operation))) return (try recoverText(opened, found)) !== undefined
         const result = tryPromise(() => opened.execute.confirmReview(found.id, action === "happened" ? "ReviewedApplied" : "ReviewedNotApplied")) catch () => "refused"
         return result === "sent"
       })
@@ -2024,20 +2050,21 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         && ((card.operation.type === "sms_send" && card.sms !== undefined) || card.composeLine !== undefined)
       const reviewedShell = try shell.get()
       const textAskTicket = reviewedShell.textAsk.tag === "TextAskVisit" ? reviewedShell.textAsk.ticket : 0
-      effect function matches(session: Session): boolean!! {
+      effect function matches(session: Session, inCalendar = false): boolean!! {
         if (sendsReviewedText) {
           const current = try shell.get()
           const visit = current.textAsk
           if (current.textAskThrough !== reviewedShell.textAskThrough
             || (visit.tag === "TextAskVisit" ? visit.closing || visit.ticket !== textAskTicket : textAskTicket !== 0)) return false
         }
-        const showing = (try conversation.get()).context
+        const context = (try conversation.get()).context
         const chosen = (try chats.get()).chosen
+        if (inCalendar && (card.read === undefined || !showing(try shell.get(), "Calendar") || !(try device.showing()))) return false
         const time = try Clock.currentTimeMillis
         if (!isLatest(session) || (card.target !== undefined && !sameTarget(card.target, try messageTarget())) || (card.sms !== undefined && !(try sameSms(card.sms)))
           || (card.voicemail !== undefined && !sameVoicemail(card.voicemail, try voicemailTarget()))
           || card.enrollmentId !== session.identity.enrollmentId || card.conversation !== chosen
-          || (card.asked !== true && card.revision !== showing.revision) || showing.sensitive || time >= card.expiresAt) return false
+          || (!inCalendar && card.asked !== true && card.revision !== context.revision) || context.sensitive || time >= card.expiresAt) return false
         if (card.read !== undefined && (board.known(chosen)?.record.id !== card.read.origin.conversationId
           || (try chats.get()).page.ticket !== card.read.pageTicket
           || !board.page(card.read.pageTicket).some((line) => line.mine && line.id === card.read?.origin.inReplyTo))) return false
@@ -2047,7 +2074,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
             && (try card.spokenSms.current) && (try reviewContext(card.revision, conversation))
         }
         return (try sameReviewRequest(card, board.lastSentId))
-          && (card.reviewRequest === undefined || card.asked === true || (try reviewContext(card.revision, conversation)))
+          && (card.reviewRequest === undefined || card.asked === true || inCalendar || (try reviewContext(card.revision, conversation)))
       }
       effect function current(session: Session, approving = false): boolean!! {
         return (try matches(session)) && (try enrollmentIsCurrent(session)) && (try matches(session))
@@ -2068,6 +2095,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         return read.said
       }
       effect function canStage(session: Session): boolean!! {
+        if (opensCalendarForm(card.operation)) return try matches(session, true)
         const context = (try conversation.get()).context
         const where = try shell.get()
         return isLatest(session) && card.enrollmentId === session.identity.enrollmentId && card.conversation === (try chats.get()).chosen
@@ -2083,7 +2111,9 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const held = try session()
         const live = held !== undefined && (try current(held, approve))
         if (!board.snapshot().media.includes(card)) return
-        const deciding: MediaCard | undefined = spoken === undefined ? undefined : { ...card, decision: "Deciding" }
+        // spec/app/contacts/agent.md, "A text's review shows the recipient and body with separate Send and Decline controls"
+        const textReview = card.operation.type === "sms_send" || (card.operation.type === "sms_compose" && card.composeLine !== undefined)
+        const deciding: MediaCard | undefined = live && (spoken !== undefined || textReview) ? { ...card, decision: "Deciding" } : undefined
         if (deciding !== undefined) board.change({ media: board.snapshot().media.map((one) => one === card ? deciding : one) })
         const replace = (before: MediaCard, after?: MediaCard) => {
           const media = board.snapshot().media
@@ -2104,8 +2134,14 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           return
         }
         effect function finishDecision(opened: Session, confirmed = false): ("Settled" | "Pending" | "Unavailable")!! {
-          if (deciding === undefined || spoken === undefined) return "Settled"
+          if (deciding === undefined) return "Settled"
           if (!board.snapshot().media.includes(deciding)) return "Unavailable"
+          if (spoken === undefined) {
+            const belongs = try current(opened)
+            if (!board.snapshot().media.includes(deciding)) return "Unavailable"
+            replace(deciding)
+            return belongs ? "Settled" : "Unavailable"
+          }
           const answer = confirmed ? [] : try proposals(opened)
           const belongs = (try enrollmentIsCurrent(opened)) && isLatest(opened) && (try spoken.current)
             && card.conversation === (try chats.get()).chosen && (try reviewContext(card.revision, conversation))
@@ -2134,7 +2170,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const resolvedContactMode = card.operation.type === "contact_create"
           ? contactCreateMode ?? "edit"
           : undefined
-        scopes.set(card.id, { active: current(held, true), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
+        scopes.set(card.id, { active: current(held, true), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" || opensCalendarForm(card.operation) ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
           ...(voicemailDeletion === undefined ? {} : { voicemailDeletion }),
           ...(approvedText === undefined ? {} : { approvedText }),
           ...(card.composeLine === undefined ? {} : { composeLine: card.composeLine }),

@@ -56,6 +56,7 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "CLOCK_ALARM",
   "CLOCK_STOPWATCH",
   "CLOCK_TIMER",
+  "CLOCK_WORLD",
   "DECIDE_PENDING_REVIEW",
   "DEVICE_CONTROL",
   "INBOX_COMPOSE_EMAIL",
@@ -64,10 +65,20 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "MAPS_SELECT",
   "MAPS_WHERE_AM_I",
   "NOTES_CREATE",
+  "NOTES_DELETE",
   "NOTES_GET",
   "NOTES_LIST",
+  "OWNER_GOALS",
+  "OWNER_ROUTINES",
   "PROPOSE_DEVICE_ACTION",
   "REMINDERS_MANAGE",
+  "SIGNAL_GET_SAFETY_NUMBER",
+  "SIGNAL_LIST_CHATS",
+  "SIGNAL_LIST_DEVICES",
+  "SIGNAL_READ_MESSAGES",
+  "SIGNAL_SEARCH_MESSAGES",
+  "SIGNAL_STATUS",
+  "SIGNAL_SUMMARIZE_THREAD",
   "VIEWS",
   "WEB_SEARCH",
   "WORKFLOW",
@@ -110,8 +121,18 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
   "calendar_availability",
   "calendar_create_local",
   "calendar_edit_local",
+  "calendar_named",
   "contact_create",
+  "contact_show",
+  "contact_update",
+  "contact_delete",
   "notes_folder_create",
+  "files_filter",
+  "files_open",
+  "files_folder_create",
+  "camera_capture_photo",
+  "photos_filter",
+  "photos_open",
   "browser_navigate",
   "browser_search",
   "browser_tab_new",
@@ -121,6 +142,8 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
   "browser_history",
   "browser_find"
 ] as const;
+
+const driveAccountHelp = "In the separate Android Drive app, tap Connect Google or Allow Drive access to open Account settings. Under Google Drive, choose Read only or Read and manage. In Classic Alpha, tap Open Settings under Connect Google Drive. Under Google, choose Connect Drive for reading or Connect Drive for reading and writing. To let Alpha change files, grant write access and turn on Drive changes. Each agent read or change needs your approval on the phone.";
 
 export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
   {
@@ -334,7 +357,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "storage",
       "drive changes"
     ],
-    "content": "Drive: Home, Starred, Shared and Files (My Drive and Shared drives) tabs, plus Search in Drive and the navigation drawer for Recent, Offline, Trash and Storage; + (New) offers Folder, Upload, Google Docs, Google Sheets and Google Slides; a file's More menu offers Share, Manage access, Add to Starred, Rename, Move, Make a copy, Download and Remove (moves to Trash); Trash offers Restore, Delete forever and Empty trash (which requires confirmation and cannot be undone); connect Google Drive from Drive's Connect Google Drive button or Settings > Account > Google > Connect Google, and control agent edits with Drive changes."
+    "content": `${driveAccountHelp} In the separate Android app, swipe the row below Search Drive to find Home, Starred, Shared, My Drive, Shared drives, Recent, Trash and Storage. Use New folder in My Drive or a writable folder. Open a file or tap a folder’s Details for available actions such as Preview, Rename, Star, Unstar, Move to trash and Restore. In Classic Alpha, the Files tab includes My Drive and Shared drives. The drawer includes Offline. New offers Folder, Upload, Google Docs, Google Sheets and Google Slides. More offers Share, Manage access, Add to Starred, Rename, Move, Make a copy, Download and Remove. Trash offers Restore, Delete forever and Empty trash. Permanent deletion requires confirmation.`
   },
   {
     "id": "guide.photos",
@@ -577,7 +600,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "permissions",
       "contacts access"
     ],
-    "content": "Email (Gmail via Google only): open Inbox (shows Connect Gmail) or Settings > Account > Google > Connect Google (also Settings > Privacy > Inbox > Google & email). Calendar: open Calendar > Link Google Calendar, or Settings > Account > Google > Connect Google (also Settings > Privacy > Calendar > Google Calendar); Android calendar permission is Settings > Privacy > Permissions > Calendar. Drive: open Drive (shows Connect Google Drive) or Settings > Account > Google > Connect Google; agent edit toggles are Gmail changes, Calendar edits and Drive changes (Settings > Account > Google) or Gmail changes, Calendar changes and Drive changes (Settings > Privacy). Slack: open Slack > Connect workspace (or menu > Add workspace), then approve in browser. Telegram: open Telegram > Sign in to Telegram with Phone number or Sign in with QR. Voice: tap the microphone in Ask Alpha; Settings > Privacy > Voice shows speech processing (on this phone, Alpha Cloud, or your own key); first-time cloud speech asks Use cloud speech?; hands-free Listener (wake word) is Alpha phone system image only under Settings > Privacy > Listener. Contacts access: open Contacts (lists people if granted; otherwise Allow or Open Settings). Permissions: Settings > Privacy > Permissions (Camera, Microphone, Location, Calendar, Photos, Files, Notifications) or Settings > Privacy (Access setup, Ask before Alpha acts, Location for Alpha, Browser page for Alpha, Telegram screen, Slack screen)."
+    "content": `Email (Gmail via Google only): open Inbox (shows Connect Gmail) or Settings > Account > Google > Connect Google (also Settings > Privacy > Inbox > Google & email). Calendar: open Calendar > Link Google Calendar, or Settings > Account > Google > Connect Google (also Settings > Privacy > Calendar > Google Calendar); Android calendar permission is Settings > Privacy > Permissions > Calendar. ${driveAccountHelp} In Android Account settings, Alpha permissions includes Gmail changes, Calendar edits and Drive changes. In Classic Alpha, use Settings > Account > Google or Settings > Privacy. Slack: open Slack > Connect workspace (or menu > Add workspace), then approve in browser. Telegram: open Telegram > Sign in to Telegram with Phone number or Sign in with QR. Voice: tap the microphone in Ask Alpha; Settings > Privacy > Voice shows speech processing (on this phone, Alpha Cloud, or your own key); first-time cloud speech asks Use cloud speech?; hands-free Listener (wake word) is Alpha phone system image only under Settings > Privacy > Listener. Contacts access: open Contacts (lists people if granted; otherwise Allow or Open Settings). Permissions: Settings > Privacy > Permissions (Camera, Microphone, Location, Calendar, Photos, Files, Notifications) or Settings > Privacy (Access setup, Ask before Alpha acts, Location for Alpha, Browser page for Alpha, Telegram screen, Slack screen).`
   },
   {
     "id": "guide.home_tiles",

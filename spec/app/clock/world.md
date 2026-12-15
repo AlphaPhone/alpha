@@ -8,7 +8,12 @@ sync with the resident agent.
 > As the owner, I want to add cities to my World Clock, reorder them, and
 > remove them without duplicates.
 
-In standalone Clock, Ask Alpha can press Clear beside a settled city query.
+In standalone Clock, **Add city** opens the picker from the empty World
+tab or a tab with pinned cities. Ask Alpha presses once and waits up to
+four seconds for that opening's sheet, empty search and city catalog.
+A replaced picker, an edited search or a change to the pinned order
+cannot confirm the press. Without confirmation the result stays uncertain.
+Ask Alpha can press Clear beside a settled city query.
 The same open picker shows the empty search and full city catalog again.
 The Add city sheet has a Close add city button for returning to World Clock.
 In Launcher and the standalone Clock, Ask Alpha can press it on the current

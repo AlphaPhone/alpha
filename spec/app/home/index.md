@@ -666,6 +666,11 @@ The phone says when Ask Alpha's sheet is alongside Home. A covering
 surface, voice or the keyboard can suspend editing input while Home is
 still underneath. The gesture has to belong to Home when it finishes.
 
+On Classic Home, when no tile is visible, the same conditions admit an
+Edit Home button. Pressing or holding it starts the same edit. This works
+after a restart and when the only saved apps are temporarily absent.
+Opening the editor keeps the saved order, including those absent apps.
+
 ```quint
 pure def editSite(shell: S::Shell, beside: bool): bool =
   if (beside) besideHomeSheet(shell, beside) else S::layers(shell) == 0 and shell.textAsk == S::NoTextAsk
@@ -859,6 +864,8 @@ may press that exact visible control on the owner's behalf. The owner's
 request and Home visit must still be current. An unrequested action,
 a different control or a generic fill has no such authority.
 
+An exact press of Edit Home on an empty Classic Home is confirmed when the
+edit bar replaces that button on the same mounted Home with no tiles shown.
 An exact press of the visible Add to Home or Done takes the same owner
 path as a tap on portrait Home or beside the quiet landscape Ask sheet.
 Add to Home is confirmed when
@@ -882,6 +889,7 @@ pure def lawTheAgentChangesNothingOnHome(home: Home, shell: S::Shell, drawer: D:
     and not(canOpenApp(home, app, Agent))
     and not(canOpenFavorite(home, app, shell, landscapePhone, 0, Agent))
     and not(canPinInstalled(home, app, shell, drawer, Agent)) and not(canShowAppInfo(home, app, shell, drawer, Agent))
+    and not(canBeginEditing(home, shell, landscapePhone, Agent))
     and not(canPullDown(home, shell, false, Agent))
     and not(canShowHidden(home, shell, false, Agent)) and not(canAddToHome(home, tile, shell, false, Agent)) and not(canRemoveFromHome(home, tile, shell, false, Agent))
     and not(canMoveTile(home, tile, onto, shell, false, Agent))

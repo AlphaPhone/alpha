@@ -58,6 +58,25 @@ public class AlphaOverlayEightPolishFixesTest {
         ShadowLooper.shadowMainLooper().runToEndOfTasks();
     }
 
+    private static void focusExpandedSheet(AlphaFloatingOverlayController controller) {
+        // Robolectric does not focus overlay windows. Deliver Android's initial focus
+        // before draining the queue past the deadline for an invisible sheet.
+        for (int frame = 0; frame < 60; frame++) {
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+            var pending = controller.debugSheetWindowRoot();
+            if (pending != null && pending.isAttachedToWindow()) break;
+        }
+        assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+        var sheet = controller.debugSheetWindowRoot();
+        assertNotNull(sheet);
+        assertTrue(sheet.isAttachedToWindow());
+        Object root = org.robolectric.util.ReflectionHelpers.callInstanceMethod(sheet, "getViewRootImpl");
+        org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(root);
+        window.callWindowFocusChanged(true);
+        settleMainLooper();
+        assertTrue(sheet.hasWindowFocus());
+    }
+
     private void runWithExpandedSheet(Consumer<AlphaFloatingOverlayController> scenario) {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -71,7 +90,7 @@ public class AlphaOverlayEightPolishFixesTest {
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             settleMainLooper();
             controller.expandFromAssist("launcher", "", false);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             scenario.accept(controller);
         } finally {
             controller.setImeBottomInsetForTest(0);
@@ -130,7 +149,7 @@ public class AlphaOverlayEightPolishFixesTest {
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
 
             controller.expandFromAssist("launcher", "", false);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             View expandBtn = controller.debugRootView().findViewById(R.id.alpha_overlay_expand);
             assertNotNull(expandBtn);
             expandBtn.performClick();
@@ -142,7 +161,7 @@ public class AlphaOverlayEightPolishFixesTest {
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
 
             controller.expandFromAssist("launcher", "", false);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             expandBtn.performClick();
             settleMainLooper();
             controller.onForegroundWindowChanged("com.android.systemui", "Recents", false, false);
@@ -179,6 +198,7 @@ public class AlphaOverlayEightPolishFixesTest {
         });
     }
 
+    // spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"; spec/app/assistant/attachments.md, "Story: Choose files to attach"; spec/app/assistant/search.md, "Story: Search my conversations"
     @Test
     public void attachButtonRotatesSmoothlyBetweenPlusAndCloseOnToggleAndCollapse() {
         runWithExpandedSheet(controller -> {
@@ -206,10 +226,27 @@ public class AlphaOverlayEightPolishFixesTest {
             settleMainLooper();
             assertEquals(45f, attachBtn.getRotation(), 0.01f);
 
+            EditText draft = root.findViewById(R.id.alpha_overlay_input);
+            draft.setText("Keep this draft");
             controller.collapseToPill();
             settleMainLooper();
             assertEquals(0f, attachBtn.getRotation(), 0.01f);
             assertEquals("Add attachment", attachBtn.getContentDescription());
+
+            View actions = findDescendant(controller.debugDockView(), "Chat actions", null);
+            assertTrue(actions.isShown());
+            assertTrue(actions.performClick());
+            settleMainLooper();
+            View sheet = controller.debugRootView();
+            EditText resumed = sheet.findViewById(R.id.alpha_overlay_input);
+            assertEquals("Keep this draft", resumed.getText().toString());
+            assertFalse(resumed.isFocused());
+            assertTrue(findDescendant(sheet, "Files", null).isShown());
+            assertTrue(findDescendant(sheet, "Search chat", null).performClick());
+            settleMainLooper();
+            assertTrue(sheet.findViewById(R.id.alpha_overlay_search_input).isFocused());
+            assertFalse(sheet.findViewById(R.id.alpha_overlay_attach_sheet).isShown());
+            assertEquals("Keep this draft", resumed.getText().toString());
         });
     }
 
@@ -529,7 +566,7 @@ public class AlphaOverlayEightPolishFixesTest {
             )));
             assertFalse(controller.collapseToPillForBackSync(400L));
             controller.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
             assertFalse(controller.debugRootView().findViewById(R.id.alpha_overlay_input).isFocused());
         });

@@ -158,6 +158,14 @@ const notices = started(effect {
     if (notice === null || (committed === undefined && !(try canRoute))) return
     const identity = launchOwnerAt() catch () => undefined
     if (identity === undefined) return
+    if (committed !== undefined && !committed.staged) {
+      const saved = try history.nativeSnapshot(identity)
+      if (saved === undefined) return
+      if (saved.lease !== committed.lease) {
+        if (!(try canRoute)) return
+        committed = undefined
+      }
+    }
     let owner = (try listing.get()).owner
     if (committed === undefined) {
       const target = { runId: notice.runId, workflowId: notice.workflowId, workflowVersionId: notice.workflowVersionId }
@@ -195,10 +203,11 @@ const notices = started(effect {
       committed = { ...committed, staged: true }
     }
     const latest = try history.nativeSnapshot(identity)
-    if (latest === undefined || latest.lease !== committed.lease || !retainsNotice(latest, notice) ||
-      !(try device.showing()) || !(try rows.sameDigestOwner(identity, owner)) ||
-      !sameNotice(notice, try peekNativeDigestNotice())) return
-    try settleNativeDigestNotice(notice.token, notice.mode === "ask" ? committed.lease : undefined)
+    if (latest === undefined || !(try device.showing()) || !(try rows.sameDigestOwner(identity, owner))) return
+    const pending = try peekNativeDigestNotice()
+    if (pending == null || !Digests.digestReceiptAdmitted(committed.notice, pending, committed.lease,
+      latest.lease, retainsNotice(latest, notice), committed.staged)) return
+    try settleNativeDigestNotice(committed.notice, committed.lease)
   })
 }, "opening the exact retained digest from an Android notification")
 

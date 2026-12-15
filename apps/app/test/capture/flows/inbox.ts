@@ -2,10 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Page } from "playwright";
+import type { ThinWebScreenBridge } from "../../../src/assistant/thin-web-screen.ts";
 import { letter } from "../../fakes/inbox.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-import { awayAndBack, launch, selectPicture } from "../steps.ts";
+import { awayAndBack, launch, selectPicture, standalone } from "../steps.ts";
 
 const list = (page: Page) => page.locator("ul[aria-label='Email messages']");
 const row = (page: Page, subject: string) => list(page).locator("button").filter({ has: page.locator("[data-inbox-subject]", { hasText: subject }) }).first();
@@ -27,13 +28,10 @@ async function menu(page: Page, trigger: string | RegExp, item: string) {
 
 const confirm = (page: Page, name: string) => dialog(page).getByRole("button", { name, exact: true }).last().click();
 
-/** A folder chosen from the folder bar by keyboard, since a change's toast can lie over the bar, or from its More menu. */
+/** A folder chosen by tapping its chip or its entry under More. */
 async function pick(page: Page, name: string) {
   const chip = page.getByRole("group", { name: "Folder" }).getByRole("button", { name, exact: true });
-  if ((await chip.count()) > 0) {
-    await chip.first().focus();
-    await page.keyboard.press("Enter");
-  }
+  if (await chip.first().isVisible()) await chip.first().click();
   else await menu(page, /more folders$/i, name);
 }
 
@@ -82,18 +80,19 @@ async function failReads(page: Page, failure?: { status: number; error: string }
   }
 }
 
-/** Settings, Apps, Inbox, with Load images switched off, then back on Home. */
+/** Settings, Privacy, Inbox, with Load images switched off, then back on Home. */
 async function imagesOff(capture: Capture) {
   const { page } = capture;
   await capture.open("Settings");
-  for (const title of ["Apps", "Inbox"]) {
+  for (const title of ["Privacy", "Inbox"]) {
     await page.locator("section[aria-label='Settings'] [data-settings-page]:not([inert]):not([aria-hidden='true'])").last()
       .getByRole("button", { name: new RegExp(`^${title}`) }).first().click();
     await page.waitForTimeout(700);
   }
   const images = page.getByRole("switch", { name: /^Load images/ }).filter({ visible: true }).first();
+  await page.getByRole("switch", { name: /^Load images/, checked: true }).waitFor();
   await images.click();
-  await page.waitForTimeout(1500);
+  await page.getByRole("switch", { name: /^Load images/, checked: false }).waitFor();
   await capture.shot("Settings: Load images switched off");
   await homeAgain(capture);
 }
@@ -162,7 +161,7 @@ async function compose(page: Page, words: { to?: string; subject?: string; text?
     await page.keyboard.press("Enter");
   }
   if (words.subject !== undefined) await page.getByRole("textbox", { name: "Subject" }).fill(words.subject);
-  if (words.text !== undefined) await page.getByRole("textbox", { name: "Message" }).fill(words.text);
+  if (words.text !== undefined) await page.getByRole("textbox", { name: "Message", exact: true }).fill(words.text);
   await page.waitForTimeout(2600);
 }
 
@@ -178,12 +177,21 @@ async function homeAgain({ press, page }: Capture) {
   await page.waitForTimeout(1500);
 }
 
+/** Reopening Inbox and foregrounding its standalone task both cause a fresh account check. */
+async function reopenInbox(capture: Capture, drawn = true) {
+  if (standalone(capture.page, "Inbox")) await awayAndBack(capture.page, 1500);
+  else await homeAgain(capture);
+  await openInbox(capture, drawn);
+}
+
+const inboxCard = (page: Page) => page.getByRole("region", { name: "Your day" }).getByRole("button", { name: /^Inbox, \d+\+? unread/ });
+
 /** Home's row of cards turned until the mail card is on screen. */
 async function mailCard(page: Page) {
   const box = await page.getByRole("region", { name: "Your day" }).boundingBox();
   if (box === null) throw new Error("Home draws no row of cards");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  const card = page.getByRole("button", { name: /^Open Inbox/ }).first();
+  const card = inboxCard(page);
   for (let turn = 0; turn < 8; turn += 1) {
     const at = await card.boundingBox();
     if (at !== null && at.x >= 0 && at.x + at.width <= 392) return;
@@ -395,7 +403,7 @@ async function saveTermSheetOffline(capture: Capture) {
   await page.waitForTimeout(1500);
   await named(page, "Back to the list").click();
   await offline(page, true);
-  await named(page, "Refresh").click();
+  await menu(page, "Mail options", "Refresh");
 }
 
 function longTermSheet(world: Scene, read = false) {
@@ -609,9 +617,44 @@ const flows: Flow[] = [
       await openInbox(capture);
       await row(page, "Dinner Friday?").click();
       await seen(page, "tacos at ours");
-      const direct = page.getByRole("toolbar", { name: "Message" }).getByRole("button", { name: "Ask Alpha" });
-      if ((await direct.count()) > 0) await direct.click();
-      else await menu(page, "More actions", "Ask Alpha");
+      const ask = async () => {
+        const direct = page.getByRole("toolbar", { name: "Message" }).getByRole("button", { name: "Ask Alpha" });
+        if ((await direct.count()) > 0) await direct.click();
+        else await menu(page, "More actions", "Ask Alpha");
+      };
+      if (standalone(page, "Inbox")) {
+        await capture.onPhone((phone) => { phone.launcher.overlay = { opened: false, requests: [] }; });
+        await shot("The selected message in standalone Inbox");
+        await ask();
+        await dialog(page).getByRole("button", { name: "Open chat" }).waitFor();
+        await shot("Inbox offers system chat without sharing the message");
+        await confirm(page, "Cancel");
+        await dialog(page).waitFor({ state: "hidden" });
+        await capture.onPhone((phone) => {
+          if (phone.launcher.overlay?.requests.length !== 0) throw new Error("Cancellation opened chat");
+        });
+        await ask();
+        await confirm(page, "Open chat");
+        await dialog(page).getByRole("button", { name: "Try again" }).waitFor();
+        await shot("The overlay is unavailable and can be retried");
+        await capture.onPhone((phone) => {
+          if (phone.launcher.overlay?.requests.length !== 1) throw new Error("Expected one system chat request");
+          phone.launcher.overlay.opened = true;
+        });
+        await confirm(page, "Try again");
+        await dialog(page).waitFor({ state: "hidden" });
+        await capture.onPhone((phone) => {
+          const calls = phone.launcher.overlay?.requests;
+          if (calls?.length !== 2 || !calls.every((call) => typeof call === "object" && call !== null
+            && "entrySource" in call && call.entrySource === "inbox" && "startVoice" in call && call.startVoice === false
+            && Object.keys(call).length === 2)) throw new Error("System chat must open without a query, voice, or mail data");
+        });
+        if (capture.world.ask.said.length) throw new Error("The thin app sent a chat turn");
+        await seen(page, "tacos at ours");
+        await shot("The system accepted the request and the email stays in Inbox");
+        return;
+      }
+      await ask();
       await dialog(page).getByText("Share this email with Alpha?").waitFor();
       await shot("asked first: share this email with Alpha?");
       await confirm(page, "Cancel");
@@ -619,8 +662,7 @@ const flows: Flow[] = [
       await shot("cancelled: nothing shared");
       await capture.press("back");
       await page.waitForTimeout(1200);
-      if ((await direct.count()) > 0) await direct.click();
-      else await menu(page, "More actions", "Ask Alpha");
+      await ask();
       await confirm(page, "Add to chat");
       await page.getByRole("textbox", { name: "Message Alpha" }).waitFor();
       await shot("the email in the chat, ready for a question");
@@ -1065,7 +1107,7 @@ const flows: Flow[] = [
       await shot("read again");
       await folder(page, "Inbox");
       await page.route("**/gmail/search**", (route) => route.fulfill({ status: 502, body: "" }));
-      await named(page, "Refresh").click();
+      await menu(page, "Mail options", "Refresh");
       await page.waitForTimeout(2500);
       await shot("a refresh failed: the list kept, said why");
     },
@@ -1087,14 +1129,14 @@ const flows: Flow[] = [
       await page.waitForTimeout(2500);
       await shot("switched to the work account");
       await page.unroute("**/eliza/google/accounts**");
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(4000);
       await shot("the work account no longer connected: you@gmail.example, the one left, chosen in its place");
     },
   },
   {
     id: "signed-out",
+    requiresLauncher: "Checks that Home has no Inbox card while signed out.",
     title: "Inbox while signed out of Eliza Cloud",
     stories: ['spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"'],
     async run(capture) {
@@ -1105,7 +1147,8 @@ const flows: Flow[] = [
       });
       await openInbox(capture, false);
       await page.waitForTimeout(3000);
-      await shot("signed out: Connect Eliza Cloud");
+      await named(page, "Sign in").waitFor();
+      await shot("signed out of Alpha");
       await homeAgain(capture);
       await cardsEnd(page);
       await shot("Home signed out: no mail card in the row");
@@ -1138,8 +1181,7 @@ const flows: Flow[] = [
       const opened = await page.evaluate(() => (globalThis as unknown as { alphaCapture: { world: { inbox: { consent?: { opened: string[] } } } } }).alphaCapture.world.inbox.consent?.opened.length ?? 0);
       if (opened === 0) throw new Error("Google's consent was not opened");
       world.inbox.google = { email: "owner@gmail.test", connection: "grant-2", capabilities: ["google.basic_identity", "google.calendar.read"] };
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(3000);
       await shot("back from Google: the account, without mail access");
       const account = page.getByRole("button", { name: "owner@gmail.test" });
@@ -1152,8 +1194,7 @@ const flows: Flow[] = [
       await named(page, "Give access").click();
       await page.waitForTimeout(1200);
       world.inbox.google = { email: "owner@gmail.test", connection: "grant-2", capabilities: [...fullGrant] };
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await list(page).locator("button").first().waitFor();
       await shot("access given: the mail is read");
     },
@@ -1187,15 +1228,14 @@ const flows: Flow[] = [
       const on = await turnOn.waitFor({ state: "hidden", timeout: 30_000 }).then(() => true, () => false);
       await shot(on ? "back from Google: the draft kept, sending on" : "back from Google: the draft kept, sending still off");
       if (!on) {
-        await homeAgain(capture);
-        await openInbox(capture, false);
+        await reopenInbox(capture, false);
         await turnOn.waitFor({ state: "hidden" });
         await page.waitForTimeout(1500);
         await shot("Inbox opened again: sending on");
       }
       await named(page, "Back from draft").click();
       world.inbox.revoked = true;
-      await named(page, "Refresh").click();
+      await menu(page, "Mail options", "Refresh");
       await page.waitForTimeout(3000);
       await shot("Google withdrew access: nothing of the account shown");
     },
@@ -1221,8 +1261,7 @@ const flows: Flow[] = [
       await page.waitForTimeout(4000);
       await shot("the check of Gmail access never answers: Checking…");
       const before = checks.length;
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(4000);
       if (before === 0 || checks.length <= before) throw new Error(`${String(before)} checks were out, and ${String(checks.length)} once Inbox was opened again`);
       await shot("opened again: checked again while the first is out");
@@ -1325,6 +1364,7 @@ const flows: Flow[] = [
   },
   {
     id: "home-card",
+    requiresLauncher: "Opens Inbox from the mail card on Home and checks its updates.",
     title: "Home's mail card: unread, updating, could not be read",
     stories: ['spec/app/inbox/index.md, "Story: Tell Home what needs attention"'],
     async run(capture) {
@@ -1334,9 +1374,9 @@ const flows: Flow[] = [
       await mailCard(page);
       await shot("Home's mail card: three unread, senders and subjects");
       const release = await hold(page, "**/gmail/search**");
-      await page.getByRole("button", { name: /^Open Inbox/ }).first().click();
+      await inboxCard(page).click();
       await page.waitForTimeout(1500);
-      await named(page, "Refresh").click();
+      await menu(page, "Mail options", "Refresh");
       await page.waitForTimeout(600);
       await homeAgain(capture);
       await mailCard(page);
@@ -1344,13 +1384,13 @@ const flows: Flow[] = [
       await release();
       await offline(page, true);
       await openInbox(capture);
-      await named(page, "Refresh").click();
+      await menu(page, "Mail options", "Refresh");
       await page.waitForTimeout(2500);
       await homeAgain(capture);
       await mailCard(page);
       await shot("the last read failed: Open to retry");
       await offline(page, false);
-      await page.getByRole("button", { name: /^Open Inbox/ }).first().click();
+      await inboxCard(page).click();
       await page.waitForTimeout(2500);
       await shot("the card opens Inbox, read again");
       await homeAgain(capture);
@@ -1360,6 +1400,7 @@ const flows: Flow[] = [
   },
   {
     id: "notice",
+    requiresLauncher: "Starts on Home and adds a reviewed notice email to the launcher conversation.",
     title: "Open, or ask about, the message an Android notice names",
     stories: ['spec/app/inbox/notices.md, "Story: Open my message from a notice"'],
     phone: (world) => {
@@ -1390,6 +1431,7 @@ const flows: Flow[] = [
   },
   {
     id: "suggestion",
+    requiresLauncher: "Starts in the launcher conversation and offers a reply to Inbox.",
     title: "Alpha's words offered into an email, reviewed, added once",
     stories: ['spec/app/inbox/suggestion.md, "Story: Review what is offered into my email"', 'spec/app/inbox/access.md, "Story: Tell who acts"'],
     async run(capture) {
@@ -1460,7 +1502,7 @@ const flows: Flow[] = [
       await pick(page, "Inbox");
       await settle(page);
       release = await hold(page, "**/gmail/search**");
-      await named(page, "Refresh").click();
+      await menu(page, "Mail options", "Refresh");
       await page.waitForTimeout(1200);
       await shot("a Refresh in flight: the list kept on screen while it reads");
       await release();
@@ -1476,7 +1518,7 @@ const flows: Flow[] = [
       const { page, shot } = capture;
       await openInbox(capture);
       const release = await hold(page, "**/gmail/search**");
-      await named(page, "Refresh").click();
+      await menu(page, "Mail options", "Refresh");
       await page.waitForTimeout(600);
       await choose(page, "Standup notes", "Dinner Friday?");
       await menu(page, "Mail options", "Archive");
@@ -1554,6 +1596,7 @@ const flows: Flow[] = [
   },
   {
     id: "images-and-files",
+    requiresLauncher: "Turns off Load images in Settings before opening mail.",
     title: "Images held back until Show images, files Gmail must open, a PDF a page at a time, a save that ends unknown",
     stories: ['spec/app/inbox/message.md, "Story: Stay safe with what a message carries"'],
     world(world) {
@@ -1579,9 +1622,10 @@ const flows: Flow[] = [
       await serveBanner(page);
       await imagesOff(capture);
       await openFormatted(capture);
+      await named(page, "Show images").waitFor();
       await shot("remote images held back: Images are hidden, Show images");
       await named(page, "Show images").click();
-      await page.waitForTimeout(1500);
+      await named(page, "Show images").waitFor({ state: "hidden" });
       await shot("Show images: the banner loads");
       await named(page, "Back to the list").click();
       await row(page, "Revised term sheet").click();
@@ -1618,6 +1662,7 @@ const flows: Flow[] = [
   },
   {
     id: "ask-refused",
+    requiresLauncher: "Rechecks an email attached to the launcher conversation when sending.",
     title: "Ask Alpha refuses an email too long to send whole, or one that changed",
     stories: ['spec/app/inbox/message.md, "Story: Ask Alpha about a message"'],
     world(world) {
@@ -1667,21 +1712,22 @@ const flows: Flow[] = [
       await named(page, "Back to the list").click();
       await page.waitForTimeout(1200);
       await shot("the list: Standup notes unread again");
-      const release = await hold(page, "**/inbox-v1/operations/*/dispatch");
+      const dispatch = "**/inbox-v1/operations/*/dispatch";
+      const release = await hold(page, dispatch);
       await row(page, "Standup notes").click();
       await seen(page, "Quick notes from standup");
-      await page.waitForTimeout(1500);
+      await Promise.all([page.waitForRequest(dispatch), menu(page, "More actions", "Mark read")]);
       await named(page, "Back to the list").click();
       await row(page, "Table for 2 at 1:00").click();
       await seen(page, "Table for 2 under your name");
       await menu(page, "More actions", "Mark unread");
-      await page.waitForTimeout(1200);
+      await seen(page, "Still marking another message");
       await shot("another mark still in flight: still marking");
       await release();
       await page.waitForTimeout(1500);
       for (const pattern of ["**/inbox-v1/operations/*/dispatch", "**/inbox-v1/operations/*"]) await page.route(pattern, (route) => route.abort("connectionreset"));
       await menu(page, "More actions", "Mark unread");
-      await page.waitForTimeout(12_000);
+      await seen(page, "Not sure it was marked. Refresh first.");
       await shot("the mark's answer lost: not sure it was marked, Refresh first");
     },
   },
@@ -1772,6 +1818,7 @@ const flows: Flow[] = [
   },
   {
     id: "handed-over",
+    requiresLauncher: "Starts in Photos and offers a picture to a new email.",
     title: "A photo handed to Inbox, a file too large, and Contacts not allowed",
     stories: ['spec/app/inbox/adding.md, "Story: Add files and people to my draft"', 'spec/app/inbox/drafts.md, "Story: Write a message"'],
     phone: (world) => {
@@ -1876,8 +1923,7 @@ const flows: Flow[] = [
       await dialog(page).waitFor();
       await shot("the send under review");
       world.inbox.google = { email: "you@gmail.example", connection: "grant-1", capabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.manage"] };
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(3000);
       await shot("consent to send withdrawn: the send stopped, Turn on");
     },
@@ -1971,43 +2017,54 @@ const flows: Flow[] = [
   },
   {
     id: "suggestion-into-draft",
+    requiresLauncher: "Returns to the launcher conversation to offer replies to an open draft.",
     title: "Alpha's words offered into the draft open: add, replace, or too long",
     stories: ['spec/app/inbox/suggestion.md, "Story: Review what is offered into my email"'],
     async run(capture) {
       const { page, shot } = capture;
       await openInbox(capture);
       await compose(page, { to: "lena@ruiz.example", subject: "Thanks for dinner", text: "Hi Lena," });
-      await homeAgain(capture);
-      const offer = async (asked: string) => {
-        await named(page, "Open conversation").click();
-        await page.getByRole("textbox", { name: "Message Alpha" }).fill(asked);
+      const body = page.getByRole("textbox", { name: "Message", exact: true });
+      const offer = async (asked: string, answer: string) => {
+        await homeAgain(capture);
+        const input = page.getByRole("textbox", { name: "Message Alpha", exact: true });
+        if (!(await input.isVisible())) await named(page, "Open conversation").click();
+        capture.world.ask.nextReplyChunks = [answer];
+        await input.fill(asked);
         await named(page, "Send").click();
-        await page.waitForTimeout(5000);
-        const reply = page.locator("article[aria-label='Alpha'] [data-alpha-message-text]").last();
+        const reply = page.locator("article[aria-label='Alpha'] [data-alpha-message-text]").filter({ hasText: answer });
         await reply.click();
-        await page.waitForTimeout(600);
         await page.getByRole("menuitem", { name: "Use in email" }).click();
-        await page.waitForTimeout(2500);
         const review = named(page, "Review email suggestion");
-        if ((await review.count()) > 0) await review.click();
-        await dialog(page).waitFor();
+        await dialog(page).or(review).first().waitFor();
+        if (await review.isVisible()) await review.click();
+        await dialog(page).getByRole("button", { name: "Add", exact: true }).waitFor();
       };
-      await offer("Write two lines thanking Lena for dinner.");
+      const thanks = "Thank you for dinner. It was wonderful to see you.";
+      await offer("Write two lines thanking Lena for dinner.", thanks);
       await shot("offered into the draft open: Add or Replace");
-      await dialog(page).getByRole("button", { name: "Add", exact: true }).click();
-      await page.waitForTimeout(2500);
+      await confirm(page, "Add");
+      if (await body.inputValue() !== `Hi Lena,\n\n${thanks}`) throw new Error("the suggestion was not appended exactly once");
       await shot("added below the draft's words");
-      await page.getByRole("textbox", { name: "Message" }).fill(`Hi Lena,\n\n${"Thank you again for a wonderful evening. ".repeat(2440)}`);
-      await page.waitForTimeout(3000);
-      await homeAgain(capture);
-      await offer("One more line about dessert.");
-      await dialog(page).getByRole("button", { name: "Add", exact: true }).click();
-      await page.waitForTimeout(1500);
+      const almostFull = "Hi Lena,\n\n".padEnd(99_999, "Thank you again for a wonderful evening. ");
+      await body.fill(almostFull);
+      await offer("One more line about dessert.", "The apple pie was delicious.");
+      await confirm(page, "Add");
+      await dialog(page).getByRole("note").waitFor();
+      await dialog(page).getByRole("button", { name: "Replace", exact: true }).waitFor();
       await shot("too long to add to this draft: refused whole, Replace still offered");
+      await confirm(page, "Dismiss");
+      if (await body.inputValue() !== almostFull) throw new Error("the oversized addition changed the draft");
+      const shorter = "Thanks again for a lovely dinner, Lena.";
+      await offer("Make the whole note shorter.", shorter);
+      await confirm(page, "Replace");
+      if (await body.inputValue() !== shorter || capture.world.inbox.changes.length !== 0) throw new Error("replacement changed more than the local draft");
+      await shot("the replacement alone in the draft, nothing sent");
     },
   },
   {
     id: "home-card-standing",
+    requiresLauncher: "Inspects the cards on Home while Gmail access changes.",
     title: "Home while mail is being checked, cannot be read, or has no account",
     stories: ['spec/app/inbox/index.md, "Story: Tell Home what needs attention"'],
     world(world) {
@@ -2049,8 +2106,7 @@ const flows: Flow[] = [
       await onPhone((phone) => {
         phone.signedIn = false;
       });
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(3000);
       await shot("signed out: the review closed, nothing of the session shown");
     },
@@ -2065,8 +2121,7 @@ const flows: Flow[] = [
       await onPhone((world) => {
         world.mailLease.held = false;
       });
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(4000);
       await shot("the mail lease is needed: the list kept, sign in once more");
     },
@@ -2079,12 +2134,12 @@ const flows: Flow[] = [
       const { page, shot } = capture;
       await twoMailboxes(page);
       await openInbox(capture, false);
-      await named(page, "you@gmail.example").click();
+      await page.getByRole("button", { name: /^you@gmail\.example(?: Connected)?$/u }).click();
       await row(page, "Standup notes").waitFor();
       await shot("you@gmail.example's mail");
       let release = await hold(page, /gmail\/search.*grantId=grant-9/u);
       await named(page, "work@northpoint.example").click();
-      await page.waitForTimeout(1500);
+      await row(page, "Standup notes").waitFor({ state: "hidden" });
       await shot("the work account chosen, its first read still out: nothing of the other account's mail");
       await release();
       await row(page, "All hands moved to Thursday").waitFor();
@@ -2096,6 +2151,9 @@ const flows: Flow[] = [
       await row(page, "All hands moved to Thursday").waitFor();
       await release();
       await page.waitForTimeout(3000);
+      if (await row(page, "Standup notes").isVisible() || !(await row(page, "All hands moved to Thursday").isVisible())) {
+        throw new Error("The earlier mailbox replaced the active account's mail");
+      }
       await shot("the other account's late answer refused: the work account's mail stays");
     },
   },
@@ -2136,13 +2194,11 @@ const flows: Flow[] = [
       await shot("Google's consent could not be opened: said so");
       await page.unroute("**/connect/initiate**");
       world.inbox.google = { email: "you@gmail.example", connection: "grant-1", capabilities: [...fullGrant] };
-      await homeAgain(capture);
-      await openInbox(capture);
+      await reopenInbox(capture);
       await shot("connected: the list");
       const release = await hold(page, "**/gmail/search**");
       world.inbox.google = { email: "you@gmail.example", connection: "grant-7", capabilities: [...fullGrant] };
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(4000);
       await shot("the account connected under a new credential: its old list is gone, its mail being read");
       await release();
@@ -2280,8 +2336,7 @@ const flows: Flow[] = [
       await confirm(page, "Send");
       await page.waitForTimeout(2500);
       world.inbox.google = { email: "you@gmail.example", connection: "grant-1", capabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.manage"] };
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.getByRole("button", { name: "Turn on" }).waitFor();
       await page.waitForTimeout(1500);
       await shot("consent to send lost before it went: stopped, Turn on, yet it still says Sending");
@@ -2384,8 +2439,7 @@ const flows: Flow[] = [
       await page.getByRole("textbox", { name: "To" }).fill("sam@okafor.example");
       await page.keyboard.press("Enter");
       await page.getByRole("textbox", { name: "Message" }).fill("Build 0.9 goes out Thursday. Left right after typing this.");
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.getByRole("textbox", { name: "Message" }).waitFor();
       await page.waitForTimeout(2500);
       await shot("Alpha left at once and Inbox opened again: the draft in front, every word kept");
@@ -2600,6 +2654,8 @@ const flows: Flow[] = [
       const addresses = page.locator("[aria-label='Contact addresses'] button");
       await openInbox(capture);
       await named(page, "Compose").click();
+      await named(page, "Choose contacts").waitFor();
+      await shot("the draft before choosing contacts");
       const answer = await holdNative(page, "ElizaContacts", "requestPermissions");
       await named(page, "Choose contacts").click();
       await seen(page, "Reading contacts…");
@@ -2641,6 +2697,8 @@ const flows: Flow[] = [
       const settings = () => page.evaluate(() => (globalThis as unknown as { alphaCapture: { world: { settings: { opened: string[] } } } }).alphaCapture.world.settings.opened);
       await openInbox(capture);
       await named(page, "Compose").click();
+      await named(page, "Choose contacts").waitFor();
+      await shot("the draft before choosing contacts");
       await named(page, "Choose contacts").click();
       await seen(page, "Allow Contacts in Settings");
       await shot("Android refused Contacts: Allow Contacts in Settings, no Settings button");
@@ -2665,6 +2723,7 @@ const flows: Flow[] = [
   },
   {
     id: "files-in",
+    requiresLauncher: "Switches to Photos to offer a picture to the open draft.",
     title: "Files refused for want of room or unreadable, one removed, a photo offered to the draft open",
     stories: ['spec/app/inbox/adding.md, "Story: Add files and people to my draft"', 'spec/app/inbox/drafts.md, "Story: Write a message"', 'spec/app/inbox/letter.md, "Story: Change a draft"'],
     phone: photoForEmail,
@@ -2709,6 +2768,7 @@ const flows: Flow[] = [
   },
   {
     id: "handed-no-room",
+    requiresLauncher: "Offers a picture from Photos to an existing forward.",
     title: "A photo offered to a forward that has no room for it",
     stories: ['spec/app/inbox/adding.md, "Story: Add files and people to my draft"'],
     world(world) {
@@ -2734,6 +2794,7 @@ const flows: Flow[] = [
   },
   {
     id: "suggestion-more",
+    requiresLauncher: "Offers replies from the launcher conversation to a draft under review.",
     title: "Text offered into an email: put away, too long for a new email, the draft changed under it",
     stories: ['spec/app/inbox/suggestion.md, "Story: Review what is offered into my email"'],
     world(world) {
@@ -2744,25 +2805,38 @@ const flows: Flow[] = [
       await openInbox(capture);
       await homeAgain(capture);
       await offerReply(page, "Write a very long thank you to Lena.");
-      await dialog(page).getByRole("button", { name: "New email", exact: true }).click();
-      await page.waitForTimeout(2000);
-      await page.mouse.move(195, 500);
-      await page.mouse.wheel(0, 2_000_000);
-      await page.waitForTimeout(1500);
+      const dismiss = async () => {
+        const button = dialog(page).getByRole("button", { name: "Dismiss", exact: true });
+        await button.click();
+        await button.waitFor({ state: "hidden" });
+        const minimize = named(page, "Minimize chat");
+        if (await minimize.isVisible()) await minimize.click();
+        await minimize.waitFor({ state: "hidden" });
+        if (capture.world.inbox.changes.length !== 0) throw new Error("dismissing an offer changed Gmail");
+      };
+      await confirm(page, "New email");
+      await dialog(page).getByText("Too long to add", { exact: true }).scrollIntoViewIfNeeded();
       await shot("too long for a new email: refused whole, the offer stays");
-      await dialog(page).getByRole("button", { name: "Dismiss", exact: true }).click();
-      await page.waitForTimeout(1500);
+      await dismiss();
+      await named(page, "Compose").waitFor();
       await shot("put away: nothing begun, nothing sent");
       await compose(page, { to: "lena@ruiz.example", subject: "Thanks for dinner", text: "Hi Lena," });
       const choosing = await picker(page);
       await homeAgain(capture);
       await offerReply(page, "Write two lines thanking Lena for dinner.");
+      const add = dialog(page).getByRole("button", { name: "Add", exact: true });
+      const replace = dialog(page).getByRole("button", { name: "Replace", exact: true });
+      await add.waitFor();
+      await replace.waitFor();
       await shot("offered into the draft open, the file picker still out");
       await choosing.setFiles({ name: "agenda.txt", mimeType: "text/plain", buffer: Buffer.from(agenda) });
-      await page.waitForTimeout(4000);
+      await add.waitFor({ state: "hidden" });
+      await replace.waitFor({ state: "hidden" });
+      await dialog(page).getByRole("button", { name: "Dismiss", exact: true }).waitFor();
       await shot("the draft changed under the offer: Add and Replace are no longer offered");
-      await dialog(page).getByRole("button", { name: "Dismiss", exact: true }).click();
-      await page.waitForTimeout(1500);
+      await dismiss();
+      await named(page, "Remove agenda.txt").waitFor();
+      if (await page.getByRole("textbox", { name: "Message", exact: true }).inputValue() !== "Hi Lena,") throw new Error("the suggestion changed the original draft");
       await shot("put away: the draft untouched by it");
     },
   },
@@ -2775,8 +2849,7 @@ const flows: Flow[] = [
       const { page, shot } = capture;
       await openInbox(capture);
       await compose(page, { to: "sam@okafor.example", subject: "Notes for Monday", text: "Three things for Monday." });
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.getByRole("textbox", { name: "Message" }).waitFor();
       await page.waitForTimeout(2500);
       await shot("a draft being written stays in front: the list, and Gmail's drafts in it, cannot be tapped");
@@ -2831,9 +2904,9 @@ const flows: Flow[] = [
       await shot("the archive in flight, its answer still out");
       await restarted(page);
       await page.waitForTimeout(3000);
+      await seen(page, "Not sure 1 email was changed.");
       await shot("after the restart: the archive's outcome unknown, Dismiss");
-      const dismiss = named(page, "Dismiss");
-      if (await dismiss.isVisible()) await dismiss.click();
+      await named(page, "Dismiss").click();
       await compose(page, { to: "sam@okafor.example", subject: "Beta build notes", text: "Build 0.9 goes out Thursday." });
       await named(page, "Send email").click();
       await dialog(page).waitFor();
@@ -2845,15 +2918,33 @@ const flows: Flow[] = [
       await page.getByRole("textbox", { name: "Message" }).waitFor();
       await page.waitForTimeout(3000);
       if (dispatched() !== 2) throw new Error(`dispatched ${String(dispatched())} times`);
-      await shot("after the restart: the draft back, its send unknown, not sent again, no Check Sent");
-      await named(page, "Dismiss").click();
-      await page.waitForTimeout(1500);
-      await shot("dismissed: still Back off, Send off");
+      const body = page.getByRole("textbox", { name: "Message", exact: true });
+      if (await body.inputValue() !== "Build 0.9 goes out Thursday.") throw new Error("the interrupted send lost its draft");
+      const unknown = page.getByRole("note").filter({ has: named(page, "Send again") }).filter({ has: named(page, "Dismiss") });
+      const check = named(page, "Check Sent");
+      await unknown.waitFor();
+      await check.waitFor();
+      if (await named(page, "Send email").isEnabled()) throw new Error("the original send became available while its outcome was unknown");
+      await shot("after restart, the original draft is back with Check Sent");
+      await check.click();
+      await check.waitFor({ state: "hidden" });
+      const request = new URL(dispatches[1] ?? "").pathname.split("/").at(-2);
+      const reads = capture.world.inbox.receiptReads;
+      if (!request || reads.length !== 1 || reads[0] !== request) throw new Error("Check Sent did not read exactly the interrupted send's receipt");
+      await unknown.waitFor();
+      if (await named(page, "Send email").isEnabled() || await check.isVisible()) throw new Error("the missing receipt enabled another send or check");
+      await unknown.getByRole("button", { name: "Dismiss", exact: true }).click();
+      if (!(await named(page, "Back from draft").isEnabled())) throw new Error("the interrupted send still holds the draft");
+      await shot("dismissed, the draft can be set aside or discarded");
       await menu(page, "Draft actions", "Discard");
-      await page.waitForTimeout(800);
+      await dialog(page).getByRole("button", { name: "Discard", exact: true }).waitFor();
+      await dialog(page).getByText("This email may already have been sent. Discarding the draft cannot recall it.", { exact: true }).waitFor();
+      await shot("discarding the local draft warns that the email may have gone");
       await confirm(page, "Discard");
-      await page.waitForTimeout(2000);
-      await shot("Discard answers nothing: the draft is held by a send that has ended");
+      await body.waitFor({ state: "hidden" });
+      await list(page).waitFor();
+      if (dispatched() !== 2 || reads.length !== 1 || capture.world.inbox.changes.length !== 0) throw new Error("the send was repeated or its receipt read twice");
+      await shot("the owner discarded the draft on the phone, neither request repeated");
     },
   },
   {
@@ -2867,10 +2958,9 @@ const flows: Flow[] = [
         await onPhone((phone, now) => {
           phone.signedIn = now === true;
         }, into);
-        await homeAgain(capture);
-        await openInbox(capture, false);
+        await reopenInbox(capture, false);
         if (into) await list(page).locator("button").first().waitFor();
-        else await page.getByRole("button", { name: "Connect Eliza Cloud" }).first().waitFor();
+        else await named(page, "Sign in").waitFor();
       };
       await openInbox(capture);
       await swipeToUndo(page, "Standup notes");
@@ -2930,8 +3020,7 @@ const flows: Flow[] = [
       await openInbox(capture);
       await swipeToUndo(page, "Standup notes");
       world.inbox.google = { email: "you@gmail.example", connection: "grant-1", capabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.send"] };
-      await homeAgain(capture);
-      await openInbox(capture);
+      await reopenInbox(capture);
       await page.waitForTimeout(13_000);
       await shot("consent to change mail lost under the Undo: Standup notes back, the archive never went out");
       if (world.inbox.changes.length > 0) throw new Error("the archive went out without consent");
@@ -3004,37 +3093,66 @@ const more: Flow[] = [
   {
     id: "gmail-copy-restart",
     title: "A save to Gmail, then a deletion of its copy, each in flight when Alpha restarts",
-    stories: ['spec/app/inbox/drafts.md, "Story: Hand a draft to an operation and hear how it ended"'],
+    stories: ['spec/app/inbox/drafts.md, "Story: Hand a draft to an operation and hear how it ended"', 'spec/app/inbox/drafts.md, "Story: Write a message"', 'spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"'],
     async run(capture) {
-      const { page, shot } = capture;
-      let release = await holdOnboardingSave(capture);
-      await restarted(page);
-      await release();
-      await page.waitForTimeout(4000);
-      await shot("after a restart: the save handed over, its end as the draft shows it");
-      const check = named(page, "Check Gmail copy");
-      if (await check.isVisible()) {
+      const { page, shot, world } = capture;
+      const replies: string[] = [];
+      const onlyCopyStatus = async (status: "saving" | "saved" | "deleting" | "unknown") => {
+        if (!standalone(page, "Inbox")) return;
+        const response = await page.evaluate(() => {
+          const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+          return host.alphaThinScreen?.read();
+        });
+        const offer = response?.offer;
+        if (!offer || offer.view !== "inbox" || offer.layer !== `inbox-copy-${status}` || offer.controls.length !== 0
+          || response?.reviewOffer || response?.labels || Object.keys(offer).some((key) => !["protocol", "view", "layer", "revision", "controls"].includes(key))) {
+          throw new Error(`Expected only the visible Gmail copy status (${status})`);
+        }
+      };
+      async function interrupt(action: "Save" | "Delete") {
+        const saving = action === "Save";
+        const dispatch = "**/inbox-v1/operations/*/dispatch";
+        const gate = Promise.withResolvers<void>();
+        const completed = Promise.withResolvers<boolean>();
+        await page.route(dispatch, async (route) => {
+          const response = await route.fetch().catch(() => undefined);
+          completed.resolve(response?.ok() === true);
+          await gate.promise;
+          if (response) await route.fulfill({ response }).catch(() => undefined);
+        }, { times: 1 });
+        try {
+          const [request] = await Promise.all([page.waitForRequest(dispatch), confirm(page, action)]);
+          const id = new URL(request.url()).pathname.split("/").at(-2);
+          if (!id || !(await completed.promise) || world.inbox.drafts.size !== (saving ? 1 : 0)) throw new Error("Gmail did not complete the reviewed draft operation");
+          replies.push(id);
+          await seen(page, saving ? "Saving to Gmail" : "Deleting Gmail copy");
+          await onlyCopyStatus(saving ? "saving" : "deleting");
+          await shot(saving ? "save in flight, Gmail has the draft" : "deletion in flight, Gmail has removed the copy");
+          await restarted(page);
+        } finally {
+          gate.resolve();
+        }
+        const check = named(page, "Check Gmail copy");
+        await check.waitFor();
+        await onlyCopyStatus("unknown");
+        await shot(saving ? "after restart, the save needs checking" : "after restart, the deletion needs checking");
         await check.click();
-        await page.waitForTimeout(3000);
-        await shot("Check Gmail copy after the restart");
+        await seen(page, saving ? "Your save reached Gmail" : "Gmail's copy was deleted. Your draft is on this phone.");
+        if (saving) await onlyCopyStatus("saved");
+        if (await page.getByRole("textbox", { name: "Message", exact: true }).inputValue() !== "First pass at the onboarding copy.") throw new Error("the local draft was lost");
+        const kinds = world.inbox.changes.map((one) => one.split(" ")[0]).join(",");
+        if (kinds !== (saving ? "draft-create" : "draft-create,draft-delete") || world.inbox.receiptReads.join(",") !== replies.join(",")) throw new Error("the operation was repeated or its receipt was not checked exactly once");
+        await shot(saving ? "the original save reached Gmail" : "the original deletion reached Gmail, the local draft remains");
       }
-      await menu(page, "Draft actions", "Save to Gmail");
-      await confirm(page, (await dialog(page).getByRole("button", { name: "Replace", exact: true }).count()) > 0 ? "Replace" : "Save");
-      await seen(page, "Saved to Gmail");
-      await page.waitForTimeout(1500);
+      await saveOnboardingDraft(capture);
+      await interrupt("Save");
       await menu(page, "Draft actions", "Delete Gmail copy");
-      release = await hold(page, "**/inbox-v1/operations/*/dispatch");
-      await confirm(page, "Delete");
-      await page.waitForTimeout(1500);
-      await shot("the deletion of Gmail's copy in flight");
-      await restarted(page);
-      await release();
-      await page.waitForTimeout(4000);
-      await shot("after a restart: the deletion handed over, its end as the draft shows it");
+      await interrupt("Delete");
     },
   },
   {
     id: "offer-restart",
+    requiresLauncher: "Restarts with offers from Photos and the launcher conversation.",
     title: "A photo offered to the draft open, and an offer of Alpha's words under review, when Alpha restarts",
     stories: ['spec/app/inbox/adding.md, "Story: Add files and people to my draft"', 'spec/app/inbox/suggestion.md, "Story: Review what is offered into my email"'],
     phone: photoForEmail,
@@ -3046,8 +3164,7 @@ const more: Flow[] = [
       await shot("a photo handed to the draft open: Attach to your draft?");
       await reopened(page);
       await shot("after a restart: no offer of the photo");
-      await homeAgain(capture);
-      await openInbox(capture, false);
+      await reopenInbox(capture, false);
       await page.waitForTimeout(2500);
       await shot("Inbox after the restart: the draft as last kept, the photo not in it");
       await homeAgain(capture);
@@ -3106,21 +3223,34 @@ const more: Flow[] = [
       await named(page, "Back from draft").click();
       await list(page).waitFor();
       await page.waitForTimeout(1200);
-      await page.route("**/inbox-v1/operations/*/dispatch", (route) => route.abort("connectionreset"));
+      let dispatches = 0;
+      await page.route("**/inbox-v1/operations/*/dispatch", (route) => {
+        dispatches += 1;
+        return route.abort("connectionreset");
+      });
       await swipe(page, "Standup notes");
       await confirm(page, "Yes");
       await named(page, "Undo").waitFor();
       await swipe(page, "Dinner Friday?");
       await page.waitForTimeout(600);
+      if (!(await row(page, "Dinner Friday?").isVisible()) || await dialog(page).isVisible()
+        || capture.world.inbox.changes.length > 0) throw new Error("An unavailable swipe opened or changed a message");
       await shot("a second swipe while the archive is held with Undo: nothing offered");
       await page.waitForTimeout(12_000);
       await seen(page, "Dismiss");
       await shot("the archive's outcome unknown, not yet seen");
       await folder(page, "Drafts");
       await row(page, "Friday agenda").click();
-      await page.getByRole("textbox", { name: "Message" }).waitFor();
-      await page.waitForTimeout(1500);
-      await shot("the draft open while that outcome is unseen: Send off, nothing says why");
+      await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
+      const send = named(page, "Send email");
+      const explanation = page.getByText("Dismiss this notice before sending.");
+      await explanation.waitFor();
+      if (await send.isEnabled()) throw new Error("An unseen archive result did not block sending");
+      await shot("the notice explains why Send is unavailable");
+      await named(page, "Dismiss").click();
+      await explanation.waitFor({ state: "hidden" });
+      if (!(await send.isEnabled()) || dispatches !== 1 || capture.world.inbox.changes.length > 0) throw new Error("Dismiss should only restore Send");
+      await shot("the owner acknowledged the archive outcome, Send is available and nothing was sent");
     },
   },
 ];

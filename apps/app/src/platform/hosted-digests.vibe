@@ -14,7 +14,7 @@ module held {
     setBackground(input: { enabled: boolean; lease: string }): Promise<void>
     enableNotifications(input: { lease: string }): Promise<void>
     peekNotice(): Promise<unknown>
-    settleNotice(input: { token: string; questionLease?: string }): Promise<void>
+    settleNotice(input: { token: string; lease: string } | { token: string; questionLease: string }): Promise<void>
     addListener(name: "changed", listener: () => void): Promise<PluginListenerHandle>
   }
 
@@ -119,8 +119,8 @@ export effect function peekNativeDigestNotice(): (NativeDigestNotice | null | un
   } catch () => undefined
 }
 
-export effect function settleNativeDigestNotice(token: string, questionLease?: string): void!! {
-  const seen = questionLease === undefined ? { token } : { token, questionLease }
+export effect function settleNativeDigestNotice(notice: NativeDigestNotice, lease: string): void!! {
+  const seen = notice.mode === "ask" ? { token: notice.token, questionLease: lease } : { token: notice.token, lease }
   try ignore(tryPromise(() => bridge(pluginName).settleNotice(seen)))
 }
 

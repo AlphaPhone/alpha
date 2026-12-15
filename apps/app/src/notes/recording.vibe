@@ -14,7 +14,7 @@ import { Device } from "../platform/index.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { NoteDevice, type Tape, ownerDigest, noteDevice } from "../platform/index.vibe"
-import { ownerAt } from "../platform/index.vibe"
+import { forgetOwner, ownerAt } from "../platform/index.vibe"
 import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { type Job, answer, following, reacting, run, started, together } from "../runtime/index.vibe"
 import { From, createShelf, shelfChanges } from "../runtime/index.vibe"
@@ -184,11 +184,11 @@ export const record = effect {
   }
 }
 
-effect function samples(tape: Tape, owner?: string): void!!(Rec.Machine | NoteContent) {
+effect function samples(tape: Tape, visit: RecorderVisit): void!!Rec.Machine {
   const capture = try Rec.Machine
   let current = try capture.get()
   if (tape.recordingId === undefined || current.take === 0 || current.capture <= 0) return
-  if (owner !== undefined && numberOf("owner", owner) !== current.owner) return
+  if (!sameTake(current, visit)) return
   const cut = tape.segments ?? []
   const pending = Math.max(0, (tape.durationMs ?? 0) - cut.reduce((sum, one) => sum + one.durationMs, 0))
   for (let index = current.kept; index < cut.length; index += 1) {
@@ -198,13 +198,14 @@ effect function samples(tape: Tape, owner?: string): void!!(Rec.Machine | NoteCo
       try ignore(capture.send({ type: "tick", capture: current.capture, seconds: difference, level: 0 }, phone))
       current = try capture.get()
     }
-    if (current.capture === 0) break
+    if (!sameTake(current, visit)) return
     const kept = current.unsaved > 0
       ? (current.phase === "Stopping" && index === cut.length - 1 ? current.unsaved : Math.min(current.unsaved, elapsed))
       : 0
     if (kept <= 0 && current.phase === "Recording") break
     try ignore(capture.send({ type: "segmentKept", capture: current.capture, segment: index + 1, seconds: kept, ok: true }, phone))
     current = try capture.get()
+    if (!sameTake(current, visit)) return
   }
   const seconds = Math.ceil(pending / 1000) - current.unsaved
   if (current.phase === "Recording" && seconds > 0 && current.capture > 0) {
@@ -217,19 +218,20 @@ export effect function control(kind: "pause" | "resume" | "stop", take: number, 
   const recorder = try Rec.Machine
   const before = try recorder.get()
   if (before.take !== take || (visit !== undefined && !sameTake(before, visit))) return false
-  const tape = try currentTape(visit?.owner)
+  const tape = try currentTape(before.owner)
   const current = try recorder.get()
-  if (current.take !== take) return false
+  if (!sameTake(current, before)) return false
+  const id = try (try TakeRegistry).recordingFor(before.owner, take)
+  if (id !== undefined && tape?.recordingId !== undefined && tape.recordingId !== id) return false
   if (visit !== undefined) {
     const expected = kind === "pause" ? "recording" : "paused"
     const phase = kind === "pause" ? "Recording" : "Paused"
-    const id = try (try TakeRegistry).recordingFor(visit.owner, visit.take)
     if (kind === "stop" || visit.capture <= 0 || !sameTake(current, visit) || current.phase !== phase || current.ask !== "NoAsk"
       || current.calling || id === undefined || tape?.recordingId !== id || tape.state !== expected) return false
   }
-  if (tape !== undefined) try samples(tape)
+  if (tape !== undefined) try samples(tape, before)
   const event: Rec.Event = kind === "resume" ? { type: "resume", take, room: try room() } : { type: kind, take }
-  if (visit !== undefined && !sameTake(try recorder.get(), visit)) return false
+  if (!sameTake(try recorder.get(), before)) return false
   const accepted = recorder.send(event, From.owner) catch () => undefined
   if (accepted === undefined) return false
   if (visit === undefined) return undefined
@@ -257,36 +259,45 @@ effect function capture(fx: Extract<Rec.Effect, { readonly tag: "Captures" }>): 
     ? (device.start(try promise(() => ownerDigest(identity)), folderId) catch () => undefined)
     : existing.state === "recording" || overtaken ? existing
     : (device.command(mappedId, "Resume") catch () => undefined)
-  if (taken?.recordingId !== undefined) try takes.bind(state.owner, fx.take, taken.recordingId)
+  if (taken?.recordingId !== undefined) {
+    try takes.bind(state.owner, fx.take, taken.recordingId)
+    const after = try recorder.get()
+    if ((after.owner !== state.owner || after.take !== fx.take) && (taken.state === "recording" || taken.state === "paused")) {
+      try ignore(device.command(taken.recordingId, "End"))
+    }
+  }
   if (taken === undefined) try ignore(recorder.send({ type: "broke", capture: fx.capture }, phone))
 }
 
 effect function command(fx: Tells, visit: RecorderVisit): void!!(Scope | RecordingCommands) {
   const recorder = try Rec.Machine
   const motion = fx.command !== "End"
-  const tape = try currentTape(motion ? visit.owner : undefined)
+  if (!motion && visit.take === 0) return
+  const device = try NoteDevice
+  const registered = try (try TakeRegistry).recordingFor(visit.owner, visit.take)
+  const tape = !motion && registered !== undefined ? (device.status() catch () => undefined) : try currentTape(visit.owner)
   const results = try RecordingCommands
   if (tape === undefined || tape.recordingId === undefined) {
     if (motion) try results.finish(fx, false)
     return
   }
   const id = tape.recordingId
-  if (motion) {
-    const registered = try (try TakeRegistry).recordingFor(visit.owner, visit.take)
-    if (visit.capture !== fx.capture || !sameTake(try recorder.get(), visit) || (registered !== undefined && registered !== id)) {
-      try results.finish(fx, false)
-      return
-    }
+  const active = try recorder.get()
+  if (active.owner !== visit.owner || active.take !== visit.take || (registered !== undefined && registered !== id)
+    || (motion && (visit.capture !== fx.capture || active.capture !== visit.capture))) {
+    if (motion) try results.finish(fx, false)
+    return
   }
   const state = tape.state
-  const device = try NoteDevice
   const moved = fx.command === "Pause" && state === "paused" || fx.command === "Resume" && state === "recording" || fx.command === "End" && state === "stopped"
     ? tape : device.command(id, fx.command) catch () => undefined
   if (motion) try results.finish(fx, moved?.recordingId === id && moved.state === (fx.command === "Pause" ? "paused" : "recording")
     && sameTake(try recorder.get(), visit))
   if (moved === undefined) try ignore(recorder.send({ type: "broke", capture: fx.capture }, phone))
   else {
-    try samples(moved)
+    const after = try recorder.get()
+    if (after.owner !== visit.owner || after.take !== visit.take) return
+    try samples(moved, visit)
     if (fx.command === "End" && (moved.segments?.length ?? 0) === 0) try ignore(device.discard(id))
   }
 }
@@ -294,13 +305,15 @@ effect function command(fx: Tells, visit: RecorderVisit): void!!(Scope | Recordi
 effect function commitRecording(fx: Extract<Rec.Effect, { readonly tag: "Finishes" }>): Rec.Event!!Scope {
   const failed: Rec.Event = { type: "finished", ticket: fx.ticket, ok: false, known: true, note: 0 }
   const lost: Rec.Event = { ...failed, known: false }
+  try forgetOwner()
   const identity = ownerAt() catch () => ""
   if (identity === "" || numberOf("owner", identity) !== fx.owner) return failed
   const device = try NoteDevice
   const takes = try TakeRegistry
   const mappedId = try takes.recordingFor(fx.owner, fx.take)
-  let tape = try currentTape()
-  const id = tape?.recordingId ?? mappedId
+  let tape = try currentTape(fx.owner)
+  if (mappedId !== undefined && tape?.recordingId !== undefined && tape.recordingId !== mappedId) return failed
+  const id = mappedId ?? tape?.recordingId
   if (id === undefined) return failed
   if (tape !== undefined && tape.recordingId === id && (tape.state === "recording" || tape.state === "paused")) {
     const ended = device.command(id, "End") catch () => undefined
@@ -424,8 +437,13 @@ export effect function ownerRecords(owner: number): void!!Scope {
   const mic = try Mic.Machine
   const takes = try TakeRegistry
   try ignore(mic.send({ type: "ownerChanged", owner }, phone))
-  // spec/app/notes/recording.md, "Story: Another owner never hears my recording"
-  try ignore(recorder.send({ type: "ownerChanged", owner }, phone))
+  // spec/app/notes/recording.md, "When another owner takes the phone, the recorder ends any capture, leaves an unfinished recording on the phone for its owner, and lets go of everything"
+  const before = try recorder.get()
+  const retiring = before.capture > 0 && before.owner !== owner ? try takes.recordingFor(before.owner, before.take) : undefined
+  const changed = recorder.send({ type: "ownerChanged", owner }, phone) catch () => undefined
+  if (retiring !== undefined && changed !== undefined && Rec.told(changed.out, before.capture, "End")) {
+    try ignore((try NoteDevice).command(retiring, "End"))
+  }
   if (owner === 0) { try (try NoteDevice).retire(); return }
   try ignore(mic.send({ type: "reported", grant: try (try NoteDevice).permission() }, phone))
   const tape = try currentTape()
@@ -473,11 +491,12 @@ const updates = started(effect {
     if (identity === "" || tape.binding?.ownerDigest !== (try digestOf(identity))) return undefined
     const before = try recorder.get()
     const owner = numberOf("owner", identity)
-    if (before.owner === owner && before.take !== 0 && tape.recordingId !== undefined) {
-      const peak = tape.state === "recording" && tape.peak !== undefined ? Math.max(0, Math.min(1, tape.peak)) : undefined
-      try shown.tell(owner, before.take, tape.durationMs ?? 0, peak)
-    }
-    return identity
+    if (before.owner !== owner || before.take === 0 || tape.recordingId === undefined) return undefined
+    const mapped = try takes.recordingFor(owner, before.take)
+    if (mapped !== undefined && tape.recordingId !== mapped) return undefined
+    const peak = tape.state === "recording" && tape.peak !== undefined ? Math.max(0, Math.min(1, tape.peak)) : undefined
+    try shown.tell(owner, before.take, tape.durationMs ?? 0, peak)
+    return before
   }
   const apart = (tape: Tape, phase: Rec.Phase) => tape.state === "paused" && phase === "Recording" || tape.state === "recording" && phase === "Paused"
   /**
@@ -488,18 +507,19 @@ const updates = started(effect {
    */
   let agreed: Tape | undefined
   const report = effect (tape: Tape) => {
-    const owner = try project(tape)
-    if (owner === undefined) return
+    const visit = try project(tape)
+    if (visit === undefined) return
     const moved = agreed !== undefined && agreed.recordingId === tape.recordingId && agreed.state !== tape.state
-    try samples(tape, owner)
+    try samples(tape, visit)
     const state = try recorder.get()
-    if (tape.state === "stopped" && (state.phase === "Recording" || state.phase === "Paused")) {
+    if (!sameTake(state, visit)) return
+    const mapped = try takes.recordingFor(state.owner, state.take)
+    const owned = tape.recordingId !== undefined && tape.recordingId === mapped
+    if (owned && tape.state === "stopped" && (state.phase === "Recording" || state.phase === "Paused")) {
       if (tape.stopReason === "user" || tape.stopReason === "done") try ignore(recorder.send({ type: "stop", take: state.take }, From.owner))
       else try ignore(recorder.send({ type: "broke", capture: state.capture }, phone))
       return
     }
-    const mapped = try takes.recordingFor(state.owner, state.take)
-    const owned = tape.recordingId !== undefined && tape.recordingId === mapped
     if (owned && moved && tape.state === "paused" && state.phase === "Recording") {
       try ignore(recorder.send({ type: "phonePaused", take: state.take }, phone))
     } else if (owned && (moved || state.recovered) && tape.state === "recording" && state.phase === "Paused") {

@@ -1,0 +1,78 @@
+// spec/app/settings/paymentCards.md, "Story: Manage saved payment cards from Password manager"; spec/app/settings/paymentCards.md, "Card metadata is loaded only while the vault is unlocked and in front, and every action binds to the current visit"
+import * as Facts from "../../gen/app__settings__facts.effect.vibe"
+import * as PaymentCards from "../../gen/app__settings__paymentCards.effect.vibe"
+import { SystemSettings, type SavedPaymentCardSummary } from "../platform/index.vibe"
+import { passwordPageVisible } from "./passwords.vibe"
+import { Time, answer, contained, reacting, started, together } from "../runtime/index.vibe"
+
+effect function current(visit: number) {
+  if (!(try passwordPageVisible())) return false
+  const vault = try (try Facts.Machine).get()
+  const cards = try (try PaymentCards.Machine).get()
+  return cards.visit === visit && cards.unlocked && cards.front && Facts.canVaultCreate(vault, try (try Time).now())
+}
+
+function toCardRow(card: SavedPaymentCardSummary): PaymentCards.CardRow {
+  return {
+    id: card.id,
+    revision: card.revision,
+    label: card.label,
+    brand: card.brand,
+    last4: card.last4,
+    expiryMonth: card.expiryMonth,
+    expiryYear: card.expiryYear,
+  }
+}
+
+effect function loadCards(visit: number) {
+  const listCards = (try SystemSettings).passwordVault()?.listCards
+  const failed: PaymentCards.Event = { type: "cardsLoaded", visit, rows: [], ok: false }
+  if (listCards === undefined || !(try current(visit))) return failed
+  const cards = timeout(tryPromise(() => listCards()), "10 seconds") catch () => undefined
+  if (cards === undefined || !(try current(visit)) || new Set(cards.map((card) => card.id)).size !== cards.length) return failed
+  return { type: "cardsLoaded", visit, rows: cards.map(toCardRow), ok: true } as const
+}
+
+effect function editCard(visit: number, input?: { readonly entryId: string; readonly expectedRevision: number }) {
+  const openCardEditor = (try SystemSettings).passwordVault()?.openCardEditor
+  if (openCardEditor === undefined || !(try current(visit))) return { type: "finishCardAction", visit, result: "OutcomeFailed" } as const
+  const editorResult = tryPromise(() => openCardEditor(input)) catch () => undefined
+  const result = editorResult === undefined || !(try current(visit)) ? "OutcomeFailed" : editorResult.status === "saved" ? "OutcomeSaved" : "OutcomeQuiet"
+  return { type: "finishCardAction", visit, result } as const
+}
+
+effect function deleteCard(visit: number, id: string, revision: number) {
+  const removeCard = (try SystemSettings).passwordVault()?.removeCard
+  if (removeCard === undefined || !(try current(visit))) return { type: "finishCardAction", visit, result: "OutcomeFailed" } as const
+  const removed = effect {
+    try tryPromise(() => removeCard(id, revision))
+    return true
+  } catch () => false
+  return { type: "finishCardAction", visit, result: removed && (try current(visit)) ? "OutcomeRemoved" : "OutcomeFailed" } as const
+}
+
+function carry(fx: PaymentCards.CardEffect) {
+  return match (fx) {
+    when { tag: "LoadCards", let visit }: answer(`load payment cards ${visit}`, loadCards(visit), { type: "cardsLoaded", visit, rows: [], ok: false } as const);
+    when { tag: "OpenNewCardEditor", let visit }: answer(`new payment card ${visit}`, editCard(visit), { type: "finishCardAction", visit, result: "OutcomeFailed" } as const);
+    when { tag: "OpenEditCardEditor", let visit, let id, let revision }: answer(`edit payment card ${visit}`, editCard(visit, { entryId: id, expectedRevision: revision }), { type: "finishCardAction", visit, result: "OutcomeFailed" } as const);
+    when { tag: "RemoveSavedCard", let visit, let id, let revision }: answer(`remove payment card ${visit}`, deleteCard(visit, id, revision), { type: "finishCardAction", visit, result: "OutcomeFailed" } as const);
+  }
+}
+
+const vaultSync = started(Effect.scoped(effect {
+  const facts = try Facts.Machine
+  const cards = try PaymentCards.Machine
+  const sync = effect (state: Facts.Facts) => {
+    const unlocked = state.vault.phase === "VaultReady"
+    const front = state.vault.front
+    const current = try cards.get()
+    if (PaymentCards.canSyncVault(current, unlocked, front)) {
+      try contained(cards.send({ type: "syncVault", unlocked, front }), "sync payment cards vault")
+    }
+  }
+  try sync(try facts.get())
+  try Stream.runForEach(facts.changes, sync)
+}), "payment cards vault sync")
+
+export const paymentCardControls = together(reacting(PaymentCards, { carry }), vaultSync)

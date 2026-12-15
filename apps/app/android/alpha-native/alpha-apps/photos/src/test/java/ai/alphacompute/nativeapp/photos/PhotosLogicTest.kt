@@ -850,4 +850,57 @@ class PhotosLogicTest {
         assertFalse(PhotosAgentOpenHandler.apply(emptyStore, missingNewest))
         assertEquals("NotFound", notFoundErr)
     }
+
+    // spec/app/photos/index.md, "Story: Browse the library"
+    @Test
+    fun agentFilterClearsStaleSearchAndNeverReturnsCountInReceipt() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+
+        var response: String? = null
+        val filterQuery = VerifiedAgentOpen(
+            uri = "alpha://photos/all?q=Screenshot",
+            claimId = "p-filter-q",
+            ticket = 1,
+            nonce = "n-fq",
+            payload = null,
+            replySink = { _, _, json, _ -> response = json },
+        )
+        assertTrue(PhotosAgentOpenHandler.apply(store, filterQuery))
+        assertEquals("""{"view":"photos","tab":"all"}""", response)
+        assertTrue(store.uiState.value.searchExpanded)
+        assertEquals("Screenshot", store.uiState.value.searchQuery)
+        assertEquals(listOf(3L), store.uiState.value.visibleItems.map { it.id })
+
+        store.setToolsOpen(true)
+        val filterVideos = VerifiedAgentOpen(
+            uri = "alpha://photos/videos",
+            claimId = "p-filter-vid",
+            ticket = 2,
+            nonce = "n-fv",
+            payload = null,
+            replySink = { _, _, json, _ -> response = json },
+        )
+        assertTrue(PhotosAgentOpenHandler.apply(store, filterVideos))
+        assertEquals("""{"view":"photos","tab":"videos"}""", response)
+        assertEquals(PhotosTab.VIDEOS, store.uiState.value.selectedTab)
+        assertEquals("", store.uiState.value.searchQuery)
+        assertFalse(store.uiState.value.searchExpanded)
+        assertFalse(store.uiState.value.toolsOpen)
+        assertEquals(listOf(2L), store.uiState.value.visibleItems.map { it.id })
+
+        val clearAll = VerifiedAgentOpen(
+            uri = "alpha://photos/all",
+            claimId = "p-filter-all",
+            ticket = 3,
+            nonce = "n-fa",
+            payload = null,
+            replySink = { _, _, json, _ -> response = json },
+        )
+        assertTrue(PhotosAgentOpenHandler.apply(store, clearAll))
+        assertEquals("""{"view":"photos","tab":"all"}""", response)
+        assertEquals(PhotosTab.ALL, store.uiState.value.selectedTab)
+        assertEquals(3, store.uiState.value.visibleItems.size)
+    }
 }

@@ -69,7 +69,7 @@ import { Said } from "../src/notices/toasts.vibe";
 import { button, closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
-import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 
 underAct();
 afterEach(closeAll);
@@ -103,6 +103,8 @@ describe("the toasts", () => {
     });
     await later(alpha, 30_000);
     expect(toast()).toContain("Deleted Lunch");
+    const undo = button("Undo");
+    expect(undo && isScreenTargetProtected(undo)).toBe(true);
 
     // spec/app/notices/toasts.md, "Tapping Undo passes the tap on once, naming the change of the toast showing, and the next toast waiting is shown"
     await press("Undo");
@@ -136,6 +138,19 @@ describe("the toasts", () => {
     await drawn(() => alpha.runtime.runPromise(say("Copied inside dialog")));
     await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.shownIn === 1);
     expect(dialog?.querySelector("[data-alpha-toast-region]")?.textContent).toBe("Copied inside dialog");
+    await drawn(() => alpha.runtime.runPromise(offer("Deleted Dinner", "notes", 3, Effect.sync(() => { undone += 1; }))));
+    await drawn(() => alpha.runtime.runPromise(keep("Recording interrupted", "camera", 2)));
+    await until(alpha, alpha.runtime, Toasts, (t) => t.current.undo && t.shownIn === 1 && t.kept.length === 1);
+    expect(dialog?.textContent).toContain("Deleted Dinner");
+    expect(dialog?.textContent).toContain("Recording interrupted");
+    const front = seeScreen(document);
+    expect(front?.controls.map(({ control }) => control.label)).toEqual(["Cancel", "Discard"]);
+    expect(front?.text).toBe("Discard the draft?");
+    await press("Undo");
+    await until(alpha, alpha.runtime, Toasts, (t) => !t.current.undo);
+    expect(undone).toBe(2);
+    await press("Dismiss Recording interrupted");
+    await until(alpha, alpha.runtime, Toasts, (t) => t.kept.length === 0);
     await drawn(() => alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "closeLayer", id: "confirm" }))));
     await drawn(() => asking.unmount());
   });

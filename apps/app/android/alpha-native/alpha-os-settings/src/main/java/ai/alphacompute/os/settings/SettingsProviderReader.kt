@@ -22,6 +22,7 @@ internal enum class SettingsProviderReader {
             packageName: String,
             packageUid: Int,
             suiteSigned: Boolean,
+            solePackage: Boolean,
             systemUser: Boolean,
             preinstalled: Boolean,
             platformSigned: Boolean,
@@ -30,7 +31,7 @@ internal enum class SettingsProviderReader {
             if (packageName == PROVISION_PACKAGE) {
                 return PROVISION.takeIf { systemUser && preinstalled && platformSigned }
             }
-            if (!suiteSigned) return null
+            if (!suiteSigned || !solePackage) return null
             return when (packageName) {
                 AlphaThemeContract.SETTINGS_PACKAGE -> SETTINGS
                 AlphaIpcContract.CORE_PACKAGE -> CORE
@@ -56,6 +57,7 @@ internal fun ContentProvider.settingsReader(context: Context): SettingsProviderR
         packageUid = app.uid,
         suiteSigned = !provision &&
             packages.checkSignatures(Process.myUid(), callerUid) == PackageManager.SIGNATURE_MATCH,
+        solePackage = !provision && packages.getPackagesForUid(callerUid)?.singleOrNull() == name,
         systemUser = provision && context.getSystemService(UserManager::class.java)?.isSystemUser == true,
         preinstalled = app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0,
         platformSigned = provision && packages.checkSignatures("android", name) == PackageManager.SIGNATURE_MATCH,

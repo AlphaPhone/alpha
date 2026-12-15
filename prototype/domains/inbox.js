@@ -3,16 +3,19 @@ const P = (window.AlphaProto = window.AlphaProto || {});
 const { ui, icon } = P;
 const { esc } = ui;
 
-const FOLDERS = [
+const PRIMARY_FOLDERS = [
   ["Incoming", "Inbox"],
-  ["Starred", "Starred"],
   ["Sent", "Sent"],
+  ["Archived", "Archive"],
+];
+const MORE_FOLDERS = [
+  ["Starred", "Starred"],
+  ["AllMail", "All mail"],
   ["DraftsFolder", "Drafts"],
-  ["AllMail", "All Mail"],
-  ["Archived", "Archived"],
   ["Spam", "Spam"],
   ["Trashed", "Trash"],
 ];
+const FOLDERS = [...PRIMARY_FOLDERS, ...MORE_FOLDERS];
 
 const OP_LABELS = {
   Archive: "Archive",
@@ -59,6 +62,7 @@ function createInboxState() {
       searchOpen: false,
       query: "",
       optionsOpen: false,
+      foldersOpen: false,
       selecting: false,
       chosenIds: [],
       asideIds: [],
@@ -371,11 +375,26 @@ function renderComposer(S) {
   </div>`;
 }
 
-function renderMessageView(S, mail) {
-  const I = S.inbox;
+function threadMessage(I, mail) {
   const thread = mail.thread || [{ sender: senderName(mail.from), time: mail.time, body: mail.body }];
   const pos = Math.min(Math.max(0, I.threadPos), thread.length - 1);
-  const current = thread[pos];
+  return { thread, pos, current: thread[pos] };
+}
+
+P.selectedInboxMail = (S) => {
+  const I = S.inbox;
+  if (S.view !== "Inbox" || !S.account.signedIn || S.scenario === "signed-out" || S.account.sheetOpen ||
+      I.composeOpen || !activeAccount(S)?.grant.read || (I.messageFault && I.messageFault !== "fromPhone")) return null;
+  const mail = I.mails.find((m) => m.id === I.openId && m.account === I.selectedAccount);
+  if (!mail) return null;
+  const { pos, current } = threadMessage(I, mail);
+  return { account: mail.account, id: mail.id, pos, subject: mail.subject || "(no subject)",
+    sender: current.sender || senderName(mail.from), to: (mail.to || []).join(", "), body: current.body };
+};
+
+function renderMessageView(S, mail) {
+  const I = S.inbox;
+  const { thread, pos, current } = threadMessage(I, mail);
   const imagesShown = I.imagesShownIds.includes(mail.id);
   const replyAllCount = new Set([...(mail.to || []), ...(mail.cc || [])].map((x) => x.toLowerCase())).size;
 
@@ -491,7 +510,7 @@ function renderMessageView(S, mail) {
             id: `inbox-att-row-${i}`,
           })).join("")}
         </div>` : ""}
-        <div style="white-space:pre-line;font-size:var(--text-prose);line-height:var(--leading-message);padding:0.25rem 0.125rem" data-proto-id="inbox-msg-body">${esc(current.body)}</div>
+        <div style="white-space:pre-line;font-size:var(--text-prose);line-height:var(--leading-message);padding:0.25rem 0.125rem" data-proto-id="inbox-msg-body" data-screen-withheld>${esc(current.body)}</div>
         ${mail.links && mail.links.length ? `<div style="display:flex;flex-direction:column;gap:0.25rem" data-proto-id="inbox-msg-links">
           <span class="list-heading" style="padding-left:0">Links (reviewed before opening)</span>
           ${mail.links.map((lk, i) => `<button type="button" class="list-row" style="border-radius:var(--radius-md);background:var(--secondary)" data-act="inbox-review-link" data-id="${esc(mail.id)}" data-idx="${i}" data-proto-id="inbox-link-${i}">
@@ -503,7 +522,9 @@ function renderMessageView(S, mail) {
           ${ui.button({ label: "Reply", icon: "reply", variant: "primary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Reply", ...ui.native("Reply") }, id: "inbox-reply-btn" })}
           ${replyAllCount > 1 ? ui.button({ label: "Reply all", icon: "reply", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "ReplyAll", ...ui.native("Reply all") }, id: "inbox-reply-all-btn" }) : ""}
           ${ui.button({ label: "Forward", icon: "forward", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Forward", ...ui.native("Forward") }, id: "inbox-forward-btn" })}
-          ${ui.button({ label: "Ask Alpha", icon: "sparkles", variant: "outline", size: "sm", act: "inbox-ask-alpha", attrs: { "data-id": mail.id }, id: "inbox-ask-alpha-btn" })}
+          ${ui.button({ label: "Ask Alpha", icon: "sparkles", variant: "outline", size: "sm", act: "inbox-ask-alpha",
+            attrs: { "data-id": mail.id, "data-story": 'spec/app/inbox/message.md, "Story: Ask Alpha about a message"', "data-quint": "askAlpha" },
+            id: "inbox-ask-alpha-btn" })}
         </div>
       </div>
     </div>
@@ -533,8 +554,11 @@ function renderInbox(S) {
 
   const available = P.nativeSuite && !signedOut && !isLoading && !isOffline && Boolean(acc) && !I.selecting && I.selectedAccount !== 0;
   const native = (name) => ui.native(available && name);
+  const folderAction = { "data-story": 'spec/app/inbox/index.md, "Story: See my mail"', "data-quint": "chooseFolder" };
+  const selected = MORE_FOLDERS.find(([id]) => id === I.folder)?.[1];
+  const folders = P.nativeSuite ? FOLDERS : PRIMARY_FOLDERS;
   const unreadAction = I.unreadOnly ? "Show all mail" : "Unread only";
-  const q = (P.nativeSuite ? I.submittedQuery || "" : I.query).trim().toLowerCase();
+  const q = (I.submittedQuery || "").trim().toLowerCase();
   const visibleMails = (isEmpty || signedOut || !acc || spamOrTrashUnavailable) ? [] : I.mails.filter((m) => {
     if (m.account !== acc.id || I.asideIds.includes(m.id)) return false;
     const folderOk = I.folder === "AllMail" ? m.folder !== "Trashed" && m.folder !== "Spam"
@@ -558,7 +582,7 @@ function renderInbox(S) {
           <input class="search-input" type="search" aria-label="Search mail" placeholder="Search mail" value="${esc(I.query)}" data-input="inbox-query" data-enter="inbox-submit-query"${available ? ' data-native-control="Search mail"' : ""} data-proto-id="inbox-search-input" />
         </div>
         ${I.query ? ui.iconBtn({ icon: "x", ariaLabel: "Clear search", act: "inbox-clear-query", id: "inbox-search-clear", attrs: native("Clear search") }) : ""}
-        ${(available || signedOut) && I.query.trim() ? ui.iconBtn({ icon: "search", ariaLabel: "Search", act: "inbox-submit-query", attrs: native("Search"), id: "inbox-submit-search" }) : ""}
+        ${I.query.trim() ? ui.iconBtn({ icon: "search", ariaLabel: "Search", act: "inbox-submit-query", attrs: available ? native("Search") : { "data-screen-withheld": "true" }, id: "inbox-submit-search" }) : ""}
       </header>`
     : ui.header({
         title: "Inbox",
@@ -689,7 +713,7 @@ function renderInbox(S) {
       const shelfHtml = shelfRows.map((d) => {
         const picked = I.shelfChosenIds.includes(d.id);
         const label = d.to.length ? `Draft to ${d.to.join(", ")}` : "Draft (no recipients)";
-        return `<div class="mail-row-wrap" data-proto-id="inbox-shelf-row-${esc(d.id)}">
+        return `<div class="mail-row-wrap" data-screen-withheld data-proto-id="inbox-shelf-row-${esc(d.id)}">
           <button type="button" class="mail-row${picked ? " selected" : ""}" data-act="${I.selecting ? "inbox-shelf-toggle-pick" : "inbox-resume-shelf"}" data-id="${esc(d.id)}" data-proto-id="inbox-shelf-open-${esc(d.id)}">
             <span>${I.selecting ? icon(picked ? "checkCircle" : "info", "ico-xs") : ""}</span>
             <span style="min-width:0;display:flex;flex-direction:column;gap:0.125rem">
@@ -702,13 +726,16 @@ function renderInbox(S) {
         </div>`;
       }).join("");
 
-      const mailsHtml = visibleMails.map((m) => {
+      const mailsHtml = visibleMails.map((m, index) => {
         const picked = I.chosenIds.includes(m.id);
+        const rowAction = I.selecting ? "data-screen-withheld" :
+          `data-story='spec/app/inbox/message.md, "Story: Read a message"' data-quint="open" ` +
+          (isLoading || isOffline || !acc?.grant.read ? "data-screen-withheld" : `data-screen-label="Open email in position ${index + 1}"`);
         const rowSender = I.folder === "Sent"
           ? `To: ${(m.to || []).join(", ") || "(no recipients)"}`
           : senderName(m.from);
         return `<div class="mail-row-wrap" data-proto-id="mail-row-${esc(m.id)}">
-          <button type="button" class="mail-row${m.unread ? " unread" : ""}${picked ? " selected" : ""}" data-act="${I.selecting ? "inbox-toggle-pick" : "inbox-open-msg"}" data-id="${esc(m.id)}" data-proto-id="mail-open-${esc(m.id)}">
+          <button type="button" class="mail-row${m.unread ? " unread" : ""}${picked ? " selected" : ""}" ${rowAction} data-act="${I.selecting ? "inbox-toggle-pick" : "inbox-open-msg"}" data-id="${esc(m.id)}" data-proto-id="mail-open-${esc(m.id)}">
             <span>${I.selecting ? icon(picked ? "checkCircle" : "info", "ico-xs") : m.unread ? `<span class="mail-unread-dot" aria-label="Unread"></span>` : ""}</span>
             <span style="min-width:0;display:flex;flex-direction:column;gap:0.125rem">
               <span class="mail-sender">${esc(rowSender)}</span>
@@ -723,7 +750,7 @@ function renderInbox(S) {
               </span>
             </span>
           </button>
-          ${!I.selecting && I.folder === "Incoming" ? ui.iconBtn({ icon: "archive", ariaLabel: `Archive ${m.subject}`, act: "inbox-review-change", attrs: { "data-kind": "Archive", "data-ids": m.id }, id: `mail-swipe-archive-${m.id}` }) : ""}
+          ${!I.selecting && I.folder === "Incoming" ? ui.iconBtn({ icon: "archive", ariaLabel: `Archive ${m.subject}`, act: "inbox-review-change", attrs: { "data-kind": "Archive", "data-ids": m.id, "data-screen-withheld": "true" }, id: `mail-swipe-archive-${m.id}` }) : ""}
         </div>`;
       }).join("");
 
@@ -803,7 +830,16 @@ function renderInbox(S) {
     ${available && I.unreadOnly ? ui.button({ label: "Clear unread filter", act: "inbox-unread", attrs: native("Clear unread filter"), variant: "ghost" }) : ""}
     ${selectBar}
     ${!I.searchOpen && !signedOut && I.selectedAccount !== 0 ? `<div class="chip-row" data-proto-id="inbox-folder-bar">
-      ${FOLDERS.map(([k, label]) => ui.chip({ label, active: I.folder === k, act: "inbox-folder", attrs: { "data-folder": k, ...native(k === "Archived" ? "Archive" : k !== "Spam" && label) }, id: `inbox-folder-${k.toLowerCase()}` })).join("")}
+      ${folders.map(([k, label]) => ui.chip({ label,
+        active: I.folder === k, act: "inbox-folder", attrs: { "data-folder": k, ...folderAction, ...native(k !== "Spam" && label) },
+        id: `inbox-folder-${k.toLowerCase()}` })).join("")}
+      ${P.nativeSuite ? "" : ui.chip({ label: selected || "More", act: "inbox-more-folders", active: Boolean(selected), icon: "chevronDown",
+        attrs: { "aria-label": selected ? selected + ", more folders" : "More folders", "aria-expanded": String(I.foldersOpen), "aria-haspopup": "menu" } })}
+    </div>` : ""}
+    ${I.foldersOpen ? `<div role="menu" aria-label="Mail folders" class="mail-options-menu" data-proto-id="inbox-folder-menu">
+      ${MORE_FOLDERS.map(([id, label]) => `<button type="button" role="menuitemradio" aria-checked="${id === I.folder}" class="mail-menu-item"
+        data-act="inbox-folder" data-folder="${id}" data-story='spec/app/inbox/index.md, "Story: See my mail"' data-quint="chooseFolder"
+        ${id === I.folder ? "data-screen-withheld" : ""} ${!I.searchableSpamTrash && ["Spam","Trashed"].includes(id) ? "disabled" : ""}>${label}</button>`).join("")}
     </div>` : ""}
     <div class="screen-scroll">${body}</div>
     ${changeReviewSheet}
@@ -853,7 +889,9 @@ P.registerDomain("inbox", {
 
   actions: {
     "inbox-open-account": openInboxAccount,
+    "inbox-more-folders": (S) => { S.inbox.optionsOpen = false; S.inbox.foldersOpen = !S.inbox.foldersOpen; },
     "inbox-folder": (S, el) => {
+      S.inbox.foldersOpen = false;
       S.inbox.folder = el.dataset.folder;
       if (S.inbox.folder !== "Incoming") S.inbox.unreadOnly = false;
       S.inbox.selecting = false;
@@ -861,7 +899,7 @@ P.registerDomain("inbox", {
       S.inbox.shelfChosenIds = [];
       S.inbox.optionsOpen = false;
     },
-    "inbox-open-search": (S) => { S.inbox.searchOpen = true; S.inbox.selecting = false; S.inbox.optionsOpen = false; },
+    "inbox-open-search": (S) => { S.inbox.searchOpen = true; S.inbox.selecting = false; S.inbox.optionsOpen = false; S.inbox.foldersOpen = false; },
     "inbox-close-search": (S) => { S.inbox.searchOpen = false; S.inbox.query = ""; S.inbox.submittedQuery = ""; },
     "inbox-submit-query": (S) => {
       if (!S.inbox.query.trim()) return;
@@ -869,8 +907,8 @@ P.registerDomain("inbox", {
       S.inbox.submittedQuery = S.inbox.query;
     },
     "inbox-unread": (S) => { S.inbox.unreadOnly = !S.inbox.unreadOnly; S.inbox.optionsOpen = false; },
-    "inbox-clear-query": (S) => { S.inbox.query = ""; },
-    "inbox-toggle-options": (S) => { S.inbox.optionsOpen = !S.inbox.optionsOpen; },
+    "inbox-clear-query": (S) => { S.inbox.query = ""; S.inbox.submittedQuery = ""; },
+    "inbox-toggle-options": (S) => { S.inbox.foldersOpen = false; S.inbox.optionsOpen = !S.inbox.optionsOpen; },
     "inbox-refresh": (S, el, ctx) => {
       S.inbox.optionsOpen = false;
       S.inbox.listNotice = null;
@@ -968,11 +1006,6 @@ P.registerDomain("inbox", {
       ctx.showToast(`Saved ${name} to Files`);
     },
     "inbox-att-gmail": (S, el, ctx) => { S.inbox.attachmentReview = null; ctx.showToast("Opened attachment in Gmail"); },
-    "inbox-ask-alpha": (S, el) => {
-      const m = S.inbox.mails.find((x) => x.id === el.dataset.id);
-      S.assistantDetent = "Sheet";
-      if (m && typeof S.assistantDraft === "string") S.assistantDraft = `Summarize "${m.subject}"`;
-    },
 
     // Reviewed mailbox operations (Archive/Trash/Restore/Star/MarkRead) with Undo window
     "inbox-review-change": (S, el) => {
@@ -1205,7 +1238,7 @@ P.registerDomain("inbox", {
 
   scenarios: {
     "signed-out": (S) => { S.inbox = createInboxState().inbox; syncInboxBadge(S); },
-    "*": (S) => { S.inbox.optionsOpen = false; syncInboxBadge(S); },
+    "*": (S) => { S.inbox.optionsOpen = false; S.inbox.foldersOpen = false; syncInboxBadge(S); },
   },
 
   onBack: (S) => {
@@ -1222,7 +1255,8 @@ P.registerDomain("inbox", {
     if (I.composeOpen) { I.composeOpen = false; return true; }
     if (I.openId) { I.openId = null; return true; }
     if (I.optionsOpen) { I.optionsOpen = false; return true; }
-    if (I.searchOpen) { I.searchOpen = false; I.query = ""; return true; }
+    if (I.foldersOpen) { I.foldersOpen = false; return true; }
+    if (I.searchOpen) { I.searchOpen = false; I.query = ""; I.submittedQuery = ""; return true; }
     if (I.selecting) { I.selecting = false; I.chosenIds = []; I.shelfChosenIds = []; return true; }
     return false;
   },

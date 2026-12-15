@@ -14,6 +14,7 @@ import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
 import android.app.Application;
 import android.content.ContentProvider;
@@ -322,6 +323,14 @@ public final class AlphaOgOverlayDockTest {
         assertNotEquals(30f, opticalCenter, 0.5f);
         assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(0f, -30f, 60f), 0.001f);
         assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(36f, 0f, 60f), 0.001f);
+        assertEquals(1_800L, AlphaOverlayMotion.SWEEP_DURATION_MS);
+        int dimmed = AlphaShimmerLabelView.blendShimmerBaseColor(0xFF000000, 0xFFFFFFFF);
+        int channel = (dimmed >>> 16) & 0xFF;
+        assertTrue("Expected subtle ~54% highlight veil, got " + channel, channel >= 130 && channel <= 145);
+        float startTx = AlphaShimmerLabelView.computeShimmerTranslateX(200f, 0f);
+        float endTx = AlphaShimmerLabelView.computeShimmerTranslateX(200f, 1f);
+        assertTrue(startTx < -100f);
+        assertTrue(endTx > 400f);
     }
 
     @Test
@@ -329,6 +338,7 @@ public final class AlphaOgOverlayDockTest {
         List<String> calls = new ArrayList<>();
         VoiceStateRecorder listener = new VoiceStateRecorder();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             if ("startRecording".equals(method)) {
                 try {
@@ -493,6 +503,7 @@ public final class AlphaOgOverlayDockTest {
 
             controller.collapseSheet();
             assertEquals(View.VISIBLE, dockCancel.getVisibility());
+            assertFalse(controller.debugDockView().findViewById(R.id.alpha_overlay_chat_actions).isShown());
             assertTrue(controller.isTurnInFlight());
             assertTrue(controller.isPillShimmerActive());
 
@@ -513,21 +524,88 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
-    // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Story: Go where the conversation takes me"
-    @Test
-    public void talkHoldsOnlyTheVisibleWindowAndCannotResumeFromAStalePlaybackCallback() throws Exception {
+    private AlphaFloatingOverlayController prepareTalkDock() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
         Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
         var controller = AlphaFloatingOverlayController.shared(app);
-        var client = controller.chatClientForTest();
         controller.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             if ("startRecording".equals(method)) resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
             else if ("cancelRecording".equals(method) || "stopPlayback".equals(method)) resolve.accept(new JSONObject());
             return true;
         });
+        return controller;
+    }
+
+    private void closeTalkDock(AlphaFloatingOverlayController controller) {
+        controller.chatClientForTest().stopActiveVoiceSession();
+        controller.onVoiceState(false, "");
+        controller.setSpeechDispatchForTest(null);
+        controller.collapseToPill();
+        controller.detachFallbackService(app);
+        drainFrame();
+        ShadowSettings.setCanDrawOverlays(false);
+        ShadowChoreographer.reset();
+    }
+
+    private static void assertDockStopReceipt(AlphaFloatingOverlayController controller, String expected) {
+        var output = new java.io.StringWriter();
+        controller.dumpState(new java.io.PrintWriter(output));
+        assertFalse(output.toString().contains("private"));
+        if (BuildConfig.DEBUG) assertTrue(output.toString().contains("dockStopPending=" + expected));
+        else assertFalse(output.toString().contains("dockStopPending="));
+    }
+
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    @Config(shadows = AlphaOverlayChatClientVoiceTest.FrameworkResultReceiver.class)
+    public void dockStopRecordsOnlyTheCurrentHandoffAtTheClick() {
+        var controller = prepareTalkDock();
+        var client = controller.chatClientForTest();
+        try {
+            controller.attachFallbackService(app);
+            controller.onForegroundWindowChanged("ai.alphacompute.native.notes", "NotesActivity", false, false);
+            drainPlacementSettle();
+            for (boolean pending : List.of(true, false)) {
+                var prefix = new AlphaVoiceContinuation.Sender(() -> {});
+                controller.continueVoiceFromHandoff("native-assistant", "", "", false, prefix.transport(),
+                    false, () -> true, () -> true);
+                drainFrame();
+                assertTrue(client.recorderStarted());
+                assertTrue(client.handoffPending());
+                assertDockStopReceipt(controller, "none");
+                if (!pending) {
+                    prefix.complete("private prefix");
+                    drainFrame();
+                    assertTrue(client.handoffConfirmed());
+                }
+                assertEquals(pending, client.handoffPending());
+                var stop = controller.debugDockView().findViewById(R.id.alpha_overlay_cancel_control);
+                assertEquals(View.VISIBLE, stop.getVisibility());
+                assertTrue(stop.performClick());
+                if (pending) prefix.complete("late private prefix");
+                drainFrame();
+                assertTrue(client.recorderReleased());
+                assertFalse(client.handoffPending());
+                assertFalse(client.handoffConfirmed());
+                assertDockStopReceipt(controller, Boolean.toString(pending));
+            }
+            controller.onResidentChanged();
+            drainFrame();
+            assertDockStopReceipt(controller, "none");
+        } finally {
+            closeTalkDock(controller);
+        }
+    }
+
+    // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    public void talkHoldsOnlyTheVisibleWindowAndCannotResumeFromAStalePlaybackCallback() throws Exception {
+        var controller = prepareTalkDock();
+        var client = controller.chatClientForTest();
         try {
             controller.attachFallbackService(app);
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
@@ -579,14 +657,7 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertFalse(controller.debugDockView().getKeepScreenOn());
         } finally {
-            client.stopActiveVoiceSession();
-            controller.onVoiceState(false, "");
-            controller.setSpeechDispatchForTest(null);
-            controller.collapseToPill();
-            controller.detachFallbackService(app);
-            drainFrame();
-            ShadowSettings.setCanDrawOverlays(false);
-            ShadowChoreographer.reset();
+            closeTalkDock(controller);
         }
     }
 
@@ -661,8 +732,9 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlayAutoHidesOnWelcomeActivityAndSetupWizardAndRestoresOnExit() {
+    public void setupSurfacesIncludeWelcomeAndProvisioningButExcludeOrdinarySettings() {
         assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
             "ai.alphacompute.os.settings",
             "ai.alphacompute.os.settings.AlphaWelcomeActivity"
@@ -687,7 +759,11 @@ public final class AlphaOgOverlayDockTest {
             "com.android.launcher3",
             "Launcher"
         ));
+    }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void floatingOverlayAutoHidesOnWelcomeActivityAndSetupWizardAndRestoresOnExit() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -769,8 +845,9 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlaySuppressesDuringIncompleteUserSetupAndIncompleteOobeStatus() {
+    public void setupStateDistinguishesUnknownSettingsFromAnOrdinaryApp() {
         assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
             "com.android.launcher3",
             "Launcher",
@@ -807,7 +884,11 @@ public final class AlphaOgOverlayDockTest {
             false,
             false
         ));
+    }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void floatingOverlaySuppressesDuringIncompleteUserSetupAndIncompleteOobeStatus() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -917,6 +998,47 @@ public final class AlphaOgOverlayDockTest {
             controller.resetCustomPosition();
             controller.detachFallbackService(app);
             drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void androidSetupCompletionRestoresTheColdFallbackWithoutReplayingAssist() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(app.getSystemService(android.os.UserManager.class)).setUserForeground(true);
+        var resolver = app.getContentResolver();
+        var setup = AlphaFloatingOverlayController.SETTING_USER_SETUP_COMPLETE;
+        Settings.Secure.putInt(resolver, setup, 0);
+        var controller = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            controller.chatClientForTest().configureAgentForTest(() -> null, () -> {}, ready -> () -> {}, 15_000L, 200L);
+            controller.attachFallbackService(app);
+            controller.expandFromAssist("gesture", null, true);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+            assertFalse(controller.hasPendingExpand());
+            assertFalse(controller.chatClientForTest().isVoiceActivityActive());
+
+            // Android completes after Alpha. No service restart, unlock or window report follows.
+            Settings.Secure.putInt(resolver, setup, 1);
+            resolver.notifyChange(Settings.Secure.getUriFor(setup), null);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.chatClientForTest().isVoiceActivityActive());
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.detachFallbackService(app);
+            drainFrame();
+            controller.chatClientForTest().close();
+            Settings.Secure.putInt(resolver, setup, 1);
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
@@ -1043,8 +1165,9 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
     @Test
-    public void floatingOverlayAutoHidesOnFullScreenAssistantAndRestoresOnExit() {
+    public void fullScreenAssistantOnlyHidesTheIdlePill() {
         assertTrue(AlphaFloatingOverlayController.isFullScreenAssistantSurface("ai.alphacompute.native.assistant"));
         assertTrue(AlphaFloatingOverlayController.isFullScreenAssistantSurface(" AI.AlphaCompute.Native.Assistant "));
         assertFalse(AlphaFloatingOverlayController.isFullScreenAssistantSurface("com.android.launcher3"));
@@ -1070,7 +1193,11 @@ public final class AlphaOgOverlayDockTest {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPillForSurface(
             true, false, false, false, false, AlphaFloatingOverlayController.Mode.PILL
         ));
+    }
 
+    // spec/app/assistant/entry.md, "Story: Summon my assistant from anywhere on the phone"
+    @Test
+    public void floatingOverlayAutoHidesOnFullScreenAssistantAndRestoresOnExit() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
@@ -1200,6 +1327,7 @@ public final class AlphaOgOverlayDockTest {
         var words = new ArrayList<String>();
         var result = new java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<JSONObject>>();
         controller.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             switch (method) {
                 case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
@@ -1321,6 +1449,7 @@ public final class AlphaOgOverlayDockTest {
             View root = controller.debugRootView();
             View pill = root.findViewById(R.id.alpha_floating_pill);
             View kbBtn = root.findViewById(R.id.alpha_overlay_keyboard);
+            View actions = root.findViewById(R.id.alpha_overlay_chat_actions);
             View micBtn = root.findViewById(R.id.alpha_overlay_mic);
             View muteBtn = root.findViewById(R.id.alpha_overlay_mute);
             View pauseBtn = root.findViewById(R.id.alpha_overlay_pause);
@@ -1330,12 +1459,14 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
             assertEquals(View.GONE, kbBtn.getVisibility());
             assertEquals(View.VISIBLE, micBtn.getVisibility());
+            assertTrue(actions.isShown());
 
             controller.stowDockForTest();
             drainFrame();
             assertTrue(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
             assertEquals(View.GONE, kbBtn.getVisibility());
+            assertFalse(actions.isShown());
             assertEquals(View.GONE, micBtn.getVisibility());
             assertEquals("Show Ask Alpha", String.valueOf(root.findViewById(R.id.alpha_floating_pill).getContentDescription()));
 
@@ -1348,6 +1479,7 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(View.VISIBLE, cancelBtn.getVisibility());
             assertEquals(View.GONE, micBtn.getVisibility());
             assertEquals(View.GONE, kbBtn.getVisibility());
+            assertFalse(actions.isShown());
 
             controller.onVoicePausedChanged(true);
             controller.onVoiceState(false, "Paused");
@@ -1407,6 +1539,14 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+            assertTrue(actions.isShown());
+
+            controller.onControlState(true, "ai.alphacompute.native.notes", "Notes", 1, 2);
+            drainFrame();
+            assertFalse(actions.isShown());
+            controller.onControlState(false, "", "", 0, 0);
+            drainFrame();
+            assertTrue(actions.isShown());
 
             controller.onOverlayEnvironmentChanged(true, false, false);
             drainFrame();
@@ -1670,6 +1810,7 @@ public final class AlphaOgOverlayDockTest {
             controller.saveCustomPosition(new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.END, 160));
             drainFrame();
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, controller.currentPlacement().placement());
+            assertFalse(pill.findViewById(R.id.alpha_overlay_chat_actions).isShown());
 
             long t3 = 7000L;
             MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 900f, 600f, 0);
@@ -2116,10 +2257,23 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
 
+            drainPlacementSettle();
+            pill.measure(
+                View.MeasureSpec.makeMeasureSpec(pill.getLayoutParams().width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.AT_MOST)
+            );
+            pill.layout(0, 0, pill.getMeasuredWidth(), pill.getMeasuredHeight());
+            View actions = pill.findViewById(R.id.alpha_overlay_chat_actions);
+            android.graphics.Rect target = new android.graphics.Rect();
+            actions.getDrawingRect(target);
+            ((ViewGroup) pill).offsetDescendantRectToMyCoords(actions, target);
+            assertFalse(target.isEmpty());
+            float x = target.exactCenterX();
+            float y = target.exactCenterY();
             long t3 = 9000L;
-            MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 180f, micY, 0);
-            MotionEvent m3 = MotionEvent.obtain(t3, t3 + 40L, MotionEvent.ACTION_MOVE, 210f, micY - 56f, 0);
-            MotionEvent u3 = MotionEvent.obtain(t3, t3 + 80L, MotionEvent.ACTION_UP, 216f, micY - 64f, 0);
+            MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, x, y, 0);
+            MotionEvent m3 = MotionEvent.obtain(t3, t3 + 40L, MotionEvent.ACTION_MOVE, x + 30f, y - 56f, 0);
+            MotionEvent u3 = MotionEvent.obtain(t3, t3 + 80L, MotionEvent.ACTION_UP, x + 36f, y - 64f, 0);
             pill.dispatchTouchEvent(d3);
             pill.dispatchTouchEvent(m3);
             pill.dispatchTouchEvent(u3);
@@ -2128,6 +2282,7 @@ public final class AlphaOgOverlayDockTest {
             u3.recycle();
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertFalse(controller.debugRootView().findViewById(R.id.alpha_overlay_attach_sheet).isShown());
         } finally {
             controller.collapseToPill();
             controller.resetCustomPosition();
@@ -2265,6 +2420,60 @@ public final class AlphaOgOverlayDockTest {
             controller.resetCustomPosition();
             controller.detachFallbackService(app);
             drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void queuedScreenDescriptionStillNeedsTheSameVisitWhenTheBubbleIsKept() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var controller = new AlphaFloatingOverlayController(app, null);
+        AlphaOverlayChatClient client = ReflectionHelpers.getField(controller, "chatClient");
+        java.util.concurrent.ExecutorService worker = ReflectionHelpers.getField(client, "worker");
+        try {
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainPlacementSettle();
+            View transcript = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_messages);
+            for (String stage : List.of("different view", "permission", "lost host", "current")) {
+                ReflectionHelpers.setField(controller, "seeScreenEnabled", true);
+                controller.beginAssistantTurnForTest();
+                android.widget.TextView bubble = ReflectionHelpers.getField(controller, "activeAssistantBubble");
+                assertNotNull(bubble);
+                var visible = new java.util.concurrent.atomic.AtomicBoolean(true);
+                var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("Screen read dispatched an action"); }, () -> null);
+                String description = "Original screen " + stage;
+                client.sendPrompt("Scroll down — what else is on this screen?", null, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(), description, () -> {
+                        if (!visible.get() && stage.equals("lost host")) throw new IllegalStateException();
+                        return visible.get();
+                    })), access);
+                worker.submit(() -> {}).get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertTrue(controller.isTurnInFlight());
+                if (stage.equals("permission")) ReflectionHelpers.setField(controller, "seeScreenEnabled", false);
+                else if (!stage.equals("current")) visible.set(false);
+                drainPlacementSettle();
+                assertFalse(controller.isTurnInFlight());
+                String expected = "I haven’t scrolled. " + (stage.equals("current") ? description
+                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+                assertEquals(expected, bubble.getText().toString().trim());
+                assertEquals(stage.equals("current"), collectAllTextViews(transcript).stream()
+                    .anyMatch(view -> view.getText().toString().contains(description)));
+            }
+        } finally {
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            client.close();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }

@@ -97,6 +97,7 @@ export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChan
   fieldRef?: Ref<HTMLTextAreaElement>;
   /** Offers the ordinary message field after review within the conversation's marked scope. */
   thinDraft?: boolean;
+  thinAttach?: { readonly ref: Ref<HTMLButtonElement>; readonly "data-alpha-thin-control": string } | undefined;
   /**
    * Renders as the single unified floating dock pill (matching Alpha's Messages bar) and hides the resting Ask Alpha
    * pill underneath while keeping open Ask Alpha sheets visible.
@@ -136,6 +137,7 @@ export function ChatComposer({
   onFocusField,
   fieldRef,
   thinDraft,
+  thinAttach,
   unified = false,
   className,
   ...props
@@ -253,6 +255,7 @@ export function ChatComposer({
             variant="ghost"
             size="icon"
             aria-label={attachLabel}
+            {...(offersDraft && value === "" ? thinAttach : undefined)}
             disabled={disabled || sending}
             className="size-10 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
             onClick={onAttach}

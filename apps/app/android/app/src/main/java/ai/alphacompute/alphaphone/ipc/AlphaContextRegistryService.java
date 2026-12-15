@@ -586,7 +586,7 @@ public final class AlphaContextRegistryService extends Service {
         return !currentForegroundAppBarOwnerPackage().isEmpty();
     }
 
-    /** These signed visits affect the resting dock only. They grant no foreground observation. */
+    /** Signed visits manage the resting dock and prevent a duplicate editor. They grant no foreground observation. */
     private static boolean dockOnlyPackage(String owner) {
         return AlphaIpcContract.NATIVE_CAMERA_PACKAGE.equals(owner)
             || AlphaIpcContract.OS_OVERLAY_PACKAGE.equals(owner)
@@ -612,15 +612,24 @@ public final class AlphaContextRegistryService extends Service {
         return dockOnlyPackage(owner) ? "" : owner;
     }
 
+    /** Only a live, signed communications visit can hold an override to show the resting bar. */
+    public static long currentForegroundAppBarVisit() {
+        var owner = currentDockOwner();
+        return owner == null || dockOnlyPackage(owner.packageName()) ? 0L : owner.topSinceNanos();
+    }
+
     private static String currentDockOwnerPackage() {
+        var owner = currentDockOwner();
+        return owner == null ? "" : owner.packageName();
+    }
+
+    private static ForegroundAppBarOwner currentDockOwner() {
         AlphaContextRegistryService instance = liveInstance;
-        if (instance == null) return "";
+        if (instance == null) return null;
         synchronized (instance.appBarLock) {
             ForegroundAppBarOwner owner = instance.foregroundAppBarOwner;
-            if (liveInstance != instance || owner == null || !owner.token().isBinderAlive()) {
-                return "";
-            }
-            return owner.packageName() == null ? "" : owner.packageName();
+            return liveInstance == instance && owner != null && owner.packageName() != null && owner.token().isBinderAlive()
+                ? owner : null;
         }
     }
 

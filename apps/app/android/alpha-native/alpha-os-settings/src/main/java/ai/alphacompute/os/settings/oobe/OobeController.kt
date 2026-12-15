@@ -435,6 +435,19 @@ class OobeController(
         }
     }
 
+    fun observeConnectivity(): () -> Unit = systemAdapter.observeConnectivity { snapshot ->
+        _state.update { current ->
+            current.copy(
+                deviceBasics = current.deviceBasics.copy(
+                    wifiStatusLabel = snapshot.statusLabel,
+                    wifiConnected = snapshot.wifiConnected,
+                    networkConnected = snapshot.networkConnected,
+                    wifiLimited = snapshot.wifiLimited,
+                ),
+            )
+        }
+    }
+
     fun openLanguageSettings(): Boolean {
         val opened = systemAdapter.openLanguageSettings()
         _state.update {

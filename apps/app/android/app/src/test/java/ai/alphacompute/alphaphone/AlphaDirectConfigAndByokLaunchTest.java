@@ -24,7 +24,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import javax.crypto.SecretKey;
@@ -82,6 +81,166 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         BillingReturn.consumeCheckoutCaller();
+    }
+
+    // spec/app/account/provider.md, "Story: Use my own key"
+    @Test
+    public void classicChecksOnlyTheNamedProviderAndConsumesOneReviewedCandidate() throws Exception {
+        var session = new AlphaProviderKeysPlugin.Session();
+        int revision = session.status(app).getInt("revision");
+        String input = "csk-first-9876";
+        AlphaProviderKeysPlugin.Request cerebras = (endpoint, auth, key, timeout) -> {
+            assertEquals("https://api.cerebras.ai/v1/models", endpoint);
+            assertEquals("BEARER", auth.name());
+            assertEquals(input, key);
+            return 200;
+        };
+        var command = new JSONObject().put("action", "use").put("kind", "TextKey")
+            .put("expected", revision).put("ticket", 2);
+        assertEquals("Refused", session.check(app, session.visit(), 1, revision, "TextKey", input,
+            (endpoint, auth, key, timeout) -> 401));
+        assertEquals("Unchecked", session.check(app, session.visit(), 1, revision, "TextKey", input,
+            (endpoint, auth, key, timeout) -> 302));
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, command));
+        assertEquals("Accepted", session.check(app, session.visit(), 1, revision, "TextKey", input, cerebras));
+        session.drop(2);
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, command));
+        assertEquals("Unchecked", session.check(app, session.visit(), 3, revision, "TextKey", input,
+            (endpoint, auth, key, timeout) -> { session.leave(); return 200; }));
+        assertFalse(session.status(app).getBoolean("text"));
+        assertEquals("Accepted", session.check(app, session.visit(), 5, revision, "TextKey", input, cerebras));
+        var saved = session.apply(app, () -> true, command.put("ticket", 6));
+        assertEquals("CloudAi", saved.getString("mode"));
+        assertTrue(saved.getBoolean("text"));
+        assertFalse(saved.toString().contains(input));
+        assertEquals(input, AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, command));
+        var select = new JSONObject().put("action", "select").put("mode", "OwnKey")
+            .put("expected", saved.getInt("revision")).put("ticket", 7);
+        var active = session.apply(app, () -> true, select);
+        assertEquals("OwnKey", active.getString("mode"));
+        assertEquals("own-key", AlphaAgentService.resolvedLlmMode(app));
+        var remove = new JSONObject().put("action", "remove").put("kind", "TextKey")
+            .put("expected", active.getInt("revision")).put("ticket", 8);
+        var removed = session.apply(app, () -> true, remove);
+        assertFalse(removed.getBoolean("text"));
+        assertEquals("Undecided", removed.getString("mode"));
+        assertEquals("own-key", AlphaAgentService.resolvedLlmMode(app));
+
+        int paused = removed.getInt("revision");
+        assertEquals("Accepted", session.check(app, session.visit(), 9, paused, "TextKey", input, cerebras));
+        var saveOnly = new JSONObject().put("action", "use").put("kind", "TextKey")
+            .put("expected", paused).put("ticket", 10);
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, saveOnly));
+        assertFalse(session.status(app).getBoolean("text"));
+        assertEquals("own-key", AlphaAgentService.resolvedLlmMode(app));
+        assertEquals("Accepted", session.check(app, session.visit(), 11, paused, "TextKey", input, cerebras));
+        var resumed = session.apply(app, () -> true, saveOnly.put("ticket", 12).put("mode", "OwnKey"));
+        assertEquals("OwnKey", resumed.getString("mode"));
+        assertTrue(resumed.getBoolean("text"));
+    }
+
+    // spec/app/account/provider.md, "Story: Choose Cloud or my key"
+    @Test
+    public void classicRejectsReplacedCredentialsAndSeparatesVoiceFromText() throws Exception {
+        var session = new AlphaProviderKeysPlugin.Session();
+        int revision = session.status(app).getInt("revision");
+        AlphaProviderKeysPlugin.Request cartesia = (endpoint, auth, key, timeout) -> {
+            assertEquals("https://api.cartesia.ai/voices", endpoint);
+            assertEquals("CARTESIA", auth.name());
+            return 200;
+        };
+        assertEquals("Accepted", session.check(app, session.visit(), 1, revision, "VoiceKey", "sk_car_first", cartesia));
+        var use = new JSONObject().put("action", "use").put("kind", "TextKey").put("expected", revision).put("ticket", 2);
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, use));
+        var saved = session.apply(app, () -> true, use.put("kind", "VoiceKey"));
+        assertTrue(saved.getBoolean("voice"));
+        assertFalse(saved.getBoolean("text"));
+        assertEquals("CloudAi", saved.getString("mode"));
+        int reviewed = saved.getInt("revision");
+        assertEquals("Accepted", session.check(app, session.visit(), 3, reviewed, "VoiceKey", "sk_car_next", cartesia));
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, use));
+        assertEquals(reviewed, session.status(app).getInt("revision"));
+        var second = session.apply(app, () -> true, use.put("ticket", 4).put("expected", reviewed));
+        int current = second.getInt("revision");
+        assertEquals("sk_car_next", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+        assertEquals("Accepted", session.check(app, session.visit(), 5, current, "VoiceKey", "sk_car_next", cartesia));
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("provider", "cartesia").put("apiKey", "sk_car_other"));
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, use.put("ticket", 6).put("expected", current)));
+        assertEquals("sk_car_other", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+        assertTrue(session.status(app).getInt("revision") > current);
+    }
+
+    // spec/app/account/provider.md, "Story: Restart or erase"
+    @Test
+    public void onlyTheMatchingCancellationCanRetireAnInFlightCheck() throws Exception {
+        var session = new AlphaProviderKeysPlugin.Session();
+        var revision = session.status(app).getInt("revision");
+        AlphaProviderKeysPlugin.Request allowed = (endpoint, auth, key, timeout) -> 200;
+        int visit = session.begin(3);
+        session.drop(2);
+        assertEquals("Accepted", session.check(app, visit, 3, revision, "TextKey", "csk-example", allowed));
+        session.drop(5);
+        var use = new JSONObject().put("action", "use").put("expected", revision).put("ticket", 4).put("kind", "TextKey");
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, use));
+        visit = session.begin(6);
+        session.drop(7);
+        assertEquals("Unchecked", session.check(app, visit, 6, revision, "TextKey", "csk-example",
+            (endpoint, auth, key, timeout) -> { throw new AssertionError("cancelled before dispatch"); }));
+        assertFalse(session.status(app).getBoolean("text"));
+    }
+
+    // spec/app/account/provider.md, "Story: Use my own key"
+    @Test
+    public void backgroundOrMalformedRequestsCannotConsumeOrReplaceAReviewedKey() throws Exception {
+        var session = new AlphaProviderKeysPlugin.Session();
+        var revision = session.status(app).getInt("revision");
+        AlphaProviderKeysPlugin.Request allowed = (endpoint, auth, key, timeout) -> 200;
+        var use = new JSONObject().put("action", "use").put("expected", revision).put("ticket", 2).put("kind", "TextKey");
+        assertEquals("Accepted", session.check(app, session.visit(), 1, revision, "TextKey", "csk-example", allowed));
+        assertThrows(IllegalArgumentException.class, () -> session.apply(app, () -> true, use.put("ticket", "2")));
+        assertThrows(IllegalArgumentException.class, () -> session.apply(app, () -> true, use.put("ticket", 2).put("mode", 0)));
+        use.remove("mode");
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> false, use));
+        assertEquals("Refused", session.check(app, session.visit(), 3, revision, "TextKey", "", allowed));
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, use));
+        session.retire();
+        var select = new JSONObject().put("action", "select").put("mode", "CloudAi").put("expected", revision).put("ticket", 4);
+        assertThrows(IllegalStateException.class, () -> session.apply(app, () -> true, select));
+        assertFalse(session.status(app).getBoolean("text"));
+        assertTrue(session.status(app).getInt("revision") > revision);
+    }
+
+    // spec/app/account/provider.md, "Story: Choose Cloud or my key"
+    @Test
+    public void anUnrelatedProviderCannotHideOrReplaceTheOtherKey() throws Exception {
+        saveDirect("outside-classic");
+        var session = new AlphaProviderKeysPlugin.Session();
+        var report = session.status(app);
+        int revision = report.getInt("revision");
+        assertFalse(report.getBoolean("text"));
+        assertTrue(report.getBoolean("otherText"));
+        AlphaProviderKeysPlugin.Request allowed = (endpoint, auth, key, timeout) -> 200;
+        assertThrows(IllegalStateException.class, () ->
+            session.check(app, session.visit(), 1, revision, "TextKey", "csk-example", allowed));
+        assertEquals("Accepted", session.check(app, session.visit(), 2, revision, "VoiceKey", "sk_car_first", allowed));
+        var use = new JSONObject().put("action", "use").put("kind", "VoiceKey").put("ticket", 3).put("expected", revision);
+        assertTrue(session.apply(app, () -> true, use).getBoolean("voice"));
+        assertEquals("outside-classic", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+    }
+
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    @Test
+    public void malformedSavedCredentialsCannotBeReinterpretedAsAbsent() throws Exception {
+        saveDirect("valid-before-damage");
+        var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        var malformed = new JSONObject().put("llm", "invalid");
+        var encrypted = AlphaDirectConfigStore.encryptWithKey(testKey, malformed.toString().getBytes(StandardCharsets.UTF_8));
+        Files.write(file, encrypted);
+        assertThrows(org.json.JSONException.class, () -> AlphaDirectConfigStore.confirmedKeys(app));
+        assertThrows(org.json.JSONException.class, () -> AlphaDirectConfigStore.saveVoice(app,
+            new JSONObject().put("provider", "cartesia").put("apiKey", "other")));
+        org.junit.Assert.assertArrayEquals(encrypted, Files.readAllBytes(file));
     }
 
     @Test
@@ -149,6 +308,32 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertEquals("csk-second-9876", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
     }
 
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    @Test
+    public void statusCannotMistakeAnUnreadableKeyForNoKeyOrUseACachedSummary() throws Exception {
+        assertFalse(AlphaDirectConfigStore.readLlmSummaryJson(app).getBoolean("configured"));
+        saveDirect("csk-private-9876");
+        assertTrue(AlphaDirectConfigStore.readLlmSummaryJson(app).getBoolean("configured"));
+        var policy = AlphaSuitePolicy.defaults();
+        String settings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
+        SecretKey previous = testKey;
+        testKey = new SecretKeySpec(new byte[32], "AES");
+        try {
+            String text = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings, "ElizaDirectLlm", "getConfig", "{}");
+            String voice = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings, "ElizaDirectVoice", "getVoiceConfig", "{}");
+            assertEquals("DIRECT_LLM_FAILED", new JSONObject(text).getString("error"));
+            assertEquals("DIRECT_VOICE_FAILED", new JSONObject(voice).getString("error"));
+            for (String answer : new String[] {text, voice}) {
+                assertFalse(answer.contains("csk-private-9876"));
+                assertFalse(answer.contains("configured"));
+            }
+        } finally {
+            testKey = previous;
+        }
+        assertTrue(AlphaDirectConfigStore.readLlmSummaryJson(app).getBoolean("configured"));
+        assertFalse(AlphaDirectConfigStore.readVoiceSummaryJson(app).getBoolean("configured"));
+    }
+
     @Test
     public void unreadableExistingCredentialsAreNeverReplacedOrErasedByAnotherProvider() throws Exception {
         AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
@@ -212,6 +397,57 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         return AlphaDirectConfigStore.loadActiveLlm(app);
     }
 
+    // spec/app/account/provider.md, "Erasing Alpha leaves no key and no provider, and refuses every answer still in flight"
+    @Test
+    public void pendingResetStopsSplitRequestsAndAReadAlreadyInsideTheVault() throws Exception {
+        var isolated = Files.createTempDirectory(app.getCacheDir().toPath(), "review-").toFile();
+        var marker = new android.content.ContextWrapper(app) {
+            @Override public java.io.File getNoBackupFilesDir() { return isolated; }
+        };
+        var host = new android.content.ContextWrapper(app) {
+            @Override public android.content.Context getApplicationContext() { return this; }
+            @Override public android.content.Context createDeviceProtectedStorageContext() { return marker; }
+        };
+        var key = saveDirect("prior-owner-fixture");
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("provider", "cartesia").put("apiKey", "voice-fixture"));
+        var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        byte[] sealed = Files.readAllBytes(file);
+        assertFalse(AlphaResetPlugin.RESET.pending(host));
+        beforeDecrypt = () -> {
+            try {
+                Files.write(isolated.toPath().resolve("reset-alpha.failures"), "0:0".getBytes(StandardCharsets.US_ASCII),
+                    java.nio.file.StandardOpenOption.CREATE_NEW);
+                Files.write(isolated.toPath().resolve("reset-alpha.pending"), new byte[] {1},
+                    java.nio.file.StandardOpenOption.CREATE_NEW);
+            } catch (java.io.IOException failure) {
+                throw new AssertionError(failure);
+            }
+        };
+        assertFalse(AlphaDirectConfigStore.verifyLlm(host, key));
+        assertTrue(AlphaResetPlugin.RESET.pending(host));
+        assertFalse(AlphaResetPlugin.RESET.pending(app));
+        assertFalse(AlphaDirectConfigStore.matchesCachedLlm(key));
+        beforeDecrypt = () -> { throw new AssertionError("A pending reset must not reopen the store"); };
+        assertNull(AlphaDirectConfigStore.loadActiveLlm(host));
+        assertNull(AlphaDirectConfigStore.loadActiveVoice(host));
+        assertThrows(java.io.IOException.class, () -> AlphaDirectConfigStore.saveLlm(host, new JSONObject()));
+        assertThrows(java.io.IOException.class, () -> AlphaDirectConfigStore.clearVoice(host));
+        var policy = AlphaSuitePolicy.defaults();
+        for (String[] call : new String[][] {
+            {"ElizaDirectLlm", "getConfig"}, {"ElizaDirectLlm", "saveConfig"},
+            {"ElizaDirectVoice", "getVoiceConfig"}, {"ElizaDirectVoice", "saveVoiceConfig"},
+            {"AlphaLocalLlm", "setMode"}
+        }) {
+            String raw = AlphaCorePluginDispatch.invokeSyncJson(host, policy, AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE,
+                call[0], call[1], new JSONObject().put("mode", "own-key").toString());
+            var reply = new JSONObject(raw);
+            assertFalse(reply.getBoolean("ok"));
+            assertEquals("UNAVAILABLE", reply.getString("error"));
+            assertFalse(raw.contains("fixture"));
+        }
+        org.junit.Assert.assertArrayEquals(sealed, Files.readAllBytes(file));
+    }
+
     @Test
     public void confirmingTheSameKeyPreservesTheLaunchButAnIdenticallyMaskedReplacementDoesNot() throws Exception {
         var first = saveDirect("same-first-ends");
@@ -229,7 +465,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     // spec/app/account/provider.md, "Story: See where my requests go"
     @Test
     @Config(shadows = AlphaAgentServiceLocalHandoffTest.TestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
-    public void repeatedSelectionKeepsTheQueuedLaunchButChangedSecretsOrRestartReplaceIt() throws Exception {
+    public void queuedLaunchSurvivesVoiceChangesButNewConsentTextCredentialsOrRestartReplaceIt() throws Exception {
         var runner = AlphaLocalAgentRunner.shared(app);
         var key = saveDirect("test-first");
         beginDirectLaunch(runner, key);
@@ -239,20 +475,40 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         serial.submit(() -> gate.await(10, java.util.concurrent.TimeUnit.SECONDS));
         try {
             var env = Map.of("ALPHA_LLM_MODE", "own-key");
-            var secrets = Map.of("TEST_VOICE", "first");
-            runner.requestLaunch(env, null, key, secrets, 7L, reason);
+            runner.requestLaunch(env, null, key, reason);
             long first = runner.statusJson().getLong("epoch");
-            runner.requestLaunch(env, null, key, secrets, 7L, reason);
+            var policy = AlphaSuitePolicy.defaults();
+            String settings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
+            for (String provider : new String[] {"cartesia", "openai", "elevenlabs"}) {
+                String secret = provider + "-voice-only-fixture";
+                String options = new JSONObject().put("enabled", true).put("provider", provider).put("apiKey", secret).toString();
+                String reply = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings,
+                    "ElizaDirectVoice", "saveVoiceConfig", options);
+                assertTrue(new JSONObject(reply).getBoolean("ok"));
+                assertFalse(reply.contains(secret));
+                assertEquals(secret, AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+                AlphaLocalAgentRunner.LaunchInputs queued = ReflectionHelpers.getField(runner, "requested");
+                assertEquals(env, queued.environment());
+                assertEquals(key, queued.directLlm());
+                assertEquals(first, runner.statusJson().getLong("epoch"));
+            }
+            String cleared = AlphaCorePluginDispatch.invokeSyncJson(app, policy, settings,
+                "ElizaDirectVoice", "clearVoiceConfig", "{}");
+            assertTrue(new JSONObject(cleared).getBoolean("ok"));
+            assertNull(AlphaDirectConfigStore.loadActiveVoice(app));
             assertEquals(first, runner.statusJson().getLong("epoch"));
-            runner.requestLaunch(env, null, key, Map.of("TEST_VOICE", "second"), 7L, reason);
+            runner.requestLaunch(env, null, key, reason);
+            assertEquals(first, runner.statusJson().getLong("epoch"));
+            var consent = new ai.eliza.os.agent.AgentConfig.GoogleConsent(true, false, false);
+            runner.requestLaunch(env, consent, key, reason);
             long second = runner.statusJson().getLong("epoch");
             assertTrue(second > first);
             var rotated = new AlphaDirectConfigStore.LlmConfig(true, key.provider(), key.baseUrl(), key.model(),
                 "test-other", key.version(), key.updatedAtMs());
-            runner.requestLaunch(env, null, rotated, Map.of("TEST_VOICE", "second"), 7L, reason);
+            runner.requestLaunch(env, consent, rotated, reason);
             long third = runner.statusJson().getLong("epoch");
             assertTrue(third > second);
-            runner.restart(env, null, rotated, Map.of("TEST_VOICE", "second"), 7L);
+            runner.requestLaunch(env, consent, rotated, AlphaLocalAgentRunner.LaunchReason.RESTART);
             assertTrue(runner.statusJson().getLong("epoch") > third);
         } finally {
             runner.stop();
@@ -271,7 +527,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         ReflectionHelpers.setField(runner, "activeOwner", AlphaAgentCredentials.owner(app));
         ReflectionHelpers.setField(runner, "activeMode", "own-key");
         ReflectionHelpers.setField(runner, "activeDirectLlmVersion", key.version());
-        ReflectionHelpers.setField(runner, "requested", new AlphaLocalAgentRunner.LaunchInputs(Map.of(), null, key, Map.of()));
+        ReflectionHelpers.setField(runner, "requested", new AlphaLocalAgentRunner.LaunchInputs(Map.of(), null, key));
         return ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
             ReflectionHelpers.ClassParameter.from(boolean.class, true));
     }
@@ -419,10 +675,8 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             assertTrue(saveDirect("fake-second").version() > original.version());
             ReflectionHelpers.callInstanceMethod(runner, "launchLocked",
                 ReflectionHelpers.ClassParameter.from(long.class, epoch),
-                ReflectionHelpers.ClassParameter.from(Map.class, Map.of("ALPHA_LLM_MODE", "own-key")),
-                ReflectionHelpers.ClassParameter.from(ai.eliza.os.agent.AgentConfig.GoogleConsent.class, null),
-                ReflectionHelpers.ClassParameter.from(AlphaDirectConfigStore.LlmConfig.class, original),
-                ReflectionHelpers.ClassParameter.from(Map.class, Map.of()));
+                ReflectionHelpers.ClassParameter.from(AlphaLocalAgentRunner.LaunchInputs.class,
+                    new AlphaLocalAgentRunner.LaunchInputs(Map.of("ALPHA_LLM_MODE", "own-key"), null, original)));
             var status = runner.statusJson();
             assertEquals("failed", status.getString("state"));
             assertEquals("config", status.getString("failure"));
@@ -511,7 +765,8 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertFalse(savedVoice.toString().contains("sk_car_voice_secret_4321"));
         AlphaDirectConfigStore.VoiceConfig voice = AlphaDirectConfigStore.loadActiveVoice(app);
         assertNotNull(voice);
-        assertEquals("CARTESIA_API_KEY", voice.providerEnvKeyName());
+        assertEquals("cartesia", voice.provider());
+        assertTrue(voice.isUsable());
         assertFalse(voice.toString().contains("sk_car_voice_secret_4321"));
 
         AlphaDirectConfigStore.clearLlm(app);
@@ -550,6 +805,51 @@ public final class AlphaDirectConfigAndByokLaunchTest {
             AlphaDirectConfigStore.decryptWithKey(testKey, ciphertext);
             fail("Expected AEAD tag verification failure");
         } catch (GeneralSecurityException expected) {
+        }
+    }
+
+    @Test
+    public void voiceRemovalMatchesTheReviewedKeyAndProviderBeforeClearingOnlyVoice() throws Exception {
+        var policy = AlphaSuitePolicy.defaults();
+        String settings = AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE;
+        String method = "clearVoiceConfigIfCurrent";
+        var saved = new JSONObject()
+            .put("enabled", true)
+            .put("provider", "openai")
+            .put("modelId", "gpt-4o-mini-tts")
+            .put("voiceId", "coral")
+            .put("apiKey", "sk-v-second-9876");
+        AlphaDirectConfigStore.saveVoice(app, saved);
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject()
+            .put("provider", "cerebras").put("baseUrl", "https://api.cerebras.ai/v1")
+            .put("model", "qwen-3.8-27b").put("apiKey", "csk-text-fixture"));
+        var denied = AlphaCorePluginDispatch.invokeSyncJson(
+            app, policy, "ai.alphacompute.native.browser", "ElizaDirectVoice", method, saved.toString());
+        assertEquals("UNAUTHORIZED", new JSONObject(denied).getString("error"));
+        for (var invalid : new JSONObject[] {
+            new JSONObject(),
+            new JSONObject(saved.toString()).put("apiKey", "sk-v-first-9876"),
+            new JSONObject(saved.toString()).put("provider", "cartesia"),
+            new JSONObject(saved.toString()).put("modelId", "other"),
+            new JSONObject(saved.toString()).put("voiceId", "other"),
+            new JSONObject(saved.toString()).put("enabled", false)
+        }) {
+            var refused = AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, settings, "ElizaDirectVoice", method, invalid.toString());
+            assertFalse(new JSONObject(refused).getBoolean("ok"));
+            assertFalse(refused.contains("sk-v-first-9876") || refused.contains("sk-v-second-9876"));
+            assertEquals("sk-v-second-9876", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var cleared = AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, settings, "ElizaDirectVoice", method, saved.toString());
+            assertFalse(cleared.contains("sk-v-second-9876"));
+            var result = new JSONObject(cleared).getJSONObject("result");
+            assertTrue(result.getBoolean("ok"));
+            var config = result.getJSONObject("config");
+            assertFalse(config.getBoolean("configured") || config.getBoolean("hasApiKey") || config.getBoolean("enabled"));
+            assertNull(AlphaDirectConfigStore.loadActiveVoice(app));
+            assertEquals("csk-text-fixture", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
         }
     }
 
@@ -722,14 +1022,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertNotNull(directLlm);
         assertNotNull(directVoice);
 
-        Map<String, String> variables = new LinkedHashMap<>();
-        Map<String, String> secretEnv = new LinkedHashMap<>();
-        AlphaAgentService.injectDirectVoiceEnvironment(directVoice, variables, secretEnv);
-        assertEquals("cartesia", variables.get("ALPHA_DIRECT_VOICE_PROVIDER"));
-        assertEquals("sonic-3.5", variables.get("ALPHA_DIRECT_VOICE_MODEL_ID"));
-        assertEquals("voice-123", variables.get("ALPHA_DIRECT_VOICE_VOICE_ID"));
-        assertFalse(variables.containsValue("sk_car_voice_launch_secret_3344"));
-        assertEquals("sk_car_voice_launch_secret_3344", secretEnv.get("CARTESIA_API_KEY"));
+        Map<String, String> variables = Map.of("ALPHA_LLM_MODE", "own-key");
 
         byte[] stdinFrame = LaunchFrame.first(
             LaunchFrame.newToken(),
@@ -739,6 +1032,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         ).encode();
         String stdinText = new String(stdinFrame, StandardCharsets.UTF_8);
         assertTrue(stdinText.contains("sk-byok-launch-secret-7788"));
+        assertFalse(stdinText.contains(directVoice.apiKey()));
 
         JSONObject hostJson = new JSONObject("{\"embeddings\":\"none\",\"persistMemory\":true}");
         JSONObject characterJson = new JSONObject("{\"name\":\"Alpha\"}");
@@ -781,7 +1075,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertEquals("none", new JSONObject(localLaunchJson).getJSONObject("model").getString("backend"));
 
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
-        runner.start(variables, null, directLlm, secretEnv, directVoice.updatedAtMs());
+        runner.requestLaunch(variables, null, directLlm, AlphaLocalAgentRunner.LaunchReason.START);
         assertEquals("own-key", runner.activeLaunchMode());
         assertEquals(directLlm.version(), runner.activeDirectLlmVersion());
         assertEquals("own-key", runner.statusJson().getString("mode"));

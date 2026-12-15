@@ -27,12 +27,14 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
@@ -155,6 +157,15 @@ public final class AlphaLocalInferenceHost {
         default void closePii(long contextHandle) {}
         /** Runs on-device PII scan over UTF-8 text and returns native JSON output. */
         default String scanPii(long contextHandle, byte[] utf8, float routeThreshold, float nerThreshold, boolean recallFirst) { return null; }
+        /** Runs batched on-device PII scan over multiple UTF-8 inputs (falls back to sequential {@code scanPii}). */
+        default String[] scanPiiBatch(long contextHandle, byte[][] utf8Batch, float routeThreshold, float nerThreshold, boolean recallFirst) {
+            if (utf8Batch == null) return new String[0];
+            String[] results = new String[utf8Batch.length];
+            for (int i = 0; i < utf8Batch.length; i++) {
+                results[i] = scanPii(contextHandle, utf8Batch[i], routeThreshold, nerThreshold, recallFirst);
+            }
+            return results;
+        }
         /** Opens a native model context anchored at {@code bundleDir}. */
         long openContext(String bundleDir);
         /** Destroys a native model context. */
@@ -263,8 +274,14 @@ public final class AlphaLocalInferenceHost {
     private final LinkedHashSet<String> earlyCancels = new LinkedHashSet<>();
     private final ReentrantLock embeddingLock = new ReentrantLock();
     private final ReentrantLock piiLock = new ReentrantLock();
-    private static final int PII_SCAN_CACHE_MAX_ENTRIES = 64;
-    private final ConcurrentHashMap<String, String> piiScanCache = new ConcurrentHashMap<>();
+    private static final int PII_SCAN_CACHE_MAX_ENTRIES = 2048;
+    private static final int PII_BATCH_MAX_ITEMS = 256;
+    private static final int PII_DEFAULT_MAX_THREADS = 4;
+    private final LinkedHashMap<String, String> piiScanCache = new LinkedHashMap<>(256, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > PII_SCAN_CACHE_MAX_ENTRIES;
+        }
+    };
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicInteger activeGenerations = new AtomicInteger(0);
     private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
@@ -587,9 +604,6 @@ public final class AlphaLocalInferenceHost {
             if (cachedRaw != null) return parsePiiScanResponse(cachedRaw, utf8, true);
             String raw = engine.scanPii(handle, utf8, routeThreshold, nerThreshold, recallFirst);
             JSONObject parsed = parsePiiScanResponse(raw, utf8, false);
-            if (piiScanCache.size() >= PII_SCAN_CACHE_MAX_ENTRIES) {
-                piiScanCache.clear();
-            }
             piiScanCache.put(cacheKey, raw);
             return parsed;
         } catch (JSONException | RuntimeException | LinkageError failure) {
@@ -597,6 +611,111 @@ public final class AlphaLocalInferenceHost {
             throw new IOException("Native PII scan failed");
         } finally {
             piiLock.unlock();
+        }
+    }
+
+    /**
+     * Scans a batch of texts in strict 1:1 order using the isolated resident PII context,
+     * serving LRU cache hits immediately and dispatching only misses in one native batch call.
+     */
+    public JSONObject scanPiiBatch(List<String> texts, float routeThreshold, float nerThreshold, boolean recallFirst)
+        throws IOException, JSONException {
+        if (texts == null) {
+            throw new IOException("Texts array is required");
+        }
+        if (texts.size() > PII_BATCH_MAX_ITEMS) {
+            throw new IOException("PII batch exceeds maximum of " + PII_BATCH_MAX_ITEMS + " items");
+        }
+        if (texts.isEmpty()) {
+            return new JSONObject().put("ok", true).put("results", new JSONArray());
+        }
+        piiLock.lock();
+        try {
+            long handle = piiContextHandle;
+            if (handle == 0L) {
+                throw new IOException("PII model is not loaded");
+            }
+            int count = texts.size();
+            JSONObject[] ordered = new JSONObject[count];
+            byte[][] utf8All = new byte[count][];
+            String[] keysAll = new String[count];
+            List<Integer> missIndices = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                String item = texts.get(i);
+                if (item == null) {
+                    throw new IOException("Batch text item is null");
+                }
+                byte[] utf8 = item.getBytes(StandardCharsets.UTF_8);
+                utf8All[i] = utf8;
+                String key = piiCacheKey(loadedPiiDetectorPath, loadedPiiRouterPath, routeThreshold, nerThreshold, recallFirst, utf8);
+                keysAll[i] = key;
+                String cachedRaw = piiScanCache.get(key);
+                if (cachedRaw != null) {
+                    ordered[i] = parsePiiScanResponse(cachedRaw, utf8, true);
+                } else {
+                    missIndices.add(i);
+                }
+            }
+            if (!missIndices.isEmpty()) {
+                byte[][] missUtf8 = new byte[missIndices.size()][];
+                for (int m = 0; m < missIndices.size(); m++) {
+                    missUtf8[m] = utf8All[missIndices.get(m)];
+                }
+                String[] rawBatch = engine.scanPiiBatch(handle, missUtf8, routeThreshold, nerThreshold, recallFirst);
+                if (rawBatch == null || rawBatch.length != missIndices.size()) {
+                    throw new JSONException("Invalid PII batch size");
+                }
+                for (int m = 0; m < missIndices.size(); m++) {
+                    int idx = missIndices.get(m);
+                    String raw = rawBatch[m];
+                    JSONObject parsed = parsePiiScanResponse(raw, utf8All[idx], false);
+                    piiScanCache.put(keysAll[idx], raw);
+                    ordered[idx] = parsed;
+                }
+            }
+            JSONArray out = new JSONArray();
+            for (JSONObject item : ordered) {
+                out.put(item);
+            }
+            return new JSONObject().put("ok", true).put("results", out);
+        } catch (JSONException | RuntimeException | LinkageError failure) {
+            closePiiLocked();
+            throw new IOException("Native PII batch scan failed");
+        } finally {
+            piiLock.unlock();
+        }
+    }
+
+    static String[] parseNativePiiBatchEnvelope(String batchJson, int expectedCount) {
+        if (batchJson == null || batchJson.isEmpty() || expectedCount <= 0) return null;
+        try {
+            JSONObject envelope = new JSONObject(batchJson);
+            if (!envelope.optBoolean("ok", false)) return null;
+            JSONArray items = envelope.optJSONArray("results");
+            if (items == null || items.length() != expectedCount) return null;
+            String[] unpacked = new String[expectedCount];
+            for (int i = 0; i < expectedCount; i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) return null;
+                if (!item.has("ok")) {
+                    item.put("ok", true);
+                }
+                unpacked[i] = item.toString();
+            }
+            return unpacked;
+        } catch (JSONException malformed) {
+            return null;
+        }
+    }
+
+    static int resolvePiiThreads(String envValue, int availableProcessors) {
+        int fallback = Math.min(PII_DEFAULT_MAX_THREADS, Math.max(1, availableProcessors));
+        if (envValue == null || envValue.isBlank()) return fallback;
+        try {
+            int parsed = Integer.parseInt(envValue.trim());
+            return Math.min(8, Math.max(1, parsed));
+        } catch (NumberFormatException ignored) {
+            return fallback;
         }
     }
 
@@ -1481,6 +1600,7 @@ public final class AlphaLocalInferenceHost {
                 case "embed" -> handleEmbed(id, req, writer);
                 case "warmPii" -> handleWarmPii(id, req, writer);
                 case "scanPii" -> handleScanPii(id, req, writer);
+                case "scanPiiBatch" -> handleScanPiiBatch(id, req, writer);
                 case "unloadPii" -> {
                     boolean unloaded = unloadPii();
                     writeLine(writer, new JSONObject().put("id", id).put("ok", true).put("unloaded", unloaded));
@@ -1619,10 +1739,33 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
+    private static String piiDetectorPathOf(JSONObject req) {
+        String path = req.optString("detectorPath", "");
+        return path.isBlank() ? req.optString("file", "") : path;
+    }
+
+    private static String piiRouterPathOf(JSONObject req) {
+        if (req.has("routerPath") && !req.isNull("routerPath")) {
+            String path = req.optString("routerPath", "");
+            return path.isBlank() ? null : path;
+        }
+        if (req.has("routerFile") && !req.isNull("routerFile")) {
+            String path = req.optString("routerFile", "");
+            return path.isBlank() ? null : path;
+        }
+        return null;
+    }
+
+    private static boolean piiRecallFirstOf(JSONObject req) {
+        if (req.has("recallFirst")) return req.optBoolean("recallFirst", false);
+        String mode = req.optString("mode", "");
+        return "recall_first".equals(mode);
+    }
+
     private void handleWarmPii(String id, JSONObject req, BufferedWriter writer)
         throws IOException, JSONException {
-        String detectorPath = req.optString("detectorPath", "");
-        String routerPath = req.isNull("routerPath") ? null : req.optString("routerPath", null);
+        String detectorPath = piiDetectorPathOf(req);
+        String routerPath = piiRouterPathOf(req);
         try {
             writeLine(writer, warmPii(detectorPath, routerPath).put("id", id));
         } catch (IOException failed) {
@@ -1639,15 +1782,52 @@ public final class AlphaLocalInferenceHost {
             writeLine(writer, errorJson("INVALID_PII_TEXT", "Expected a string text field").put("id", id));
             return;
         }
-        float routeThreshold = (float) req.optDouble("routeThreshold", 0.5d);
-        float nerThreshold = (float) req.optDouble("nerThreshold", 0.5d);
-        boolean recallFirst = req.optBoolean("recallFirst", false);
+        float routeThreshold = (float) req.optDouble("routeThreshold", 0.35d);
+        float nerThreshold = (float) req.optDouble("nerThreshold", 0.35d);
+        boolean recallFirst = piiRecallFirstOf(req);
         try {
+            String detectorPath = piiDetectorPathOf(req);
+            if (!detectorPath.isBlank()) {
+                warmPii(detectorPath, piiRouterPathOf(req));
+            }
             writeLine(writer, scanPii(text, routeThreshold, nerThreshold, recallFirst).put("id", id));
         } catch (IOException failed) {
             writeLine(writer, errorJson(
                 "PII_SCAN_FAILED",
                 failed.getMessage() == null ? "Local PII scan failed" : failed.getMessage()
+            ).put("id", id));
+        }
+    }
+
+    private void handleScanPiiBatch(String id, JSONObject req, BufferedWriter writer)
+        throws IOException, JSONException {
+        JSONArray rawTexts = req.optJSONArray("texts");
+        if (rawTexts == null) {
+            writeLine(writer, errorJson("INVALID_PII_TEXTS", "Expected a texts array").put("id", id));
+            return;
+        }
+        List<String> texts = new ArrayList<>(rawTexts.length());
+        for (int i = 0; i < rawTexts.length(); i++) {
+            Object item = rawTexts.opt(i);
+            if (!(item instanceof String text)) {
+                writeLine(writer, errorJson("INVALID_PII_TEXTS", "Expected string elements in texts").put("id", id));
+                return;
+            }
+            texts.add(text);
+        }
+        float routeThreshold = (float) req.optDouble("routeThreshold", 0.35d);
+        float nerThreshold = (float) req.optDouble("nerThreshold", 0.35d);
+        boolean recallFirst = piiRecallFirstOf(req);
+        try {
+            String detectorPath = piiDetectorPathOf(req);
+            if (!detectorPath.isBlank()) {
+                warmPii(detectorPath, piiRouterPathOf(req));
+            }
+            writeLine(writer, scanPiiBatch(texts, routeThreshold, nerThreshold, recallFirst).put("id", id));
+        } catch (IOException failed) {
+            writeLine(writer, errorJson(
+                "PII_SCAN_FAILED",
+                failed.getMessage() == null ? "Local PII batch scan failed" : failed.getMessage()
             ).put("id", id));
         }
     }
@@ -1804,6 +1984,7 @@ public final class AlphaLocalInferenceHost {
         private Method piiLoad;
         private Method piiUnload;
         private Method piiScanUtf8;
+        private Method piiScanBatchUtf8;
 
         private synchronized boolean ensureResolved() {
             if (resolved) return llmStreamSupported != null;
@@ -1828,6 +2009,7 @@ public final class AlphaLocalInferenceHost {
                 piiLoad = optionalAccessible(cls, "nativePiiLoad", long.class, String.class, String.class, int.class);
                 piiUnload = optionalAccessible(cls, "nativePiiUnload", long.class);
                 piiScanUtf8 = optionalAccessible(cls, "nativePiiScanUtf8", long.class, byte[].class, float.class, float.class, boolean.class);
+                piiScanBatchUtf8 = optionalAccessible(cls, "nativePiiScanBatchUtf8", long.class, byte[][].class, float.class, float.class, boolean.class);
                 return true;
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 llmStreamSupported = null;
@@ -2023,7 +2205,8 @@ public final class AlphaLocalInferenceHost {
                 Object ctxObj = contextCreateUtf8.invoke(null, (Object) bundle.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
                 long ctx = ctxObj instanceof Long handle ? handle : 0L;
                 if (ctx == 0L) return 0L;
-                Object rcObj = piiLoad.invoke(null, ctx, routerPathOrNull, detectorPath, 0);
+                int threads = resolvePiiThreads(System.getenv("ELIZA_PII_THREADS"), Runtime.getRuntime().availableProcessors());
+                Object rcObj = piiLoad.invoke(null, ctx, routerPathOrNull, detectorPath, threads);
                 int rc = rcObj instanceof Integer code ? code : -1;
                 if (rc != 0) {
                     contextDestroy.invoke(null, ctx);
@@ -2053,6 +2236,23 @@ public final class AlphaLocalInferenceHost {
             } catch (ReflectiveOperationException | LinkageError failed) {
                 throw new IllegalStateException("nativePiiScanUtf8 failed", failed);
             }
+        }
+
+        @Override public String[] scanPiiBatch(long contextHandle, byte[][] utf8Batch, float routeThreshold, float nerThreshold, boolean recallFirst) {
+            if (utf8Batch == null || utf8Batch.length == 0) return new String[0];
+            if (ensureResolved() && piiScanBatchUtf8 != null && contextHandle != 0L) {
+                try {
+                    Object result = piiScanBatchUtf8.invoke(null, contextHandle, utf8Batch, routeThreshold, nerThreshold, recallFirst);
+                    if (result instanceof String[] batch && batch.length == utf8Batch.length) return batch;
+                    if (result instanceof String batchJson) {
+                        String[] unpacked = parseNativePiiBatchEnvelope(batchJson, utf8Batch.length);
+                        if (unpacked != null) return unpacked;
+                    }
+                } catch (ReflectiveOperationException | LinkageError failed) {
+                    throw new IllegalStateException("nativePiiScanBatchUtf8 failed", failed);
+                }
+            }
+            return NativeLlmEngine.super.scanPiiBatch(contextHandle, utf8Batch, routeThreshold, nerThreshold, recallFirst);
         }
     }
 }

@@ -80,6 +80,15 @@ const observeFirefox = (coordinator: AlphaControlCoordinator, nodes: readonly Ob
 };
 
 describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a third-party app within an owner-approved lease\")", () => {
+  // spec/app/control/overlay.md, "Native Phone Use limits approval to six steps for one minute"
+  it("keeps the native six-step limit and revokes access at one minute", async () => {
+    const { coordinator } = await startLeasedFirefoxSession(10_000);
+    expect(coordinator.snapshot(69_999).lease).toMatchObject({
+      status: "LeaseActive", packageName: FIREFOX, maxOps: 6, usedOps: 0, expiresAtMs: 70_000,
+    });
+    expect(coordinator.snapshot(70_000).lease.status).toBe("LeaseRevoked");
+  });
+
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
   it("retires app actions on refresh and admits enabled actions only for the leased app", async () => {
     const { coordinator, clock } = await startLeasedFirefoxSession(10_000);
@@ -563,6 +572,47 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     expect(coordinator.readState()).toMatchObject({ pending: null, needsReconcile: true });
   });
 
+  it("withholds an unidentified Files window and never carries Files clearance into Drive", () => {
+    const coordinator = new AlphaControlCoordinator();
+    const packageName = "ai.alphacompute.native.files";
+    const files = "ai.alphacompute.nativeapp.files.FilesActivity";
+    const drive = "ai.alphacompute.nativeapp.files.drive.DriveActivity";
+    expect(isBlockedTarget(packageName)).toBe(false);
+    for (const [i, activityName] of [files, undefined, "", "android.view.View", drive, files].entries()) {
+      coordinator.observe({
+        tier: "TierAccessibility", packageName, activityName, protection: "ScreenClear",
+        webUri: "https://example.org/hidden", screenshotBase64: "hidden",
+      }, 1000 + i);
+      expect(coordinator.readState().foreground).toMatchObject(activityName === files
+        ? { targetKind: "AllowedApp", screenshotBase64: "hidden" }
+        : { targetKind: "BlockedApp", screenshotBase64: null, webUri: null, nodes: [] });
+    }
+  });
+
+  // spec/app/control/index.md, "No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app"
+  it("withholds restricted activities until the phone identifies a permitted return", () => {
+    for (const packageName of ["com.android.vending", "com.google.android.gms"]) {
+      const coordinator = new AlphaControlCoordinator();
+      const browse = packageName + ".BrowseActivity";
+      const restricted = packageName + ".AuthActivity";
+      expect(isBlockedTarget(packageName)).toBe(false);
+      for (const [i, activityName] of [browse, undefined, "", "android.app.Dialog", restricted, browse].entries()) {
+        coordinator.observe({
+          tier: "TierAccessibility", packageName, activityName, protection: "ScreenClear",
+          nodes: [autoplaySwitch("Visible")], screenshotBase64: "fixture",
+        }, 1000 + i);
+        const view = coordinator.readState().foreground;
+        expect(view.targetKind).toBe(activityName === browse ? "AllowedApp" : "BlockedApp");
+        expect(view.nodes).toHaveLength(activityName === browse ? 1 : 0);
+        expect(view.screenshotBase64).toBe(activityName === browse ? "fixture" : null);
+      }
+      expect(coordinator.dispatch({ type: "app_launch_package", packageName, activityName: restricted }, 1006))
+        .toMatchObject({ ok: false, code: "BLOCKED_PACKAGE" });
+      expect(coordinator.interrupt("blocked_package", packageName, 1007).foreground)
+        .toMatchObject({ packageName, activityName: "", targetKind: "BlockedApp", nodes: [], screenshotBase64: null });
+    }
+  });
+
   it("blocks expanded security packages and matches restricted activity substrings case-insensitively", () => {
     const expandedBlocked = [
       "ai.alphacompute.native.calendar",
@@ -587,6 +637,12 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       expect(BLOCKED_PACKAGES.has(pkg)).toBe(true);
       expect(isBlockedTarget(pkg)).toBe(true);
     }
+    expect(isBlockedTarget("com.android.emergency")).toBe(true);
+    expect(isBlockedTarget("com.google.android.apps.safetyhub")).toBe(true);
+    expect(isBlockedTarget("com.android.phone", ".EmergencyDialer")).toBe(true);
+    expect(isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.drive.DriveActivity")).toBe(true);
+    expect(isBlockedTarget("ai.alphacompute.native.files", ".drive.driveactivity")).toBe(true);
+    expect(isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.FilesActivity")).toBe(false);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.purchaseactivity")).toBe(true);
     expect(isBlockedTarget("com.google.android.gms", "com.google.android.gms.AUTH.loginactivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);

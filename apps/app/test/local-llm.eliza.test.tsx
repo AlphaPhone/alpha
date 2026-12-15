@@ -625,7 +625,7 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     ] as const;
     const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
     const exactModelTraffic: { readonly op: string; readonly roles: readonly string[]; readonly tools: readonly string[]; readonly localReceipt: boolean }[] = [];
-    const contactWitnesses: string[] = [];
+    const contactWitnesses: { rules: string; request: string; transcript: string }[] = [];
     const replyRequest = "Name one autumn fruit in a single word.";
     const replyPrompts: string[][] = [];
     let shortAnswer = false;
@@ -708,8 +708,14 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
                 continue;
               }
             }
-            const joined = (req.messages ?? []).map((m) => `${m.role ?? ""}:${m.content ?? ""}`).join("\n");
-            if (joined.includes("What contact formats are")) contactWitnesses.push(joined);
+            if (subject.startsWith("What contact formats are")) {
+              const messages = req.messages ?? [];
+              contactWitnesses.push({
+                rules: messages.filter((m) => m.role === "system").map((m) => m.content).join("\n"),
+                request: subject,
+                transcript: messages.map((m) => m.content).join("\n"),
+              });
+            }
             const asksForFirefox = subject.startsWith(firefoxRequest);
             const canControl = req.tools?.some((tool) => tool.function?.name === "DEVICE_CONTROL") === true;
             if (asksForFirefox) firefoxToolOffers.push(canControl);
@@ -874,9 +880,25 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       expect(replyPrompts).toHaveLength(2);
       for (const [rules, request] of replyPrompts) {
         expect(rules).toContain("[answer]");
-        expect(rules).toContain("do not disclose or echo");
+        expect(request).not.toContain("Current contact reference kinds:");
         expect(rules).not.toContain(replyRequest);
         expect(request.startsWith(replyRequest)).toBe(true);
+      }
+
+      const witness = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
+        text: `What contact formats are ${phone} and ${email}?`,
+      }, deviceHeaders);
+      expect(witness.status).toBe(200);
+      expect(contactWitnesses.length).toBeGreaterThan(0);
+      for (const { rules, request, transcript } of contactWitnesses) {
+        expect(rules).toContain("do not disclose or echo");
+        expect(rules).toContain("keep all existing approval requirements");
+        expect(request).toMatch(/What contact formats are __ELIZA_CONTACT_[\da-f]+_\d+__ and __ELIZA_CONTACT_[\da-f]+_\d+__\?/u);
+        expect(request).toContain("Current contact reference kinds:");
+        expect(request).toContain(": phone");
+        expect(request).toContain(": email");
+        expect(transcript).not.toContain(phone);
+        expect(transcript).not.toContain(email);
       }
 
       const visibleScreens = [
@@ -1106,6 +1128,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "In Maps, I can see Clear search." },
         { view: "maps", layer: "maps-place", title: "Place details", button: "Close place",
           reply: "Place details is open in Maps. I can see Close place." },
+        { view: "maps", layer: "maps-share", title: "Share", button: "Close share",
+          reply: "Share is open in Maps. I can see Close share." },
+        { view: "maps", layer: "maps-share", title: "Private place", button: "Close share",
+          reply: "In Maps, I can see Close share." },
         { view: "maps", layer: "maps-place-name", title: "Rename place", button: "Cancel",
           reply: "Rename place is open in Maps. I can see Cancel." },
         { view: "photos", layer: "photos-photo-info", title: "Photo info", button: "Close photo info",
@@ -1242,6 +1268,10 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
           reply: "Network is open in Settings. I can see Back to General." },
         { view: "settings", layer: "settings-network", title: "Fixture private Wi-Fi", button: "Back to General",
           reply: "In Settings, I can see Back to General." },
+        { view: "settings", layer: "settings-carrier", title: "Carrier & SIM setup", button: "Back to General",
+          reply: "Carrier & SIM setup is open in Settings. I can see Back to General." },
+        { view: "settings", layer: "settings-carrier", title: "Fixture private carrier", button: "Back to General",
+          reply: "In Settings, I can see Back to General." },
         { view: "settings", layer: "settings-notifications", title: "Fixture private channel", button: "Back to General",
           reply: "In Settings, I can see Back to General." },
         { view: "photos", layer: "photos-albums-tools", title: "Photos tools", button: "New album",
@@ -1311,13 +1341,6 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
         return;
       }
 
-      const witness = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
-        text: `What contact formats are ${phone} and ${email}?`,
-      }, deviceHeaders);
-      expect(witness.status).toBe(200);
-      expect(contactWitnesses.join("\n")).toMatch(/What contact formats are __ELIZA_CONTACT_[\da-f]+_\d+__ and __ELIZA_CONTACT_[\da-f]+_\d+__\?/u);
-      expect(contactWitnesses.join("\n")).not.toContain(phone);
-      expect(contactWitnesses.join("\n")).not.toContain(email);
       const requestMessageIds: string[] = [];
       for (const [index, request] of exactScreenRequests.entries()) {
         const revision = index + 1;

@@ -1,11 +1,12 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
 import { choiceOptionReadback, closedChoice } from "@repo/ui";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { available, initial, type View } from "../../gen/app__shell.ts";
 import type { CameraCaptureDescriptor } from "../platform/index.vibe";
 import { onImageCheck } from "../shell/index.vibe";
-import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
+import { cameraSettingOf, isScreenTargetProtected, layerVisit, prepareHtmlScreenFill, prepareOwnedScreenFill, pressElement, scanPageMoveOf, screenControlVisit, screenFullyVisible, screenObserveOnly, screenSpot, screenWithheld, seeScreen, walletPassDetailLayer, walletPassDraftLayer, walletReceiveLayer, walletSectionsLayer, walletTransferDraftLayer, workflowRepeatValue, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
 type OfferedControl = Pick<ScreenControl, "role" | "label" | "disabled" | "consequence" | "value"> & { readonly id?: string };
 type Offer = { readonly protocol: "ai.alphacompute.screen.v1"; readonly view: string; readonly layer: string; readonly revision: number; readonly controls: readonly OfferedControl[] };
@@ -92,6 +93,82 @@ export function thinScreenDestination(
   return () => { if (destinations.get(element) === binding) destinations.delete(element); };
 }
 
+/** Offers a menu opener and confirms its own visible panel on the same visit. The items stay owner-only. */
+export function thinScreenMenu({ layer, source, current }: {
+  readonly layer: "photos-viewer-actions" | "slack-options" | "slack-conversation-options" | "telegram-options";
+  readonly source: NonNullable<Destination["source"]>;
+  readonly current: (trigger: HTMLButtonElement) => boolean;
+}) {
+  const ref = (trigger: HTMLButtonElement | null) => {
+    if (!trigger) return;
+    return thinScreenDestination(trigger, () => {
+      if (trigger.getAttribute("aria-expanded") !== "false" || !screenFullyVisible(trigger) || !current(trigger)) return undefined;
+      return (menu) => trigger.isConnected && trigger.getAttribute("aria-expanded") === "true"
+        && menu.id !== "" && trigger.getAttribute("aria-controls") === menu.id
+        && menu.matches("[data-state='open']:is([role='menu'],[role='dialog'][data-alpha-menu-dialog])")
+        && screenFullyVisible(menu) && current(trigger);
+    }, source);
+  };
+  return {
+    trigger: { ref, [controlMarker]: layer },
+    menu: { [layerMarker]: layer, [descriptionMarker]: "" },
+  };
+}
+
+/** An untouched local sheet can return only to the empty composer that opened it. */
+export function useChatSheet(
+  layer: "slack-info" | "slack-attachments" | "telegram-attachments" | "messages-attachments",
+  visit: string | undefined,
+  current: () => boolean,
+) {
+  const composer = layer === "messages-attachments" ? "messages-conversation"
+    : layer === "telegram-attachments" ? "telegram-composer" : "slack-composer";
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const close = useRef<HTMLButtonElement | null>(null);
+  const capture = (button: HTMLButtonElement | null) => {
+    const chat = button?.closest(`[${layerMarker}='${composer}']`);
+    const field = chat?.querySelector<HTMLTextAreaElement>(`textarea[${controlMarker}]`);
+    if (!button || !chat || !field || field.value !== "" || button.disabled || button.getAttribute(controlMarker) !== layer
+      || visit === undefined || !current()) return undefined;
+    return { visit, chat, button, field };
+  };
+  type Source = NonNullable<ReturnType<typeof capture>>;
+  const [opened, setOpened] = useState<Source | "owner">();
+  const same = (source: Source) => source.visit === visit && source.chat.isConnected && source.chat.contains(source.button)
+    && source.chat.contains(source.field) && !source.button.disabled && source.field.value === "" && current();
+  const bindTrigger = (button: HTMLButtonElement | null) => {
+    trigger.current = button;
+    if (!button) return;
+    const unbind = thinScreenDestination(button, () => {
+      const source = capture(button);
+      if (!source) return undefined;
+      return (anchor) => same(source) && anchor.matches("[role='dialog'][data-state='open']")
+        && close.current !== null && anchor.contains(close.current) && screenFullyVisible(close.current);
+    }, visit);
+    return () => { trigger.current = null; unbind(); };
+  };
+  const bindClose = (button: HTMLButtonElement | null) => {
+    close.current = button;
+    if (!button || !opened || opened === "owner") return;
+    const unbind = thinScreenDestination(button, () => {
+      const sheet = button.closest("[role='dialog'][data-state='open']");
+      if (!sheet || !same(opened)) return undefined;
+      return (anchor) => !sheet.isConnected && anchor === opened.chat && same(opened)
+        && opened.field.hasAttribute(controlMarker) && opened.button.getAttribute(controlMarker) === layer;
+    }, opened);
+    return () => { close.current = null; unbind(); };
+  };
+  return {
+    open: opened !== undefined,
+    onOpen: () => setOpened(capture(trigger.current) ?? "owner"),
+    onOwnerOpen: () => setOpened("owner"),
+    onClose: () => setOpened(undefined),
+    trigger: !opened && visit !== undefined ? { ref: bindTrigger, [controlMarker]: layer } : undefined,
+    close: opened && opened !== "owner" && opened.visit === visit
+      ? { layer, button: { ref: bindClose, [controlMarker]: composer }, takeOver: () => setOpened("owner") } : undefined,
+  };
+}
+
 /** The drawn row still occupies its captured position in this thin layer. */
 export function thinScreenRowAt(layer: Element, row: Element, index: number): boolean {
   return layer.querySelectorAll(rowSelector).item(index) === row && screenFullyVisible(row);
@@ -123,6 +200,12 @@ export interface ThinWebScreenBridge {
   performCameraReturn(id: string, nonce: string): "pending" | "refused";
 }
 
+// spec/app/maps/index.md, "Story: Look at a place"
+export function sheetAtRest(root: HTMLElement, pane: HTMLElement) {
+  const sheet = pane.getBoundingClientRect();
+  return pane.offsetParent === root && sheet.height > 0 && Math.abs(sheet.bottom - root.getBoundingClientRect().bottom) <= 1;
+}
+
 function shown(node: HTMLElement, view: string): Displayed | undefined {
   const seen = seeScreen(node.ownerDocument);
   const root = seen?.root;
@@ -134,6 +217,9 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;
   const layer = anchor?.getAttribute(layerMarker);
   if (!anchor || !layer || !layer.startsWith(`${view}-`) || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
+  if (layer === "maps-place" && (!(anchor instanceof HTMLElement) || !anchor.parentElement?.matches("section[aria-label='Maps']")
+    || !sheetAtRest(anchor.parentElement, anchor))) return undefined;
+  if (view === "reminders" && anchor.getAttribute("aria-busy") === "true") return undefined;
   if (anchor.getAttribute(descriptionMarker) === "notice" && !screenFullyVisible(anchor)) return undefined;
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
   if (seen.layer !== undefined && visit === undefined) return undefined;
@@ -146,6 +232,25 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
     const box = element.getBoundingClientRect();
     return box.left < listbox.right && box.right > listbox.left && box.top < listbox.bottom && box.bottom > listbox.top;
   });
+  const close = layer === "maps-place" && anchor.matches("section[aria-label='Place details'][data-alpha-maps-place-visit]")
+    && visible.find(({ control, element }) => control.role === "button" && control.label === "Close place" && !control.disabled
+      && screenFullyVisible(element));
+  if (close) {
+    const credits = seen.controls.find(({ element, near, control }) => near && control.role === "button" && control.label === "Map credits"
+      && element.matches("button[data-alpha-thin-control='maps-credits'][aria-expanded='false']")
+      && element.closest("section[aria-label='Maps']") === anchor.parentElement && destinations.has(element)
+      && !isScreenTargetProtected(element) && screenFullyVisible(element));
+    if (credits) visible.push(credits);
+    const back = seen.controls.find(({ element, near, control }) => near && control.role === "button" && control.label === "Back"
+      && element.matches("form[role='search'] > button[data-alpha-thin-control]")
+      && element.closest("section[aria-label='Maps']") === anchor.parentElement && destinations.has(element)
+      && element.getAttribute(controlMarker) === close.element.getAttribute(controlMarker)
+      && !isScreenTargetProtected(element) && screenFullyVisible(element));
+    if (back) visible.push(back);
+  } else if (layer === "maps-place") {
+    const share = visible.findIndex(({ control }) => control.label === "Share");
+    if (share >= 0) visible.splice(share, 1);
+  }
   const controls = layer !== "clock-alarm-draft" || seen.partial ? visible : visible.flatMap((field): ThinControl[] => {
     const { control, element } = field;
     if (control.role !== "field" || control.disabled || control.consequence !== undefined || field.sharedLabel !== undefined
@@ -222,7 +327,11 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
   return ["Notes", ...new Set(labels)];
 }
 
-function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+function ownerReviewConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "inbox" && (layer === "inbox-search" || layer === "inbox-list") && role === "button"
+    && /^Open email in position [1-9][0-9]{0,8}$/u.test(label)) return "destructive";
+  if (view === "reminders" && layer === "reminders-task-list" && role === "button"
+    && /^Select list in position (?:[1-9]|[12][0-9]|3[0-2])$/u.test(label)) return "destructive";
   if (view === "clock" && layer === "clock-alarm-edit" && role === "field" && label === "Alarm label") return "destructive";
   if (view === "workflows" && layer === workflowRenameEditedLayer
     && ((role === "field" && label === "Workflow name") || (role === "button" && label === "Cancel"))) return "destructive";
@@ -265,7 +374,10 @@ function composerControl(view: string, seen: SeenControl): boolean {
   const destination = seen.element.getAttribute(controlMarker);
   return seen.control.role === "button" && destinations.has(seen.element)
     && ((back !== undefined && seen.control.label === back.label && destination === back.layer)
-      || (view === "telegram" && seen.control.label === "Chat options" && destination === "telegram-chat-options"));
+      || (seen.control.label === "Attach media" && destination === view + "-attachments")
+      || (view === "slack" && seen.control.label === "Conversation info" && destination === "slack-info")
+      || (view === "telegram" && seen.control.label === "Chat options" && destination === "telegram-chat-options")
+      || (view === "slack" && seen.control.label === "Conversation options" && destination === "slack-conversation-options"));
 }
 
 function draftValues(displayed: Displayed): string {
@@ -280,7 +392,10 @@ function matchesVisit(screen: Displayed, visit: ScreenVisit): boolean {
 }
 
 function notesNeighborsChanged(shelf: Element, button: Element, record: MutationRecord): boolean {
-  return record.type === "childList" && shelf.contains(record.target) && !button.contains(record.target)
+  if (!shelf.contains(record.target) || button.contains(record.target)) return false;
+  if (record.type === "attributes") return record.attributeName === controlMarker
+    && record.target instanceof HTMLButtonElement && record.target.hasAttribute("data-alpha-notes-row");
+  return record.type === "childList"
     && [...record.addedNodes, ...record.removedNodes].every((entry) =>
       !(entry instanceof Element) || (!entry.contains(button) && !entry.matches(notesScopeBoundary)
         && entry.querySelector(notesScopeBoundary) === null));
@@ -294,8 +409,34 @@ type Capture = {
   readonly handles: ReadonlyMap<string, Target>;
   readonly review: ReadonlyMap<string, ReviewTarget>;
   readonly draft?: string;
-  readonly notesOptions?: readonly [string, Target];
+  readonly retained?: { readonly handle: readonly [string, Target]; readonly unaffected: (record: MutationRecord) => boolean };
 };
+
+// spec/app/notes/index.md, "Opening Notes, or trying again, reads the owner's notes"
+function emptyNotesRefresh({ displayed, handles }: Capture, records: readonly MutationRecord[]): boolean {
+  if (displayed.layer !== "notes-list") return false;
+  const button = Array.from(handles.values()).find(({ seen, action, ownerReview }) =>
+    !ownerReview && seen.control.label === "New note" && action.kind === "navigation" && action.layer === "notes-editor")?.seen.element;
+  const group = button?.parentElement;
+  return !!group?.hasAttribute("data-alpha-notes-empty-actions") && displayed.anchor.contains(group)
+    && records.every(({ type, target, attributeName }) => type === "attributes" && target instanceof HTMLButtonElement
+      && target.parentElement === group && (attributeName === "disabled" || (target === button && attributeName === controlMarker)));
+}
+
+function retainedNavigation({ anchor, layer }: Displayed, handles: ReadonlyMap<string, Target>): Capture["retained"] {
+  if (layer !== "notes-list" && layer !== "slack-new-dm") return undefined;
+  const notes = layer === "notes-list";
+  const handle = Array.from(handles).find(([, { seen, action, ownerReview }]) =>
+    !ownerReview && seen.control.role === "button" && action.kind === "navigation"
+    && (notes ? seen.control.label === "Notes options" && action.layer === "notes-options"
+      : seen.control.label === "Close new message" && action.layer === "slack-sections"));
+  if (!handle) return undefined;
+  const button = handle[1].seen.element;
+  if (notes) return { handle, unaffected: (record) => notesNeighborsChanged(anchor, button, record) };
+  const people = anchor.querySelector("[data-alpha-slack-people][data-screen-withheld]");
+  if (!people || people.contains(button)) return undefined;
+  return { handle, unaffected: (record) => record.type === "childList" && anchor.contains(people) && people.contains(record.target) };
+}
 
 function buildThinRead(
   host: Window,
@@ -311,7 +452,7 @@ function buildThinRead(
     const { role, disabled } = seen.control;
     const draftField = messageComposer && messageField(seen);
     const label = draftField ? "Message" : seen.control.label;
-    const reviewed = draftField ? "destructive" : ownerDraftConsequence(wireView, displayed.layer, seen.control);
+    const reviewed = draftField ? "destructive" : ownerReviewConsequence(wireView, displayed.layer, seen.control);
     const consequence = reviewed ?? seen.control.consequence;
     const action = actionOf(seen, reviewed !== undefined);
     const id = action ? host.crypto.randomUUID() : undefined;
@@ -344,13 +485,11 @@ function buildThinRead(
     : reviewControls.length === 1;
   const reviewOffer = offer === undefined || !admitsReviews ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
   const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
-  const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
-    !ownerReview && seen.control.role === "button" && seen.control.label === "Notes options"
-    && action.kind === "navigation" && action.layer === "notes-options") : undefined;
+  const retained = retainedNavigation(displayed, handles);
   const capture = offer === undefined ? undefined : {
     displayed, expires: host.performance.now() + actionTurnLimitMillis, handles, review: reviewOffer ? review : new Map(),
     ...(draft === undefined ? {} : { draft }),
-    ...(notesOptions === undefined ? {} : { notesOptions }),
+    ...(retained === undefined ? {} : { retained }),
   };
   const response = { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
   return { capture, response };
@@ -403,11 +542,10 @@ export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void)
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
   let settling: { readonly id: string; outcome: Outcome } | undefined;
   const retireChanged = (records: readonly MutationRecord[]) => {
-    if (offered === undefined || records.length === 0) return;
-    const { displayed, notesOptions } = offered;
-    offered = notesOptions !== undefined && displayed.anchor.isConnected
-      && records.every((entry) => notesNeighborsChanged(displayed.anchor, notesOptions[1].seen.element, entry))
-      ? { ...offered, handles: new Map([notesOptions]), review: new Map() } : undefined;
+    if (offered === undefined || records.length === 0 || emptyNotesRefresh(offered, records)) return;
+    const { displayed, retained } = offered;
+    offered = retained && displayed.anchor.isConnected && records.every(retained.unaffected)
+      ? { ...offered, handles: new Map([retained.handle]), review: new Map() } : undefined;
   };
   const observer = new MutationObserver(retireChanged);
   const retire = () => { offered = undefined; observer.takeRecords(); };
@@ -446,7 +584,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void)
       const displayed = current();
       if (!displayed) return null;
       const messageComposer = isMessageComposer(wireView, displayed.layer);
-      if (messageComposer && (displayed.controls.length > (wireView === "telegram" ? 3 : 2)
+      if (messageComposer && (displayed.controls.length > (wireView === "slack" ? 5 : 4)
+        || new Set(displayed.controls.map(({ control }) => control.label)).size !== displayed.controls.length
         || displayed.controls.filter(messageField).length !== 1 || !displayed.controls.every((seen) => composerControl(wireView, seen)))) return null;
       const { capture, response } = buildThinRead(host, wireView, displayed, ++revision);
       offered = capture;
@@ -490,7 +629,10 @@ export function exposeThinWebScreen(node: HTMLElement, view: View): (() => void)
           }
           return confirmReadback(id, (latest) => fieldIsCurrent(latest) && owned.confirmed());
         }
-        return flushSync(() => fillElement(live.element, value)) ? confirmReadback(id, fieldIsCurrent) : "refused";
+        const field = prepareHtmlScreenFill(live.element, value);
+        if (!field) return "refused";
+        flushSync(field.apply);
+        return confirmReadback(id, (latest) => fieldIsCurrent(latest) && !isScreenTargetProtected(live.element) && field.confirmed());
       }
       if (value !== undefined) return "refused";
       if (action.kind === "confirmation") {

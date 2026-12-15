@@ -1,0 +1,176 @@
+// spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"
+package ai.alphacompute.alphaphone.passwords;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Application;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaPasswordsBridgeTest {
+    private Application app;
+    private AlphaPasswordsBridge bridge;
+
+    private record HttpResponse(int status, JSONObject json) {}
+
+    private static final class FakeRedactorBackend implements AlphaPasswordsBridge.RedactorBackend {
+        String lastText;
+
+        @Override
+        public JSONObject redact(String text) throws JSONException {
+            lastText = text;
+            if (text.contains("vault-secret-99")) {
+                return new JSONObject()
+                    .put("ok", true)
+                    .put("redacted", text.replace("vault-secret-99", "__ELIZA_SECRET_1__"))
+                    .put("replacementCount", 1)
+                    .put("matches", new JSONArray());
+            }
+            return new JSONObject()
+                .put("ok", true)
+                .put("redacted", text)
+                .put("replacementCount", 0)
+                .put("matches", new JSONArray());
+        }
+    }
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        AlphaPasswordsBridge.stopIfRunning();
+    }
+
+    @After
+    public void tearDown() {
+        if (bridge != null) {
+            bridge.stop();
+            bridge = null;
+        }
+        AlphaPasswordsBridge.stopIfRunning();
+    }
+
+    @Test
+    public void enforcesLoopbackHardeningAuthHostOriginAndRetiresCleanly() throws Exception {
+        FakeRedactorBackend backend = new FakeRedactorBackend();
+        AtomicBoolean live = new AtomicBoolean(true);
+        bridge = new AlphaPasswordsBridge(backend, live::get);
+        AlphaPasswordsBridge.Session session = bridge.startSession();
+        assertEquals(64, session.bearerToken().length());
+
+        String body = new JSONObject().put("text", "use vault-secret-99 now").toString();
+
+        HttpResponse originBlocked = sendPost(session, "/redact", body, "Origin: https://evil.example\r\n");
+        assertEquals(403, originBlocked.status());
+        assertEquals("ORIGIN_REFUSED", originBlocked.json().getString("code"));
+
+        HttpResponse hostBlocked = sendRaw(
+            session.port(),
+            "POST /redact HTTP/1.1\r\n"
+                + "Host: evil.example:" + session.port() + "\r\n"
+                + "Authorization: Bearer " + session.bearerToken() + "\r\n"
+                + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n"
+                + body
+        );
+        assertEquals(403, hostBlocked.status());
+        assertEquals("HOST_REFUSED", hostBlocked.json().getString("code"));
+
+        HttpResponse unauth = sendRaw(
+            session.port(),
+            "POST /redact HTTP/1.1\r\n"
+                + "Host: 127.0.0.1:" + session.port() + "\r\n"
+                + "Authorization: Bearer wrong\r\n"
+                + "Content-Length: " + body.getBytes(StandardCharsets.UTF_8).length + "\r\n\r\n"
+                + body
+        );
+        assertEquals(401, unauth.status());
+        assertEquals("UNAUTHORIZED", unauth.json().getString("code"));
+
+        HttpResponse ok = sendPost(session, "/redact", body, "");
+        assertEquals(200, ok.status());
+        assertEquals("use __ELIZA_SECRET_1__ now", ok.json().getString("redacted"));
+        assertEquals(1, ok.json().getInt("replacementCount"));
+        assertEquals("use vault-secret-99 now", backend.lastText);
+
+        live.set(false);
+        HttpResponse retired = sendPost(session, "/redact", body, "");
+        assertEquals(503, retired.status());
+        assertEquals("RETIRED", retired.json().getString("code"));
+    }
+
+    @Test
+    public void injectsAndRetiresLaunchEnvironment() {
+        Map<String, String> env = new LinkedHashMap<>();
+        AtomicBoolean live = new AtomicBoolean(true);
+        assertTrue(AlphaPasswordsBridge.injectEnvironment(app, env, live::get));
+        String url = env.get(AlphaPasswordsBridge.ENV_BRIDGE_URL);
+        String token = env.get(AlphaPasswordsBridge.ENV_BRIDGE_TOKEN);
+        assertNotNull(url);
+        assertNotNull(token);
+        assertTrue(url.startsWith("http://127.0.0.1:"));
+        assertEquals(64, token.length());
+        live.set(false);
+        AlphaPasswordsBridge.retireIfStale();
+        assertFalse(AlphaPasswordsBridge.injectEnvironment(app, env, live::get));
+        assertTrue(env.isEmpty());
+    }
+
+    private static HttpResponse sendPost(
+        AlphaPasswordsBridge.Session session,
+        String target,
+        String body,
+        String extraHeaders
+    ) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        String raw = "POST " + target + " HTTP/1.1\r\n"
+            + "Host: 127.0.0.1:" + session.port() + "\r\n"
+            + "Authorization: Bearer " + session.bearerToken() + "\r\n"
+            + extraHeaders
+            + "Content-Length: " + bytes.length + "\r\n\r\n"
+            + body;
+        return sendRaw(session.port(), raw);
+    }
+
+    private static HttpResponse sendRaw(int port, String rawRequest) throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(rawRequest.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            InputStream in = socket.getInputStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[4_096];
+            int n;
+            while ((n = in.read(chunk)) >= 0) {
+                buf.write(chunk, 0, n);
+            }
+            String full = buf.toString(StandardCharsets.UTF_8.name());
+            int sep = full.indexOf("\r\n\r\n");
+            assertTrue(sep > 0);
+            String head = full.substring(0, sep);
+            String body = full.substring(sep + 4);
+            int status = Integer.parseInt(head.split("\r\n")[0].split(" ")[1]);
+            return new HttpResponse(status, new JSONObject(body));
+        }
+    }
+}

@@ -205,8 +205,13 @@ the displayed results and invalidates any lookup still in flight.
 Verification codes, including grouped digits, and private device-linking
 addresses stay out of message previews and suggestions. A code can mix
 letters and digits, even when the verification label and the code appear
-on different lines. An ordinary tracking reference or discount code
-alone does not identify a verification request. Standalone Signal, Slack
+on different lines. Messages checks the displayed sender with each
+message or digest preview and also checks adjacent messages together.
+When only the combination reveals a private alert, neither part appears
+in the notification. The original conversation stays available to the
+owner in Messages, without suggestions, screen controls or shared context.
+An ordinary tracking reference or discount code alone does not identify
+a verification request. Standalone Signal, Slack
 and Telegram apply the same protection before offering screen controls
 for an open conversation or sharing its context. A matching participant
 name or message prevents the phone from sending a reply suggestion
@@ -364,6 +369,12 @@ Each row needs a unique identifier in that answer. A duplicate cannot
 withdraw two entries for one dismissal. Even when an identifier is
 reused, an old button cannot spend its replacement.
 
+In the split build, the phone keeps active notification rows in the
+Android shade. A signed app, including Settings, cannot request those
+rows through the general Core plugin bridge. The same rule protects
+Android notification keys, posting tags and mirrored rows. Settings
+still lets the owner review collection choices and text-free history.
+
 ```quint
 pure def canShowOwn(c: Collection, rows: int, by: O::Actor): bool = by == O::Phone and rows >= 0
 
@@ -433,6 +444,11 @@ pure def stepARestartKeepsTheConsent(before: Collection, via: str, after: Collec
 > or clearing history. Leaving or changing accounts cancels that review.
 
 ### A Settings visit holds the native policy revision, app choices and text-free history
+
+In the split build, only Settings and Core may read the selected apps,
+their preview choices or the local history. The phone checks the caller
+and unlock state before the read. It discards a reply if the owner visit
+ends or the phone locks before delivery.
 
 These are what Android reported for the current owner, not permission
 Alpha can grant itself. Android alone grants listener access, verifies

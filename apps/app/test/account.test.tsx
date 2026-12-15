@@ -24,6 +24,7 @@ import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
+import { planCommandHeld, rememberCommand } from "../src/account/change.vibe";
 import { accountIdNumber } from "../src/account/clock.vibe";
 import { codeReceipt, referralReceipt, storedCodes } from "../src/account/codes.vibe";
 import { openInvoiceLink } from "../src/account/machines.vibe";
@@ -32,7 +33,7 @@ import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
 import { shownSection } from "../src/account/sections.vibe";
 import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
-import { AI_MODE_KEY, Agent, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, Agent, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, activateLocalModel, readStoredLlmMode, readStoredLocalModel, saveIosAgentHostConfig, saveIosPairedMacName, setLocalLlmMode } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -388,9 +389,49 @@ describe("Account", () => {
     // spec/app/account/signIn.md, "A browser visit that does not come back within ten minutes ends, and its return is then refused": the phone answers the start only when the owner finishes in the browser, which may take minutes
     await advance(120_000);
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({ step: "Browser", tab: { open: true }, trouble: "Fine" });
-    scene.emitSignInSettled?.({ request: 99, attempt: 99, verdict: "signed-in-as", credentialId: "cred-google-2", google: "connected" });
+    scene.credentialId = "cred-google-2";
+    scene.emitSignInSettled?.({ request: 99, attempt: 99, verdict: "signed-in-as", credentialId: scene.credentialId, google: "connected" });
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.how === "Google" && s.work === "Resting");
+  });
+
+  it('keeps the entered code only for its own challenge (spec/app/account/signIn.md, "A typed code is secret, and what the page asks of the phone never carries the sign-in back")', async () => {
+    const { alpha, scene, runtime, advance } = await choosingSignIn(
+      { signedIn: false, nextCodeRequiresSecondFactor: "totp" }, (s) => s.sms,
+    );
+    await openAccountSheet(alpha);
+    const field = (name: string) => {
+      const input = document.querySelector<HTMLInputElement>(`#account-signin-${name}`);
+      if (!input) throw new Error(`Missing sign-in field ${name}`);
+      return input;
+    };
+    await drawn(() => typeInto(field("address"), "owner@alpha.test"));
+    await press("Phone");
+    expect(field("address").value).toBe("");
+    await press("Email");
+    expect(field("address").value).toBe("owner@alpha.test");
+    await press("Send code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+    await drawn(() => typeInto(field("code"), "111111"));
+    await advance(60_000);
+    scene.signInResendRefusal = "unavailable";
+    await press("Resend code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.trouble === "NotResent");
+    expect(field("code").value).toBe("111111");
+    scene.signInResendRefusal = undefined;
+    await press("Resend code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.trouble === "Fine" && s.work === "Resting");
+    expect(field("code").value).toBe("");
+    await submitInput("#account-signin-code", "123456");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Second");
+    expect(field("second-code").value).toBe("");
+    expect(button("Confirm second factor")?.disabled).toBe(true);
+    await press("Back");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose");
+    expect(field("address").value).toBe("owner@alpha.test");
+    await drawn(() => typeInto(field("address"), ""));
+    expect(field("address").value).toBe("");
+    expect(button("Send code")?.disabled).toBe(true);
   });
 
   it("keeps stored sign-in intact when Back interrupts a code or second-factor check (spec/app/account/signIn.md, \"Story: Change my mind\")", async () => {
@@ -527,6 +568,23 @@ describe("Account", () => {
     expect(scene.agentState).toBe("running");
   });
 
+  it.each(["Idle", "Loading", "Failed"])('retires an older provider change stored with %s status without losing the request numbers (spec/app/account/provider.md, "Story: Restart or erase")', async (status) => {
+    const key = storeKey(Provider.Machine.key, 1);
+    const previous = {
+      ...Provider.initial, work: "Using", offer: "SaveText", candidate: true, ticket: 6,
+      mode: "CloudAi", text: true, revision: 4, report: { status, ticket: 4 },
+    };
+    expect(Provider.parseState(previous)).toBeUndefined();
+    localStorage.setItem(key, JSON.stringify(previous));
+    const { runtime } = await bootAccount();
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    expect(await runtime.runPromise(Provider.Machine.use((m) => m.get()))).toMatchObject({
+      work: "Resting", trouble: "Interrupted", candidate: false, ticket: 6,
+      holding: false, text: false, report: { ticket: 5 },
+    });
+    expect(localStorage.getItem(key + ".unreadable")).toBeNull();
+  });
+
   it("answers a typed key as one that could not be checked, keeps no key and leaves where requests go as it was (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
     const { alpha, runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
@@ -544,6 +602,454 @@ describe("Account", () => {
       await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "closeKeyForm" })));
     }
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+  });
+
+  it('forgets unsubmitted text credentials when the form closes outside its Cancel button (spec/app/account/provider.md, "Story: Restart or erase")', async () => {
+    const { alpha, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    await openAccountTab(alpha, "AI");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const input = () => document.querySelector<HTMLInputElement>("#account-provider-key");
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await vi.waitFor(() => expect(input()).not.toBeNull());
+    const field = input();
+    if (!field) throw new Error("Missing text key field");
+    await drawn(() => typeInto(field, "csk-not-for-voice"));
+    expect(field.value).toBe("csk-not-for-voice");
+    await runtime.runPromise(provider.send({ type: "restart" }));
+    await waitFor(runtime, Provider.Machine, (p) => !p.form && p.report.status === "Loaded");
+    await vi.waitFor(() => expect(input()).toBeNull());
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "VoiceKey" }));
+    await vi.waitFor(() => expect(input()?.value).toBe(""));
+    expect(input()?.autocomplete).toBe("off");
+  });
+
+  it('saves only a checked and confirmed Classic key beside Cloud (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    let status = { mode: "CloudAi", text: false, voice: false, revision: 1 };
+    const dropped: number[] = [];
+    const changes: unknown[] = [];
+    const { alpha, runtime, scene } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, ...status }),
+        check: ({ ticket, key }: { readonly ticket: number; readonly key: string }) =>
+          Promise.resolve({ ticket, verdict: key === "csk-example" ? "Accepted" : "Refused" }),
+        drop: ({ ticket }: { readonly ticket: number }) => {
+          dropped.push(ticket);
+          return Promise.resolve();
+        },
+        apply: (change: { readonly expected: number; readonly ticket: number }) => {
+          changes.push(change);
+          if (change.expected !== status.revision) return Promise.reject(new Error("stale"));
+          status = { ...status, text: true, revision: status.revision + 1 };
+          return Promise.resolve({ ...status, ticket: change.ticket });
+        },
+      }),
+    });
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    await openAccountTab(alpha, "AI");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const stops = scene.agentStopCalls;
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "unsupported");
+    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyRefused");
+    await submitInput("#account-provider-key", "csk-example");
+    await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
+    expect(changes).toEqual([]);
+    const declined = await runtime.runPromise(provider.send({ type: "decline" }));
+    await vi.waitFor(() => expect(dropped).toEqual([declined.state.ticket]));
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "csk-example");
+    await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Save without switching"));
+    await runtime.runPromise(provider.send({ type: "saveOnly", directEngine: false }));
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Keep your current language model"));
+    const confirmed = await runtime.runPromise(provider.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed }));
+    await waitFor(runtime, Provider.Machine, (p) => p.text && !p.candidate && p.revision === 2);
+    expect(changes).toEqual([{ action: "use", ticket: confirmed.state.ticket, expected: 1, kind: "TextKey" }]);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasTextKey: true, providerMode: "CloudAi" });
+    expect(JSON.stringify(localStorage)).not.toContain("csk-example");
+    expect(scene.agentStopCalls).toBe(stops);
+  });
+
+  it('requires an explicit decision to resume a paused Classic engine after key removal (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    localStorage.setItem(LLM_MODE_KEY, "own-key");
+    localStorage.setItem(LLM_MODE_CHOSEN_KEY, "true");
+    onTestFinished(() => {
+      localStorage.removeItem(LLM_MODE_KEY);
+      localStorage.removeItem(LLM_MODE_CHOSEN_KEY);
+    });
+    const changes: unknown[] = [];
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, mode: "Undecided", text: false, voice: false, revision: 3 }),
+        check: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, verdict: "Accepted" }),
+        drop: () => Promise.resolve(),
+        apply: (request: unknown) => { changes.push(request); return Promise.resolve({}); },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "csk-replacement");
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Cerebras receives your key"));
+    const review = await runtime.runPromise(provider.get());
+    expect(review).toMatchObject({ mode: "Undecided", text: false, offer: "UseText", candidate: true });
+    expect(Provider.canSaveOnly(review, true)).toBe(false);
+    expect(Provider.canSaveOnly(review, false)).toBe(true);
+    expect(Provider.canChoose(review, false, "ByOwner", 0)).toBe(true);
+    expect(document.querySelector("[role=alertdialog]")?.textContent).not.toContain("Save without switching");
+    await runtime.runPromise(provider.send({ type: "decline" }));
+    expect(changes).toEqual([]);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ aiMode: "own-key", hasTextKey: false });
+  });
+
+  it('refuses missing, mismatched or regressing status receipts (spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+    let reply = "current";
+    const { runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({
+          ...(reply === "absent" ? {} : { ticket: reply === "stale" ? ticket - 1 : ticket }),
+          mode: "CloudAi", text: reply === "current", voice: true, revision: reply === "older" ? 1 : 2,
+        }),
+      }),
+    });
+    const machine = await runtime.runPromise(Provider.Machine);
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    for (reply of ["absent", "stale", "older", "changed"]) {
+      await runtime.runPromise(machine.send({ type: "askReport" }));
+      await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Failed");
+      expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasTextKey: true, hasVoiceKey: true, providerRevision: 2 });
+    }
+  });
+
+  it('does not present missing status as an empty key slot or saving voice as activation (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    let available = false;
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve(available
+          ? { ticket, mode: "CloudAi", text: false, voice: false, revision: 1 }
+          : { ticket }),
+        check: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, verdict: "Accepted" }),
+        drop: () => Promise.resolve(),
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Failed");
+    await vi.waitFor(() => expect(button("Own API Key")?.disabled).toBe(true));
+    expect(document.querySelector("[data-alpha-llm-selector]")?.textContent).toContain("Unconfirmed");
+    available = true;
+    await press("Refresh provider");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    await runtime.runPromise(provider.send({ type: "openKeyForm", kind: "VoiceKey" }));
+    await submitInput("#account-provider-key", "sk_car_example");
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("leaves your Voice setting unchanged"));
+    expect(await runtime.runPromise(provider.get())).toMatchObject({ voice: false, candidate: true });
+    await runtime.runPromise(provider.send({ type: "decline" }));
+  });
+
+  it('cannot repopulate the account shelf from a status reply after erase (spec/app/account/provider.md, "Story: Restart or erase")', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    let asked = 0;
+    const { runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => { asked = ticket; return pending.promise; },
+      }),
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account > 0);
+    await vi.waitFor(() => expect(asked).toBeGreaterThan(0));
+    await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "erase" })));
+    pending.resolve({ ticket: asked, mode: "OwnKey", text: true, voice: true, revision: 2 });
+    await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
+    expect(await runtime.runPromise(Provider.Machine.use((m) => m.get()))).toMatchObject({
+      report: { status: "Idle" }, text: false, voice: false, mode: "Undecided", revision: 0,
+    });
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({
+      hasTextKey: false, hasVoiceKey: false, providerMode: "Undecided", providerRevision: 0,
+    });
+  });
+
+  async function beginTextKeyCheck(
+    retired: number[], revision: () => number, check: (input: { ticket: number }) => Promise<{ ticket: number; verdict: string }>,
+  ) {
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, mode: "CloudAi", text: false, voice: revision() > 1, revision: revision() }),
+        check,
+        drop: ({ ticket }: { ticket: number }) => { retired.push(ticket); return Promise.resolve(); },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const machine = await runtime.runPromise(Provider.Machine);
+    await runtime.runPromise(machine.send({ type: "openKeyForm", kind: "TextKey" }));
+    await submitInput("#account-provider-key", "csk-example");
+    return { runtime, machine };
+  }
+
+  it('drops a mismatching Accepted reply and checks status again (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    const retired: number[] = [];
+    let offered = 0;
+    const { runtime, machine } = await beginTextKeyCheck(retired, () => 1, ({ ticket }) => {
+      offered = ticket;
+      return Promise.resolve({ ticket: ticket + 1, verdict: "Accepted" });
+    });
+    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyUnchecked" && p.report.status === "Loaded");
+    expect(offered).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(retired).toEqual([offered + 1]));
+    expect(await runtime.runPromise(machine.get())).toMatchObject({
+      mode: "CloudAi", work: "Resting", ticket: offered + 1, candidate: false, text: false, choice: { showing: false },
+    });
+  });
+
+  it('retires a checked candidate when the reviewed revision changes or a hold times out (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const { runtime, machine } = await beginTextKeyCheck([], () => 1,
+      ({ ticket }) => Promise.resolve({ ticket, verdict: "Accepted" }));
+    await waitFor(runtime, Provider.Machine, (p) => p.candidate && p.choice.showing);
+    const checked = await runtime.runPromise(machine.get());
+    expect(Provider.canSaveOnly(checked, false)).toBe(true);
+    const reading = Provider.askReport(checked).state;
+    expect(Provider.canSaveOnly(reading, false)).toBe(false);
+    const changed = Provider.reported(reading, reading.report.ticket, true, "CloudAi", false, true, 2);
+    expect(Provider.canSaveOnly(changed, false)).toBe(false);
+    expect(Provider.canChoose(changed, false, "ByOwner", 0)).toBe(false);
+    expect(Provider.decline(changed).out).toEqual([{ tag: "DropKey", ticket: checked.ticket + 1 }]);
+
+    expect(Provider.canChoose(checked, false, "ByOwner", 0)).toBe(true);
+    const waiting = Provider.choose(checked, false, "ByOwner", 0).state;
+    const using = Provider.agentHeld(waiting, 1).state;
+    for (const active of [waiting, using]) {
+      const deadline = active.since + Provider.holdLimit;
+      expect(Provider.canGiveUp(active, deadline)).toBe(true);
+      const timedOut = Provider.giveUp(active, deadline);
+      expect(timedOut.out).toEqual([
+        { tag: "ReleaseAgent" },
+        { tag: "DropKey", ticket: active.ticket + 1 },
+        { tag: "ReadProvider", check: active.report.ticket + 1 },
+      ]);
+      expect(timedOut.state).toMatchObject({
+        work: "Resting", candidate: false, holding: false, ticket: active.ticket + 1, report: { status: "Loading" },
+      });
+      expect(Provider.canUsed(timedOut.state, active.ticket)).toBe(false);
+    }
+  });
+
+  it('retires a checked candidate on background and rechecks saved keys on return (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    const retired: number[] = [];
+    let revision = 1;
+    const { runtime, machine: provider } = await beginTextKeyCheck(retired, () => revision,
+      ({ ticket }) => Promise.resolve({ ticket, verdict: "Accepted" }));
+    await waitFor(runtime, Provider.Machine, (p) => p.choice.showing && p.candidate);
+    const checked = await runtime.runPromise(provider.get());
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(retired).toEqual([checked.ticket + 1]));
+      expect(await runtime.runPromise(provider.get())).toMatchObject({ candidate: false, choice: { showing: false } });
+      revision = 2;
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.revision === 2);
+      expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasVoiceKey: true, providerRevision: 2 });
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('drops a late key check when the owner leaves AI settings (spec/app/account/provider.md, "Story: Use my own key")', async () => {
+    const pending = Promise.withResolvers<{ ticket: number; verdict: string }>();
+    let checked = 0;
+    const retired: number[] = [];
+    const { runtime, machine } = await beginTextKeyCheck(retired, () => 1, ({ ticket }) => {
+      checked = ticket;
+      return pending.promise;
+    });
+    await vi.waitFor(() => expect(checked).toBeGreaterThan(0));
+    await selectAccountTab("Overview");
+    await vi.waitFor(() => expect(retired).toEqual([checked + 1]));
+    pending.resolve({ ticket: checked, verdict: "Accepted" });
+    await selectAccountTab("AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.work === "Resting");
+    expect(await runtime.runPromise(machine.get())).toMatchObject({ form: false, text: false, candidate: false, choice: { showing: false } });
+  });
+
+  it('refuses a removal receipt changing a different provider slot (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    let writes = 0;
+    const { alpha, runtime } = await bootAccount({
+      signedIn: true,
+      providerKeys: () => ({
+        status: ({ ticket }: { ticket: number }) => Promise.resolve({ ticket, mode: "CloudAi", text: true, voice: true, revision: 1 }),
+        apply: ({ ticket }: { ticket: number }) => {
+          writes++;
+          return Promise.resolve({ ticket, mode: "CloudAi", text: false, voice: false, revision: 2 });
+        },
+      }),
+    });
+    await openAccountTab(alpha, "AI");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.voice);
+    await runtime.runPromise(Provider.Machine.use((machine) =>
+      machine.send({ type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed })));
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.trouble === "NotRemoved");
+    expect(writes).toBe(1);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({ hasTextKey: true, hasVoiceKey: true, providerRevision: 1 });
+  });
+
+  const providerMetadata = "alpha/account/provider-meta@1";
+  const localRouting = (raw?: string) => {
+    const modes = [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
+    onTestFinished(() => {
+      for (const key of [...modes, providerMetadata, LLM_MODE_CHOSEN_KEY, VOICE_MODE_CHOSEN_KEY]) localStorage.removeItem(key);
+    });
+    for (const key of modes) localStorage.setItem(key, "local");
+    localStorage.setItem(LLM_MODE_CHOSEN_KEY, "false");
+    if (raw === undefined) localStorage.removeItem(providerMetadata);
+    else localStorage.setItem(providerMetadata, raw);
+    return () => [LLM_MODE_CHOSEN_KEY, ...modes].map((key) => localStorage.getItem(key));
+  };
+
+  const reviewCloud = async () => {
+    const cloud = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-llm-selector] button"))
+      .find((item) => item.textContent === "Alpha Cloud");
+    expect(cloud?.disabled).toBe(false);
+    await drawn(() => cloud?.click());
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Switch to Alpha Cloud?"));
+  };
+
+  it.each(["TextKey", "VoiceKey"] as const)('does not confirm removal of an unavailable %s from display metadata (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async (kind) => {
+    const prior = JSON.stringify({ mode: "CloudAi", text: true, voice: true, revision: 1 });
+    const routing = localRouting(prior);
+    const { runtime } = await bootFreeAccount();
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const { state } = await runtime.runPromise(provider.send({ type: "askReport" }));
+    await runtime.runPromise(provider.send({
+      type: "reported", ticket: state.report.ticket, ok: true, mode: "CloudAi", text: true, voice: true, revision: 1,
+    }));
+    await runtime.runPromise(provider.send({ type: "removeKey", kind, busy: false, origin: "ByOwner", now: untimed }));
+    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "NotRemoved" && p.report.status === "Loaded");
+    expect(localStorage.getItem(providerMetadata)).toBe(prior);
+    expect(routing()).toEqual(["false", "local", "local", "local"]);
+  });
+
+  it.each(["absent", "prior", "replacement"] as const)('refuses Cloud when the mode write fails with %s metadata (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async (slot) => {
+    const prior = slot === "absent" ? undefined : JSON.stringify({ mode: "OwnKey", text: true, voice: true, revision: 1 });
+    const replacement = JSON.stringify({ mode: "Undecided", text: false, voice: false, revision: 2 });
+    const routing = localRouting(prior);
+    const sent: string[] = [];
+    const { alpha, runtime } = await bootFreeAccount({
+      localLlm: () => ({
+        status: () => Promise.resolve({ models: [] }),
+        setMode: () => { sent.push("native"); return Promise.resolve({ ok: true }); },
+      }),
+      agentRequest: (request) => {
+        if (request.path === "/api/alpha/local-llm/mode") sent.push("agent");
+        return Promise.resolve({ status: 200, data: {} });
+      },
+    });
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await openAccountTab(alpha, "AI");
+    await reviewCloud();
+    const write = localStorage.setItem.bind(localStorage);
+    let refused = false;
+    const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key !== LLM_MODE_KEY || value !== "cloud") return write(key, value);
+      refused = true;
+      if (slot === "replacement") write(providerMetadata, replacement);
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      await pressOnTop("Confirm");
+      await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.trouble === "NotSelected");
+    } finally {
+      blocked.mockRestore();
+    }
+    expect(refused).toBe(true);
+    expect(sent).toEqual([]);
+    expect(routing()).toEqual(["false", "local", "local", "local"]);
+    expect(localStorage.getItem(providerMetadata)).toBe(slot === "replacement" ? replacement : prior ?? null);
+    const shelf = runtime.runSync(AccountShelf).snapshot();
+    expect(shelf).toMatchObject({
+      aiMode: "local", voiceMode: "local", providerMode: "Undecided", hasTextKey: false, hasVoiceKey: false,
+      providerRevision: slot === "replacement" ? 2 : slot === "prior" ? 1 : 0,
+    });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forKey);
+  });
+
+  it('keeps the active model when a reviewed own key is unavailable on the phone (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const previous = JSON.stringify({ mode: "OwnKey", text: true, voice: false, revision: 1 });
+    const routing = localRouting(previous);
+    const { alpha, runtime } = await bootFreeAccount();
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
+    const provider = await runtime.runPromise(Provider.Machine);
+    const { state } = await runtime.runPromise(provider.send({ type: "askReport" }));
+    const report = await runtime.runPromise(provider.send({
+      type: "reported", ticket: state.report.ticket, ok: true, mode: "OwnKey", text: true, voice: false, revision: 1,
+    }));
+    expect(Provider.canOffer(report.state, "UseText", "ByAgent")).toBe(false);
+    expect(Provider.canOffer(report.state, "UseText", "ByCard")).toBe(false);
+    await openAccountTab(alpha, "AI");
+    await press("Own API Key");
+    await vi.waitFor(() => expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Cerebras receives your key"));
+    await pressOnTop("Confirm");
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.trouble === "NotSelected");
+    expect(routing()).toEqual(["false", "local", "local", "local"]);
+    expect(localStorage.getItem(providerMetadata)).toBe(previous);
+    expect(runtime.runSync(AccountShelf).snapshot()).toMatchObject({
+      aiMode: "local", voiceMode: "local", providerMode: "Undecided", hasTextKey: false, providerRevision: 1,
+    });
+  });
+
+  it.each([
+    { mode: "Undecided", changed: false },
+    { mode: "CloudAi", changed: false },
+    { mode: "Undecided", changed: true },
+  ] as const)('reviews Cloud from local before applying it ($mode, changed $changed) (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async ({ mode, changed }) => {
+    const saved = { mode, text: false, voice: false, revision: 1 };
+    const routing = localRouting(JSON.stringify(saved));
+    const { alpha, runtime, scene } = await bootFreeAccount();
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.mode === mode);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await openAccountTab(alpha, "AI");
+    const stops = scene.agentStopCalls;
+    const initial = ["false", "local", "local", "local"];
+    const review = async () => {
+      await reviewCloud();
+      expect(routing()).toEqual(initial);
+      expect(scene.agentStopCalls).toBe(stops);
+    };
+    await review();
+    await pressOnTop("Cancel");
+    await waitFor(runtime, Provider.Machine, (p) => !p.choice.showing);
+    expect(routing()).toEqual(initial);
+    expect(localStorage.getItem(providerMetadata)).toBe(JSON.stringify(saved));
+    await review();
+    const gate = Promise.withResolvers<void>();
+    scene.holdAgentStop = gate.promise;
+    try {
+      await pressOnTop("Confirm");
+      await vi.waitFor(() => expect(scene.holdAgentStop).toBeUndefined());
+      expect(routing()).toEqual(initial);
+      if (changed) localStorage.setItem(providerMetadata, JSON.stringify({ ...saved, revision: 3 }));
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded" && p.work === "Resting" && p.revision === (changed ? 3 : 2));
+    const provider = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
+    expect(provider.mode).toBe(changed ? mode : "CloudAi");
+    expect(provider.trouble).toBe(changed ? "NotSelected" : "Fine");
+    expect(Provider.canOffer(provider, "UseCloud", "ByCard")).toBe(changed);
+    expect(routing()).toEqual(changed ? initial : ["true", "cloud", "cloud", "local"]);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forKey);
   });
 
   it("honors the 7-day offline grace window and ends sign-in on Cloud 401 (spec/app/account/plan.md, \"Story: Know my plan\")", async () => {
@@ -611,6 +1117,45 @@ describe("Account", () => {
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     await selectAccountTab(label);
   };
+
+  it('rechecks an open account when due and pauses checks while hidden (spec/app/account/plan.md, "Story: Keep my plan up to date")', async () => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    const read = () => runtime.runPromise(Plan.Machine.use((m) => m.get()));
+    const first = (await read()).check.ticket;
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly" });
+    await advance(Plan.recheckGap);
+    expect((await read()).check.ticket).toBe(first);
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Plan.Machine, (p) => p.tier === "Pro");
+    await advance(Plan.recheckGap - 1);
+    expect((await read()).check.ticket).toBe(first + 1);
+    scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "plus_monthly" });
+    await advance(1);
+    await waitFor(runtime, Plan.Machine, (p) => p.tier === "Plus");
+    await seen(false);
+    await advance(Plan.recheckGap);
+    expect((await read()).check.ticket).toBe(first + 2);
+    await seen(true);
+    await waitFor(runtime, Plan.Machine, (p) => p.check.ticket === first + 3 && p.check.status === "Loaded");
+  });
+
+  it('checks one waiting plan when the connection returns (spec/app/account/plan.md, "Story: Keep my plan up to date")', async () => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, snapshotStatus: 503 });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unavailable");
+    const read = () => runtime.runPromise(Plan.Machine.use((m) => m.get()));
+    const first = (await read()).check.ticket;
+    scene.snapshotStatus = 200;
+    const online = () => window.dispatchEvent(new Event("online"));
+    await seen(false);
+    await drawn(online);
+    await waitFor(runtime, Plan.Machine, (p) => p.permit);
+    expect((await read()).check.ticket).toBe(first);
+    await seen(true);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await drawn(online);
+    expect(await read()).toMatchObject({ permit: false, check: { ticket: first + 1 } });
+  });
 
   const reviewAndChoosePro = async (runtime: ReturnType<typeof accountRuntime>, signIn: number) => {
     const offersTicket = (await runtime.runPromise(Billing.Machine.use((m) => m.get()))).offers.ticket;
@@ -787,7 +1332,9 @@ describe("Account", () => {
     await openAccountTab(alpha, "Billing");
     await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
     const standing = () => document.querySelector('[role="tabpanel"] [role="status"]')?.textContent;
+    const paymentWarnings = () => document.querySelector('[role="tabpanel"]')?.textContent?.match(/Payment due/gu) ?? [];
     expect(standing()).toBe("Payment due");
+    expect(paymentWarnings()).toHaveLength(1);
     expect(button("Manage billing")).toBeDefined();
 
     const former = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
@@ -800,7 +1347,7 @@ describe("Account", () => {
       await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
       await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
       await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
-      expect(standing()).not.toBe("Payment due");
+      expect(paymentWarnings()).toHaveLength(0);
     } finally {
       delayed.resolve();
     }
@@ -936,6 +1483,122 @@ describe("Account", () => {
     } finally {
       gate.resolve();
     }
+  });
+
+  const requestProChange = async (alpha: Alpha) => {
+    await openAccountTab(alpha, "Billing");
+    await press("Switch to Pro", "reviewChange");
+    await vi.waitFor(() => expect(button("Email me a code")).toBeDefined());
+  };
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it("checks both owner factors before a panel quote and reconfirms a cancellation", async () => {
+    const { alpha, runtime, scene } = await bootAccount({ signedIn: true, nextCodeRequiresSecondFactor: "totp" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    expect(scene.changeReviews).toBe(0);
+    await press("Not now");
+    await press("Cancel plan", "askCancel");
+    await vi.waitFor(() => expect(button("Confirm cancellation")).toBeDefined());
+    await pressOnTop("Confirm cancellation", "cancelPlan");
+    await vi.waitFor(() => expect(button("Email me a code")).toBeDefined());
+    await press("Email me a code", "askToVerify");
+    const field = 'input[aria-label="Confirmation code"]';
+    await submitInput(field, scene.expectedCode);
+    await vi.waitFor(() => expect(button("Verify authenticator code")).toBeDefined());
+    expect(scene.changeRequests).toBe(0);
+    await submitInput(field, scene.expectedSecondCode);
+    await vi.waitFor(() => expect(button("Confirm cancellation")).toBeDefined());
+    expect(scene.changeRequests).toBe(0);
+    await pressOnTop("Keep plan");
+    await press("Switch to Pro");
+    await vi.waitFor(() => expect(button("Confirm change")).toBeDefined());
+    expect(scene.changeReviews).toBe(1);
+    await pressOnTop("Confirm change", "confirmChange");
+    await vi.waitFor(() => expect(scene.changeRequests).toBe(1));
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it("requires another code if the native verification settles after the challenge expires", async () => {
+    const { alpha, runtime, scene, advance } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    await press("Email me a code", "askToVerify");
+    const gate = Promise.withResolvers<void>();
+    scene.holdReauthentication = gate.promise;
+    try {
+      await submitInput('input[aria-label="Confirmation code"]', scene.expectedCode);
+      await vi.waitFor(() => expect(scene.holdReauthentication).toBeUndefined());
+      await advance(600_001);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm this account."));
+    expect([scene.changeReviews, scene.changeRequests]).toEqual([0, 0]);
+  });
+
+  // spec/app/account/change.md, "Nothing is asked of Cloud while an outcome is unknown, until the plan has been checked"
+  it.each(["unreadable", "damaged"] as const)("preserves a plan command on retry when the record is %s", async (failure) => {
+    const root = rooted(KeyValueStore.layerMemory);
+    onTestFinished(() => root.dispose());
+    const store = await root.runtime.runPromise(KeyValueStore.KeyValueStore);
+    const key = "alpha/account/plan-command";
+    const command = { owner: "cred-1", commandId: "cmd_" + "a".repeat(32), subscriptionId: "sub-1", expectedRevision: 1, kind: "upgrade" } as const;
+    const original = failure === "damaged" ? "{" : JSON.stringify(command);
+    await root.runtime.runPromise(store.set(key, original));
+    const guarded = failure === "damaged" ? store : {
+      ...store,
+      get: () => Effect.fail(new KeyValueStore.KeyValueStoreError({ key, method: "get", message: "read failed" })),
+    };
+    const retry = { ...command, commandId: "cmd_" + "b".repeat(32) };
+    expect(await root.runtime.runPromise(Effect.provideService(planCommandHeld(command.owner), KeyValueStore.KeyValueStore, guarded))).toBe(true);
+    expect(await root.runtime.runPromise(Effect.provideService(rememberCommand(retry), KeyValueStore.KeyValueStore, guarded))).toBe(false);
+    expect(await root.runtime.runPromise(store.get(key))).toBe(original);
+  });
+
+  it.each(["subscription", "credential"] as const)("refuses an owner code after the reviewed %s was replaced", async (replacement) => {
+    const { alpha, runtime, scene } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    await press("Email me a code", "askToVerify");
+    await vi.waitFor(() => expect(button("Verify code")).toBeDefined());
+    if (replacement === "credential") scene.credentialId = "replacement-with-same-account";
+    else scene.snapshot = makeSnapshot({ nowMs: scene.now, source: "subscription", planKey: "plus_monthly", revision: scene.snapshot.subscription!.revision + 1 });
+    await submitInput('input[aria-label="Confirmation code"]', scene.expectedCode);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm this account."));
+    expect(scene.changeRequests).toBe(0);
+    expect(scene.changeReviews).toBe(0);
+    expect(button("Confirm change")).toBeUndefined();
+  });
+
+  // spec/app/account/change.md, "Story: Change or cancel my plan"
+  it("reopens only the reviewed invoice and checks the existing change without resubmitting", async () => {
+    const { alpha, runtime, scene } = await bootAccount({ signedIn: true, planChangeOutcome: "awaiting_payment" });
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
+    await requestProChange(alpha);
+    await press("Email me a code", "askToVerify");
+    await submitInput('input[aria-label="Confirmation code"]', scene.expectedCode);
+    await vi.waitFor(() => expect(button("Confirm change")).toBeDefined());
+    await pressOnTop("Confirm change", "confirmChange");
+    const invoice = "https://invoice.stripe.com/i/upgrade";
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual([invoice]));
+    await press("Check status");
+    await vi.waitFor(() => expect(button("Continue to Stripe")?.disabled).toBe(false));
+    expect(button("Switch to Pro")?.disabled).toBe(true);
+    await press("Continue to Stripe", "payInvoice");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual([invoice, invoice]));
+    await press("Check status");
+    await vi.waitFor(() => expect(button("Check plan status")?.disabled).toBe(false));
+    const original = scene.changeCommand!;
+    scene.changeCommand = { ...original, commandId: "cmd_" + "0".repeat(32), status: "rejected" };
+    await press("Check plan status");
+    await vi.waitFor(() => expect(button("Check plan status")?.disabled).toBe(false));
+    expect(button("Switch to Pro")?.disabled).toBe(true);
+    scene.changeCommand = { ...original, status: "rejected" };
+    await press("Check plan status");
+    await vi.waitFor(() => expect(button("Switch to Pro")?.disabled).toBe(false));
+    expect(button("Continue to Stripe")).toBeUndefined();
+    expect(scene.changeRequests).toBe(1);
   });
 
   // spec/app/account/change.md, "Story: Change or cancel my plan"
@@ -1469,6 +2132,44 @@ describe("Account", () => {
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
   });
 
+  it('keeps a read-only mail request separate from mailbox changes (spec/app/account/google.md, "Story: Connect a Google account")', async () => {
+    const { runtime, scene } = await bootAccount({ signedIn: true, googleAccounts: [] });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded");
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Google.Machine.use((m) => m.send({
+      type: "connect", read: true, modify: false, send: false, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed,
+    })));
+    await vi.waitFor(() => expect(scene.googleConnectCapabilities).toEqual([[
+      "google.basic_identity", "google.calendar.read", "google.calendar.write", "google.gmail.triage",
+    ]]));
+  });
+
+  it('keeps draft consent without treating it as mailbox access (spec/app/account/google.md, "Story: See my Google accounts")', async () => {
+    const [row] = accountScene().googleAccounts;
+    const { runtime, scene } = await bootAccount({ signedIn: true, googleAccounts: [
+      { ...row, connectionId: "drafts", grantedCapabilities: ["google.gmail.drafts"] },
+      { ...row, connectionId: "reading", grantedCapabilities: ["google.gmail.triage", "google.gmail.drafts"] },
+      { ...row, connectionId: "mailbox", grantedCapabilities: ["google.gmail.triage", "google.gmail.mailbox"] },
+    ] });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 3);
+    const shelf = AccountShelf.use((s) => Effect.sync(() => s.snapshot()));
+    expect(runtime.runSync(shelf).googleAccounts).toMatchObject([
+      { grantId: "drafts", read: false, modify: false },
+      { grantId: "reading", read: true, modify: false },
+      { grantId: "mailbox", read: true, modify: true },
+    ]);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    scene.googleAccounts = [scene.googleAccounts[0]];
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "refresh", signIn })));
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    await runtime.runPromise(Google.Machine.use((m) => m.send({
+      type: "connect", read: false, modify: false, send: false, driveRead: true, driveWrite: false, signIn, origin: "ByOwner", now: untimed,
+    })));
+    await vi.waitFor(() => expect(scene.googleConnectCapabilities).toEqual([[
+      "google.basic_identity", "google.calendar.read", "google.calendar.write", "google.gmail.drafts", "google.drive.read",
+    ]]));
+  });
+
   it("requests Drive-only OAuth scopes explicitly and never imports mail or Calendar into a fresh Drive request", async () => {
     const { runtime, scene } = await bootAccount({ signedIn: true, googleAccounts: [] });
     await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded");
@@ -1496,6 +2197,26 @@ describe("Account", () => {
     expect(shelf.googleAccounts).toHaveLength(1);
     expect(shelf.googleAccounts[0].driveWrite).toBe(false);
     expect(shelf.googleAccounts[0].email).toBe("owner@gmail.com");
+  });
+
+  it('forgets mail on each loss of a reconnected Google grant (spec/app/account/google.md, "Story: Disconnect a Google account")', async () => {
+    const { runtime, scene } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    const id = (await runtime.runPromise(Google.Machine.use((m) => m.get()))).links[0].id;
+    const [row] = scene.googleAccounts;
+    const shelf = AccountShelf.use((s) => Effect.sync(() => s.snapshot()));
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: id })));
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
+      await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
+      await vi.waitFor(() => expect(runtime.runSync(shelf)).toMatchObject({ pausedSyncAccounts: [id], forgottenMailAccounts: [id] }));
+      expect(scene.disconnectedGrantIds).toHaveLength(attempt);
+      scene.googleAccounts = [row];
+      await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "refresh", signIn })));
+      await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && Google.mayRead(g, id));
+      expect(runtime.runSync(shelf)).toMatchObject({ pausedSyncAccounts: [], forgottenMailAccounts: [] });
+    }
   });
 
   it("does not disconnect a Google grant after a credential changes outside the current sheet", async () => {
@@ -1917,6 +2638,48 @@ describe("Account", () => {
     await pressOnTop("Delete model");
     await vi.waitFor(() => expect(button("Delete")).toBeUndefined());
     expect([downloading, loaded, installed]).toEqual([false, false, false]);
+  });
+
+  it('requires a matching native mode receipt and shared routing before accepting a selection (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const model = DEFAULT_LOCAL_MODEL_ID;
+    const prefs = new Map([
+      [LLM_MODE_KEY, "local"], [AI_MODE_KEY, "local"], [LOCAL_MODEL_KEY, model],
+      [LLM_MODE_CHOSEN_KEY, "true"], [VOICE_MODE_KEY, "local"], [VOICE_MODE_CHOSEN_KEY, "true"],
+    ]);
+    const receipt = { ok: true, mode: "cloud", activeModelId: model };
+    let response: unknown;
+    let commit = false;
+    const calls: unknown[] = [];
+    const { runtime } = await bootFreeAccount({
+      preferences: () => ({
+        get: ({ key }: { readonly key: string }) => Promise.resolve({ found: prefs.has(key), value: prefs.get(key) ?? null }),
+        set: ({ key, value }: { readonly key: string; readonly value: string }) => {
+          prefs.set(key, value);
+          return Promise.resolve({ ok: true });
+        },
+        snapshot: () => Promise.resolve({ values: Object.fromEntries(prefs) }),
+      }),
+      localLlm: () => ({
+        status: () => Promise.resolve({ models: [] }),
+        setMode: (request: unknown) => {
+          calls.push(request);
+          if (commit) {
+            prefs.set(LLM_MODE_KEY, "cloud");
+            prefs.set(AI_MODE_KEY, "cloud");
+          }
+          return response === undefined ? Promise.reject(new Error("unavailable")) : Promise.resolve(response);
+        },
+      }),
+    });
+    for (response of [undefined, { ...receipt, ok: false }, { ...receipt, mode: "local" }, { ...receipt, activeModelId: "other" }, receipt]) {
+      expect(await runtime.runPromise(setLocalLlmMode("cloud", model))).toBe(false);
+      expect(calls.pop()).toEqual({ mode: "cloud", modelId: model });
+      expect([prefs.get(LLM_MODE_KEY), prefs.get(AI_MODE_KEY)]).toEqual(["local", "local"]);
+    }
+    response = receipt;
+    commit = true;
+    expect(await runtime.runPromise(setLocalLlmMode("cloud", model))).toBe(true);
+    expect([prefs.get(LLM_MODE_KEY), prefs.get(AI_MODE_KEY), prefs.get(VOICE_MODE_KEY)]).toEqual(["cloud", "cloud", "local"]);
   });
 
   it("changes routing only after the native engine loads the requested model (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
@@ -2864,6 +3627,46 @@ describe("Account", () => {
     }, false);
   });
 
+  // spec/app/account/session.md, "Story: Keep my sign-in across a restart"
+  it("discards a previous owner's profile if the native credential changes during the read", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { runtime, scene } = await bootAccount({ signedIn: true, holdAccountReply: { target: "/api/v1/user", wait: gate.promise } });
+    try {
+      await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
+      scene.credentialId = "cred-after-switch";
+      scene.userId = "second-owner";
+      scene.email = "second.owner@alpha.test";
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    const identity = runtime.runSync(AccountShelf.use((shelf) => Effect.succeed(shelf.snapshot().identity)));
+    expect(identity).toMatchObject({ userId: scene.userId, credentialId: scene.credentialId });
+    expect(identity?.email).not.toBe("owner@alpha.test");
+  });
+
+  // spec/app/account/signIn.md, "Only the return of the visit that is open is used, and using it closes the visit"
+  it.each(["different credential", "reauthentication", "second factor"] as const)("checks a Google receipt for %s", async (outcome) => {
+    const { runtime, scene } = await choosingSignIn({ signedIn: false }, (s) => s.google);
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Browser" && s.tab.open);
+    const receipt = { request: 73, attempt: 47 };
+    if (outcome === "second factor") {
+      scene.emitSignInSettled?.({ ...receipt, verdict: "factor-asked", factors: ["totp"], expiresAt: scene.now + 600_000 });
+      await waitFor(runtime, SignIn.Machine, (s) => s.step === "Second" && s.factor === "Totp");
+      await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: typedCode(scene.expectedSecondCode), now: untimed, online: true })));
+      await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.how === "Google" && s.work === "Resting");
+      return;
+    }
+    scene.signedIn = true;
+    scene.emitSignInSettled?.(outcome === "different credential"
+      ? { ...receipt, verdict: "signed-in-as", credentialId: "stale-credential", google: "connected" }
+      : { ...receipt, verdict: "account-confirmed" });
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "NotSignedIn");
+    expect(await runtime.runPromise(Session.Machine.use((m) => m.get()))).toMatchObject({ account: 0, work: "Resting" });
+    expect(await runtime.runPromise(AccountShelf.use((s) => s.pendingSignIn()))).toBeUndefined();
+  });
+
   it('settles Google sign-in back to Choose when the native sign-in bridge fails to open (spec/app/account/signIn.md, "Story: Sign in with Google")', async () => {
     // spec/app/account/signIn.md, "Only the return of the visit that is open is used, and using it closes the visit"
     const { runtime } = await choosingSignIn({ signedIn: false, googleStartFails: true }, (s) => s.google);
@@ -3399,30 +4202,56 @@ describe("Account", () => {
     expect(scene.agentResidentStarts).toEqual([false]);
   });
 
-  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
-  it.each([
-    ["running", 1], ["stopped", 1], ["running", 2],
-  ] as const)("rechecks a %s agent after losing %i stop replies at boot", async (agentState, lostStopReads) => {
-    const { runtime, scene } = await bootAccount({ signedIn: true, agentState, pendingAgentStop: "ForChange", lostStopReads });
+  async function bootWithPendingStop(pendingAgentStop: "JoinedChange" | "ForChange", agentState: "running" | "stopped", lostStopReads: number) {
+    const run = await bootAccount({ signedIn: true, agentState, pendingAgentStop, lostStopReads });
+    const { runtime, scene } = run;
     if (lostStopReads === 2) {
       await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "CannotStart");
       scene.emitAgentStatus?.({ state: "running", available: true, epoch: 2, requestBodyLimit: 1_048_576 });
     }
+    return run;
+  }
+
+  it.each([0, 1, 2])('keeps a cancelled join on reopening after %i unreadable stop replies (spec/app/account/index.md, "Story: Reopen Alpha")', async (lostStopReads) => {
+    const { alpha, runtime, scene } = await bootWithPendingStop("JoinedChange", "running", lostStopReads);
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped");
+    const pending = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(pending).toMatchObject({ why: "ForChange", cancelledJoin: true, erasing: false });
+    expect(scene.agentStopCalls).toBe(0);
+    await openAccountSheet(alpha);
+    await press("Retry stop");
+    await waitFor(runtime, Resident.Machine, (r) => Resident.ownerIsAsked(r) && r.why === "Cancelled");
+    expect(scene.pendingAgentStop).toBeUndefined();
+    expect(scene.agentStopCalls).toBe(1);
+    expect(scene.agentOwnerStopped).toBe(false);
+    expect(scene.agentResidentStarts).toEqual([]);
+    await vi.waitFor(() => expect(button("Start agent")).toBeTruthy());
+    await press("Start agent");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    expect(scene.agentResidentStarts).toEqual([true]);
+  });
+
+  // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
+  it.each([
+    ["running", 1], ["stopped", 1], ["running", 2],
+  ] as const)("rechecks a %s agent after losing %i stop replies at boot", async (agentState, lostStopReads) => {
+    const { runtime, scene } = await bootWithPendingStop("ForChange", agentState, lostStopReads);
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" || r.phase === "Up");
     expect(scene.lostStopReads).toBeUndefined();
     expect(scene.agentStartCalls).toBe(0);
     expect(scene.agentStopCalls).toBe(0);
     const state = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
     expect(state).toMatchObject({ phase: "Unstopped", why: "ForChange" });
-    expect(Resident.canStopRetired(state, state.halt + 1)).toBe(false);
-    expect(Resident.canStopFound(state, state.launch, "Cancelled")).toBe(false);
+    expect(Resident.canStopRetired(state, state.halt + 1, state.launch)).toBe(false);
+    expect(Resident.canStopRetired(state, state.halt, state.launch + 1)).toBe(false);
+    expect(Resident.canStopFound(state, state.launch, "Cancelled", false)).toBe(false);
 
     await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange))));
     delete scene.pendingAgentStop;
     scene.emitAgentStatus?.({ state: agentState, available: true, epoch: 2, requestBodyLimit: 1_048_576 });
     const held = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
     expect(held.phase).toBe("Unstopped");
-    expect(Resident.canStopRetired(held, held.halt)).toBe(false);
+    expect(Resident.canStopRetired(held, held.halt, held.launch)).toBe(false);
     await drawn(() => runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, From.signInChange))));
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
     expect(scene.agentStopCalls).toBe(0);
@@ -3462,6 +4291,8 @@ describe("Account", () => {
     const { alpha, runtime, scene } = await bootAccount({ agentState: "running", pendingAgentStop: purpose });
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Unstopped" && r.why === purpose);
     await openAccountSheet(alpha);
+    // spec/app/account/index.md, "The owner sees starting, ready, recovering, stopped or offline"
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Recovering"));
     await press("Retry stop");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.erasing === (purpose === "Erased"));
     expect(scene.agentStartCalls).toBe(0);
@@ -3494,6 +4325,37 @@ describe("Account", () => {
     expect(scene.agentResidentStarts).toEqual([false]);
     expect(scene.agentOwnerStopped).toBe(ownerStopped);
     expect(scene.agentState).toBe(ownerStopped ? "stopped" : "running");
+  });
+
+  it('confirms a delayed running report before clearing a refusal (spec/app/account/index.md, "A down agent that failed or could not start joins immediately when the phone reports it running")', async () => {
+    const { runtime, scene } = await bootAccount({
+      signedIn: true, agentState: "failed", agentFailure: "config", immediateAgentFailure: "config",
+    });
+    const resident = () => runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    await waitFor(runtime, Resident.Machine, (r) => r.why === "CannotStart" && Resident.ownerIsAsked(r));
+    const refused = await resident();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    try {
+      scene.holdAgentStatus = first.promise;
+      scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "running" });
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      expect(await resident()).toEqual(refused);
+
+      scene.holdAgentStatus = second.promise;
+      scene.agentState = "running";
+      scene.agentFailure = undefined;
+      scene.emitAgentStatus?.({ available: true, epoch: 2, requestBodyLimit: 1_048_576, state: "running" });
+      first.resolve();
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      expect(await resident()).toEqual(refused);
+      second.resolve();
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.launch === refused.launch);
+      expect(scene.agentStartCalls).toBe(1);
+    } finally {
+      first.resolve();
+      second.resolve();
+    }
   });
 
   it.each(["config", "credential"] as const)('stops retrying a %s refusal and joins a later launch (spec/app/account/index.md, "A start refused for a reason another start cannot fix asks the owner at once")', async (failure) => {

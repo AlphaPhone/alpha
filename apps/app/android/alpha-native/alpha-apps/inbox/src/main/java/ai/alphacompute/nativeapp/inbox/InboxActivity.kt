@@ -68,7 +68,10 @@ internal class InboxTask(application: Application) : AndroidViewModel(applicatio
             attachmentSink = MediaStoreAttachmentSink(getApplication<Application>()),
         )
 
+        private val unwatch = InboxGrantProvider.watch(store, owner.ownerScope)
+
         fun close() {
+            unwatch()
             scope.cancel()
             cloud.disconnect()
             database.close()

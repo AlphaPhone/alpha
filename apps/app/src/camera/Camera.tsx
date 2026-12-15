@@ -18,7 +18,7 @@ import { drawsAppBack, type Shell } from "../../gen/app__shell.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
-import { approveCapture, CameraAssets, cameraScreenPress, focus, openLastForScreen, shutter, zoomStops, type CameraThumbnails, type ZoomSetting, type camera } from "./camera.vibe";
+import { approveCapture, CameraAssets, cameraScreenPress, focus, focusFrame, openLastForScreen, shutter, zoomStops, type CameraThumbnails, type CenterFocus, type ZoomSetting, type camera } from "./camera.vibe";
 import { cameraCaptureDrawn, claimScreenPress, isScreenTargetProtected, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinCameraCapture, thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { Effect, type Layer } from "effect";
@@ -108,7 +108,15 @@ function cameraShell(shell: Shell | undefined) {
 /** Solid-black 1x1 PNG data URI preventing WebView's default play-icon video poster before a live frame renders. */
 const blackVideoPoster = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt, bind }: {
+type FocusPress = CenterFocus & { result?: Promise<boolean> };
+
+function centerVisible(button: HTMLButtonElement): boolean {
+  if (isScreenTargetProtected(button) || !screenFullyVisible(button)) return false;
+  const box = button.getBoundingClientRect();
+  return button.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === button;
+}
+
+function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt, thinFocus, bind }: {
   state: Visit;
   native: boolean;
   nativePreview: boolean;
@@ -116,7 +124,8 @@ function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt,
   zoom: (tenths: number) => number;
   /** The zoom the lens can take nearest to `tenths`, which a pinch shows while the fingers move. */
   clamp: (tenths: number) => number;
-  focusAt: (point: Point) => void;
+  focusAt: (point: Point, center?: CenterFocus) => Promise<boolean>;
+  thinFocus?: string;
   bind: (video: HTMLVideoElement | null) => (() => void) | undefined;
 }) {
   const pointersRef = useRef(new Map<number, Point>());
@@ -132,7 +141,25 @@ function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt,
     };
   }, [bind]);
   const pinchedRef = useRef(false);
-  const [target, setTarget] = useState<(Point & { preview: number }) | undefined>(undefined);
+  const focusPressRef = useRef<FocusPress | undefined>(undefined);
+  const [touching, setTouching] = useState(false);
+  const [target, setTarget] = useState<(Point & { preview: number; screenTap?: number }) | undefined>(undefined);
+  const offersFocus = thinFocus !== undefined && !touching && (state.writing === 0 || target?.screenTap === state.writing);
+  const bindFocus: RefCallback<HTMLButtonElement> = (button) => {
+    if (!button || thinFocus === undefined) return;
+    return thinScreenConfirmation(button, `${thinFocus}:${state.taps}:${state.writing}`, async (press, current) => {
+      const available = () => pointersRef.current.size === 0 && pinchRef.current === undefined && centerVisible(button) && current();
+      if (state.writing !== 0 || !available()) return false;
+      const request: FocusPress = { frame: thinFocus, taps: state.taps, current: available };
+      focusPressRef.current = request;
+      try {
+        if (!press(() => button.click())) return false;
+      } finally {
+        focusPressRef.current = undefined;
+      }
+      return request.result ?? false;
+    });
+  };
   const input = (event: PointerEvent<HTMLButtonElement>) => ({ x: event.clientX, y: event.clientY });
   function spread() {
     const [a, b] = pointersRef.current.values();
@@ -140,7 +167,10 @@ function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt,
   }
   function down(event: PointerEvent<HTMLButtonElement>) {
     const held = pointersRef.current;
-    if (held.size === 0) pinchedRef.current = false;
+    if (held.size === 0) {
+      pinchedRef.current = false;
+      setTouching(true);
+    }
     event.currentTarget.setPointerCapture?.(event.pointerId);
     held.set(event.pointerId, input(event));
     if (held.size === 2) {
@@ -163,6 +193,7 @@ function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt,
   }
   function up(event: PointerEvent<HTMLButtonElement>) {
     pointersRef.current.delete(event.pointerId);
+    if (pointersRef.current.size === 0) setTouching(false);
     const pinch = pinchRef.current;
     if (pointersRef.current.size >= 2 || pinch === undefined) return;
     pinchRef.current = undefined;
@@ -175,6 +206,10 @@ function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt,
       type="button"
       aria-label="Viewfinder. Tap to focus or pinch to zoom"
       data-alpha-camera="viewfinder"
+      data-screen-label={offersFocus ? "Focus at center" : undefined}
+      data-screen-fully-visible={offersFocus ? "" : undefined}
+      data-alpha-thin-control={offersFocus ? "" : undefined}
+      ref={offersFocus ? bindFocus : undefined}
       className={cn(
         "absolute inset-x-0 block touch-none overflow-hidden landscape:top-0 landscape:right-33 landscape:bottom-(--alpha-dock-clearance,0px) landscape:h-auto",
         bands(sheet).finder,
@@ -206,8 +241,11 @@ function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt,
           viewportX: page.clientWidth > 0 ? Math.max(0, Math.min(1, x / page.clientWidth)) : relX,
           viewportY: page.clientHeight > 0 ? Math.max(0, Math.min(1, y / page.clientHeight)) : relY,
         };
-        setTarget({ ...point, preview: state.preview });
-        focusAt(point);
+        const request = event.detail === 0 ? focusPressRef.current : undefined;
+        focusPressRef.current = undefined;
+        setTarget({ ...point, preview: state.preview, screenTap: request && request.taps + 1 });
+        const result = focusAt(point, request);
+        if (request) request.result = result;
       }}
     >
       <video
@@ -405,6 +443,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const canFlip = can(flip);
   const thinLens = thinViewfinder && native && canFlip;
   const thinZoom = thinViewfinder && native && free(state) && state.lens === "Back" && (lens?.maximum ?? oneTime) > (lens?.minimum ?? oneTime);
+  const thinFocus = standalone && native && thinViewfinder ? focusFrame(state) : undefined;
   const capture = last?.ownedCapture;
   const thinCapture = standalone && native && thinViewfinder && free(state) && can({ type: "openLast" }) && capture !== undefined;
   const bindNativeCapture = thinCapture ? (button: HTMLButtonElement | null) => {
@@ -417,7 +456,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         && live.agent.stage !== "Asked" && runtime.runSync(assets.read(live.last)) === last ? capture : undefined;
     });
   } : undefined;
-  const viewfinderLayer = thinModes || thinLight || thinLens || thinZoom || thinCapture ? "camera-mode" : undefined;
+  const viewfinderLayer = thinModes || thinLight || thinLens || thinZoom || thinCapture || thinFocus !== undefined ? "camera-mode" : undefined;
   const openCapture = () => {
     if (thinCapture && capture !== undefined) void runtime.runPromiseExit(openCameraCapture(capture));
     else fire({ type: "openLast" });
@@ -480,7 +519,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         bind={bind}
         zoom={currentZoom}
         clamp={clampZoom}
-        focusAt={(point) => void runtime.runPromiseExit(focus(point))}
+        thinFocus={thinFocus}
+        focusAt={(point, center) => runtime.runPromise(focus(point, center))}
       />
       {sheet && <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-(--alpha-dock-clearance,0px) h-40 bg-linear-to-b from-transparent to-background/55" />}
 

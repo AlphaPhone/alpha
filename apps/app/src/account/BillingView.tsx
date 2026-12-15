@@ -1,7 +1,7 @@
 // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, Spinner, StatusDot } from "@repo/ui";
 import { ExternalLink, RefreshCw } from "lucide-react";
-import { Exit } from "effect";
+import { Effect, Exit } from "effect";
 import { useState } from "react";
 import { type Notice as BillingNotice, quiet as billingQuiet } from "../../gen/app__account__billing.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
@@ -20,9 +20,11 @@ import type { PlanOffer } from "@elizaos/cloud";
 import { authorityOf, type InvoiceEntry } from "./bridge.vibe";
 import { formatDate, planUsageDescription, formatUsdCents, formatUsdMicros } from "./phone.ts";
 import { billingSubscription } from "./profile.vibe";
-import { permitsAction } from "./change-cloud.vibe";
+import { permitsAction, samePlan } from "./change-cloud.vibe";
+import { ChangeReviewPort, type ChangeReview, chooseChange, confirmReviewedChange, dismissReviewedChange, payInvoice } from "./change.vibe";
+import { ConfirmBillingOwner } from "./ManagePlan.tsx";
 import { codeReceipt, codeStorageIssue, giftValue, referralReceipt } from "./codes.vibe";
-import { billingInFront, openInvoiceLink } from "./machines.vibe";
+import { billingInFront, checkPanelChange, openInvoiceLink } from "./machines.vibe";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
@@ -313,6 +315,7 @@ function CheckoutStatus({ billing }: { readonly billing: ReturnType<typeof useBi
 
 /** Plan standing, checkout, invoices, plan changes, gift/promo code redemption, and referrals view. */
 export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
+  const [checkingChange, setCheckingChange] = useState(false);
   const session = useTimed(runtime, useSession);
   const signInFlow = useTimed(runtime, useSignIn);
   const renew = { type: "begin", origin: "ByOwner" } as const;
@@ -348,28 +351,16 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const retryPlan = planState.standing === "Unavailable" || planState.standing === "Lapsed" || codeState.unsettled;
   const offersCurrent = ownerCurrent && billState.offers.status === "Loaded";
   const billingBusy = !billingQuiet(billState);
-  const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
+  const verifying = chgState.notice === "ConfirmItIsYou";
+  const outstanding = chgState.unsettled || chgState.notice === "FinishPayment";
+  const changeBusy = chgState.step !== "Idle" || outstanding || chgState.leave.showing || verifying;
+  const view = runtime.runSync(Effect.flatMap(ChangeReviewPort, (port) => port.get()));
+  const payment = outstanding && ownerCurrent ? view.payment : undefined;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
   const eligible = ownerCurrent && shelf.snapshot?.account.status === "active" &&
     (managingSubscription !== undefined || (offersCurrent && shelf.invoices.length > 0));
+  const unavailable = billingBusy || changeBusy || codesBusy;
   const manage = { type: "manageBilling", signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, eligible, now: untimed } as const;
-  const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
-  const reviewedOffer = review
-    ? shelf.offers.find((offer) => (offer.key === "pro_monthly" ? "Pro" : "Plus") === review.tier)
-    : undefined;
-  const chooseReviewedEvent = review
-    ? ({
-        type: "choosePlan",
-        tier: review.tier,
-        reviewed: review.number,
-        signIn,
-        standing: planState.standing,
-        origin: "ByOwner",
-        elsewhere: changeBusy || codesBusy,
-        now: untimed,
-      } as const)
-    : undefined;
-
   return (
     <div className="space-y-3">
       <Card className="space-y-3 p-4">
@@ -418,6 +409,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
               Retry
             </Button>
           ) : null}
+          {billState.offers.status === "Loading" && <Spinner label="Reading plans" />}
+          {chgState.step === "Quoting" && <Spinner label="Reading plan quote" />}
+          {(chgState.step === "Settling" || checkingChange) && <Spinner label="Checking your plan" />}
           {billState.offers.status === "Failed" && billing.can({ type: "askOffers", signIn }) ? (
             <Button
               size="sm"
@@ -433,8 +427,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
                 <Button
                   size="sm"
                   consequence="outward"
-                  disabled={!permitsAction(managingSubscription, otherTier === "Pro" ? "upgrade" : "downgrade") || !change.can({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: billingTier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
-                  onClick={() => { void change.send({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: billingTier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy }); }}
+                  data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="reviewChange"
+                  disabled={unavailable || !permitsAction(managingSubscription, otherTier === "Pro" ? "upgrade" : "downgrade")}
+                  onClick={() => runtime.runFork(chooseChange(otherTier === "Pro" ? "Upgrade" : "Downgrade", managingSubscription, shelf.identity?.credentialId))}
                 >
                   Switch to {otherTier}
                 </Button>
@@ -443,8 +438,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
                 size="sm"
                 variant="ghost"
                 consequence="destructive"
-                disabled={!permitsAction(managingSubscription, "cancel") || !change.can({ type: "askCancel", member: isMember, ending: planState.ending, elsewhere: billingBusy || codesBusy })}
-                onClick={() => { void change.send({ type: "askCancel", member: isMember, ending: planState.ending, elsewhere: billingBusy || codesBusy }); }}
+                data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="askCancel"
+                disabled={unavailable || !permitsAction(managingSubscription, "cancel")}
+                onClick={() => runtime.runFork(chooseChange("Cancel", managingSubscription, shelf.identity?.credentialId))}
               >
                 Cancel plan
               </Button>
@@ -453,8 +449,10 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           {managingSubscription && planState.ending ? (
             <Button
               size="sm"
-              disabled={!permitsAction(managingSubscription, "undo") || !change.can({ type: "keepPlan", member: isMember, ending: planState.ending, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
-              onClick={() => { void change.send({ type: "keepPlan", member: isMember, ending: planState.ending, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy }); }}
+              consequence="outward"
+              data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="keepPlan"
+              disabled={unavailable || !permitsAction(managingSubscription, "undo")}
+              onClick={() => runtime.runFork(chooseChange("Keep", managingSubscription, shelf.identity?.credentialId))}
             >
               Keep plan
             </Button>
@@ -479,14 +477,29 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         </Banner>
       ) : null}
 
-      {changeNotices[chgState.notice] ? (
+      {verifying && ownerCurrent ? (
+        <ConfirmBillingOwner key={sesState.authority} runtime={runtime} />
+      ) : !verifying && changeNotices[chgState.notice] ? (
         <Banner
           variant={chgState.notice === "Changed" || chgState.notice === "Continues" || chgState.notice === "ChangesAtRenewal" || chgState.notice === "Ending" ? "info" : "warn"}
-          action={<Button size="sm" variant="ghost" onClick={() => { void change.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
+          action={outstanding ? (
+            <Button size="sm" variant="secondary" disabled={!ownerCurrent || billingBusy || checkingChange} onClick={() => {
+              setCheckingChange(true);
+              void runtime.runPromise(checkPanelChange()).finally(() => setCheckingChange(false));
+            }}>Check plan status</Button>
+          ) : <Button size="sm" variant="ghost" onClick={() => { void change.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
           {changeNotices[chgState.notice]}
         </Banner>
       ) : null}
+
+      {payment && payment.buyer.credentialId === shelf.identity?.credentialId && !billingBusy && offersCurrent && (
+        <Button size="sm" consequence="outward" disabled={checkingChange || codesBusy}
+          data-story='spec/app/account/billing.md, "Story: Pay in the browser"' data-quint="payInvoice"
+          onClick={() => runtime.runFork(payInvoice(chgState.attempt.id, billState.offers.ticket))}>
+          Continue to Stripe
+        </Button>
+      )}
 
       {codesNotices[codeState.notice] ? (
         <Banner
@@ -501,30 +514,9 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
       <CheckoutStatus billing={billing} />
 
-      {billState.review.tag === "PurchaseReview" && chooseReviewedEvent ? (
-        <Card className="space-y-3 p-4">
-          <CardTitle>
-            {reviewedOffer ? `${reviewedOffer.name} · ${formatUsdCents(reviewedOffer.amountCents)}/${reviewedOffer.interval}` : `Alpha ${billState.review.tier}`}
-          </CardTitle>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => { void billing.send({ type: "closePurchaseReview" }); }}
-            >
-              Not now
-            </Button>
-            <Button
-              size="sm"
-              consequence="outward"
-              disabled={!billing.can(chooseReviewedEvent)}
-              onClick={() => { void billing.send(chooseReviewedEvent); }}
-            >
-              Continue to Stripe
-            </Button>
-          </div>
-        </Card>
-      ) : null}
+      {billState.review.tag === "PurchaseReview" && ownerCurrent && (
+        <PurchaseReview billing={billing} offers={shelf.offers} signIn={signIn} standing={planState.standing} elsewhere={changeBusy || codesBusy} />
+      )}
 
       <OffersAndInvoices
         runtime={runtime}
@@ -546,32 +538,96 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         <CodesCard key={signIn} showRedemption={meteredUsage} runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
       )}
 
+      {view.selection && view.selection.buyer.credentialId === shelf.identity?.credentialId
+        && samePlan(view.selection.subscription, managingSubscription) && (
+          <PlanReviewDialogs runtime={runtime} state={chgState} view={view} quote={shelf.quote} />
+        )}
+    </div>
+  );
+}
+
+function PlanReviewDialogs({ runtime, state, view, quote }: {
+  readonly runtime: AccountRuntime;
+  readonly state: NonNullable<ReturnType<typeof useChange>["state"]>;
+  readonly view: ChangeReview;
+  readonly quote: ReturnType<typeof useAccountShelf>["quote"];
+}) {
+  const selected = view.selection;
+  if (!selected) return null;
+  const change = { view, kind: "change", shown: state.change.shown } as const;
+  const leave = { view, kind: "leave", shown: state.leave.shown } as const;
+  return (
+    <>
       <ConfirmDialog
-        open={chgState.step === "Quoted" && chgState.change.showing}
-        title={`Switch to Alpha ${chgState.target}?`}
+        open={state.step === "Quoted" && state.change.showing && quote !== undefined && quote === view.quote && quote.number === state.quote}
+        screen="asks"
+        data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="confirmChange"
+        title={`Switch to Alpha ${state.target}?`}
         confirmLabel="Confirm change"
         cancelLabel="Not now"
-        onConfirm={() => { void change.send({ type: "confirmChange", now: untimed, authorized: shelf.billingAuthorized }); }}
-        onCancel={() => { void change.send({ type: "notNow" }); }}
+        onConfirm={() => runtime.runFork(confirmReviewedChange(change))}
+        onCancel={() => runtime.runFork(dismissReviewedChange(change))}
       >
-        {shelf.quote
-          ? `${formatUsdCents(shelf.quote.answer.review.dueNow.amountDueCents)} now · ${formatUsdCents(shelf.quote.answer.review.recurringEstimate.amountDueCents)}/mo`
+        {quote
+          ? <>
+              {formatUsdCents(quote.answer.review.dueNow.amountDueCents)} now · {formatUsdCents(quote.answer.review.recurringEstimate.amountDueCents)}/mo
+              {quote.direction === "downgrade" && <p>Changes {formatDate(quote.answer.review.effectiveAt)}</p>}
+            </>
           : undefined}
       </ConfirmDialog>
 
       <ConfirmDialog
-        open={chgState.leave.showing}
+        open={state.leave.showing && selected.choice === "Cancel"}
+        screen="asks"
+        data-story='spec/app/account/change.md, "Story: Change or cancel my plan"' data-quint="cancelPlan"
         title="Cancel your plan?"
         confirmLabel="Confirm cancellation"
         cancelLabel="Keep plan"
         destructive
-        onConfirm={() => { void change.send({ type: "cancelPlan", revision: planState.revision, authorized: shelf.billingAuthorized }); }}
-        onCancel={() => { void change.send({ type: "keepCancelling" }); }}
+        onConfirm={() => runtime.runFork(confirmReviewedChange(leave))}
+        onCancel={() => runtime.runFork(dismissReviewedChange(leave))}
       >
-        {planState.until > 0
-          ? `Active until ${formatDate(planState.until)}`
-          : "Ends this period"}
+        Active until {formatDate(selected.subscription.periodEnd)}
       </ConfirmDialog>
-    </div>
+    </>
+  );
+}
+
+function PurchaseReview({ billing, offers, signIn, standing, elsewhere }: {
+  readonly billing: ReturnType<typeof useBilling>;
+  readonly offers: readonly PlanOffer[];
+  readonly signIn: number;
+  readonly standing: Standing;
+  readonly elsewhere: boolean;
+}) {
+  const review = billing.state?.review;
+  if (review?.tag !== "PurchaseReview") return null;
+  const reviewedOffer = offers.find((offer) => (offer.key === "pro_monthly" ? "Pro" : "Plus") === review.tier);
+  const chooseReviewedEvent = {
+    type: "choosePlan", tier: review.tier, reviewed: review.number, signIn, standing, origin: "ByOwner", elsewhere, now: untimed,
+  } as const;
+  return (
+    <Card className="space-y-3 p-4">
+      <CardTitle>
+        {reviewedOffer ? `${reviewedOffer.name} · ${formatUsdCents(reviewedOffer.amountCents)}/${reviewedOffer.interval}` : `Alpha ${review.tier}`}
+      </CardTitle>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => { void billing.send({ type: "closePurchaseReview" }); }}
+        >
+          Not now
+        </Button>
+        <Button
+          size="sm"
+          consequence="outward"
+          disabled={!billing.can(chooseReviewedEvent)}
+          onClick={() => { void billing.send(chooseReviewedEvent); }}
+        >
+          Continue to Stripe
+        </Button>
+      </div>
+    </Card>
   );
 }

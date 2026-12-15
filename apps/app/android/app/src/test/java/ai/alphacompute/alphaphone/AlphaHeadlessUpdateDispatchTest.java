@@ -11,12 +11,18 @@ import ai.alphacompute.alphaphone.ipc.AlphaPlatformBrokerService;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaWorkflowNoticeVisit;
+import ai.eliza.plugins.notifications.NoticeDelivery;
 import android.Manifest;
 import android.app.Activity;
 import android.app.Application;
 import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
@@ -312,10 +318,332 @@ public final class AlphaHeadlessUpdateDispatchTest {
         assertNull(Shadows.shadowOf(app).getNextStartedActivity());
     }
 
+    // spec/app/notices/collection.md, "The phone lists Alpha's own notices still out while their channel is on and the phone unlocked, whatever the listener consent"
+    @Test
+    public void signedCallersCannotReadTheAndroidShadeThroughTheCorePluginBridge() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("private", "Updates", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.notify("private-post-tag", 3, new Notification.Builder(app, "private")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Private appointment")
+            .setContentText("Only the previous owner should see this")
+            .build());
+        var posted = java.util.Arrays.stream(manager.getActiveNotifications())
+            .filter(row -> "private-post-tag".equals(row.getTag())).findFirst().orElseThrow();
+
+        for (boolean locked : new boolean[] {false, true}) {
+            configureInteractiveUnlockedDevice(app, true, locked, locked, true);
+            for (String caller : new String[] {"ai.alphacompute.native.notes", AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE,
+                    "ai.alphacompute.settings", AlphaIpcContract.CORE_PACKAGE}) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "ElizaNotifications", "list", "{}"
+                ));
+                assertFalse(reply.getBoolean("ok"));
+                assertEquals("UNIMPLEMENTED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+                assertFalse(reply.toString().contains(posted.getKey()));
+                assertFalse(reply.toString().contains(posted.getTag()));
+                assertFalse(reply.toString().contains("Private appointment"));
+            }
+            JSONObject status = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", "status", "{}"
+            ));
+            assertTrue(status.getBoolean("ok"));
+            assertFalse(status.getJSONObject("result").has("items"));
+        }
+        assertTrue(java.util.Arrays.stream(manager.getActiveNotifications()).anyMatch(row -> row.getKey().equals(posted.getKey())));
+        manager.cancel(posted.getTag(), posted.getId());
+    }
+
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    @Test
+    public void workflowNoticesRequireTheFocusedWorkflowsVisitEvenWithTheGenericBridge() throws Exception {
+        configureInteractiveUnlockedDevice(app, true, false, false, true);
+        assertTrue(AlphaWorkflowNotices.caller(AlphaIpcContract.WORKFLOWS_PACKAGE));
+        assertTrue(AlphaWorkflowNotices.caller(AlphaIpcContract.NATIVE_WORKFLOWS_PACKAGE));
+        for (String other : new String[] {null, "", "ai.alphacompute.notes", "ai.alphacompute.workflows.fake"}) {
+            assertFalse(AlphaWorkflowNotices.caller(other));
+        }
+        var focus = new AtomicBoolean(true);
+        var visit = new IAlphaWorkflowNoticeVisit.Stub() {
+            @Override public boolean current() { return focus.get(); }
+        };
+        AlphaWorkflowNotices.requireVisit(app, visit);
+        focus.set(false);
+        assertThrows(SecurityException.class, () -> AlphaWorkflowNotices.requireVisit(app, visit));
+        focus.set(true);
+        configureInteractiveUnlockedDevice(app, true, true, true, true);
+        assertThrows(SecurityException.class, () -> AlphaWorkflowNotices.requireVisit(app, visit));
+        configureInteractiveUnlockedDevice(app, true, false, false, true);
+        for (String method : new String[] {"workflowApprovalScope", "postWorkflowApproval", "pendingWorkflowTap",
+                "consumeWorkflowTap", "noticeOwner", "workflowPresentationCapabilities"}) {
+            var reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(app, AlphaSuitePolicy.defaults(),
+                AlphaIpcContract.WORKFLOWS_PACKAGE, "ElizaNotifications", method, "{}"));
+            assertEquals("UNIMPLEMENTED", reply.getString("error"));
+            assertFalse(reply.has("result"));
+        }
+    }
+
+    // spec/app/workflows/approvals.md, "When another owner signs in, the previous owner's approval and its notice are gone"
+    @Test
+    public void coldWorkflowRecoveryRetiresPreviousStepTextAndRetriesInterruptedCancellation() throws Exception {
+        for (String returning : java.util.List.of("other:one", "team:one", "")) {
+            var slots = new java.util.HashMap<String, String>();
+            var shown = new java.util.HashSet<String>();
+            var failCancel = new java.util.concurrent.atomic.AtomicBoolean();
+            var failSave = new java.util.concurrent.atomic.AtomicBoolean();
+            var failVisitSave = new java.util.concurrent.atomic.AtomicBoolean();
+            var storage = new NoticeDelivery.Storage() {
+                @Override public String read(String key) { return slots.get(key); }
+                @Override public void write(String key, String value) throws Exception {
+                    if (failSave.compareAndSet(true, false)) throw new java.io.IOException("cannot commit");
+                    if ("deep-links:alpha-workflow-visit:v1".equals(key) && failVisitSave.compareAndSet(true, false)) {
+                        throw new java.io.IOException("cannot commit visit");
+                    }
+                    slots.put(key, value);
+                }
+            };
+            java.util.function.Supplier<AlphaWorkflowNotices> restart = () -> new AlphaWorkflowNotices(storage,
+                (routes, ready) -> new NoticeDelivery.Poster() {
+                    @Override public boolean allowed() { return true; }
+                    @Override public boolean shown(String id) { return shown.contains(id); }
+                    @Override public boolean matches(String id, String title, String body) { return shown.contains(id); }
+                    @Override public void post(String id, String title, String body) { shown.add(id); }
+                    @Override public void cancel(String id) {
+                        if (failCancel.compareAndSet(true, false)) throw new IllegalStateException("shade unavailable");
+                        shown.remove(id);
+                    }
+                }, (row, ids) -> { throw new AssertionError("No excerpt requested"); });
+            var host = restart.get();
+            var owner = new JSONObject().put("origin", "agent:local").put("ownerId", "team:one").put("agentId", "agent");
+            var route = new JSONObject(owner.toString()).put("scope", VALID_SHA)
+                .put("workflowId", "workflow").put("runId", "run").put("versionId", "version");
+            String id = "step-" + VALID_SHA;
+            var step = new JSONObject().put("route", route).put("operationId", id).put("bindingHash", VALID_MANIFEST_SHA)
+                .put("title", "Private step").put("body", "Visible only for this sign-in");
+            host.invoke(owner, "noticeOwner", new JSONObject().put("owner", owner), () -> {});
+            host.invoke(owner, "postWorkflow", step, () -> {});
+            assertTrue(shown.contains(id));
+            failVisitSave.set(true);
+            assertThrows(java.io.IOException.class, () -> restart.get().reconcile("team:one", VALID_SHA, null));
+            assertTrue(shown.contains(id));
+            restart.get().reconcile("team:one", VALID_SHA, null);
+            restart.get().reconcile("team:one", VALID_SHA, VALID_MANIFEST_SHA);
+            assertTrue(shown.contains(id));
+            String next = returning.isEmpty() ? null : returning;
+            String visit = next == null ? "-" : VALID_MANIFEST_SHA;
+            failSave.set(true);
+            assertThrows(java.io.IOException.class, () -> restart.get().reconcile(next, visit, null));
+            assertTrue(shown.contains(id));
+            failCancel.set(true);
+            assertThrows(IllegalStateException.class, () -> restart.get().reconcile(next, visit, null));
+            assertTrue(shown.contains(id));
+            failVisitSave.set(true);
+            assertThrows(java.io.IOException.class, () -> restart.get().reconcile(next, visit, null));
+            assertTrue(shown.isEmpty());
+            restart.get().reconcile(next, visit, null);
+            assertTrue(shown.isEmpty());
+        }
+    }
+
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    @Test
+    public void approvalTapRechecksItsExactOwnerAndReturnsWithANewTokenOnlyAfterQuietResume() throws Exception {
+        var slots = new java.util.HashMap<String, String>();
+        var storage = new NoticeDelivery.Storage() {
+            @Override public String read(String key) { return slots.get(key); }
+            @Override public void write(String key, String value) { slots.put(key, value); }
+        };
+        var tokens = new java.util.ArrayList<String>();
+        var shown = new java.util.HashSet<String>();
+        var host = new AlphaWorkflowNotices(storage, (routes, ready) -> new NoticeDelivery.Poster() {
+            @Override public boolean allowed() { return true; }
+            @Override public boolean shown(String id) { return shown.contains(id); }
+            @Override public boolean matches(String id, String title, String body) { return shown.contains(id); }
+            @Override public void cancel(String id) { shown.remove(id); }
+            @Override public void post(String id, String title, String body) throws Exception {
+                ready.run();
+                shown.add(id);
+                tokens.add(routes.token(id));
+            }
+            @Override public void postApproval(String id, String title, String body, long timeout) throws Exception {
+                assertTrue(tokens.isEmpty());
+                post(id, title, body);
+            }
+            @Override public void postApprovalQuiet(String id, String title, String body, long timeout) throws Exception {
+                assertEquals(1, tokens.size());
+                post(id, title, body);
+            }
+        }, (row, ids) -> { throw new AssertionError("An approval cannot request an excerpt"); });
+        var owner = new JSONObject().put("origin", "agent:local").put("ownerId", "team:one").put("agentId", "agent");
+        var other = new JSONObject(owner.toString()).put("ownerId", "team:two");
+        var route = new JSONObject(owner.toString()).put("scope", VALID_SHA)
+            .put("workflowId", "workflow").put("runId", "run").put("versionId", "version");
+        String id = "approval-" + VALID_SHA;
+        var approval = new JSONObject().put("route", route).put("id", id).put("bindingHash", VALID_MANIFEST_SHA)
+            .put("expiresAt", System.currentTimeMillis() + 300_000L);
+        var claim = new JSONObject().put("owner", owner);
+        host.invoke(owner, "noticeOwner", claim, () -> {});
+        assertThrows(SecurityException.class, () -> host.invoke(owner, "noticeOwner",
+            new JSONObject().put("owner", other), () -> {}));
+        for (int i = 0; i < 2; i++) {
+            assertEquals("succeeded", host.invoke(owner, "postWorkflowApproval", approval, () -> {}).getString("status"));
+        }
+        assertEquals(1, tokens.size());
+        var launcher = new Intent().setClassName(AlphaIpcContract.WORKFLOWS_PACKAGE, "Workflows");
+        var launch = AlphaWorkflowPoster.launch(launcher, AlphaIpcContract.WORKFLOWS_PACKAGE, tokens.get(0), false);
+        assertEquals(AlphaIpcContract.WORKFLOWS_PACKAGE, launch.getComponent().getPackageName());
+        assertNull(launch.getExtras());
+        assertEquals(AlphaIpcContract.WORKFLOW_NOTICE_PREFIX + tokens.get(0), launch.getDataString());
+        assertThrows(SecurityException.class, () -> AlphaWorkflowPoster.launch(
+            new Intent().setClassName("ai.alphacompute.notes", "Notes"), AlphaIpcContract.WORKFLOWS_PACKAGE, tokens.get(0), false));
+        var tap = new JSONObject().put("action", launch.getAction()).put("data", launch.getDataString());
+        var pending = host.invoke(owner, "pendingWorkflowTap", tap, () -> {});
+        assertEquals(id, pending.getString("operationId"));
+        assertEquals("run", pending.getString("runId"));
+        assertEquals(VALID_MANIFEST_SHA, pending.getString("bindingHash"));
+        assertTrue(pending.getBoolean("retained"));
+        host.reconcile("team:one", VALID_SHA, null);
+        host.reconcile("team:one", VALID_SHA, VALID_MANIFEST_SHA);
+        assertEquals(tokens.get(0), host.invoke(owner, "pendingWorkflowTap", new JSONObject(), () -> {}).getString("token"));
+        assertTrue(shown.contains(id));
+        host.reconcile("team:one", VALID_SHA, VALID_SHA);
+        assertTrue(shown.isEmpty());
+        host.reconcile("team:two", VALID_MANIFEST_SHA, null);
+        assertTrue(shown.isEmpty());
+        host.invoke(other, "noticeOwner", new JSONObject().put("owner", other), () -> {});
+        assertTrue(shown.isEmpty());
+        assertEquals(0, host.invoke(other, "pendingWorkflowTap", tap, () -> {}).length());
+        var suspended = host.invoke(owner, "noticeOwner", claim, () -> {}).getJSONArray("suspended");
+        assertEquals(1, suspended.length());
+        assertEquals("succeeded", host.invoke(owner, "resumeWorkflowApproval", suspended.getJSONObject(0), () -> {}).getString("status"));
+        assertEquals(2, tokens.size());
+        assertFalse(tokens.get(0).equals(tokens.get(1)));
+        assertEquals(0, host.invoke(owner, "pendingWorkflowTap", tap, () -> {}).length());
+        tap.put("data", AlphaIpcContract.WORKFLOW_NOTICE_PREFIX + tokens.get(1));
+        host.invoke(owner, "pendingWorkflowTap", tap, () -> {});
+        assertThrows(SecurityException.class, () -> host.invoke(owner, "consumeWorkflowTap", pending, () -> {}));
+        var seen = new JSONObject().put("token", tokens.get(1));
+        assertThrows(SecurityException.class, () -> host.invoke(owner, "consumeWorkflowTap", seen, () -> { throw new SecurityException(); }));
+        assertTrue(shown.contains(id));
+        var nativeTap = host.nativeApproval(owner, "pendingNativeApproval", tap, ignored -> approval, () -> {});
+        assertEquals(4, nativeTap.length());
+        assertEquals(tokens.get(1), nativeTap.getString("token"));
+        assertFalse(nativeTap.has("ownerId"));
+        assertFalse(nativeTap.has("bindingHash"));
+        var changed = new JSONObject(approval.toString()).put("bindingHash", VALID_SHA);
+        assertFalse(host.nativeApproval(owner, "matchNativeApproval", seen, ignored -> changed, () -> {}).getBoolean("matches"));
+        assertThrows(SecurityException.class, () ->
+            host.nativeApproval(owner, "consumeNativeApproval", seen, ignored -> changed, () -> {}));
+        assertThrows(SecurityException.class, () ->
+            host.nativeApproval(owner, "postWorkflow", approval, ignored -> approval, () -> {}));
+        assertTrue(host.nativeApproval(owner, "matchNativeApproval", seen, ignored -> approval, () -> {}).getBoolean("matches"));
+        assertTrue(shown.contains(id));
+        host.nativeApproval(owner, "consumeNativeApproval", seen.put("expiresAt", approval.getLong("expiresAt")), ignored -> approval, () -> {});
+        assertTrue(shown.isEmpty());
+        assertEquals(0, host.invoke(owner, "pendingWorkflowTap", tap, () -> {}).length());
+        host.invoke(owner, "withdrawWorkflowApproval", new JSONObject().put("id", id), () -> {});
+        assertEquals("withdrawn", host.invoke(owner, "postWorkflowApproval", approval, () -> {}).getString("status"));
+        assertEquals(2, tokens.size());
+    }
+
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    public void digestRowsLeasesAndNoticeTokensRequireAnUnlockedWorkflowsOrCoreCaller() throws Exception {
+        var policy = AlphaSuitePolicy.defaults();
+        String[] methods = {"read", "peekNotice", "settleNotice", "syncManual", "setBackground", "enableNotifications"};
+        configureInteractiveUnlockedDevice(app, true, false, false, true);
+        for (String caller : new String[] {null, "", "ai.alphacompute.native.notes", "ai.alphacompute.inbox",
+                "ai.alphacompute.settings", "ai.alphacompute.workflows.other"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("UNAUTHORIZED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+        configureInteractiveUnlockedDevice(app, true, true, true, true);
+        for (String caller : new String[] {AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.workflows", "ai.alphacompute.native.workflows"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("LOCKED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+    }
+
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    @Test public void carrierIdentifiersCannotUseTheGenericBridgeButPhoneCanOpenVoicemail() throws Exception {
+        configureInteractiveUnlockedDevice(app, true, false, false, true);
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        for (String caller : new String[] {null, "", AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.settings",
+            "ai.alphacompute.os.settings", "ai.alphacompute.phone", "ai.alphacompute.native.notes"}) {
+            for (String method : new String[] {"read", "readEid"}) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaCarrierSetup", method, "{\"current\":true}"
+                ));
+                assertEquals("UNAUTHORIZED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+        JSONObject opened = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+            app, policy, "ai.alphacompute.phone", "AlphaCarrierSetup", "openSettings", "{\"page\":\"voicemail\"}"
+        ));
+        assertEquals("opened", opened.getJSONObject("result").getString("status"));
+        assertEquals("voicemail", opened.getJSONObject("result").getString("page"));
+        assertEquals(android.telephony.TelephonyManager.ACTION_CONFIGURE_VOICEMAIL,
+            Shadows.shadowOf(app).getNextStartedActivity().getAction());
+    }
+
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    @Test public void onlyTheSameLiveSettingsVisitCanReceiveCarrierFieldsOrEid() throws Exception {
+        String settings = "ai.alphacompute.settings";
+        AtomicBoolean retireDuringRead = new AtomicBoolean();
+        AtomicBoolean current = new AtomicBoolean();
+        Context noRadios = new ContextWrapper(app) {
+            @Override public Object getSystemService(String name) {
+                if (TELEPHONY_SERVICE.equals(name) || TELEPHONY_SUBSCRIPTION_SERVICE.equals(name) || EUICC_SERVICE.equals(name)) {
+                    if (retireDuringRead.get()) current.set(false);
+                    return null;
+                }
+                return super.getSystemService(name);
+            }
+        };
+        for (boolean eidOnly : new boolean[] {false, true}) {
+            for (String caller : new String[] {null, "", AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.phone",
+                "ai.alphacompute.native.notes"}) {
+                assertThrows(SecurityException.class, () -> AlphaCorePluginDispatch.readCarrierSetup(
+                    noRadios, caller, eidOnly, () -> { throw new AssertionError("Unexpected visit callback"); }));
+            }
+            current.set(false);
+            assertThrows(SecurityException.class, () -> AlphaCorePluginDispatch.readCarrierSetup(noRadios, settings, eidOnly, current::get));
+            current.set(true);
+            retireDuringRead.set(true);
+            assertThrows(SecurityException.class, () -> AlphaCorePluginDispatch.readCarrierSetup(noRadios, settings, eidOnly, current::get));
+            assertFalse(current.get());
+            retireDuringRead.set(false);
+            current.set(true);
+            JSONObject answer = AlphaCorePluginDispatch.readCarrierSetup(noRadios, settings, eidOnly, current::get);
+            assertEquals(eidOnly ? "unsupported" : "ready", answer.getString("status"));
+            String nativeSettings = "ai.alphacompute.os.settings";
+            JSONObject nativeAnswer = AlphaCorePluginDispatch.readCarrierSetup(noRadios, nativeSettings, eidOnly, current::get);
+            assertEquals(answer.getString("status"), nativeAnswer.getString("status"));
+            retireDuringRead.set(true);
+            assertThrows(SecurityException.class, () -> AlphaCorePluginDispatch.readCarrierSetup(noRadios, nativeSettings, eidOnly, current::get));
+            if (eidOnly) assertFalse(answer.has("value"));
+            else assertEquals(0, answer.getJSONArray("slots").length());
+        }
+    }
+
     @Test
     public void notificationPolicyAndHistoryRequireTheUnlockedSettingsCaller() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-        for (String method : new String[] {"notificationApps", "notificationHistory", "setNotificationPolicy",
+        for (String method : new String[] {"crossAppStatus", "notificationApps", "notificationHistory", "setNotificationPolicy",
                  "resumeCrossApp", "pauseCrossApp", "clearNotificationHistory"}) {
             JSONObject denied = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
                 app, policy, "ai.alphacompute.native.notes", "ElizaNotifications", method, "{}"
@@ -324,10 +652,12 @@ public final class AlphaHeadlessUpdateDispatchTest {
             assertEquals("UNAUTHORIZED", denied.getString("error"));
         }
         configureInteractiveUnlockedDevice(app, true, true, true, true);
-        JSONObject locked = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
-            app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", "notificationHistory", "{}"
-        ));
-        assertEquals("LOCKED", locked.getString("error"));
+        for (String method : new String[] {"crossAppStatus", "notificationHistory", "notificationApps"}) {
+            JSONObject locked = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", method, "{}"
+            ));
+            assertEquals("LOCKED", locked.getString("error"));
+        }
     }
 
     @Test
@@ -431,6 +761,41 @@ public final class AlphaHeadlessUpdateDispatchTest {
             attempted = true;
             throw new ActivityNotFoundException("Installer unavailable");
         }
+    }
+
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    public void onlyCurrentSignedSettingsCanPresentTheProtectedRecordsReview() {
+        Shadows.shadowOf(app.getPackageManager()).installPackage(
+            variantPackage(app, LauncherApkVariant.CORE, BuildConfig.VERSION_CODE)
+        );
+        String caller = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        installSettingsIdentity(new Signature(new byte[] {0x56}));
+        try (var owner = recordsActivity(caller)) {
+            assertTrue(owner.get().isFinishing());
+        }
+        installSettingsIdentity(new Signature(new byte[] {0x12, 0x34}));
+        try (var owner = recordsActivity("ai.alphacompute.notes")) {
+            assertTrue(owner.get().isFinishing());
+        }
+        try (var owner = recordsActivity(caller)) {
+            assertFalse(owner.get().isFinishing());
+            assertTrue((owner.get().getWindow().getAttributes().flags &
+                android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            var confirm = owner.get().findViewById(R.id.alpha_records_confirm);
+            assertEquals(android.view.View.GONE, confirm.getVisibility());
+            assertTrue(confirm.getFilterTouchesWhenObscured());
+            owner.start().postCreate(null).resume().pause();
+            assertTrue(owner.get().isFinishing());
+        }
+    }
+
+    private ActivityController<AlphaRecordsActivity> recordsActivity(String caller) {
+        var intent = new Intent(app, AlphaRecordsActivity.class)
+            .putExtra(AlphaIpcContract.EXTRA_RECORDS_TICKET, "records-stale");
+        var owner = Robolectric.buildActivity(AlphaRecordsActivity.class, intent);
+        Shadows.shadowOf(owner.get()).setCallingPackage(caller);
+        return owner.create();
     }
 
     private void installSettingsIdentity(Signature signature) {
