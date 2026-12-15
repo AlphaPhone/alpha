@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,7 +51,7 @@ object AlphaOverlayMotion {
     const val DURATION_BASE_MS: Int = 250
     const val DURATION_SHEET_SETTLE_MS: Int = 420
     const val DURATION_RISE_MS: Int = 460
-    const val SWEEP_DURATION_MS: Int = 1_000
+    const val SWEEP_DURATION_MS: Int = 1_800
     const val BLINK_DURATION_MS: Int = 1_200
     const val BREATHING_RING_MS: Int = 1_400
 
@@ -69,6 +71,22 @@ object AlphaOverlayMotion {
         val pulse = ((sin(shifted * 2.0 * PI - PI / 2.0) + 1.0) * 0.5).toFloat()
         return 0.2f + 0.8f * pulse
     }
+
+    /**
+     * OG web AssistantTurnNote shimmer geometry: 4x-width period with a 0.6x highlight band
+     * so the label rests calmly dimmed for most of each cycle instead of strobing back-to-back.
+     */
+    fun computeShimmerSweepSpan(measuredWidthPx: Float, progress: Float): Pair<Float, Float> {
+        val width = max(measuredWidthPx, 120f)
+        val bandHalf = width * 0.30f
+        val period = width * 4.0f
+        val center = -bandHalf - width * 0.8f + progress * period
+        return (center - bandHalf) to (center + bandHalf)
+    }
+
+    /** Softens the resting veil (~46% dim toward baseColor, matching OG popover/46 over foreground). */
+    fun computeShimmerBaseColor(baseColor: Color, highlightColor: Color): Color =
+        lerp(highlightColor, baseColor, 0.46f)
 }
 
 enum class ChatSheetDetent {
@@ -249,10 +267,11 @@ fun AlphaShimmerText(
         )
         return
     }
+    var measuredWidthPx by remember { mutableFloatStateOf(0f) }
     val transition = rememberInfiniteTransition(label = "alpha_sweep_text")
     val progress by transition.animateFloat(
-        initialValue = -0.4f,
-        targetValue = 1.4f,
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = AlphaOverlayMotion.SWEEP_DURATION_MS,
@@ -262,10 +281,10 @@ fun AlphaShimmerText(
         ),
         label = "sweep_progress",
     )
-    val startX = (progress - 0.35f) * 320f
-    val endX = (progress + 0.35f) * 320f
+    val (startX, endX) = AlphaOverlayMotion.computeShimmerSweepSpan(measuredWidthPx, progress)
+    val dimmedBase = AlphaOverlayMotion.computeShimmerBaseColor(baseColor, highlightColor)
     val brush = Brush.linearGradient(
-        colors = listOf(baseColor, highlightColor, baseColor),
+        colors = listOf(dimmedBase, highlightColor, dimmedBase),
         start = Offset(startX, 0f),
         end = Offset(endX, 0f),
     )
@@ -274,6 +293,13 @@ fun AlphaShimmerText(
         style = style.copy(brush = brush),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layout ->
+            measuredWidthPx = if (layout.lineCount > 0) {
+                (layout.getLineRight(0) - layout.getLineLeft(0)).coerceAtLeast(0f)
+            } else {
+                layout.size.width.toFloat()
+            }
+        },
         modifier = modifier,
     )
 }

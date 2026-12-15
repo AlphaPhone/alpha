@@ -323,6 +323,14 @@ public final class AlphaOgOverlayDockTest {
         assertNotEquals(30f, opticalCenter, 0.5f);
         assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(0f, -30f, 60f), 0.001f);
         assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(36f, 0f, 60f), 0.001f);
+        assertEquals(1_800L, AlphaOverlayMotion.SWEEP_DURATION_MS);
+        int dimmed = AlphaShimmerLabelView.blendShimmerBaseColor(0xFF000000, 0xFFFFFFFF);
+        int channel = (dimmed >>> 16) & 0xFF;
+        assertTrue("Expected subtle ~54% highlight veil, got " + channel, channel >= 130 && channel <= 145);
+        float startTx = AlphaShimmerLabelView.computeShimmerTranslateX(200f, 0f);
+        float endTx = AlphaShimmerLabelView.computeShimmerTranslateX(200f, 1f);
+        assertTrue(startTx < -100f);
+        assertTrue(endTx > 400f);
     }
 
     @Test

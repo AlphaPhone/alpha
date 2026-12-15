@@ -78,7 +78,7 @@ object AlphaBinderContract {
     const val MAX_PFD_BODY_BYTES = AlphaIpcContract.MAX_PFD_BODY_BYTES
     const val MAX_METADATA_BYTES = 64 * 1024
     const val DEFAULT_REQUEST_TIMEOUT_MS = 6_000L
-    const val CHAT_REQUEST_TIMEOUT_MS = 30_000L
+    const val CHAT_REQUEST_TIMEOUT_MS = 90_000L
 }
 
 enum class TransportMode {
