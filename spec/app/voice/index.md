@@ -113,6 +113,15 @@ while whether a stop that could not be confirmed has gone quiet, open a
 screen, check whether recognition is ready for Ask Alpha's recorder,
 transcribe a clip, abandon a recording, or fill a field with dictated text.
 
+The network flag on this bridge names Alpha Cloud only. An answer about
+a provider key, even one restored with consent, never permits Cloud to
+warm its speech relay, open the microphone or speak a reply. The phone
+transcribes dictation locally even when Talk uses Cloud. Until a separate
+direct speech service is connected, a provider
+choice keeps speech on the phone. If local speech is unavailable, Talk
+ends without opening a different service. The agent's text provider is
+chosen separately.
+
 ```quint
 type Effect =
   | Prewarm({ network: bool })
@@ -161,7 +170,11 @@ pure def holdOut(v: Voice): List[Effect] =
 pure def releaseOut(v: Voice): List[Effect] =
   if (v.engineHeld) List(ReleaseEngineHold) else List()
 
-pure def onNetwork(r: R::Route, now: int): bool = R::way(r, now) != R::OnPhone
+pure def relayConsent(r: R::Route): bool =
+  r.account == R::CloudAccount and r.key > 0 and r.consent and not(r.declined)
+
+pure def onNetwork(r: R::Route, now: int): bool =
+  relayConsent(r) and R::way(r, now) == R::ViaCloud
 ```
 
 ### On-device Talk audio stays in the current owner's native capture and resident recognizer
@@ -348,9 +361,14 @@ pure def lawSpeechOnThePhoneKeepsTheBar(typing: bool): bool = talkRaisesTheSheet
 Agreeing uses the network service; declining keeps this conversation, and
 later ones on that account, on the phone. An Alpha Cloud account has
 answered when it signed in, so only an account that has not is asked here.
+For an unanswered provider choice the phone offers on-device speech or
+Cancel Talk. Cancel leaves the choice unanswered. Accepting speech on
+the phone declines the network service. A restored answer for the
+provider cannot be changed into an agreement to use Cloud.
 
 ```quint
-pure def canAnswerDisclosure(v: Voice, agree: bool, now: int): bool = v.disclosing and v.phase == Starting
+pure def canAnswerDisclosure(v: Voice, agree: bool, now: int): bool =
+  v.disclosing and v.phase == Starting and (not(agree) or (v.route.account == R::CloudAccount and v.route.key > 0))
 
 pure def answerDisclosure(v: Voice, agree: bool, now: int): Change =
   val route = R::decide(v.route, agree)
@@ -544,20 +562,24 @@ pure def stepATurnIsSentOnlyOnceTheMicrophoneHasClosed(before: Voice, via: str, 
     | _ => true
   })
 
+pure val signedInListener: Voice = { ...initial, phase: Listening, session: 1, turn: 1, heard: true, network: true,
+  mic: On, engineHeld: true, permission: { grant: P::Granted, asked: true },
+  route: { ...R::signedOut, account: R::CloudAccount, key: 1, consent: true } }
+
 pure def lawDuplexNetworkTurnEndsDirectlyWithoutClosingMicrophone(session: int): bool =
-  val listening = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, duplex: true, mic: On }
+  val listening = { ...signedInListener, session: session, duplex: true }
   val ended = turnEnded(listening, session)
   canTurnEnded(listening, session) and ended.state.phase == Thinking and ended.state.mic == On
     and ended.state.sent == 1 and not(ended.state.heard)
     and ended.out == List(Send({ session: session, turn: 1, network: true }))
 
 pure def lawAGapThatEndsWhileTheMicrophoneOpensEndsTheTurnOnceItIsOpen(session: int): bool =
-  val reopening = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, mic: Opening }
+  val reopening = { ...signedInListener, session: session, mic: Opening }
   turnEndWaits(reopening, session) and not(canTurnEnded(reopening, session))
     and canTurnEnded(micOpened(reopening, session, false).state, session)
 
 pure def lawAGapThatEndsWhileTheMicrophoneClosesEndsTheTurnAsItCloses(session: int): bool =
-  val closing = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, mic: Closing }
+  val closing = { ...signedInListener, session: session, mic: Closing }
   val ended = turnEnded(closing, session).state
   canTurnEnded(closing, session) and ended.phase == Transcribing
     and micClosed(ended, session).out == List(Send({ session: session, turn: 1, network: true }))
@@ -598,7 +620,7 @@ pure def lawSendTurnWithoutSpeechReturnsToListening(session: int): bool =
     and micClosed(empty.state, session).out == List(Listen({ session: session, network: false }))
 
 pure def lawSendTurnWithAudioSendsOnceClosed(session: int): bool =
-  val listening = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, mic: On }
+  val listening = { ...signedInListener, session: session }
   val sent = sendTurn(listening)
   val closed = micClosed(sent.state, session)
   canSendTurn(listening) and sent.state.phase == Transcribing
@@ -1782,15 +1804,43 @@ pure val eval_witness_sometimesFollowedAgentNavigationWhileListening = (
 An account or provider key is told with its key, and signing out with none.
 Signing in to Alpha Cloud is the owner's agreement to have speech processed
 there, as it was in the existing app: Talk asks nothing more.
+If a provider key is selected when the phone changes accounts, Alpha
+ends the old conversation and retires its permission to use that key.
+The provider choice remains separate from Cloud. Reading the same owner
+again, or failing to read it, cannot grant permission.
+
+Changing accounts also closes dictation. A live recording, an unfinished
+transcription and a clip held for retry or review belong to the previous
+account. Alpha discards them and refuses any late result, even if the new
+account uses the same speech service. On-device speech reports no Cloud
+route. A confirmed change of the phone's sign-in still ends local Talk
+and closes dictation. Reading the same sign-in again leaves both alone.
+A confirmed replacement retires the previous session before waiting for
+the speech bridge. A phone reporting the previous organization, user or
+credential cannot restore Cloud speech for the replacement. The native
+sign-in must agree with the session before Cloud speech can resume.
 
 ```quint
+pure def retireDictation(v: Voice): Change =
+  val busy = v.recorder.stage == D::Starting or v.recorder.stage == D::Recording or v.recorder.clip
+  { state: { ...v, recorder: D::closeRecorder(v.recorder) },
+    out: if (busy) List(Abandon({ recording: v.recorder.ticket })) else List() }
+
 pure def canAccountChanged(v: Voice, account: R::Account, key: int): bool =
   if (account == R::SignedOut) key == 0 else key > 0
 
 pure def accountChanged(v: Voice, account: R::Account, key: int): Change =
   val changed = R::changeAccount(v.route, account, key)
   val signedIn = { ...v, warmed: false, route: if (account == R::CloudAccount) R::decide(changed, true) else changed }
-  if (talking(v)) shutDown(D::NoFailure, false, signedIn) else { state: signedIn, out: List() }
+  if (talking(v)) shutDown(D::NoFailure, false, signedIn)
+  else if (D::canCloseRecorder(signedIn.recorder)) retireDictation(signedIn)
+  else { state: signedIn, out: List() }
+
+pure def stepChangingAccountsDiscardsDictation(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  (via == "accountChanged" and D::canCloseRecorder(before.recorder)) implies
+    (after.recorder == D::closeRecorder(before.recorder)
+      and (if (before.recorder.stage == D::Starting or before.recorder.stage == D::Recording or before.recorder.clip)
+        out == List(Abandon({ recording: before.recorder.ticket })) else out == List()))
 ```
 
 ### Cloud's plan and rate limits are recorded on the route
@@ -1804,7 +1854,8 @@ pure def limitChanged(v: Voice, limited: bool): Voice = { ...v, route: R::limit(
 ### The owner can agree to network speech, or withdraw, in Settings while no conversation runs
 
 ```quint
-pure def canChooseNetworkSpeech(v: Voice, agree: bool): bool = not(talking(v))
+pure def canChooseNetworkSpeech(v: Voice, agree: bool): bool =
+  not(talking(v)) and (not(agree) or (v.route.account == R::CloudAccount and v.route.key > 0))
 
 pure def chooseNetworkSpeech(v: Voice, agree: bool): Voice = { ...v, route: R::decide(v.route, agree) }
 ```
@@ -1813,16 +1864,17 @@ pure def chooseNetworkSpeech(v: Voice, agree: bool): Voice = { ...v, route: R::d
 
 ```quint
 pure def stepAudioLeavesOnlyWithConsent(before: Voice, after: Voice, out: List[Effect]): bool =
+  val authorized = relayConsent(after.route) and before.route.account == after.route.account and before.route.key == after.route.key
   out.every(e => match e {
-    | Prewarm(x) => x.network implies after.route.consent
-    | Listen(x) => x.network implies after.route.consent
-    | Send(x) => x.network implies after.route.consent
-    | Transcribe(x) => x.network implies after.route.consent
+    | Prewarm(x) => x.network implies authorized
+    | Listen(x) => x.network implies authorized
+    | Send(x) => x.network implies authorized
+    | Transcribe(x) => not(x.network)
     | _ => true
   })
 
 pure def alwaysANetworkConversationHasConsent(v: Voice): bool =
-  (talking(v) and v.network) implies v.route.consent
+  (talking(v) and v.network) implies relayConsent(v.route)
 
 pure def sometimesTalkingOverTheNetwork(v: Voice): bool = v.phase == Listening and v.network and v.mic == On
 
@@ -1847,6 +1899,10 @@ pure def lawOnlyTheOwnRelayCarriesPageSpeech(named: str): bool = relaysPageSpeec
 ### After a restart only the account and the owner's answer to the disclosure remain
 
 The account keeps its key and disclosure answer. A restart clears Cloud's last reported limit, the hold after a network failure, any unconfirmed stop and anything in flight. Android retains the microphone permission.
+Earlier versions could keep a conversation marked as using the network
+under an account without a Cloud relay grant. A restart ends that
+conversation. It keeps the owner's route, answer and permission without
+starting the microphone or sending audio.
 
 ```quint
 pure def restart(v: Voice): Voice = { ...initial, permission: v.permission, route: R::limit(R::clearHold(v.route), false) }
@@ -1911,8 +1967,10 @@ pure def recordingFailed(v: Voice, ticket: int, failure: D::Failure): Voice =
   { ...v, recorder: D::recordingFailed(v.recorder, ticket, failure) }
 ```
 
-### A clip is transcribed on the route speech takes now
+### The phone transcribes dictation clips locally, including retries
 
+The recorder uses the phone's recognizer even with permission for Cloud
+Talk. An unavailable recognizer never sends a clip to another service.
 When Android finalizes the current recording, the recorder takes that exact
 clip as stopped. Automatic transcription runs while the phone and its
 recording's screen are in front. Otherwise the finished clip waits for the
@@ -1924,7 +1982,7 @@ pure def canStopRecording(v: Voice, now: int): bool = D::canStopRecording(v.reco
 
 pure def transcribingDictation(now: int, automatic: bool, v: Voice): Change =
   { state: { ...v, recorder: D::stopRecording(v.recorder) },
-    out: List(Transcribe({ ticket: v.recorder.ticket, network: onNetwork(v.route, now), automatic: automatic })) }
+    out: List(Transcribe({ ticket: v.recorder.ticket, network: false, automatic: automatic })) }
 
 pure def stopRecording(v: Voice, now: int): Change = transcribingDictation(now, false, v)
 
@@ -1955,7 +2013,7 @@ pure def canTranscribeAgain(v: Voice, now: int): bool = D::canTranscribeAgain(v.
 
 pure def transcribeAgain(v: Voice, now: int): Change =
   val r = D::transcribeAgain(v.recorder)
-  { state: { ...v, recorder: r }, out: List(Transcribe({ ticket: r.ticket, network: onNetwork(v.route, now), automatic: false })) }
+  { state: { ...v, recorder: r }, out: List(Transcribe({ ticket: r.ticket, network: false, automatic: false })) }
 
 pure def canRecordAgain(v: Voice): bool = D::canRecordAgain(v.recorder)
 
@@ -2011,10 +2069,7 @@ to settle. Focus returns to the same draft only if it still owns that field.
 ```quint
 pure def canCloseRecorder(v: Voice): bool = D::canCloseRecorder(v.recorder)
 
-pure def closeRecorder(v: Voice): Change =
-  val busy = v.recorder.stage == D::Starting or v.recorder.stage == D::Recording or v.recorder.clip
-  { state: { ...v, recorder: D::closeRecorder(v.recorder) },
-    out: if (busy) List(Abandon({ recording: v.recorder.ticket })) else List() }
+pure def closeRecorder(v: Voice): Change = retireDictation(v)
 ```
 
 ### The recorder Voice holds keeps the recorder's own rules

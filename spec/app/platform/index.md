@@ -529,6 +529,11 @@ pure def lawAReturnIsHeardOnlyFromHidden(wasShowing: bool): bool = news(wasShowi
 
 ### The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's
 
+Before showing an agent notice in the Android shade, both builds check
+the title and body together. For a verification code, credential, device
+link or financial alert, the owner sees a generic update instead of either
+field. Opening that update still requires the original account and tap.
+
 The phone mounts eliza's projection of the agent's notices
 (`NativeNotificationProjection`) for the account signed in, under a
 fingerprint of that account. Signing out, another account signing in, or
@@ -580,6 +585,12 @@ without a link stay out of the agent's projection.
 
 ```quint
 type NoticeApp = NoticeForSlack | NoticeForTelegram | NoticeForAsk | NoticeForReminders | NoticeForCalendar | NoticeForNoApp
+
+pure def showAgentPreview(admitted: bool, sensitive: bool): bool =
+  admitted and not(sensitive)
+
+pure def lawAgentPreviewRequiresSafeText(admitted: bool, sensitive: bool): bool =
+  showAgentPreview(admitted, sensitive) iff (admitted and not(sensitive))
 
 pure def agentNoticeShown(app: NoticeApp, split: bool): bool =
   app == NoticeForSlack or app == NoticeForTelegram or app == NoticeForAsk

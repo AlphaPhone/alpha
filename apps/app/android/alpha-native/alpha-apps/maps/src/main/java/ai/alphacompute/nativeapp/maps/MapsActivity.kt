@@ -45,6 +45,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Job
@@ -63,8 +64,9 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private val custody = probe.alertSession
     val visits = MapsVisits({ sessions.value }, { custody.value?.ownerScope })
     private fun current() = visits.workIsCurrent()
+    private val platform = AndroidMapsPlatformBrokerProbe(application, ::current)
     private val remote = HybridMapsRemoteService(
-        AndroidMapsPlatformBrokerProbe(application, ::current), elapsedMs = SystemClock::elapsedRealtime, isCurrent = ::current,
+        platform, elapsedMs = SystemClock::elapsedRealtime, isCurrent = ::current,
     )
     val cloudWait = remote.cloudWait
     val store = MapsStore(
@@ -246,6 +248,34 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
 
     fun search() {
         scope?.launch { store.submitSearch() }
+    }
+
+    suspend fun watchCategories(visit: MapsVisits.Visit, show: (MapsCategoryProvider?) -> Unit) {
+        if (scope == null || !visits.accepts(visit)) return
+        remote.watchCategories(visit, platform.bindings) { provider ->
+            show(provider?.takeIf { scope != null && visits.accepts(visit) })
+        }
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    fun searchCategory(frame: MapsScreenFrame, category: MapsPlacement.Category): Boolean {
+        val work = scope ?: return false
+        val provider = frame.provider ?: return false
+        val before = frame.state
+        val pane = before.searchPane ?: return false
+        if (store.uiState.value !== before || !before.emptyMapSearch || frame.visit !== provider.owner ||
+            !visits.accepts(provider.owner) || !provider.available() || category !in frame.targets
+        ) return false
+        if (before.userFix != null && (!hasPermission() || !tracker.isLocationEnabled() ||
+                fine && !tracker.hasFineLocationPermission())
+        ) {
+            locationLost()
+            return false
+        }
+        work.launch(start = CoroutineStart.UNDISPATCHED) {
+            store.search(category.query, store.retireRequest(), pane = pane, category = provider)
+        }
+        return true
     }
 
     fun directions(place: MapPlace?, mode: TravelMode) {
@@ -461,6 +491,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private var disclosure by mutableStateOf<LocationDisclosure?>(null)
     private val access by lazy { getSharedPreferences("maps_permission", MODE_PRIVATE) }
     private var displayedStyle: MapTileStyle? = null
+    private var displayedProvider: MapsCategoryProvider? = null
     private var foregroundVisit by mutableStateOf<Any?>(null)
     private val searchPills = SearchPillFrames<MapsUiState> { it.searchQuery }
     private val placements = MapsPlacements { currentScreen() }
@@ -507,16 +538,18 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     return@AlphaAppTheme
                 }
                 fun resumed() = isActivityResumed && task.visits.accepts(visit)
-                fun active() = resumed() && screenFrames.editor == null
+                val credits = screenFrames.credits
+                fun active() = resumed() && screenFrames.editor == null && screenFrames.credits == null
                 val uiState by key(visit) { store.uiState.collectAsState() }
                 val contextBuilder = remember(visit) { MapsContextBuilder() }
                 val contextSnapshot = remember(contextBuilder, uiState) { contextBuilder.fromState(uiState) }
 
                 LaunchedEffect(visit, disclosure) {
                     if (disclosure?.visit !== visit) disclosure = null
+                    credits?.takeIf { it.from.visit !== visit }?.let { screenFrames.closeCredits(it) }
                 }
                 val editor = screenFrames.editor
-                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeIf { disclosure == null && editor == null }, visit) {
+                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot.takeIf { disclosure == null && editor == null && credits == null }, visit) {
                     active() && disclosure == null
                 }
 
@@ -560,7 +593,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 }
 
                 val focus = LocalFocusManager.current
-                BackHandler(enabled = editor == null && uiState.canGoBack) {
+                BackHandler(enabled = editor == null && credits == null && uiState.canGoBack) {
                     if (!active()) return@BackHandler
                     focus.clearFocus()
                     if (store.uiState.value.isLocatingUser) task.dismissStatus()
@@ -571,7 +604,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 val pane = foregroundVisit
                 fun foreground() = resumed() && pane != null && pane === foregroundVisit &&
                     disclosure == null && !task.permissionPending && task.pendingIntent == null
-                fun placeActions() = foreground() && screenFrames.editor == null && hasWindowFocus()
+                fun placeActions() = foreground() && screenFrames.editor == null && screenFrames.credits == null && hasWindowFocus()
                 fun samePlace() = placeActions() && store.uiState.value.showsPlace(activePlace)
                 fun mayExport() = placeActions() && store.uiState.value.mayExport(activePlace)
                 if (editor != null) {
@@ -588,9 +621,28 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 val shownRoute = uiState.activeRoute
                 fun sameGuidance() = active() && shownRoute != null && shown.isNavigating &&
                     store.uiState.value.let { it.activeRoute === shownRoute && it.isNavigating }
+                val wait by task.cloudWait.collectAsState()
+                val search = uiState.searchPane?.visit?.takeIf { wait == null && visit.session != null && foreground() }
+                var provider by remember(visit, pane, search) { mutableStateOf<MapsCategoryProvider?>(null) }
+                LaunchedEffect(visit, pane, search) {
+                    if (search != null && foreground()) task.watchCategories(visit) { provider = it }
+                }
                 MapsScreen(
                     uiState = uiState,
-                    cloudWait = task.cloudWait.collectAsState().value,
+                    cloudWait = wait,
+                    credits = credits,
+                    categories = !uiState.isLocatingUser && provider?.available?.invoke() == true,
+                    onOpenCredits = { button ->
+                        if (placeActions()) currentScreen()?.takeIf { it.state === shown }?.let { screenFrames.openCredits(it, button) }
+                    },
+                    onCloseCredits = { screenFrames.closeCredits(it) },
+                    onOpenSearch = { if (placeActions()) store.openSearchPane(shown) },
+                    onResizeSearch = { if (active()) store.resizeSearch(shown, it) },
+                    onCategory = { category ->
+                        placeActions() && currentScreen()?.let {
+                            it.state === shown && it.provider === provider && task.searchCategory(it, category)
+                        } == true
+                    },
                     announceStatus = foreground() && editor == null && !uiState.googleMapMissing,
                     tileLoader = task.tiles,
                     placements = placements,
@@ -602,6 +654,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         displayedVisit = visit
                         displayedState = uiState
                         displayedStyle = style
+                        displayedProvider = provider
                         currentScreen()
                     },
                     onSearchQueryChange = { if (active()) store.updateSearchQuery(it) },
@@ -611,8 +664,6 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         if (active()) store.panAndZoom(dx, dy, zoomFactor, tileSize)
                     },
                     onZoomIn = { if (active()) store.zoomBy(1.0) },
-                    onZoomOut = { if (active()) store.zoomBy(-1.0) },
-                    onSetMapStyle = { if (active()) store.setMapStyle(it) },
                     onRecenterGps = { if (active()) handleGpsRecenterTap(visit) },
                     onLongPressMap = { if (active()) store.dropPin(it) },
                     onSelectPlace = { place ->
@@ -663,6 +714,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenFrames.credits?.let { screenFrames.closeCredits(it) }
         disclosure = null
         task.offer(intent)
         setIntent(Intent(this, MapsActivity::class.java))
@@ -693,6 +745,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun onPause() {
         isActivityResumed = false
+        screenFrames.credits?.let { screenFrames.closeCredits(it) }
         task.pause()
         disclosure = null
         displayedState = null
@@ -728,17 +781,23 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         val state = displayedState?.takeIf {
             foregroundVisit != null && isActivityResumed && disclosure == null && !task.permissionPending &&
                 displayedVisit?.let(task.visits::accepts) == true &&
-                task.pendingIntent == null && it === store.uiState.value && it.canOfferMapControls()
+                task.pendingIntent == null && it === store.uiState.value &&
+                (it.canOfferMapControls() || it.isSearching && it.searchPane != null)
         }
         val search = searchPills.capture(state?.takeIf { placements.searchVisible() })
         val targets = placements.visibleTargets(rowViewportBottom())
-        val frame = screenFrames.capture(state, displayedStyle, search, targets, displayedVisit, placements.drawnName)
+        val frame = screenFrames.capture(
+            state, displayedStyle, search, targets, displayedVisit, placements.drawnName, displayedProvider, task.cloudWait.value != null,
+        )
         screenRendered(frame)
         mounted.value = frame
         return frame
     }
 
-    override fun describeScreen(state: MapsScreenFrame) = store.mapsScreenSurface(state, screenFrames, ::confirmMountedScreen)
+    override fun describeScreen(state: MapsScreenFrame) = store.mapsScreenSurface(
+        state, screenFrames, { before, category -> currentScreen() === before && task.searchCategory(before, category) },
+        ::confirmMountedScreen,
+    )
 
     private suspend fun confirmMountedScreen(
         expected: MapsUiState,
@@ -746,9 +805,10 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     ): Boolean? {
         val visit = foregroundVisit ?: return null
         val owner = displayedVisit ?: return null
+        val request = store.requestId
         fun confirmed(live: MapsUiState, rendered: MapsScreenFrame?): Boolean? =
-            if (foregroundVisit !== visit || !task.visits.accepts(owner) || live !== expected) false
-            else true.takeIf { rendered != null && rendered.state === expected && matches(rendered) }
+            if (foregroundVisit !== visit || !task.visits.accepts(owner) || !store.matchesMountedState(expected, live, request)) false
+            else true.takeIf { rendered != null && rendered.state === live && matches(rendered) }
 
         val result = combine(store.uiState, mounted, ::confirmed).first { it != null }
         return true.takeIf { result == true && confirmed(store.uiState.value, currentScreen()) == true }

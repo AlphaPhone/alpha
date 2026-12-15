@@ -657,7 +657,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect(document.querySelector('[data-alpha-unified-composer]')).not.toBeNull();
   });
 
-  // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"
+  // spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
   it("opens the unified attach sheet from the Slack composer, rejects files over 4 MB, and uploads photos and thread files", async () => {
     const world = { ...scene(), phone: true };
     world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
@@ -677,6 +677,19 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect(button("File")).toBeDefined();
     expect(shownText()).toContain("Max 4 MB per attachment");
 
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const previous = new File(["old"], "retired.txt", { type: "text/plain" });
+    Object.defineProperty(previous, "arrayBuffer", { value: () => read.promise });
+    const earlier = document.querySelector<HTMLInputElement>('input[aria-label="Choose file"]');
+    if (!earlier) throw new Error("Missing file chooser");
+    await drawn(() => {
+      Object.defineProperty(earlier, "files", { configurable: true, value: [previous] });
+      earlier.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await pressOnTop("Close attachments");
+    await press("Attach media");
+    await vi.waitFor(() => expect(button("File")).toBeDefined());
+
     const fileInput = document.querySelector<HTMLInputElement>('input[type="file"][aria-label="Choose file"]');
     expect(fileInput).not.toBeNull();
     const oversized = new File([new Uint8Array(4 * 1024 * 1024 + 1)], "huge.pdf", { type: "application/pdf" });
@@ -695,6 +708,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     });
     await vi.waitFor(() => expect(shownText()).toContain("mockup.png"));
     await fill("Caption", "Updated hero mockup");
+    await drawn(() => read.resolve(new Uint8Array([111, 108, 100]).buffer));
     await pressOnTop("Send photo");
 
     await vi.waitFor(() => expect(world.slack.uploadedFiles).toHaveLength(1));

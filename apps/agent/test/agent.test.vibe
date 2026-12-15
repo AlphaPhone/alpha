@@ -730,7 +730,7 @@ describe("Give the plugins the phone's device services, and say plainly which it
 })
 
 it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agent/index.md, "Inbox reads today's incoming mail or important reply candidates through the connected account")`, () => scoped(effect {
-  const zone = "America/New_York"
+  const zone = new Date().getUTCHours() < 12 ? "Asia/Tokyo" : "America/New_York"
   const broker = try acquireRelease(promise(() => startInboxBroker(zone)), (started) => promise(() => started.stop()))
   const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
   const state = try Effect.try(() => run.place("inbox-asks"))

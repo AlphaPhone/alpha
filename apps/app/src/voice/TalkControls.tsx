@@ -129,8 +129,13 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
         </Button>}
         {trailing}
       </section>
-      <ConfirmDialog screen="observe-only" open={state.disclosing} title="Use cloud speech?" confirmLabel="Use cloud speech" cancelLabel="Use on-device speech"
-        onConfirm={() => void (can(allow) && send(allow))} onCancel={() => void (can(decline) && send(decline))}>Sends mic audio to Alpha’s speech service.</ConfirmDialog>
+      {state.disclosing && (can(allow)
+        ? <ConfirmDialog screen="observe-only" open title="Use cloud speech?" confirmLabel="Use cloud speech" cancelLabel="Use on-device speech"
+            onConfirm={() => void (can(allow) && send(allow))} onCancel={() => void (can(decline) && send(decline))}>Alpha Cloud receives microphone audio and reply text during Talk. The phone transcribes dictation clips locally.</ConfirmDialog>
+        : <ConfirmDialog screen="observe-only" open title="Use on-device speech?" confirmLabel="Use on-device speech" cancelLabel="Cancel Talk"
+            onConfirm={() => void (can(decline) && send(decline))} onCancel={() => void (can(STOP_EVENT) && send(STOP_EVENT))}>
+            Direct speech with your provider key is unavailable. This phone can transcribe your speech and read replies. Your chat provider stays the same.
+          </ConfirmDialog>)}
     </>
   );
 }

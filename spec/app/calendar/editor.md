@@ -188,14 +188,20 @@ The reminder keeps its resident identity and fields that Calendar does not
 edit. There is no provider Calendar event to create, edit or resend. The
 carrier opens this form only for the reminder in front of the owner, then
 compares the same record and revision before making any write.
+Opening the form loads those fields without counting an edit. Save stays
+unavailable until the owner makes a change. Back or a restart before the
+first change leaves no draft to resume or discard.
 
 ```quint
 pure def canEditReminder(s: Editor, id: int, revision: int): bool =
   canEditEvent(s, id, revision) and revision > 0
 
 pure def editReminder(s: Editor, id: int, revision: int, day: int): Editor =
-  { ...editEvent(s, id, revision, day, false), form: EditReminder, kept: not(s.unreadable),
-    draft: { ...D::edit(D::blank), base: revision } }
+  { ...editEvent(s, id, revision, day, false), form: EditReminder, kept: not(s.unreadable) }
+
+pure def lawOpeningAReminderDoesNotEditIt(s: Editor, id: int, revision: int, day: int): bool =
+  val openedForm = editReminder(s, id, revision, day)
+  openedForm.draft.base == revision and openedForm.draft.edits == 0 and not(D::unsaved(openedForm.draft))
 ```
 
 ### A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept

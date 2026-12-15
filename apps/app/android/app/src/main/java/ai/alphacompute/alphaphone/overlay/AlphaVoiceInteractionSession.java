@@ -419,6 +419,16 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return localAssistant;
         }
 
+        /** An admitted, signed foreground target alone does not prove a control was offered or executed. */
+        boolean debugControlTarget(ComponentName target) {
+            if (!BuildConfig.DEBUG || !open() || !admittedOwnedApp) return false;
+            try {
+                return nativeScreen.hasControlTarget(target);
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+
         boolean deferredAssistantIdentity() {
             if (!BuildConfig.DEBUG || !open() || !localAssistant || controlsToCheck == null) return false;
             try {

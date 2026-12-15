@@ -44,10 +44,17 @@ private const val FILES_CONTROL_LIMIT = 16
 internal fun breadcrumbLabel(index: Int): String =
     if (index == 0) FILES_INTERNAL_LABEL else "Open breadcrumb in position ${index + 1}"
 
+internal val FileEntry.isListedText: Boolean
+    get() = !isDirectory && kind == FileKind.TEXT && mimeType == "text/plain" &&
+        name.endsWith(".txt", ignoreCase = true) && path?.substringAfterLast('/') == name &&
+        sizeBytes in 1L..AndroidFilesRepository.MAX_TEXT_PREVIEW_BYTES.toLong() &&
+        uriString == null && !isMediaStore && trashOrigin == null && trashRevision == null
+
 internal enum class FilesRow(private val prefix: String) {
     FOLDER("Open folder in position "),
     PDF("Open PDF in position "),
-    IMAGE("Open image in position ");
+    IMAGE("Open image in position "),
+    TEXT("Open text in position ");
 
     companion object {
         fun position(label: String): Int? {
@@ -64,6 +71,7 @@ internal enum class FilesRow(private val prefix: String) {
                 entry.previewIdentity == null -> null
                 entry.kind == FileKind.PDF -> PDF
                 entry.kind == FileKind.IMAGE -> IMAGE
+                entry.isListedText -> TEXT
                 else -> null
             }
         }
@@ -133,6 +141,7 @@ internal class FilesScreenHandlers(
     val navigateBack: () -> Unit,
     val refresh: () -> Unit,
     val readPreviewSource: suspend (FilesScreenFrame, String) -> FileEntry?,
+    val readListedText: suspend (FilesScreenFrame, FileEntry) -> TextPreviewLoaded?,
     val openPreview: (FileEntry) -> Unit,
     val closePreview: () -> Unit,
     val stepPage: (Int) -> Boolean,
@@ -141,11 +150,19 @@ internal class FilesScreenHandlers(
     val newFolder: () -> Unit,
 )
 
+// spec/app/files/index.md, "The owner selects items of the place showing, all of them, or none, and a changed selection closes the sheets, telling the owner a share sheet sent nothing, and voids the delete confirmation"
+private fun FilesUiState.volumeRootListing(): Boolean =
+    currentDirectoryPath == rootPath && rootPath.startsWith('/') && rootPath.length > 1 &&
+        rootPath == FilesOrganizer.normalizePath(rootPath) && entries.all { row ->
+            row.name.isNotEmpty() && '/' !in row.name && row.name != "." && row.name != ".." &&
+                row.path == "$rootPath/${row.name}"
+        }
+
 private fun FilesUiState.selectionFolder(): Boolean =
     hasAllFilesAccess && !isOpenDocumentMode && !isHomeScreen && section == FilesSection.BROWSE &&
         listing == FilesListing.READY && !showsFilter && kindFilter == null && !hasOwnerDialog &&
         selectedInfoEntry == null && previewState == null && entries.isNotEmpty() &&
-        FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null &&
+        (FilesOrganizer.parentPath(rootPath, currentDirectoryPath) != null || volumeRootListing()) &&
         currentDirectoryPath.split('/').none { it == "." || it == ".." }
 
 internal fun FilesStore.filesScreenSurface(
@@ -184,6 +201,20 @@ internal fun FilesStore.filesScreenSurface(
         return if (loaded != true) loaded else true.takeIf { drawn?.let { handlers.readPreviewSource(it, path) } == entry }
     }
     fun previewRow(label: String, entry: FileEntry) = button(label) {
+        if (entry.kind == FileKind.TEXT) {
+            val content = handlers.readListedText(frame, entry) ?: return@button false
+            if (content.truncated || uiState.value !== state) return@button false
+            val card = QuickPreviewState.Text(entry, content.text, truncated = false, fromListing = true)
+            var result: Boolean? = null
+            try {
+                result = verifiedPreviewChange(entry, { setPreviewState(card) }) {
+                    it.state.previewState === card && it.state.entries === state.entries && FILES_CLOSE_PREVIEW_LABEL in it.visible
+                }
+                return@button result
+            } finally {
+                if (result != true && uiState.value.previewState === card) closePreview()
+            }
+        }
         verifiedPreviewChange(entry, { handlers.openPreview(entry) }) { rendered ->
             val page = rendered.state.previewState
             FILES_CLOSE_PREVIEW_LABEL in rendered.visible &&
@@ -210,7 +241,7 @@ internal fun FilesStore.filesScreenSurface(
 
     fun ownerOptions(entry: FileEntry) {
         if (!entry.canWrite) return
-        button(FILES_RENAME_LABEL) {
+        if (preview !is QuickPreviewState.Text) button(FILES_RENAME_LABEL) {
             changeName({ openRenameDialog(entry) }) {
                 (it.state.nameDraft as? RenameDraft)?.entry === entry && FILES_RENAME_LABEL in it.visible
             }
@@ -243,7 +274,9 @@ internal fun FilesStore.filesScreenSurface(
         state.selection != null -> {
             if (!state.selectionFolder() || state.menu != null || FILES_CANCEL_SELECTION_LABEL !in frame.visible) return null
             selectionChange(FILES_CANCEL_SELECTION_LABEL, ::cancelSelection) { null }
-            if (state.canSelectAll) selectionChange(FILES_SELECT_ALL_LABEL, ::selectAll) { state.entries.toSet() }
+            if (state.currentDirectoryPath != state.rootPath && state.canSelectAll) {
+                selectionChange(FILES_SELECT_ALL_LABEL, ::selectAll) { state.entries.toSet() }
+            }
             "files-selection"
         }
         draft != null -> {
@@ -289,7 +322,13 @@ internal fun FilesStore.filesScreenSurface(
                 next.selectedInfoEntry == null && next.previewState === preview &&
                     next.menu == null && it.visible.isNotEmpty()
             }
-            if (preview?.entry?.id != info.id && FilesOrganizer.supportsBuiltInPreview(info)) {
+            if (info.kind == FileKind.TEXT) {
+                if (preview == null && state.section == FilesSection.BROWSE && !state.atHome &&
+                    state.listing == FilesListing.READY && FilesRow.forEntry(info) == FilesRow.TEXT &&
+                    state.entries.any { it === info } &&
+                    FilesOrganizer.parentPath(state.rootPath, requireNotNull(info.path)) == state.currentDirectoryPath
+                ) previewRow(FILES_PREVIEW_LABEL, info)
+            } else if (preview?.entry?.id != info.id && FilesOrganizer.supportsBuiltInPreview(info)) {
                 change(FILES_PREVIEW_LABEL, { handlers.openPreview(info) }) {
                     it.previewReady && it.state.previewState?.entry?.id == info.id &&
                         it.state.selectedInfoEntry == null && FILES_CLOSE_PREVIEW_LABEL in it.visible
@@ -308,7 +347,10 @@ internal fun FilesStore.filesScreenSurface(
         }
         preview != null -> {
             change(FILES_CLOSE_PREVIEW_LABEL, handlers.closePreview) {
-                it.state.previewState == null && it.state.selectedInfoEntry == null && it.visible.isNotEmpty()
+                it.state.previewState == null && it.state.selectedInfoEntry == null && it.visible.isNotEmpty() &&
+                    (preview !is QuickPreviewState.Text || !preview.fromListing ||
+                        (it.visit === frame.visit && it.state.entries === state.entries &&
+                            it.state.rootPath == state.rootPath && listingMatches(it.state, FilesSection.BROWSE, state.currentDirectoryPath)))
             }
             menu(FILES_PREVIEW_MENU_LABEL, FilesMenu.PREVIEW)
             if (preview is QuickPreviewState.Pdf && frame.previewReady) {

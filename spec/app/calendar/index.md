@@ -652,8 +652,31 @@ pure def openFoundEvent(s: Calendar, id: int, place: bool, video: bool, local: b
   openEvent(if (s.overlay == Search) closeOverlay(s) else s, id, place, video, local, web)
 
 pure def stepAListPickKeepsTheSelectedDay(before: Calendar, via: str, after: Calendar): bool =
-  via == "openFoundEvent" implies (after.anchor == before.anchor and after.layout == before.layout
+  (via == "openFoundEvent" or via == "openInvitation") implies (after.anchor == before.anchor and after.layout == before.layout
     and after.overlay == NoOverlay and after.phone == before.phone and after.google == before.google)
+```
+
+### Opening an invitation over the days keeps the selected day and leaves the answer to the owner
+
+The invitation can fall on a different day, even when the selected day
+is empty. Opening its title shows the event without answering it or
+leaving Calendar. Back returns to the same day.
+
+Ask Alpha can press **Open invitation in position N** on a fully visible
+unanswered invitation from the connected calendar. Positions count the
+cards in order, including any Ask Alpha cannot open. Calendar checks
+the signed-in owner, complete reads, current card and position again
+before opening. It confirms only the same event drawn in detail. The
+title, people, time and contents stay in Calendar. Accept and Decline
+remain the owner's controls.
+
+```quint
+pure def canOpenInvitation(s: Calendar, id: int): bool =
+  s.front and not(s.covered) and uncovered(s) and s.open == 0 and s.reminder == 0
+    and s.overlay == NoOverlay and s.layout != Agenda and id > 0 and eventWindowLoaded(s, false)
+
+pure def openInvitation(s: Calendar, id: int, place: bool, video: bool, web: bool): Viewed =
+  openEvent(s, id, place, video, false, web)
 ```
 
 ### An event in a loaded neighboring column opens without changing the selected day

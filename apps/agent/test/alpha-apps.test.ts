@@ -3391,6 +3391,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ["slack", "slack-new-dm", "New message", "Close new message"],
           ["telegram", "telegram-chat-filters", "", "Telegram options"],
           ["slack", "slack-composer", "", "Conversation options"],
+          ["slack", "slack-composer", "", "Conversation info"],
+          ["slack", "slack-info", "Conversation info", "Close channel info"],
+          ["slack", "slack-attachments", "Attachments", "Close attachments"],
+          ["telegram", "telegram-attachments", "Attachments", "Close attachments"],
         ] as const) {
           expect(await ask(`Press ${label}`, {
             view, displayed: [{ role: "button", label }], reading: { layer, text },

@@ -1121,8 +1121,10 @@ function nativeFilesReady(F) {
 }
 
 function localFileKind(item) {
-  if (item.errorState || item.textLines ||
+  if (item.errorState ||
       [...item.path, item.name].some(part => !part || part === "." || part === ".." || part.includes("/"))) return "";
+  if (item.textLines) return !item.remembered && item.textLines.length && /\.txt$/i.test(item.name) &&
+    item.bytes > 0 && item.bytes <= 256 * 1024 ? "text" : "";
   return item.kind === "Folder" ? "folder"
     : item.pdfPages?.length ? "PDF"
     : item.kind === "Image" && item.scene ? "image" : "";
@@ -2539,7 +2541,7 @@ P.registerDomain("camera-photos-files", {
       S.files.toolsOpen = false;
       const newId = uid("f-rem");
       S.files.items.push({
-        id: newId, name: "Remembered-Note.txt", kind: "Document", category: "Document",
+        id: newId, name: "Remembered-Note.txt", kind: "Document", category: "Document", remembered: true,
         path: ["Internal storage", "Documents"], bytes: 612, modified: Date.now(), modifiedLabel: "Just now",
         textLines: ["Opened and remembered via Alpha Files document picker."],
       });

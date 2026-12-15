@@ -40,6 +40,7 @@ kotlin {
 
 dependencies {
     implementation(project(":alpha-apps:common"))
+    implementation(project(":alpha-ipc"))
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")

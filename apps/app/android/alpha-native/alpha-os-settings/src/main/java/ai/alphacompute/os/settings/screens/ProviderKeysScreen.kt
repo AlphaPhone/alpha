@@ -210,7 +210,7 @@ internal fun ByokLlmKeyEditorContent(
 ) {
     val busy = state.busyAction != null
     val activePreset = ByokPresets.findLlm(state.llmProviderId) ?: ByokPresets.LLM_PROVIDERS.first()
-    var showKey by remember { mutableStateOf(false) }
+    var showKey by remember(state.llmProviderId, state.llmApiKeyInput.isEmpty()) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -402,7 +402,7 @@ internal fun ByokVoiceKeyEditorContent(
 ) {
     val busy = state.busyAction != null
     val activePreset = ByokPresets.findVoice(state.voiceProviderId) ?: ByokPresets.VOICE_PROVIDERS.first()
-    var showKey by remember { mutableStateOf(false) }
+    var showKey by remember(state.voiceProviderId, state.voiceApiKeyInput.isEmpty()) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -440,6 +440,10 @@ internal fun ByokVoiceKeyEditorContent(
                 StatusPill(label = "Optional", tone = StatusTone.Neutral)
             }
         }
+        Text(
+            "Verification sends the key to your provider. Settings and Alpha Core each keep an encrypted copy when you save it. Your speech settings stay the same.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),

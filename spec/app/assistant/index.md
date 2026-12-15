@@ -589,9 +589,11 @@ offered; a warm-up that finds the device not yet enrolled shares the one
 enrollment a message would wait for, never a second. The agent keeps the
 warm-ups at least four minutes apart and pays for nothing more, so a
 warm-up asked without this phone's headers would take that slot with a
-prompt no turn of this phone sends; the
-warm-up is detached and bounded as a whole, never holds the screen, and
-its answer and any failure are dropped without a word.
+prompt no turn of this phone sends. Each warm-up runs in the background
+with a deadline covering the entire operation. Closing the runtime cancels
+pending work, including waits for status and enrollment, so it cannot issue
+a request through the next runtime. The screen never waits or shows a result
+or error.
 
 ```quint
 type WarmTrigger = Launched | Foreground | SignedIn | Raised

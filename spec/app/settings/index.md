@@ -155,7 +155,10 @@ In the launcher's General page, the owner can ask Alpha to press Carrier & SIM
 setup by its title. On a phone, the same goes for Wi-Fi, Bluetooth and Mobile
 data. The titles stay the same as the readings change. Each press takes the
 same route as a tap, including the handoff to Android for those three rows.
-Carrier identifiers stay private.
+In standalone Settings on a phone, the visible Carrier & SIM setup row
+opens the same [guidance](./carrier.md). The phone confirms the new visit
+before reporting it open. Back to General restores focus to that row.
+Only the owner can request, refresh or copy identifiers, which stay private.
 
 The native Settings header draws its actions with the same foreground
 color as Back so that Refresh is visible in light and dark themes.
@@ -341,8 +344,11 @@ pure def sometimesPhonePageShowing(s: Settings): bool = s.page == PhonePage
 
 While either page shows, phone numbers and identifiers stay on the phone.
 The browser carrier page contains public setup guidance alone. Password manager is also sensitive on a phone, where it reports Android's autofill choice and takes the owner to Android's own provider selection.
-The assistant is told only that the screen is sensitive and admits
-nothing that acts on it ([assistant](../assistant/index.md)).
+The launcher's assistant context reports the sensitive screen without a
+selection or action. In standalone Settings the separate [navigation
+controls](../assistant/context.md) offer only the fixed title and Back
+on the [untouched setup guidance](./carrier.md). As soon as the owner
+requests identifiers the whole page is withheld for that visit.
 
 ```quint
 pure def sensitive(s: Settings): bool = s.page == CarrierPage or s.page == PhonePage or (s.phone and passwordPage(s.page))

@@ -326,6 +326,23 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     @Test
+    public void contextDiagnosticsDistinguishOtherOwnersWithoutPrintingTheirContents() {
+        String pkg = "ai.alphacompute.native.files";
+        String raw = "{\"packageName\":\"" + pkg + "\",\"snapshot\":{\"sensitive\":true,\"text\":\"hidden\"}}";
+        var flags = AlphaOverlayChatClient.contextFlags(raw, "other.app");
+        assertTrue(flags.present());
+        assertTrue(flags.sensitive());
+        assertFalse(flags.matched());
+        assertFalse(flags.toString().contains(pkg));
+        assertFalse(flags.toString().contains("hidden"));
+        assertTrue(AlphaOverlayChatClient.contextFlags(raw, pkg).matched());
+        assertFalse(AlphaOverlayChatClient.contextFlags(null, pkg).present());
+        assertFalse(AlphaOverlayChatClient.contextFlags("{", pkg).matched());
+        assertFalse(AlphaOverlayChatClient.contextFlags("{}", "").matched());
+        assertTrue(AlphaOverlayChatClient.contextFlags("{\"route\":\"/browser/private\"}", pkg).sensitive());
+    }
+
+    @Test
     public void protectedAndBlockedAppsRemainStrictlyFailClosed() {
         for (AlphaControlPolicy.ScreenProtection protection : List.of(
             AlphaControlPolicy.ScreenProtection.SecureFlag,
@@ -390,6 +407,41 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(notesClear, "ai.alphacompute.os.settings"));
         assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(notesClear, "ai.alphacompute.native.assistant"));
         assertFalse(AlphaOverlayChatClient.canCaptureForegroundScreen(notesClear, "com.example.bank"));
+    }
+
+    // spec/app/control/index.md, "No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app"
+    @Test
+    public void driveBlocksScreenReadsBeforeSignInAndRetiresFilesCaptureInTheSameWindow() throws Exception {
+        String pkg = "ai.alphacompute.native.files";
+        var files = new AlphaAccessibilityService.CapturedObservation(1, pkg, "ai.alphacompute.nativeapp.files.FilesActivity",
+            null, AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, Collections.emptyList());
+        var drive = new AlphaAccessibilityService.CapturedObservation(2, pkg, "ai.alphacompute.nativeapp.files.drive.DriveActivity",
+            null, AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, Collections.emptyList());
+        var source = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(files, "Files", true, "");
+        var blocked = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(drive, "Drive", true, "");
+        assertTrue(source.canShare());
+        assertTrue(blocked.blockedTarget);
+        assertFalse(blocked.canShare());
+        assertTrue(blocked.primaryWindowId < 0);
+
+        var unknown = new AlphaAccessibilityService.CapturedObservation(3, pkg, "", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 31, Collections.emptyList());
+        assertFalse(AlphaOverlayChatClient.snapshotFromUnpreparedObservation(unknown, "Files", true, "").canShare());
+        var visible = new AtomicReference<>(drive);
+        var captures = new AtomicInteger();
+        try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), null, visible::get, (owner, window) -> {
+            captures.incrementAndGet();
+            visible.set(drive);
+            return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
+        })) {
+            assertNull(chooseScreen(client, source));
+            visible.set(unknown);
+            assertNull(chooseScreen(client, source));
+            assertEquals(0, captures.get());
+            visible.set(files);
+            assertNull(chooseScreen(client, source));
+            assertEquals(1, captures.get());
+        }
     }
 
     @Test
@@ -472,6 +524,33 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 afterRead.set(unavailable);
                 assertNull(chooseScreen(client, notesClear));
                 assertEquals(before + 1, captureCalls.get());
+            }
+        }
+    }
+
+    // spec/app/assistant/context.md, "The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear"
+    @Test
+    public void sameWindowKeepsTheActivitySeenWhenThePictureWasChosen() throws Exception {
+        String pkg = "ai.alphacompute.native.notes";
+        var clear = AlphaControlPolicy.ScreenProtection.ScreenClear;
+        var notes = new AlphaAccessibilityService.CapturedObservation(1, pkg, "NotesActivity", null,
+            clear, 1, 11, Collections.emptyList());
+        var source = AlphaOverlayChatClient.snapshotFromUnpreparedObservation(notes, "Notes", true, "");
+        for (String activity : List.of("EditorActivity", "")) {
+            var other = new AlphaAccessibilityService.CapturedObservation(2, pkg, activity, null,
+                clear, 1, 11, Collections.emptyList());
+            var visible = new AtomicReference<>(other);
+            var calls = new AtomicInteger();
+            try (var client = new AlphaOverlayChatClient(app, new RecordingListener(), null, visible::get, (owner, window) -> {
+                calls.incrementAndGet();
+                visible.set(other);
+                return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
+            })) {
+                assertNull(chooseScreen(client, source));
+                assertEquals(0, calls.get());
+                visible.set(notes);
+                assertNull(chooseScreen(client, source));
+                assertEquals(1, calls.get());
             }
         }
     }
@@ -584,7 +663,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
-    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+    // spec/app/account/provider.md, "Only removing the text key in use clears the provider choice in Account"
     @Test
     public void timingOutAnOverlayProbeReleasesOnlyItsOwnAdmission() throws Exception {
         var policy = new ChannelPolicy();

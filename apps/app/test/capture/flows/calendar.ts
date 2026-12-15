@@ -2438,11 +2438,17 @@ export const calendar: AreaFlows = {
         if (!await conflict.evaluate((node) => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)) {
           throw new Error("Calendar's conflict notice overlaps its choices");
         }
-        if (await title.isEnabled()) throw new Error("Calendar allowed editing before the conflict was resolved");
+        const timeFields = ["Start time", "End time"].map((name) => page.getByLabel(name, { exact: true }));
+        for (const field of [title, ...timeFields]) {
+          if (await field.isEnabled()) throw new Error("Calendar allowed editing before the conflict was resolved");
+        }
         await expectCalendarStatus(page, "calendar-event-changed");
         await shot("the event changed, choose before editing");
         await button(page, "Keep my changes").click();
         await title.fill("School run, the twins");
+        for (const field of timeFields) {
+          if (!await field.isEnabled()) throw new Error("Calendar kept times disabled after resolving the conflict");
+        }
         if (await button(page, "Save event").isEnabled()) throw new Error("Calendar offered to repeat an unconfirmed update");
         await shot("while in doubt an edit of it cannot be saved");
         await discardDraft(capture);
@@ -3507,30 +3513,28 @@ export const calendar: AreaFlows = {
         await shot("the form closed onto the reminder");
         if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
         await page.waitForTimeout(1000);
+        await button(page, "Resume event draft").waitFor();
         await shot("a reminder change set aside, offered back");
-        if (await button(page, "Resume event draft").isVisible()) {
-          await button(page, "Resume event draft").click();
-          await page.waitForTimeout(1200);
-          await expectCalendarStatus(page, "calendar-reminder-draft");
-          await shot("the reminder change resumed");
-          await capture.press("back");
-          await page.waitForTimeout(1000);
-          if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
-          await button(page, "Discard event draft").click();
-          await button(page, "Discard it").click();
-          await page.waitForTimeout(1000);
-        }
+        await button(page, "Resume event draft").click();
+        await page.waitForTimeout(1200);
+        await expectCalendarStatus(page, "calendar-reminder-draft");
+        await shot("the reminder change resumed");
+        await capture.press("back");
+        await page.waitForTimeout(1000);
+        if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
+        await button(page, "Discard event draft").click();
+        await button(page, "Discard it").click();
+        await page.waitForTimeout(1000);
         await opened("Bring the blue notebook");
+        if (await button(page, "Save event").isEnabled()) throw new Error("Calendar offered to save an untouched reminder");
         await capture.press("back");
         await page.waitForTimeout(800);
         if (await button(page, "Back to calendar").isVisible()) await button(page, "Back to calendar").click();
         await page.waitForTimeout(1000);
-        await shot("a reminder's form closed with nothing edited: whether a change is offered back");
-        if (await button(page, "Discard event draft").isVisible()) {
-          await button(page, "Discard event draft").click();
-          await button(page, "Discard it").click();
-          await page.waitForTimeout(800);
+        if (await button(page, "Resume event draft").isVisible() || await button(page, "Discard event draft").isVisible()) {
+          throw new Error("Calendar kept an untouched reminder as an unsaved change");
         }
+        await shot("closing an untouched reminder leaves no draft");
         await page.route("**/api/alpha/reminders/items", (route) => route.abort());
         await written("Water the plants", "22:15");
         await scroll(page, "Calendar timeline", 1200);

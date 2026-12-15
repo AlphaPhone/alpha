@@ -608,7 +608,19 @@ describe("Calendar without a connected account", () => {
     expect(document.querySelector("[data-alpha-subview=calendar-detail]")?.hasAttribute("inert")).toBe(true);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe(selected.title);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Reminder time"]')?.value).toBe("09:30");
+    const edits = async () => (await runtime.runPromise(Effect.flatMap(Editor, (editor) => editor.get()))).draft.edits;
+    const before = await edits();
+    expect(before).toBe(0);
+    expect(button("Save event")?.getAttribute("aria-disabled")).toBe("true");
+    const selectedChips = [...document.querySelectorAll<HTMLButtonElement>('[data-alpha-subview=calendar-form] button[aria-pressed=true]')]
+      .filter((chip) => ["Reminders", "Once", "None"].includes(chip.textContent?.trim() ?? ""));
+    expect(selectedChips).toHaveLength(3);
+    for (const chip of selectedChips) await drawn(() => chip.click());
+    expect(await edits()).toBe(before);
     await fill("Notes", "Take the earlier draft.");
+    await until(alpha, runtime, Editor, (state) => state.kept && state.draft.edits > before);
+    expect(await edits()).toBe(before + 1);
+    expect(button("Save event")?.getAttribute("aria-disabled")).toBe("false");
     await fill("Reminder time", "10:15");
     // spec/app/calendar/editor.md, "A saved form closes; a refused one keeps its edits to save again": an edit the phone never sent to the agent is not shown as saved
     world.platform.agentCredentialMissing = true;
@@ -3031,6 +3043,11 @@ describe("in a browser", () => {
     if (!serverStandup) throw new Error("no Standup event");
     // spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"
     const original = await runtime.runPromise(Editor.use((e) => e.get()));
+    const selected = document.querySelector<HTMLButtonElement>('[data-alpha-subview="calendar-form"] [data-screen-scrollport] button[aria-pressed=true]');
+    if (!selected) throw new Error("The form must show its current day");
+    expect(selected.disabled).toBe(true);
+    await drawn(() => selected.click());
+    expect((await runtime.runPromise(Editor.use((e) => e.get()))).draft.edits).toBe(0);
     serverStandup.title = "Standup moved";
     serverStandup.location = "Room 2";
     serverStandup.updatedAt = new Date(Date.parse(serverStandup.updatedAt) + 60_000).toISOString();
@@ -3050,11 +3067,16 @@ describe("in a browser", () => {
     const notices = [...document.querySelectorAll('[role="status"]')].filter((node) => node.textContent?.includes("Event changed"));
     expect(notices).toHaveLength(1);
     expect(notices[0]?.textContent).toContain("Keep my changes");
+    // spec/app/calendar/editor.md, "Each edit is counted and kept on the phone at once, unless the phone failed to keep the draft"
+    const times = () => ["Start time", "End time"].map((name) =>
+      document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)?.disabled);
+    expect(times()).toEqual([true, true]);
     expect(title()).toBe("Standup draft");
     await press("Use the saved event");
     await until(alpha, runtime, Editor, (e) => e.draft.sync === "Kept");
     const titleInput = document.querySelector<HTMLInputElement>("input[aria-label='Title']");
     expect(titleInput?.value).toBe("Standup renamed");
+    expect(times()).toEqual([false, false]);
   });
 
   it('Reads back an edited agent event at its new date when moved outside the old read window (spec/app/calendar/writing.md, "An applied create, change or answer is read back; only a read back that finds it as asked says saved")', async () => {

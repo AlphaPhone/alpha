@@ -910,6 +910,21 @@ class NotesLogicTest {
         assertEquals("note-packing", store.uiState.value.editingNoteId)
         assertEquals(true to null, replies.last())
 
+        store.beginVoiceRecording("note-packing")
+        val inProgress = store.uiState.value
+        val reopen = VerifiedAgentOpen(
+            uri = "alpha://notes/list",
+            claimId = "during-take",
+            ticket = 1,
+            nonce = "during-take",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies.add(switched to err) },
+        )
+        assertFalse(NotesAgentOpenHandler.apply(store, reopen))
+        assertFalse(replies.last().first)
+        assertEquals(inProgress, store.uiState.value)
+        store.cancelVoiceRecording()
+
         val countBeforeTitleParam = store.uiState.value.notes.size
         val openExistingWithTitleParam = VerifiedAgentOpen(
             uri = "alpha://notes/note/note-packing?title=Ignored",

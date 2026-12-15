@@ -364,6 +364,10 @@ input.
 In standalone Maps, Ask Alpha confirms opening Search once the same
 map shows the empty field and the half-height sheet has settled. That
 lets the next press resize it immediately, even without a provider.
+The quiet location check on opening Maps need not finish before Ask
+Alpha resizes an empty Search, opens its visible map credits or chooses
+a category. Resizing or showing credits leaves that check alone. Choosing
+a category ends it like typing a search. Recenter waits for an idle map.
 Ask Alpha can press Clear search in the ordinary
 Search view. Maps confirms it after the same search field and sheet show
 the empty prompt. With the field empty and a provider working for the
@@ -856,6 +860,15 @@ The card's row holds Directions, Save, Share and Website, as v119's did
 offers Email, the phone's share sheet (which, where the phone has none,
 copies the text) and Copy link, as v119's did (maps/share.ts:6), and closes
 once one is chosen.
+
+In an ordinary standalone place card, **Back** and **Close place**
+return to the same map or the search that opened the card. Ask Alpha
+checks that the original card left the screen and that the expected
+view appeared. **Share** opens only the local share panel. The only
+control offered there is **Close share**, which restores the same
+place card. The owner alone chooses a destination. No address, place
+name, link or destination accompanies the offer. A change of account,
+place or visit retires the controls.
 
 ```quint
 pure def canHandOn(m: Maps, kind: HandOff): bool =

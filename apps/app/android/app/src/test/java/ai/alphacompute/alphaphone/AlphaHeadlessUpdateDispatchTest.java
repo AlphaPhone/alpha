@@ -15,6 +15,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.Application;
 import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -312,10 +315,77 @@ public final class AlphaHeadlessUpdateDispatchTest {
         assertNull(Shadows.shadowOf(app).getNextStartedActivity());
     }
 
+    // spec/app/notices/collection.md, "The phone lists Alpha's own notices still out while their channel is on and the phone unlocked, whatever the listener consent"
+    @Test
+    public void signedCallersCannotReadTheAndroidShadeThroughTheCorePluginBridge() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("private", "Updates", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.notify("private-post-tag", 3, new Notification.Builder(app, "private")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Private appointment")
+            .setContentText("Only the previous owner should see this")
+            .build());
+        var posted = java.util.Arrays.stream(manager.getActiveNotifications())
+            .filter(row -> "private-post-tag".equals(row.getTag())).findFirst().orElseThrow();
+
+        for (boolean locked : new boolean[] {false, true}) {
+            configureInteractiveUnlockedDevice(app, true, locked, locked, true);
+            for (String caller : new String[] {"ai.alphacompute.native.notes", AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE,
+                    "ai.alphacompute.settings", AlphaIpcContract.CORE_PACKAGE}) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "ElizaNotifications", "list", "{}"
+                ));
+                assertFalse(reply.getBoolean("ok"));
+                assertEquals("UNIMPLEMENTED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+                assertFalse(reply.toString().contains(posted.getKey()));
+                assertFalse(reply.toString().contains(posted.getTag()));
+                assertFalse(reply.toString().contains("Private appointment"));
+            }
+            JSONObject status = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", "status", "{}"
+            ));
+            assertTrue(status.getBoolean("ok"));
+            assertFalse(status.getJSONObject("result").has("items"));
+        }
+        assertTrue(java.util.Arrays.stream(manager.getActiveNotifications()).anyMatch(row -> row.getKey().equals(posted.getKey())));
+        manager.cancel(posted.getTag(), posted.getId());
+    }
+
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    public void digestRowsLeasesAndNoticeTokensRequireAnUnlockedWorkflowsOrCoreCaller() throws Exception {
+        var policy = AlphaSuitePolicy.defaults();
+        String[] methods = {"read", "peekNotice", "settleNotice", "syncManual", "setBackground", "enableNotifications"};
+        configureInteractiveUnlockedDevice(app, true, false, false, true);
+        for (String caller : new String[] {null, "", "ai.alphacompute.native.notes", "ai.alphacompute.inbox",
+                "ai.alphacompute.settings", "ai.alphacompute.workflows.other"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("UNAUTHORIZED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+        configureInteractiveUnlockedDevice(app, true, true, true, true);
+        for (String caller : new String[] {AlphaIpcContract.CORE_PACKAGE, "ai.alphacompute.workflows", "ai.alphacompute.native.workflows"}) {
+            for (String method : methods) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "AlphaHostedDigestDelivery", method, "{}"
+                ));
+                assertEquals("LOCKED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+            }
+        }
+    }
+
     @Test
     public void notificationPolicyAndHistoryRequireTheUnlockedSettingsCaller() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-        for (String method : new String[] {"notificationApps", "notificationHistory", "setNotificationPolicy",
+        for (String method : new String[] {"crossAppStatus", "notificationApps", "notificationHistory", "setNotificationPolicy",
                  "resumeCrossApp", "pauseCrossApp", "clearNotificationHistory"}) {
             JSONObject denied = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
                 app, policy, "ai.alphacompute.native.notes", "ElizaNotifications", method, "{}"
@@ -324,10 +394,12 @@ public final class AlphaHeadlessUpdateDispatchTest {
             assertEquals("UNAUTHORIZED", denied.getString("error"));
         }
         configureInteractiveUnlockedDevice(app, true, true, true, true);
-        JSONObject locked = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
-            app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", "notificationHistory", "{}"
-        ));
-        assertEquals("LOCKED", locked.getString("error"));
+        for (String method : new String[] {"crossAppStatus", "notificationHistory", "notificationApps"}) {
+            JSONObject locked = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", method, "{}"
+            ));
+            assertEquals("LOCKED", locked.getString("error"));
+        }
     }
 
     @Test
@@ -431,6 +503,41 @@ public final class AlphaHeadlessUpdateDispatchTest {
             attempted = true;
             throw new ActivityNotFoundException("Installer unavailable");
         }
+    }
+
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    @Test
+    public void onlyCurrentSignedSettingsCanPresentTheProtectedRecordsReview() {
+        Shadows.shadowOf(app.getPackageManager()).installPackage(
+            variantPackage(app, LauncherApkVariant.CORE, BuildConfig.VERSION_CODE)
+        );
+        String caller = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        installSettingsIdentity(new Signature(new byte[] {0x56}));
+        try (var owner = recordsActivity(caller)) {
+            assertTrue(owner.get().isFinishing());
+        }
+        installSettingsIdentity(new Signature(new byte[] {0x12, 0x34}));
+        try (var owner = recordsActivity("ai.alphacompute.notes")) {
+            assertTrue(owner.get().isFinishing());
+        }
+        try (var owner = recordsActivity(caller)) {
+            assertFalse(owner.get().isFinishing());
+            assertTrue((owner.get().getWindow().getAttributes().flags &
+                android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            var confirm = owner.get().findViewById(R.id.alpha_records_confirm);
+            assertEquals(android.view.View.GONE, confirm.getVisibility());
+            assertTrue(confirm.getFilterTouchesWhenObscured());
+            owner.start().postCreate(null).resume().pause();
+            assertTrue(owner.get().isFinishing());
+        }
+    }
+
+    private ActivityController<AlphaRecordsActivity> recordsActivity(String caller) {
+        var intent = new Intent(app, AlphaRecordsActivity.class)
+            .putExtra(AlphaIpcContract.EXTRA_RECORDS_TICKET, "records-stale");
+        var owner = Robolectric.buildActivity(AlphaRecordsActivity.class, intent);
+        Shadows.shadowOf(owner.get()).setCallingPackage(caller);
+        return owner.create();
     }
 
     private void installSettingsIdentity(Signature signature) {

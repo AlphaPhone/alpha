@@ -66,7 +66,20 @@ pure def recordsRead(r: Records, ticket: int, ok: bool, count: int): Records =
 ### The owner restarts the agent by archiving what the failure kept, as last read, once, and only while nothing holds the agent
 
 The owner confirms the count shown, so a restart on an older reading is
-refused.
+refused. The phone issues a new token each time it reads the records.
+Account uses the token from the displayed review exactly once, without
+asking for another reading on confirmation. If the sign-in or failure
+changes or a hold is active at confirmation, Account refuses the archive.
+A failed read offers no archive action. The owner can close the review
+and try again. A receipt for more records than the owner reviewed is
+unconfirmed.
+
+In native Settings, Account offers Review kept records in place of
+Reconnect when a storage failure prevents a start. The owner reads the
+count in Alpha Core, where the agent runs. Leaving that screen discards
+the approval. Only the owner can archive the displayed records. A lost
+answer survives reopening Settings, and only a confirmed change of
+phone boot lets the owner try again.
 
 ```quint
 pure def canArchive(r: Records, review: int, reviewing: bool, held: bool): bool =

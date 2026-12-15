@@ -11,10 +11,13 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -41,6 +44,11 @@ sealed interface RerouteOutcome {
     data object Unavailable : RerouteOutcome
 }
 
+class MapsSearchPane internal constructor(
+    internal val size: MapsPlacement.Resize = MapsPlacement.Resize.HALF,
+    internal val visit: Any = Any(),
+)
+
 data class MapsUiState(
     val cameraCenter: GeoPoint = GeoPoint(37.7749, -122.4194),
     val zoom: Double = 13.0,
@@ -49,11 +57,11 @@ data class MapsUiState(
     val autoCenterOnFirstFix: Boolean = true,
     val routeFromFix: Boolean = false,
     val beyondTurn: Boolean = false,
-    val mapStyle: MapTileStyle? = null,
     val isFollowingUser: Boolean = false,
     val isLocatingUser: Boolean = false,
     val locationPermissionGranted: Boolean = false,
     val searchQuery: String = "",
+    val searchPane: MapsSearchPane? = null,
     val isSearching: Boolean = false,
     val searchResults: List<MapPlace> = emptyList(),
     val searchSource: MapsDataSource? = null,
@@ -70,7 +78,11 @@ data class MapsUiState(
     val statusMessage: String? = null,
 ) {
     internal val canGoBack: Boolean
-        get() = isNavigating || activeSheet != MapsSheet.NONE || isSearching || searchQuery.isNotEmpty()
+        get() = isNavigating || activeSheet != MapsSheet.NONE || searchPane != null || isSearching || searchQuery.isNotEmpty()
+
+    internal val emptyMapSearch: Boolean
+        get() = activeSheet == MapsSheet.NONE && selectedPlace == null && activeRoute == null && canOfferMapControls() &&
+            searchQuery.isEmpty() && searchResults.isEmpty()
 
     val userLocation: GeoPoint? get() = userFix?.point
     val userAccuracyMeters: Float? get() = userFix?.accuracyMeters
@@ -196,18 +208,40 @@ class MapsStore(
     internal var requestId = 0L
         private set
 
-    internal fun retireRequest(): Long {
+    private var categoryJob: Job? = null
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    private fun invalidateRequest() {
         requestId++
+        val pending = categoryJob
+        categoryJob = null
+        pending?.cancel()
+    }
+
+    internal fun retireRequest(): Long {
+        invalidateRequest()
         _uiState.update { if (it.isSearching || it.isLoadingRoute) it.copy(isSearching = false, isLoadingRoute = false) else it }
         return requestId
     }
 
     internal fun forgetVisit() {
-        requestId++
+        invalidateRequest()
         _uiState.update {
-            MapsUiState(savedPlaces = it.savedPlaces, savedReadable = it.savedReadable, mapStyle = it.mapStyle,
+            MapsUiState(savedPlaces = it.savedPlaces, savedReadable = it.savedReadable,
                 statusMessage = if (it.savedReadable) null else UNREADABLE)
         }
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    internal fun openSearchPane(before: MapsUiState): MapsUiState? =
+        if (!before.emptyMapSearch || before.searchPane != null) null
+        else replaceScreenState(before, before.copy(searchPane = MapsSearchPane()), retire = false)
+
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    internal fun resizeSearch(before: MapsUiState, size: MapsPlacement.Resize): MapsUiState? {
+        val pane = before.searchPane ?: return null
+        if (before.activeSheet != MapsSheet.NONE || !before.canOfferMapControls() || pane.size.next != size) return null
+        return replaceScreenState(before, before.copy(searchPane = MapsSearchPane(size, pane.visit)), retire = false)
     }
 
     fun updateSearchQuery(query: String) {
@@ -235,7 +269,7 @@ class MapsStore(
         if (_uiState.value !== before) return null
         val after = if (updated == before) before else updated
         if (!_uiState.compareAndSet(before, after)) return null
-        if (retire) requestId++
+        if (retire) invalidateRequest()
         return after
     }
 
@@ -258,6 +292,7 @@ class MapsStore(
 
     private fun MapsUiState.withoutPlace(sheet: MapsSheet = MapsSheet.NONE) = copy(
         activeSheet = sheet,
+        searchPane = null,
         selectedPlace = null,
         activeRoute = null,
         routeFromFix = false,
@@ -268,9 +303,9 @@ class MapsStore(
     )
 
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
-    internal fun openSearch(query: String, fetching: Boolean = false) {
+    internal fun openSearch(query: String, fetching: Boolean = false, pane: MapsSearchPane? = null) {
         if (uiState.value.isNavigating) return
-        _uiState.update { it.withoutPlace().newSearch(query.trim(), fetching) }
+        _uiState.update { it.withoutPlace().newSearch(query.trim(), fetching).copy(searchPane = pane) }
         cancelFinder()
     }
 
@@ -279,10 +314,16 @@ class MapsStore(
         searchCenter: GeoPoint? = null,
     ): List<MapPlace> {
         if (uiState.value.isNavigating) return emptyList()
-        return search(explicitQuery, retireRequest(), searchCenter)
+        return search(explicitQuery, retireRequest(), searchCenter, pane = uiState.value.searchPane)
     }
 
-    internal suspend fun search(explicitQuery: String, request: Long, searchCenter: GeoPoint? = null): List<MapPlace> {
+    internal suspend fun search(
+        explicitQuery: String,
+        request: Long,
+        searchCenter: GeoPoint? = null,
+        pane: MapsSearchPane? = null,
+        category: MapsCategoryProvider? = null,
+    ): List<MapPlace> {
         if (request != requestId || uiState.value.isNavigating) return emptyList()
         val trimmed = explicitQuery.trim()
         if (trimmed.isEmpty()) {
@@ -291,7 +332,7 @@ class MapsStore(
         }
 
         val directCoord = MapsProjection.parseCoordinateQuery(trimmed)
-        openSearch(if (directCoord == null) trimmed else "", fetching = directCoord == null)
+        openSearch(if (directCoord == null) trimmed else "", fetching = directCoord == null, pane = pane)
         if (directCoord != null) {
             val pin = MapPlace(
                 id = "pin-${nowMs()}-${++idCounter}",
@@ -309,7 +350,20 @@ class MapsStore(
             val near = searchCenter ?: currentLocation() ?: _uiState.value.takeUnless { it.cameraFromFix }?.cameraCenter
             val area = near?.let { MapsSearchArea(it, trimmed) }
                 ?.takeIf { searchCenter != null || it.categorySearch }
-            if (area == null) remoteService.searchPlaces(trimmed, near) else remoteService.searchAround(area)
+            when {
+                category != null -> coroutineScope {
+                    if (request != requestId) throw CancellationException("Maps search ended")
+                    val pending = coroutineContext.job
+                    categoryJob = pending
+                    try {
+                        category.lookup(trimmed, near)
+                    } finally {
+                        if (categoryJob === pending) categoryJob = null
+                    }
+                }
+                area == null -> remoteService.searchPlaces(trimmed, near)
+                else -> remoteService.searchAround(area)
+            }
         } catch (e: CancellationException) {
             if (request == requestId) _uiState.update { it.copy(isSearching = false) }
             throw e
@@ -379,6 +433,7 @@ class MapsStore(
         _uiState.update { state ->
             state.copy(
                 selectedPlace = place,
+                searchPane = null,
                 activeSheet = MapsSheet.PLACE_DETAIL,
                 activeRoute = null,
                 isNavigating = false,
@@ -800,6 +855,9 @@ class MapsStore(
             }
             shown.activeSheet == MapsSheet.PLACE_DETAIL || shown.activeSheet == MapsSheet.SAVED_PLACES ->
                 setActiveSheet(MapsSheet.NONE)
+            shown.searchPane != null -> {
+                replaceScreenState(shown, shown.newSearch("").copy(searchPane = null))?.let { cancelFinder() }
+            }
             shown.canGoBack -> clearSearch()
         }
     }
@@ -809,6 +867,7 @@ class MapsStore(
         _uiState.update { state ->
             if (sheet == MapsSheet.NONE) state.withoutPlace() else state.copy(
                 activeSheet = sheet,
+                searchPane = null,
                 statusMessage = state.statusMessage?.takeUnless { it == TEMPORARY_NAME && sheet != MapsSheet.PLACE_DETAIL },
             )
         }
@@ -1027,10 +1086,6 @@ class MapsStore(
         _uiState.update { state ->
             state.copy(zoom = MapsProjection.clampZoom(state.zoom + delta))
         }
-    }
-
-    fun setMapStyle(style: MapTileStyle) {
-        _uiState.update { it.copy(mapStyle = style) }
     }
 
     fun focusCamera(point: GeoPoint, zoom: Double? = null) {

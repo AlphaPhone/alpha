@@ -274,7 +274,15 @@ private fun SignInAccountInfo.matchesCloudAccount(profile: CloudUserProfile?): B
     signedIn && !credentialId.isNullOrBlank() &&
         (profile == null || (profile.id == userId && profile.organizationId == organizationId))
 
-class AgentStartReview internal constructor(internal val ticket: String)
+class AgentStartReview internal constructor(internal val ticket: String) {
+    val records = ticket.startsWith(AlphaIpcContract.RECORDS_REVIEW_PREFIX)
+    val restartRequired = ticket == AlphaIpcContract.RECORDS_RESTART_REQUIRED
+    val label get() = when {
+        restartRequired -> "Archive unconfirmed. Restart your phone."
+        records -> "Review kept records"
+        else -> "Start agent"
+    }
+}
 
 data class AccountBillingUiState(
     val loaded: Boolean = false,
@@ -1576,8 +1584,16 @@ class AccountBillingController(
         return ticket?.takeIf { it.isNotBlank() }?.let(::AgentStartReview)
     }
 
-    fun startResidentAgent(reviewed: AccountBillingUiState, current: () -> Boolean) {
+    fun startResidentAgent(reviewed: AccountBillingUiState, current: () -> Boolean) =
+        resumeAgent(reviewed, current, null)
+
+    // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+    fun reviewRecords(reviewed: AccountBillingUiState, current: () -> Boolean, open: (String) -> Unit) =
+        resumeAgent(reviewed, current, open)
+
+    private fun resumeAgent(reviewed: AccountBillingUiState, current: () -> Boolean, open: ((String) -> Unit)?) {
         val review = reviewed.agentStartReview ?: return
+        if (review.restartRequired || review.records != (open != null)) return
         fun stillShown() = current() && !_state.value.loading && _state.value.agentStartReview === review &&
             _state.value.signIn == reviewed.signIn && bridge.residentSession.value == null
         if (!stillShown()) return
@@ -1587,6 +1603,16 @@ class AccountBillingController(
             if (account == null || reviewed.signIn.signedIn != account.signedIn ||
                 (account.signedIn && !reviewed.signIn.sameAccount(account))) {
                 refresh(force = true)
+                return@launchAction
+            }
+            if (open != null) {
+                if (ownerStartReview()?.ticket != review.ticket || !stillShown()) {
+                    refresh(force = true)
+                    return@launchAction
+                }
+                runCatching { open(review.ticket) }.onFailure {
+                    _state.update { it.copy(errorMessage = "Could not open the records review. Try again.") }
+                }
                 return@launchAction
             }
             val reply = bridge.agentLifecycle("startAccount:" + review.ticket + ":" + account.credentialId.orEmpty(), ::stillShown)
@@ -1928,7 +1954,7 @@ class AccountBillingController(
         if (reviewed.availableSubscriptionControl != control || !beginBilling(reviewed) || !sameReview()) return
         launchAction("${action.wireName}-subscription", reviewed.signIn) {
             suspend fun current() = matchesReviewedAccount(owner) && sameReview()
-            if (!current()) return@launchAction
+            if (!current() || billingVisit !== visit) return@launchAction
             val quoteId = when {
                 switch != null -> {
                     if (clockMs() >= switch.expiresAt) return@launchAction finishPlanReview(REVIEW_AGAIN)
@@ -1943,7 +1969,7 @@ class AccountBillingController(
                         path = PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW,
                         expectedCredentialId = owner.credentialId,
                     )
-                    if (!current()) return@launchAction
+                    if (!current() || billingVisit !== visit) return@launchAction
                     if (!review.isSuccess) return@launchAction planRefused(review, action)
                     renewalQuote(review.body, plan, clockMs())
                         ?: return@launchAction finishPlanReview("Renewal details changed. Review your plan again.")

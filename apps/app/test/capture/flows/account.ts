@@ -149,6 +149,16 @@ async function network({ page, onPhone }: Capture, change: { online?: boolean; v
 }
 
 /** Types `code` into the sign-in screen's code field and verifies it. */
+function allowOwnerSignOut(world: PhoneWorld) {
+  Object.assign(world.voice.startupSignIn ??= {}, {
+    signOut: ({ expectedCredentialId }: { readonly expectedCredentialId?: string }) => {
+      if (!world.signedIn || expectedCredentialId !== world.voice.credentialId) return Promise.reject(new Error("wrong-account"));
+      world.signedIn = false;
+      return Promise.resolve({ account: { signedIn: false } });
+    },
+  });
+}
+
 async function enterCode(page: Page, code: string) {
   await page.getByLabel("Code", { exact: true }).fill(code);
   await page.getByRole("button", { name: "Verify" }).click();
@@ -546,26 +556,27 @@ async function unsentCode(page: Page) {
   };
 }
 
-const panel = "src/account/AccountPanel.tsx is the only screen that draws it, and it is mounted only at the settings/account slot (src/areas.ts:65), which Settings never draws: src/settings/Settings.tsx calls alpha.slot only for settings/update, voice, phone, about, activity and notification-collection (Settings.tsx:309-587), so the Account sheet (src/account/index.tsx:308-318) shows only the account, plan, plans and codes.";
-const machines = "Its machine runs only in accountMachines (src/account/account.vibe:16-28), which only accountAreaFor builds (src/account/index.tsx:328-345), and nothing in the page opens that area.";
-
 const unreachable: readonly Unshown[] = [
-  { story: 'spec/app/account/session.md, "Story: Sign out"', why: `The only Sign out and its review are at src/account/AccountPanel.tsx:133-141. ${panel}` },
-  { story: 'spec/app/account/session.md, "Story: Renew my sign-in"', why: `"Your sign-in expires soon" and Renew sign-in are only at src/account/AccountPanel.tsx:120-131. ${panel} After Cloud ends a sign-in the sheet says only "Sign-in required".` },
-  { story: 'spec/app/account/provider.md, "Story: See where my requests go"', why: `The AI tab is src/account/ProviderView.tsx, drawn only at src/account/AccountPanel.tsx:152. ${panel}` },
-  { story: 'spec/app/account/provider.md, "Story: Use my own key"', why: `The key form is only in src/account/ProviderView.tsx (src/account/AccountPanel.tsx:152). ${panel} The sign-in screen draws Use my own keys only when given onOwnKeys (packages/ui/src/components/startup/StartupSignIn.tsx:135), and src/startup/SignIn.tsx:107 passes none.` },
-  { story: 'spec/app/account/provider.md, "Story: Choose Cloud or my key"', why: `The provider choice is only in src/account/ProviderView.tsx (src/account/AccountPanel.tsx:152). ${panel}` },
-  { story: 'spec/app/account/provider.md, "Story: Restart or erase"', why: `The provider kept across a restart is shown only in src/account/ProviderView.tsx (src/account/AccountPanel.tsx:152). ${panel} ${machines}` },
-  { story: 'spec/app/account/index.md, "Story: Change what the agent runs on"', why: `A change of provider or key is only in src/account/ProviderView.tsx (src/account/AccountPanel.tsx:152), and the agent held for it would show only in src/account/RecordsView.tsx (src/account/AccountPanel.tsx:144). ${panel} ${machines}` },
-  { story: 'spec/app/account/index.md, "Story: Come back after a failure"', why: `Recovering, the retry waits and Start agent after four automatic retries are drawn only in src/account/RecordsView.tsx:12,46, at src/account/AccountPanel.tsx:144. ${panel} The resident machine that retries (src/account/resident.vibe) is in accountMachines too. ${machines}` },
-  { story: 'spec/app/account/google.md, "Story: See my Google accounts"', why: `The Google tab is src/account/GoogleView.tsx, drawn only at src/account/AccountPanel.tsx:155. ${panel} Settings' Google & email row opens Inbox instead.` },
-  { story: 'spec/app/account/google.md, "Story: Connect a Google account"', why: `Connect is only in src/account/GoogleView.tsx (src/account/AccountPanel.tsx:155). ${panel}` },
-  { story: 'spec/app/account/google.md, "Story: Disconnect a Google account"', why: `Disconnect and "Couldn't confirm the Google disconnect" are only in src/account/GoogleView.tsx:18 (src/account/AccountPanel.tsx:155). ${panel}` },
-  { story: 'spec/app/account/google.md, "Story: Keep Google to its sign-in"', why: `The Google accounts are listed only in src/account/GoogleView.tsx (src/account/AccountPanel.tsx:155). ${panel} ${machines}` },
-  { story: 'spec/app/account/access.md, "Story: Decide what the agent may change in Google"', why: `The access switches of this story, read back per sign-in, off while loading, off while saved and unconfirmed, are drawn only at src/account/GoogleView.tsx:114-130 (src/account/AccountPanel.tsx:155), by the access machine of src/account/google.vibe:199. ${machines} The Privacy page's Gmail changes and Calendar changes switches (captures/settings/ask-first) are the device preferences of spec/app/settings/preferences.md, saved by src/settings/preferences.vibe:113-125, not this machine.` },
-  { story: 'spec/app/account/access.md, "Story: Keep the switches to their sign-in, across a restart and an erase"', why: `The switches kept to a sign-in are the access machine of src/account/google.vibe:199, drawn only at src/account/GoogleView.tsx:114-130 (src/account/AccountPanel.tsx:155). ${machines} The Privacy page's switches are the device preferences of spec/app/settings/preferences.md, which do not follow a sign-in.` },
-  { story: 'spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"', why: `No component draws BindUnknown or an unconfirmed binding, and the binding machine (src/account/resident.vibe) is in accountMachines. ${machines}` },
+  {
+    story: 'spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"',
+    why: "Account runs bindingMachine (src/account/account.vibe). An unanswered check produces BindUnknown (src/account/resident.vibe, bindCloudAi), but src/assistant/InferenceNotice.tsx selects only Bound and src/account/AccountPanel.tsx displays no unconfirmed binding.",
+  },
 ];
+
+async function accountOverview({ open, page }: Capture) {
+  await open("Settings");
+  await page.locator("button[data-settings-row='account']").click();
+  const panel = accountPanel(page);
+  await panel.getByRole("tab", { name: "Overview", selected: true }).waitFor();
+  return panel;
+}
+
+async function accountSection(panel: Locator, name: "AI" | "Google") {
+  await panel.getByRole("tab", { name, exact: true }).click();
+  const section = panel.getByRole("tabpanel", { name, exact: true });
+  await section.waitFor();
+  return section;
+}
 
 /**
  * A paid phone whose Cloud owner confirms it is them with the emailed code `123456`, and then, where
@@ -1512,15 +1523,7 @@ export const account: AreaFlows = {
     {
       id: "plan-states",
       title: "What my plan shows: checking, Pro with usage, payment due, credits, unavailable",
-      phone: (world) => {
-        Object.assign(world.voice.startupSignIn ??= {}, {
-          signOut: ({ expectedCredentialId }: { readonly expectedCredentialId?: string }) => {
-            if (!world.signedIn || expectedCredentialId !== world.voice.credentialId) return Promise.reject(new Error("wrong-account"));
-            world.signedIn = false;
-            return Promise.resolve({ account: { signedIn: false } });
-          },
-        });
-      },
+      phone: allowOwnerSignOut,
       stories: ['spec/app/account/plan.md, "Story: Know my plan"'],
       async run(capture) {
         const { page, shot } = capture;
@@ -1617,6 +1620,266 @@ export const account: AreaFlows = {
         await page.context().setOffline(false);
         await planName(page, "Plus").waitFor();
         await shot("reconnecting checked the plan without closing Billing");
+      },
+    },
+    {
+      id: "panel-sign-out",
+      title: "Keep a sign-in, then confirm removal of the reviewed sign-in",
+      stories: ['spec/app/account/session.md, "Story: Sign out"'],
+      phone: allowOwnerSignOut,
+      async run(capture) {
+        const { page, shot, onPhone } = capture;
+        const panel = await accountOverview(capture);
+        const signOut = panel.getByRole("button", { name: "Sign out", exact: true });
+        const review = page.getByRole("alertdialog", { name: "Sign out of Alpha Cloud?" });
+        await signOut.click();
+        await review.waitFor();
+        await shot("Check what signing out removes");
+        await review.getByRole("button", { name: "Keep signed in" }).click();
+        await signOut.waitFor();
+        await onPhone((world) => { if (!world.signedIn) throw new Error("Cancelling removed the sign-in"); });
+        await shot("The same account stays signed in");
+        await signOut.click();
+        await review.getByRole("button", { name: "Confirm sign out" }).click();
+        await page.waitForFunction(() => !(globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture.world.signedIn);
+        await signOut.waitFor({ state: "hidden" });
+        await shot("The phone confirmed sign-out");
+      },
+    },
+    {
+      id: "panel-renew",
+      title: "Review an expiring sign-in and return without renewing",
+      stories: ['spec/app/account/session.md, "Story: Renew my sign-in"'],
+      phone(world) {
+        const keyExpiresAt = Date.now() + 3_600_000;
+        world.voice.startupSignIn = {
+          status: ({ environment }) => Promise.resolve({
+            environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
+            account: { signedIn: true, userId: world.voice.userId, organizationId: world.voice.organizationId,
+              credentialId: world.voice.credentialId, keyExpiresAt },
+          }),
+        };
+      },
+      async run(capture) {
+        const panel = await accountOverview(capture);
+        const renew = panel.getByRole("button", { name: "Renew sign-in" });
+        await panel.getByText("Sign-in expires soon", { exact: true }).waitFor();
+        await capture.shot("The current sign-in expires soon");
+        await renew.click();
+        await panel.getByText("Sign in to Alpha Cloud", { exact: true }).waitFor();
+        await capture.shot("Renewal asks the owner to sign in");
+        await panel.getByRole("button", { name: "Back", exact: true }).click();
+        await renew.waitFor();
+        await capture.onPhone((world) => { if (!world.signedIn) throw new Error("Cancelling renewal signed out"); });
+        await capture.shot("Backing out keeps the original sign-in");
+      },
+    },
+    {
+      id: "panel-provider",
+      title: "Inspect the language model and reject an unverified provider change",
+      stories: [
+        'spec/app/account/provider.md, "Story: See where my requests go"',
+        'spec/app/account/provider.md, "Story: Use my own key"',
+      ],
+      async run(capture) {
+        const ai = await accountSection(await accountOverview(capture), "AI");
+        const language = ai.locator("[data-alpha-llm-selector]");
+        const personal = language.getByRole("button", { name: "Own API Key" });
+        await personal.waitFor();
+        await capture.shot("The selected model and available providers");
+        await personal.click();
+        const key = ai.getByLabel("Cerebras API key", { exact: true });
+        await key.scrollIntoViewIfNeeded();
+        const check = ai.getByRole("button", { name: "Check key", exact: true });
+        if (await check.isEnabled()) throw new Error("An empty key can be checked");
+        await capture.shot("An empty key cannot be checked");
+        await key.fill("fixture-without-a-provider-key");
+        await check.click();
+        const problem = ai.getByText("Couldn’t verify key", { exact: true });
+        await problem.scrollIntoViewIfNeeded();
+        if (await personal.getAttribute("aria-pressed") === "true" || await key.inputValue()) throw new Error("An unchecked key was selected or kept in the form");
+        await capture.shot("The phone could not verify the key and the provider stayed unchanged");
+      },
+    },
+    {
+      id: "panel-google",
+      title: "Inspect and disconnect a Google account only after owner confirmation",
+      stories: [
+        'spec/app/account/google.md, "Story: See my Google accounts"',
+        'spec/app/account/google.md, "Story: Connect a Google account"',
+        'spec/app/account/google.md, "Story: Disconnect a Google account"',
+      ],
+      async run(capture) {
+        const { page, shot } = capture;
+        let removed = false;
+        let attempted = false;
+        await page.route(cloud("eliza/google/accounts"), (route) => route.fulfill({ json: removed ? [] : [{
+          connected: true, identity: { email: "work@northpoint.example" }, connectionId: "capture-work",
+          linkedAt: "2026-01-01T00:00:00Z", grantedCapabilities: ["google.gmail.triage", "google.gmail.send"],
+        }] }));
+        await page.route(cloud("eliza/google/connect/initiate"), (route) => {
+          attempted = true;
+          return route.fulfill({ json: { authUrl: "invalid-consent-target" } });
+        });
+        await page.route(cloud("eliza/google/disconnect"), (route) => {
+          removed = (route.request().postDataJSON() as { grantId?: string }).grantId === "capture-work";
+          return route.fulfill({ json: { ok: removed } });
+        });
+        await reopened(capture);
+        const google = await accountSection(await accountOverview(capture), "Google");
+        const account = google.getByText("work@northpoint.example", { exact: true });
+        const disconnect = google.getByRole("button", { name: "Disconnect", exact: true });
+        const review = page.getByRole("alertdialog", { name: "Disconnect Google account?" });
+        await account.waitFor();
+        await google.getByText("Read · Send", { exact: true }).waitFor();
+        await shot("Cloud reports the linked account and its permissions");
+        await google.getByRole("button", { name: "Connect Google", exact: true }).click();
+        await google.getByText("Couldn’t connect Google", { exact: true }).waitFor();
+        if (!attempted) throw new Error("The failed consent visit did not reach Cloud");
+        await shot("An invalid consent destination leaves the existing account in place");
+        await disconnect.click();
+        await review.getByText(/work@northpoint[.]example/).waitFor();
+        await shot("The review identifies the Google account");
+        await review.getByRole("button", { name: "Keep connected" }).click();
+        await account.waitFor();
+        if (removed) throw new Error("Cancelling removed the Google account");
+        await disconnect.click();
+        await review.getByRole("button", { name: "Confirm disconnect" }).click();
+        await google.getByText("Google disconnected", { exact: true }).waitFor();
+        await google.getByText("No Google accounts", { exact: true }).waitFor();
+        if (!removed || await account.count()) throw new Error("Google disconnect disagrees with Cloud");
+        await shot("A fresh Cloud list confirms disconnection");
+      },
+    },
+    {
+      id: "panel-cloud-review",
+      title: "Review the Cloud destination, wait for the agent and reopen the saved choice",
+      stories: [
+        'spec/app/account/provider.md, "Story: Choose Cloud or my key"',
+        'spec/app/account/provider.md, "Story: See where my requests go"',
+        'spec/app/account/provider.md, "Story: Restart or erase"',
+        'spec/app/account/index.md, "Story: Change what the agent runs on"',
+      ],
+      async run(capture) {
+        const { page, shot } = capture;
+        const ai = await accountSection(await accountOverview(capture), "AI");
+        const cloudButton = ai.locator("[data-alpha-llm-selector]").getByRole("button", { name: "Alpha Cloud", exact: true });
+        const review = page.getByRole("alertdialog", { name: "Switch to Alpha Cloud?" });
+        await cloudButton.click();
+        await review.getByText("Alpha Cloud receives your message, conversation and the context you allow.").waitFor();
+        await shot("The destination and shared context before confirmation");
+        await review.getByRole("button", { name: "Cancel", exact: true }).click();
+        await cloudButton.click();
+        await answer(capture, { "ElizaAgent.stop": "held" });
+        try {
+          await review.getByRole("button", { name: "Confirm", exact: true }).click();
+          await ai.getByText("Applying provider change…", { exact: true }).scrollIntoViewIfNeeded();
+          await shot("The change waits for the agent to stop");
+        } finally {
+          await answer(capture, { "ElizaAgent.stop": "usual" });
+        }
+        const selected = cloudButton.and(page.locator('button[aria-pressed="true"]:disabled'));
+        await selected.waitFor();
+        await shot("Alpha Cloud is selected");
+        await reopened(capture);
+        await accountSection(await accountOverview(capture), "AI");
+        await selected.waitFor();
+        await shot("The saved Cloud selection after Alpha reopens");
+      },
+    },
+    {
+      id: "panel-google-switch",
+      title: "Keep Google grants and write access with their owner across reopen and account change",
+      stories: [
+        'spec/app/account/google.md, "Story: Keep Google to its sign-in"',
+        'spec/app/account/access.md, "Story: Decide what the agent may change in Google"',
+        'spec/app/account/access.md, "Story: Keep the switches to their sign-in, across a restart and an erase"',
+      ],
+      async run(capture) {
+        const { page, shot, onPhone } = capture;
+        let first = true;
+        await page.route(cloud("eliza/google/accounts"), (route) => route.fulfill({ json: [{
+          connected: true, identity: { email: first ? "first@northpoint.example" : "next@northpoint.example" },
+          connectionId: first ? "first-grant" : "next-grant", linkedAt: "2026-01-01T00:00:00Z",
+          grantedCapabilities: ["google.gmail.triage", "google.gmail.manage"],
+        }] }));
+        await reopened(capture);
+        const google = await accountSection(await accountOverview(capture), "Google");
+        const mail = (checked: boolean) => google.locator('#account-google-access-mail:enabled[aria-checked="' + String(checked) + '"]');
+        const firstAccount = google.getByText("first@northpoint.example", { exact: true });
+        await firstAccount.waitFor();
+        await mail(false).click();
+        await mail(true).waitFor();
+        await onPhone((world) => {
+          const saved = world.settings.consents.at(-1);
+          if (!saved?.gmailChanges || saved.calendarEdits || saved.driveChanges) throw new Error("The phone did not enable only Gmail");
+        });
+        await shot("Only the reviewed Gmail switch is on");
+        await reopened(capture);
+        await accountSection(await accountOverview(capture), "Google");
+        await mail(true).scrollIntoViewIfNeeded();
+        await shot("The same owner sees the saved switch after Alpha reopens");
+        first = false;
+        await newSignIn(capture);
+        await reopenForNewOwner(page);
+        await accountSection(accountPanel(page), "Google");
+        await google.getByText("next@northpoint.example", { exact: true }).waitFor();
+        await mail(false).scrollIntoViewIfNeeded();
+        if (await firstAccount.count()) throw new Error("The former owner’s Google account was kept");
+        await onPhone((world) => {
+          const saved = world.settings.consents.at(-1);
+          if (!saved || saved.gmailChanges || saved.calendarEdits || saved.driveChanges) throw new Error("The new sign-in inherited a permission");
+        });
+        await shot("A different owner has different Google accounts and no write access");
+      },
+    },
+    {
+      id: "panel-start-agent",
+      title: "Start Alpha after the phone refused a launch without a credential",
+      stories: [
+        'spec/app/account/index.md, "Story: Have the agent running"',
+        'spec/app/account/index.md, "Story: Come back after a failure"',
+      ],
+      phone: (world) => { world.platform.agentCredentialMissing = true; },
+      async run(capture) {
+        const panel = await accountOverview(capture);
+        const start = panel.getByRole("button", { name: "Start agent", exact: true });
+        await start.scrollIntoViewIfNeeded();
+        if (await start.getAttribute("data-screen-observe-only") === null) throw new Error("Owner start is exposed to screen control");
+        await capture.shot("The failed start needs the owner");
+        await capture.onPhone((world) => { delete world.platform.agentCredentialMissing; });
+        await start.click();
+        await panel.getByText("Alpha assistant", { exact: true }).waitFor({ state: "hidden" });
+        await capture.shot("The owner restarted Alpha and the recovery card closed");
+      },
+    },
+    {
+      id: "panel-records",
+      title: "Approve only the reading on the Account recovery card",
+      stories: ['spec/app/account/records.md, "Story: Restart after a failure that kept records"'],
+      phone: (world) => { world.settings.recovery = { retained: 3, archived: 3, starts: 0, tokens: [] }; },
+      async run(capture) {
+        const { page, shot } = capture;
+        await capture.open("Settings");
+        await page.locator("button[data-settings-row='account']").click();
+        const review = page.getByRole("alertdialog", { name: "Archive kept records?" });
+        const count = review.getByText("3 records kept. Archive and restart.", { exact: true });
+        await count.waitFor();
+        await shot("Only the count from the current reading is offered");
+        await review.getByRole("button", { name: "Close review" }).click();
+        await accountPanel(page).getByRole("button", { name: "Review kept records" }).click();
+        await count.waitFor();
+        await capture.onPhone((world) => { if (world.settings.recovery?.tokens.length) throw new Error("Closing the review archived records"); });
+        await answer(capture, { "ElizaAgent.reviewRecovery": { reject: "stale" } });
+        await review.getByRole("button", { name: "Archive and restart" }).click();
+        await review.waitFor({ state: "hidden" });
+        await accountPanel(page).getByText("Alpha assistant", { exact: true }).waitFor({ state: "hidden" });
+        await page.waitForFunction(() => ((globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture.world.settings.recovery?.starts ?? 0) > 0);
+        await capture.onPhone((world) => {
+          const recovery = world.settings.recovery;
+          if (!recovery || recovery.tokens.length !== 1 || recovery.starts !== 1) throw new Error("Expected one archive and one restart");
+        });
+        await shot("The reviewed archive completed and Alpha restarted");
       },
     },
     {

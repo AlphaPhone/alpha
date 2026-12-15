@@ -8,7 +8,10 @@ import ai.alphacompute.os.settings.account.AccountBillingController
 import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.account.AgentRecoveryStatus
 import ai.alphacompute.os.settings.account.SignInAccountInfo
+import ai.alphacompute.os.settings.byok.SavedLlmKeySummary
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.byok.ConfirmedTextKey
+import ai.alphacompute.os.settings.byok.CoreKeyRevision
 import ai.alphacompute.os.settings.configuredEngine
 import ai.alphacompute.nativeipc.LocalAiModelFit
 import ai.alphacompute.nativeipc.LocalAiModelItem
@@ -254,6 +257,8 @@ class OobeControllerTest {
         private val signInJson: String?,
         private val localStatusJson: String?,
     ) : SettingsPlatformBridge {
+        var direct: CorePluginReply? = null
+        var disconnected = false
         val coreCalls = mutableListOf<Triple<String, String, String>>()
         override val isPlatformConnected: Boolean = true
         override val residentSession = MutableStateFlow<ResidentSession?>(null)
@@ -275,6 +280,10 @@ class OobeControllerTest {
 
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply {
             coreCalls += Triple(pluginName, method, argsJson)
+            if (disconnected) return CorePluginReply(ok = false, disconnected = true)
+            if (pluginName == "ElizaDirectLlm" && method == "getConfig") {
+                return direct ?: CorePluginReply(ok = false, errorCode = "UNSUPPORTED_METHOD")
+            }
             if (pluginName != "AlphaLocalLlm" || method != "status") {
                 return CorePluginReply(ok = false, errorCode = "UNSUPPORTED_METHOD")
             }
@@ -336,6 +345,34 @@ class OobeControllerTest {
         assertTrue(AlphaOobePolicy.isDeviceAlreadyConfigured(false, true, false, false))
         assertTrue(AlphaOobePolicy.isDeviceAlreadyConfigured(false, false, true, false))
         assertTrue(AlphaOobePolicy.isDeviceAlreadyConfigured(false, false, false, true))
+    }
+
+    // spec/app/account/provider.md, "Story: Restart or erase"
+    @Test
+    fun confirmedOwnKeySurvivesTemporaryDisconnectButNotCloudOrANewerCoreSelection() = runTest {
+        val reviewed = ConfirmedTextKey(CoreKeyRevision(8, 88L), "custom", "https://one.example", "m", "same...9999")
+        val bridge = FakeCoreBridge("""{"signedIn":false}""", """{"mode":"own-key"}""")
+        bridge.disconnected = true
+        assertFalse(AlphaFirstBootReceiver.checkLiveCoreConfigured(bridge).ownKey)
+        assertTrue(AlphaFirstBootReceiver.checkLiveCoreConfigured(bridge, reviewed).ownKey)
+        bridge.disconnected = false
+        val matching = """{"enabled":true,"configured":true,"hasApiKey":true,"provider":"custom","model":"m","baseUrl":"https://one.example","maskedKey":"same...9999","version":8,"updatedAtMs":88}"""
+        bridge.direct = CorePluginReply(ok = true, result = SettingsJson.parseObject(matching))
+        assertTrue(AlphaFirstBootReceiver.checkLiveCoreConfigured(bridge, reviewed).ownKey)
+        for (changed in listOf(matching.replace("one.example", "two.example"), matching.replace("88", "89"), "{}")) {
+            bridge.direct = CorePluginReply(ok = true, result = SettingsJson.parseObject(changed))
+            assertFalse(AlphaFirstBootReceiver.checkLiveCoreConfigured(bridge, reviewed).ownKey)
+        }
+        val cloud = FakeCoreBridge("""{"signedIn":false}""", """{"mode":"cloud","models":[{"installed":true}]}""")
+        val pinned = AlphaFirstBootReceiver.checkLiveCoreConfigured(cloud, reviewed)
+        assertFalse(pinned.ownKey || pinned.installed || pinned.signedIn)
+        assertFalse(cloud.coreCalls.any { it.first == "ElizaDirectLlm" })
+        val prefs = FakeOobePreferences().apply { configuredFlag = true }
+        assertTrue(AlphaFirstBootReceiver.evaluateAndApplyTrigger(
+            Intent.ACTION_BOOT_COMPLETED, prefs, FakeOobeSystemAdapter(userUnlocked = true, userSetupComplete = true),
+            hasByokKey = false, liveSignedIn = false, liveInstalledLocalModel = false, useConfiguredFlag = false,
+        ))
+        assertFalse(prefs.completed)
     }
 
     @Test
@@ -600,6 +637,16 @@ class OobeControllerTest {
         fun summary(option: OobeAiOption, state: LocalAiState) =
             configuredEngine(option, AccountBillingUiState(), ProviderKeysUiState(), state, null)
         assertNull(summary(OobeAiOption.BYOK, local.copy(mode = LocalAiMode.OWN_KEY)))
+        val key = SavedLlmKeySummary("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "m", "mask", null, 1L)
+        val keys = ProviderKeysUiState(activeMode = LocalAiMode.OWN_KEY, savedLlm = key, coreBridgeSynced = true)
+        val direct = local.copy(mode = LocalAiMode.OWN_KEY)
+        fun own(provider: HostedInference?, status: LocalAiState = direct) =
+            configuredEngine(OobeAiOption.BYOK, AccountBillingUiState(), keys, status, provider)
+        assertEquals("Cerebras (m)", own(HostedInference.CEREBRAS))
+        assertNull(own(HostedInference.CLOUD))
+        assertNull(own(HostedInference.OPENAI))
+        assertNull(own(null))
+        assertNull(own(HostedInference.CEREBRAS, direct.copy(brokerConnected = false)))
         assertNull(summary(OobeAiOption.ALPHA_CLOUD, local.copy(mode = LocalAiMode.CLOUD)))
         assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(brokerConnected = false)))
         assertNull(summary(OobeAiOption.LOCAL_AI, local.copy(activeStatus = "idle")))

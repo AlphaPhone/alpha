@@ -218,6 +218,13 @@ data class CalendarEvent(
     val supportsEditing: Boolean
         get() = editable && !repeating && (!backedByLifeOps || cancellationMode != DECLINE_CANCELLATION_MODE)
 
+    // spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
+    internal fun wallTimes(zone: ZoneId): Pair<LocalDateTime, LocalDateTime>? {
+        if (isAllDay) return null
+        fun minute(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).toLocalDateTime().withSecond(0).withNano(0)
+        return minute(startEpochMs) to minute(endEpochMs)
+    }
+
     val numericEventId: Long?
         get() = eventId.removePrefix("dev-").toLongOrNull()
 
@@ -256,7 +263,11 @@ data class CalendarDraft(
     val unconfirmedKey: String? = null,
     val approvalPending: Boolean = false,
     internal val agentEdit: Boolean = false,
+    internal val originalTimes: Pair<LocalDateTime, LocalDateTime>? = null,
 ) {
+    // spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
+    internal val timingLocked: Boolean get() = originalTimes?.let { it.second <= it.first } == true
+
     fun matchesCalendar(calendar: CalendarAccount): Boolean =
         calendar.selectionKey == targetCalendarKey &&
             calendar.id == targetCalendarId && calendar.source == targetSource &&
@@ -282,11 +293,13 @@ data class CalendarDraft(
         canSelectCalendar && calendars.any { !matchesCalendar(it) }
 
     internal fun quickDates(today: LocalDate): List<LocalDate> {
+        if (timingLocked) return emptyList()
         val first = minOf(today, startDate)
         return (0L until 14L).map(first::plusDays)
     }
 
     internal fun shiftedBy(days: Long): CalendarDraft? {
+        if (timingLocked) return null
         val start = runCatching { startDate.plusDays(days) }.getOrNull() ?: return null
         val end = runCatching { endDate.plusDays(days) }.getOrNull() ?: return null
         if (!CalendarDateMath.supports(start) || !CalendarDateMath.supports(end)) return null
@@ -329,7 +342,7 @@ enum class CalendarTimeStep(override val label: String, val minutes: Int) : Cale
     LONGER("Longer duration", 15);
 
     fun available(draft: CalendarDraft): Boolean {
-        if (draft.isAllDay || draft.approvalPending) return false
+        if (draft.isAllDay || draft.approvalPending || draft.timingLocked) return false
         if (draft.endDate.isAfter(draft.startDate)) {
             val start = draft.startDate.atTime(draft.startHour, draft.startMinute)
             val end = draft.endDate.atTime(draft.endHour, draft.endMinute)
@@ -561,6 +574,9 @@ object CalendarDateMath {
         return Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime().format(timeFormatter)
     }
 
+    internal fun formatWallTime(hour: Int, minute: Int): String =
+        if (hour in 0..23 && minute in 0..59) LocalTime.of(hour, minute).format(timeFormatter) else "Invalid time"
+
     internal fun durationLabel(startMs: Long, endMs: Long): String {
         val minutes = (endMs - startMs) / 60_000
         val h = minutes / 60
@@ -694,25 +710,32 @@ object CalendarDateMath {
         return result
     }
 
-    fun computeDraftEpochRange(draft: CalendarDraft, zone: ZoneId): Pair<Long, Long> {
+    // spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"
+    // spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
+    // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
+    fun computeDraftEpochRange(draft: CalendarDraft, zone: ZoneId): Pair<Long, Long>? {
         if (draft.isAllDay) {
+            if (draft.timingLocked) return null
             val startUtc = draft.startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
             val endDay = if (draft.endDate.isBefore(draft.startDate)) draft.startDate else draft.endDate
             val endUtc = endDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
             return startUtc to endUtc
         }
-        val startDt = LocalDateTime.of(
-            draft.startDate,
-            LocalTime.of(draft.startHour.coerceIn(0, 23), draft.startMinute.coerceIn(0, 59)),
-        )
-        val rawEndDt = LocalDateTime.of(
-            draft.endDate,
-            LocalTime.of(draft.endHour.coerceIn(0, 23), draft.endMinute.coerceIn(0, 59)),
-        )
-        val startMs = startDt.atZone(zone).toInstant().toEpochMilli()
-        val rawEndMs = rawEndDt.atZone(zone).toInstant().toEpochMilli()
-        val endMs = if (rawEndMs > startMs) rawEndMs else startMs + 3_600_000L
-        return startMs to endMs
+        if (draft.startHour !in 0..23 || draft.endHour !in 0..23 || draft.startMinute !in 0..59 || draft.endMinute !in 0..59) return null
+        val startDt = draft.startDate.atTime(draft.startHour, draft.startMinute)
+        val rawEndDt = draft.endDate.atTime(draft.endHour, draft.endMinute)
+        val event = draft.editingEvent
+        val original = draft.originalTimes
+        if (event != null && !event.isAllDay && original != null && original.first == startDt && original.second == rawEndDt) {
+            return (event.startEpochMs to event.endEpochMs).takeIf { it.second > it.first }
+        }
+        if (draft.timingLocked || rawEndDt <= startDt) return null
+        val rules = zone.rules
+        val startOffset = rules.getValidOffsets(startDt).singleOrNull() ?: return null
+        val endOffset = rules.getValidOffsets(rawEndDt).singleOrNull() ?: return null
+        val startMs = startDt.toInstant(startOffset).toEpochMilli()
+        val endMs = rawEndDt.toInstant(endOffset).toEpochMilli()
+        return (startMs to endMs).takeIf { it.second > it.first }
     }
 
     fun mergeEvents(
@@ -1549,7 +1572,8 @@ class CalendarStore(
         val startMinute: Int
         val endHour: Int
         val endMinute: Int
-        if (event.isAllDay) {
+        val original = event.wallTimes(zone)
+        if (original == null) {
             startDate = CalendarDateMath.startDate(event, zone)
             val exclusiveEnd = Instant.ofEpochMilli(event.endEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
             endDate = if (exclusiveEnd.isAfter(startDate)) exclusiveEnd.minusDays(1) else startDate
@@ -1558,8 +1582,7 @@ class CalendarStore(
             endHour = 10
             endMinute = 0
         } else {
-            val s = Instant.ofEpochMilli(event.startEpochMs).atZone(zone)
-            val e = Instant.ofEpochMilli(event.endEpochMs).atZone(zone)
+            val (s, e) = original
             startDate = s.toLocalDate()
             endDate = e.toLocalDate()
             startHour = s.hour
@@ -1573,6 +1596,7 @@ class CalendarStore(
         return CalendarDraft(
             visit = visit,
             editingEvent = event,
+            originalTimes = original,
             title = event.title,
             location = event.location,
             description = event.description,
@@ -1609,6 +1633,7 @@ class CalendarStore(
 
     fun setDraftAllDay(visit: Long, allDay: Boolean): Boolean {
         val current = editableDraft(visit) ?: return false
+        if (current.timingLocked) return false
         updateScreen { it.copy(draft = current.copy(isAllDay = allDay)) }
         return true
     }
@@ -1630,6 +1655,7 @@ class CalendarStore(
 
     fun adjustDraftStartTime(visit: Long, deltaMinutes: Int): Boolean {
         val current = editableDraft(visit) ?: return false
+        if (current.timingLocked) return false
         val start = current.startDate.atTime(current.startHour, current.startMinute)
         val end = current.endDate.atTime(current.endHour, current.endMinute)
         val duration = java.time.Duration.between(start, end).toMinutes().takeIf { it > 0 } ?: 60L
@@ -1653,6 +1679,7 @@ class CalendarStore(
 
     fun adjustDraftDuration(visit: Long, deltaMinutes: Int): Boolean {
         val current = editableDraft(visit) ?: return false
+        if (current.timingLocked) return false
         val start = current.startDate.atTime(current.startHour, current.startMinute)
         val end = current.endDate.atTime(current.endHour, current.endMinute)
         val duration = java.time.Duration.between(start, end).toMinutes().takeIf { it > 0 } ?: 60L
@@ -1714,7 +1741,7 @@ class CalendarStore(
             updateScreen { it.copy(draft = current.copy(errorMessage = "Choose a valid event date.")) }
             return null
         }
-        val (startMs, endMs) = CalendarDateMath.computeDraftEpochRange(current, zone)
+        val (startMs, endMs) = CalendarDateMath.computeDraftEpochRange(current, zone) ?: return null
         if (!CalendarDateMath.supportsEpoch(startMs) || !CalendarDateMath.supportsEpoch(endMs)) {
             updateScreen { it.copy(draft = current.copy(errorMessage = "Choose a valid event time.")) }
             return null
@@ -1876,6 +1903,7 @@ class CalendarStore(
                     events = merged,
                     draft = if (draft?.visit == visit) draft.copy(
                         editingEvent = finalEvent,
+                        originalTimes = finalEvent.wallTimes(zone),
                         targetCalendarId = finalEvent.calendarId,
                         targetCalendarKey = current.targetCalendarKey,
                         targetGrantId = finalEvent.grantId,

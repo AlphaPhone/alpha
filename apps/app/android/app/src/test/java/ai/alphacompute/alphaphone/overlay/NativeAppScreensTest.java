@@ -99,6 +99,14 @@ public final class NativeAppScreensTest {
         } else if ("messages-thread".equals(layer) && button("Load earlier messages").equals(control)) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             actions.add(action(view, layer, button("Back")));
+        } else if (("maps-main".equals(layer) && Set.of("Search Maps", "Map credits").contains(control.label()))
+                || ("maps-search".equals(layer) && !field("Search").equals(control))) {
+            assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+            actions.add(action(view, layer, field("Search")));
+            if (Set.of("Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym").contains(control.label())) {
+                assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
+                actions.add(action(view, layer, button("Raise the search")));
+            }
         } else if ("maps-place-name".equals(layer)) {
             assertNull(AlphaNativeScreen.Offer.parse(component(view), actions, 1));
             actions.add(action(view, layer, field("Place name").equals(control) ? button("Cancel") : field("Place name")));
@@ -207,7 +215,10 @@ public final class NativeAppScreensTest {
         assertNull(parse("reminders", "reminders-list", button("Reminders")));
         assertNull(parse("reminders", "reminders-overview", field("Reminders")));
         assertNull(parse("reminders", "reminders-overview", button("Private errands")));
-        assertNotNull(parse("maps", "maps-main", button("Zoom in")));
+        assertNotNull(parse("maps", "maps-main", field("Search"), button("Search Maps")));
+        for (String removed : List.of("Zoom in", "Zoom out", "Light map", "Dark map")) {
+            assertNull(parse("maps", "maps-main", field("Search"), button(removed)));
+        }
         assertNotNull(parse("photos", "photos-album", button("Back to albums")));
         assertNull(parse("photos", "photos-albums", button("Back to albums")));
         assertNotNull(parse("files", "files-library", button("Parent folder")));
@@ -588,6 +599,34 @@ public final class NativeAppScreensTest {
             .toString();
         assertFalse(AlphaNativeScreen.metadata(walletOffer, "ai.alphacompute.native.wallet", walletCtx, 5_000L)
             .getJSONObject("observation").has("selectedObject"));
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
+    // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+    @Test public void mapsSearchAndCreditsOnlyAcceptTheirDrawnControlCombinations() {
+        var field = field("Search");
+        var raise = button("Raise the search");
+        var clear = button("Clear search");
+        var info = button("Map credits");
+        var open = button("Search Maps");
+        assertNull(parse("maps", "maps-main", open));
+        assertNull(parse("maps", "maps-main", field, open, clear));
+        assertNotNull(parse("maps", "maps-main", field, open, info));
+        assertNotNull(parse("maps", "maps-credits", info));
+        assertNull(parse("maps", "maps-credits", info, field));
+        assertNull(parse("maps", "maps-search", field, raise, button("Lower the search")));
+        for (String label : List.of("Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym")) {
+            var chip = button(label);
+            assertNotNull(parse("maps", "maps-search", field, raise, chip));
+            assertNull(parse("maps", "maps-search", field, clear, raise, chip));
+            assertNull(parse("maps", "maps-search", field, button("Show half the search"), chip));
+            assertNull(parse("maps", "maps-main", field, chip));
+            assertNull(parse("maps", "maps-results", field, chip));
+        }
+        for (String label : List.of("Recenter", "My location", "Use once", "Recent query", "gas station")) {
+            assertNull(parse("maps", "maps-search", field, raise, button(label)));
+        }
     }
 
     @Test public void nativeSelectionsAreBoundToTheCurrentCalendarOrMapsLayer() throws Exception {

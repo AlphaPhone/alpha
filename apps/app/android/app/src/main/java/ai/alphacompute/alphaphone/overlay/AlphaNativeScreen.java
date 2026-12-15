@@ -95,6 +95,8 @@ final class AlphaNativeScreen {
     private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
+    private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
+    private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
     private static final int SAVED_ROWS_CONTROL_LIMIT = 60;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
@@ -210,7 +212,15 @@ final class AlphaNativeScreen {
     private static final String MAPS_RESULTS = "maps-results";
     private static final String MAPS_PLACE_NAME = "maps-place-name";
     private static final Set<Control> MAPS_NAME_DRAFT = Set.of(new Control("field", "Place name"), new Control("button", "Cancel"));
-    private static final Set<Control> MAPS_SEARCH = Set.of(new Control("field", "Search"), CLEAR_SEARCH);
+    private static final Control MAPS_FIELD = new Control("field", "Search");
+    private static final Set<Control> MAPS_SEARCH = Set.of(MAPS_FIELD, CLEAR_SEARCH);
+    private static final String MAPS_PANE = "maps-search";
+    private static final String MAPS_CREDITS = "maps-credits";
+    private static final Control MAPS_OPEN = new Control("button", "Search Maps");
+    private static final Control MAPS_INFO = new Control("button", "Map credits");
+    private static final Control MAPS_HALF = new Control("button", "Show half the search");
+    private static final Set<Control> MAPS_RESIZE = withButtons(Set.of(MAPS_HALF), "Raise the search", "Lower the search");
+    private static final Set<Control> MAPS_CATEGORIES = withButtons(Set.of(), "Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym");
     private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position " + ROW_ORDINAL);
     private static final ComponentName NATIVE_CAMERA = new ComponentName("ai.alphacompute.native.camera",
         "ai.alphacompute.nativeapp.camera.CameraActivity");
@@ -221,7 +231,7 @@ final class AlphaNativeScreen {
     private static final Set<Control> FILES_CATEGORIES = withButtons(Set.of(), "Files tools", "All files",
         "Downloads", "Images", "Videos", "Audio", "Documents", "Trash");
     private static final Set<Control> FILES_LIBRARY = withButtons(Set.of(), "Files options", "Parent folder", "Refresh", "Internal storage");
-    private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image) in position (" + ROW_ORDINAL + ")");
+    private static final Pattern FILES_ENTRY_POSITION = Pattern.compile("Open (?:folder|PDF|image|text) in position (" + ROW_ORDINAL + ")");
     private static final Pattern FILES_BREADCRUMB_POSITION = Pattern.compile("Open breadcrumb in position (?!1$)" + ROW_ORDINAL);
     private static final ComponentName NATIVE_WALLET = new ComponentName("ai.alphacompute.native.wallet",
         "ai.alphacompute.nativeapp.wallet.WalletActivity");
@@ -442,22 +452,24 @@ final class AlphaNativeScreen {
             HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
             HUD_DIGEST, Set.of(new Control("button", "Phone Use"), HUD_COLLAPSE))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
-            "Notes", Map.of(
-                "notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
-                    "New note", "Search notes", "Close search", "Notes options", "Clear folder filter", "Show all notes"),
-                NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted"),
-                NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done")),
-                NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted")),
-                NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder")),
-                NATIVE_NOTES_FOLDER, FOLDER_DRAFT,
-                NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER),
-                NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
-                "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
+            "Notes", Map.ofEntries(
+                Map.entry("notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
+                    "New note", "Search notes", "Close search", "Notes options", "Clear folder filter", "Show all notes")),
+                Map.entry(NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted")),
+                Map.entry(NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done"))),
+                Map.entry(NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted"))),
+                Map.entry(NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder"))),
+                Map.entry(NATIVE_NOTES_FOLDER, FOLDER_DRAFT),
+                Map.entry(NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER)),
+                Map.entry(NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis"))),
+                Map.entry(NATIVE_NOTE_RECORDING, withButtons(Set.of(), "Pause", "Resume")),
+                Map.entry(NATIVE_NOTE_KEEP, Set.of(new Control("button", "Keep"))),
+                Map.entry("notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
                     new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
                     new Control("button", "Pin note"), new Control("button", "Unpin note"),
                     new Control("button", "Add checklist"), new Control("button", "List item"),
                     new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
-                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
+                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint"))))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
                 NATIVE_PHONE_RECENTS, withButtons(PHONE_LIST, "Contact", "Save"),
@@ -540,7 +552,9 @@ final class AlphaNativeScreen {
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE, TELEGRAM_CHAT_SEARCH, CLEAR_SEARCH,
                 new Control("button", "Search in chat")))),
         new App(NATIVE_MAPS, "Maps", Map.of(
-            "maps-main", withButtons(MAPS_SEARCH, "Zoom in", "Zoom out", "Light map", "Dark map"),
+            "maps-main", Set.of(MAPS_FIELD, CLEAR_SEARCH, MAPS_OPEN, MAPS_INFO),
+            MAPS_PANE, mapsSearchControls(),
+            MAPS_CREDITS, Set.of(MAPS_INFO),
             MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
             "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail", "Rename"),
             MAPS_PLACE_NAME, MAPS_NAME_DRAFT,
@@ -654,6 +668,14 @@ final class AlphaNativeScreen {
         for (int day = 1; day <= 31; day++) days.add(new Control("button", "Choose day " + day));
         days.add(CALENDAR_DISMISS);
         return withButtons(days, "Close month picker", CALENDAR_TODAY.label(), "Day", "Schedule", "Previous", "Next", "Search events", "Refresh");
+    }
+
+    private static Set<Control> mapsSearchControls() {
+        var controls = new HashSet<>(MAPS_SEARCH);
+        controls.add(MAPS_INFO);
+        controls.addAll(MAPS_RESIZE);
+        controls.addAll(MAPS_CATEGORIES);
+        return Set.copyOf(controls);
     }
 
     private static Set<Control> withButtons(Set<Control> controls, String... labels) {
@@ -1037,6 +1059,16 @@ final class AlphaNativeScreen {
             if (NATIVE_PHOTOS.equals(activity) && byControl.containsKey(VIDEO_POSITION)
                 && (!byControl.containsKey(new Control("button", "Play")) || byControl.containsKey(new Control("button", "Pause")))) return null;
             if (MAPS_PLACE_NAME.equals(layer) && !byControl.keySet().equals(MAPS_NAME_DRAFT)) return null;
+            if (NATIVE_MAPS.equals(activity)) {
+                if ((MAPS_PANE.equals(layer) || byControl.containsKey(MAPS_OPEN)
+                    || ("maps-main".equals(layer) && byControl.containsKey(MAPS_INFO))) && !byControl.containsKey(MAPS_FIELD)) return null;
+                if (byControl.containsKey(MAPS_OPEN) && byControl.containsKey(CLEAR_SEARCH)) return null;
+                if (MAPS_PANE.equals(layer)) {
+                    long resize = MAPS_RESIZE.stream().filter(byControl::containsKey).count();
+                    if (resize > 1 || (MAPS_CATEGORIES.stream().anyMatch(byControl::containsKey)
+                        && (resize != 1 || byControl.containsKey(CLEAR_SEARCH) || byControl.containsKey(MAPS_HALF)))) return null;
+                }
+            }
             if (ASSISTANT_SEARCH.equals(layer)
                 && (byControl.containsKey(AssistantNavigation.PREVIOUS_MATCH.control()) || byControl.containsKey(AssistantNavigation.NEXT_MATCH.control()))
                 && !byControl.keySet().equals(app.layers().get(layer))) return null;
@@ -1044,6 +1076,7 @@ final class AlphaNativeScreen {
             if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
+            if ((NATIVE_NOTE_RECORDING.equals(layer) || NATIVE_NOTE_KEEP.equals(layer)) && byControl.size() != 1) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
                 && !byControl.containsKey(TELEGRAM_CONVERSATION.equals(layer) ? TELEGRAM_CHAT_SEARCH : TELEGRAM_SEARCH)) return null;
@@ -1097,6 +1130,8 @@ final class AlphaNativeScreen {
                 case FILES_RENAME_DRAFT -> "Rename";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
+                case NATIVE_NOTE_RECORDING -> "Voice recording";
+                case NATIVE_NOTE_KEEP -> "Discard this recording?";
                 case NATIVE_MESSAGES_LIST -> "Messages";
                 case NATIVE_MESSAGES_THREAD -> "Conversation";
                 case "messages-attachments" -> "Attachments";
@@ -1137,6 +1172,8 @@ final class AlphaNativeScreen {
                 case "browser-history" -> "History";
                 case BROWSER_FIND -> "Find in page";
                 case "maps-main" -> "Maps";
+                case MAPS_PANE -> "Search Maps";
+                case MAPS_CREDITS -> "Map credits";
                 case MAPS_RESULTS -> "Map search results";
                 case "maps-place-detail" -> "Place details";
                 case MAPS_PLACE_NAME -> "Rename place";
@@ -1457,6 +1494,9 @@ final class AlphaNativeScreen {
                 if ("photos".equals(app) && layer.startsWith("photos-")) {
                     return "Photos\n\nThis can play the selected video with sound.";
                 }
+                if ("inbox".equals(app) && ThinNotesObservation.isInboxEmailPosition(layer, control.role(), control.label())) {
+                    return "Inbox\n\nThis opens the email shown in that position on this phone. Gmail may mark it as read. Remote images may load if you allow them.";
+                }
                 if ("inbox".equals(app) && "Restore to Inbox".equals(control.label())) {
                     return "Inbox\n\nThis moves the open email back to the inbox in this account.";
                 }
@@ -1721,10 +1761,19 @@ final class AlphaNativeScreen {
         }
     }
 
-    ControlInstance controlInstance(ComponentName component, BooleanSupplier permitted) {
+    private Target controlTarget(ComponentName component) {
         Target target = foreground;
-        if (!requiresAppControls(component) || target == null || target.roots() != Roots.SINGLE
-            || !target.app().activity().equals(component) || !current(target)) return null;
+        return requiresAppControls(component) && target != null && target.roots() == Roots.SINGLE
+            && target.app().activity().equals(component) && current(target) ? target : null;
+    }
+
+    boolean hasControlTarget(ComponentName component) {
+        return controlTarget(component) != null;
+    }
+
+    ControlInstance controlInstance(ComponentName component, BooleanSupplier permitted) {
+        Target target = controlTarget(component);
+        if (target == null) return null;
         long epoch = visibilityEpoch;
         return new ControlInstance(component, target.activity(), () -> permitted.getAsBoolean()
             && visibilityEpoch == epoch && visibleActivities.size() == 1 && visibleActivities.contains(target.activity())

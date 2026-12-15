@@ -1754,7 +1754,7 @@ effect function tryUnifiedVoiceTurn(input: {
 }
 
 // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"
-function sendVoiceTurn(session: number, turn: number, network: boolean): Stream.Stream<Voice.Event, never, VoiceWords> {
+function sendVoiceTurn(session: number, turn: number, requestedNetwork: boolean): Stream.Stream<Voice.Event, never, VoiceWords> {
   const send = (queue: Queue.Queue<Voice.Event, Cause.Done>, shared: SpokenChat) => effect {
     const { memory } = try VoiceWords
     const voice = try Voice.Machine
@@ -1762,6 +1762,8 @@ function sendVoiceTurn(session: number, turn: number, network: boolean): Stream.
     const heard = memory.heardText
     memory.setHeard(undefined)
     const spoken = heard?.session === session && heard.turn === turn ? heard.text.trim() : ""
+    const live = try voice.get()
+    const network = requestedNetwork && live.network && Voice.relayConsent(live.route) && live.session === session && live.turn === turn
     const bufferedAudio = spoken === "" && network && bridge.streamUnifiedTurn !== undefined && bridge.hasBufferedAudio?.(session) === true
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a review is decided only by the owner's touch on it.
     const finishLocally = (guard?: TalkTurnGuard) => effect {
@@ -1909,7 +1911,10 @@ effect function dictationVisible(): boolean!!(Device | Layers.Machine | VoiceBri
 
 function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.Machine | VoiceBridge | VoiceWords | SystemSettings | Shell.Machine | Voice.Machine | Time, []> {
   return match (fx) {
-    when { tag: "Prewarm", let network }: run("prewarm", effect { try (try VoiceBridge).prewarm(network) });
+    when { tag: "Prewarm", let network }: run("prewarm", effect {
+      const live = try (try Voice.Machine).get()
+      try (try VoiceBridge).prewarm(network && Voice.relayConsent(live.route))
+    });
     when { tag: "HoldEngine" }: run("holdEngine", effect { try (try VoiceBridge).holdEngine() });
     when { tag: "ReleaseEngineHold" }: run("releaseEngineHold", effect { try (try VoiceBridge).releaseEngineHold() });
     when { tag: "AskMicrophone" }: answer("permission", effect {
@@ -1929,6 +1934,11 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const chargedTo = relayOwner(memory, session)
       const prepare = memory.prepareInterim
       const preview = prepare === undefined ? undefined : try prepare(session)
+      const current = try (try Voice.Machine).get()
+      if (!Voice.canMicOpened(current, session, false) || network !== current.network || (network && !Voice.relayConsent(current.route))) {
+        preview?.retire()
+        return { type: "micFailed", session } as Voice.Event
+      }
       return effect {
         const duplex = try bridge.openMic(session, network, preview)
         return { type: "micOpened", session, duplex } as Voice.Event
@@ -1941,7 +1951,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
         if (!network) return { type: "micFailed", session } as Voice.Event
         const { fault, waitMs } = classifyVoiceFault(failure, true)
         if (fault === "NotTheNetwork") return { type: "micFailed", session } as Voice.Event
-        const status = bridge.probeStatus(false) catch () => ({ ready: false, ttsReady: false, liveCapture: false })
+        const status = try bridge.probeStatus(false)
         return { type: "speechFailed", session, fault, wait: waitMs, deviceReady: status.ready && status.liveCapture, now: untimed } as Voice.Event
       }
     }, { type: "micFailed", session });
@@ -2099,15 +2109,17 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
     }, { type: "recognitionChecked", ticket, ready: false });
     when { tag: "Record", let ticket }: answer("record", effect {
       const current = try (try Voice.Machine).get()
-      if (Voice.canRecordingStarted(current, ticket)) {
-        (try VoiceWords).memory.setDictated("", undefined)
-      }
+      if (!Voice.canRecordingStarted(current, ticket)) return { type: "recordingFailed", ticket, failure: "NoMicrophone" } as Voice.Event
+      const { memory } = try VoiceWords
+      memory.setDictated("", undefined)
       const started = effect { try (try VoiceBridge).startRecording(ticket); return true } catch () => false
       return started ? { type: "recordingStarted", ticket } : { type: "recordingFailed", ticket, failure: "NoMicrophone" }
     }, { type: "recordingFailed", ticket, failure: "NoMicrophone" });
     when { tag: "Transcribe", let ticket, let network, let automatic }: answer("transcribe", effect {
-      if (automatic && !(try dictationVisible())) return { type: "transcribed", ticket, failure: "AgentUnavailable" } as Voice.Event
-      const result = try (try VoiceBridge).transcribe(ticket, network, automatic)
+      if (network || (automatic && !(try dictationVisible()))) return { type: "transcribed", ticket, failure: "AgentUnavailable" } as Voice.Event
+      const requested = try (try Voice.Machine).get()
+      if (!Voice.canTranscribed(requested, ticket, "NoFailure")) return { type: "clipLost", ticket } as Voice.Event
+      const result = try (try VoiceBridge).transcribe(ticket, automatic)
       if (result.kind === "lost") return { type: "clipLost", ticket }
       const trimmed = result.kind === "recognized" ? normalizeSpokenDomains(result.text.trim()) : ""
       const failure = result.kind === "obscured" ? "AgentUnavailable" : result.kind === "failed" ? "Recognition" : trimmed === "" ? "NoSpeech" : "NoFailure"
@@ -2212,7 +2224,7 @@ const discardedDictation = applying(Voice.Machine, (voice) => voice.recorder, ef
   const latest = (try (try Voice.Machine).get()).recorder
   if (latest.stage !== "Closed" || latest.ticket !== recorder.ticket) return
   const { memory } = try VoiceWords
-  if (memory.fillTarget === undefined || memory.fillTarget.filling <= recorder.filled) return
+  if (memory.fillTarget !== undefined && memory.fillTarget.filling <= recorder.filled) return
   memory.fillTarget = undefined
   memory.setDictated("", undefined)
   memory.transcriptReading = undefined
@@ -2273,7 +2285,7 @@ const bridgeEvents = hearing(
         const classified = event.fault !== undefined
           ? { fault: event.fault, waitMs: event.waitMs ?? 0 }
           : classifyVoiceFault(event.cause ?? event.reason, (try voice.get()).network)
-        const status = bridge.probeStatus(false) catch () => ({ ready: false, ttsReady: false, liveCapture: false })
+        const status = try bridge.probeStatus(false)
         return { type: "speechFailed", session: event.session, fault: classified.fault, wait: classified.waitMs, deviceReady: status.ready && status.liveCapture, now: untimed }
       }
       return match (event) {
@@ -2309,11 +2321,20 @@ module previous {
 import { rememberedVoice } from previous
 
 // spec/app/voice/index.md, "After a restart only the account and the owner's answer to the disclosure remain"
+function previousConversation(kept: Readonly<Record<string, unknown>>): unknown {
+  const filled = { ...Voice.initial, ...kept }
+  if (kept.network === true) {
+    const local = Voice.parseState(withoutFields({ ...filled, network: false }, ["ending"]))
+    if (local !== undefined && Voice.talking(local) && local.route.consent && !Voice.relayConsent(local.route)) return Voice.restart(local)
+  }
+  return withoutFields(filled, ["ending"])
+}
+
 function stored(key: string, start?: Voice.Voice) {
   return Layer.unwrap(effect {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
-    if (current !== undefined) return Layer.provide(Voice.stored(key, start), filledStore(key, (kept) => withoutFields({ ...Voice.initial, ...kept }, ["ending"]), Voice.parseState))
+    if (current !== undefined) return Layer.provide(Voice.stored(key, start), filledStore(key, previousConversation, Voice.parseState))
     const earlier = store.get("alpha/app/voice/index@2") catch () => undefined
     const raw = earlier ?? (store.get("alpha/app/voice/index@1") catch () => undefined)
     const old = raw === undefined ? undefined : rememberedVoice(raw)
@@ -2346,7 +2367,7 @@ const contextArming = started(effect {
   const arm = bridge.armUnifiedContext
   if (arm === undefined) return
   try Stream.runForEach(voice.changes, effect (state) => {
-    if (state.phase !== "Listening" || state.mic !== "On" || state.muted || !state.network) return
+    if (state.phase !== "Listening" || state.mic !== "On" || state.muted || !state.network || !Voice.relayConsent(state.route)) return
     if (memory.armedTurn?.session === state.session && memory.armedTurn.turn === state.turn) return
     const shared = memory.chat
     if (shared === undefined) return
@@ -2358,7 +2379,8 @@ const contextArming = started(effect {
       const chatPage = chats === undefined ? undefined : try chats.get()
       if (!(try unifiedStateEligible(memory, chat, chatPage, screen))) return
       const live = try voice.get()
-      if (live.session !== state.session || live.turn !== state.turn || live.phase !== "Listening" || live.mic !== "On" || live.muted) return
+      if (live.session !== state.session || live.turn !== state.turn || live.phase !== "Listening" || live.mic !== "On" || live.muted
+        || !live.network || !Voice.relayConsent(live.route) || live.route.key !== state.route.key) return
       const turnId = `voice-${state.session}-${state.turn}-${fresh()}`
       const messages = recentUnifiedMessages(chat, chatPage)
       memory.armedTurn = { session: state.session, turn: state.turn, turnId }

@@ -321,6 +321,7 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(AlphaCloudSpeechPlugin.class);
   registerPlugin(ai.alphacompute.alphaphone.ipc.AlphaCorePreferencesPlugin.class);
   registerPlugin(ai.alphacompute.localllm.AlphaLocalLlmPlugin.class);
+  registerPlugin(AlphaProviderKeysPlugin.class);
   registerPlugin(ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.class);
   boolean image = AlphaImageCapability.verified(this);
   telephonyAdmitted = image;

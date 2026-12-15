@@ -6,7 +6,7 @@ import { Spinner } from "../Spinner.tsx";
 import { SettingsAndroidRow } from "./SettingsAndroidRow.tsx";
 import { SettingsFactRow } from "./SettingsFactRow.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
-import { SettingsPage } from "./SettingsPage.tsx";
+import { SettingsPage, type SettingsPageProps } from "./SettingsPage.tsx";
 import type { AndroidTold, SettingsAndroidProps } from "./vocabulary.ts";
 
 /** One identifier a carrier asks for, with what Android returned for it, or why it returned nothing. */
@@ -48,6 +48,8 @@ export type SettingsCarrierPageProps = SettingsAndroidProps & {
   told?: AndroidTold;
   /** Goes back to General. */
   onBack?: () => void;
+  /** Binds the return to General while only setup guidance is showing. */
+  backRef?: SettingsPageProps["backRef"];
 };
 
 const missing: Record<NonNullable<SettingsCarrierField["missing"]>, string> = {
@@ -59,7 +61,7 @@ const missing: Record<NonNullable<SettingsCarrierField["missing"]>, string> = {
  * On a phone, its current identifiers are forgotten on leaving the page and each can be copied on its own.
  * @model spec/app/settings/carrier.md
  */
-export function SettingsCarrierPage({ onPhone = true, fields, reading = false, failed = false, smsChoice = false, copied, onShow, onReadEid, onCopy, copyable, told, onBack, starting, onAndroid }: SettingsCarrierPageProps) {
+export function SettingsCarrierPage({ onPhone = true, fields, reading = false, failed = false, smsChoice = false, copied, onShow, onReadEid, onCopy, copyable, told, onBack, backRef, starting, onAndroid }: SettingsCarrierPageProps) {
   const android = { starting, onAndroid };
   const groups = new Map<string | undefined, SettingsCarrierField[]>();
   for (const field of onPhone ? fields : []) {
@@ -68,9 +70,10 @@ export function SettingsCarrierPage({ onPhone = true, fields, reading = false, f
     else group.push(field);
   }
   return (
-    <SettingsPage title="Carrier & SIM setup" told={told} onBack={onBack} backLabel="Back to General">
+    <SettingsPage title="Carrier & SIM setup" told={told} onBack={onBack} backLabel="Back to General"
+      backRef={backRef} backLayer={backRef ? "settings-general" : undefined} settled={backRef !== undefined}>
       <div role="status" aria-live="polite" className="empty:-mt-3">{onPhone && copied ? <Banner variant={copied === "copied" ? "info" : "warn"}>{copied === "copied" ? "Copied" : "Could not copy"}</Banner> : null}</div>
-      <ListGroup>
+      <ListGroup data-screen-withheld-view={onPhone && !backRef ? "" : undefined}>
         {!onPhone ? <SettingsFactRow title="Device identifiers" reading={{ word: "reported", value: "Available only on an Android phone" }} /> : null}
         {onPhone && reading ? <ListRow title="Reading identifiers…" leading={<SlidersHorizontal />} trailing={<Spinner size="sm" label="Reading" />} /> : null}
         {onPhone && !reading && onShow ? <SettingsNavRow title={fields.length ? "Refresh identifiers" : "Show identifiers"} icon={<SlidersHorizontal />} onOpen={onShow} /> : null}

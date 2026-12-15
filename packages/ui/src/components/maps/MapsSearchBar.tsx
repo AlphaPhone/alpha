@@ -9,8 +9,8 @@ export type MapsSearchBarProps = Omit<ComponentProps<"input">, "children" | "dan
   lead: "search" | "back";
   /** Presses the leading button. */
   onLead?: () => void;
-  /** Standalone destination and its mounted Search opener. */
-  thinLead?: { readonly layer: "maps-search"; readonly ref: Ref<HTMLButtonElement> } | { readonly layer: "maps-browse" };
+  /** Standalone destination and the mounted button that opens it. */
+  thinLead?: { readonly layer: "maps-search"; readonly ref: Ref<HTMLButtonElement> } | { readonly layer: "maps-browse"; readonly ref?: Ref<HTMLButtonElement> };
   /** Sends what was typed. */
   onSubmit?: () => void;
   /** Clears what was typed; the clear button shows only while it is given. */
@@ -42,7 +42,7 @@ export function MapsSearchBar({ leading, back, lead, thinLead, onLead, onSubmit,
     >
       {leading ? <div className="contents in-data-[alpha-launcher]:hidden [&>button]:size-13">{leading}</div> : back}
       <button type="button" aria-label={lead === "search" ? "Search" : "Back"} data-alpha-thin-control={thinLead?.layer}
-        ref={thinLead?.layer === "maps-search" ? thinLead.ref : undefined}
+        ref={thinLead?.ref}
         onClick={pressLead} className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent in-data-[alpha-launcher]:size-11 [&_svg]:size-5.5")}>
         {lead === "search" ? <Search aria-hidden /> : <ChevronLeft aria-hidden />}
       </button>

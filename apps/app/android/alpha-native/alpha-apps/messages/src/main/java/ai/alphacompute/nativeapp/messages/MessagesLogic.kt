@@ -285,16 +285,40 @@ object MessagesOrganizer {
 
     internal fun hasPrivateContent(thread: MessageThread, includeFinancial: Boolean): Boolean {
         if (thread.isVerificationOtp || containsPrivateText(thread.senderName, includeFinancial = includeFinancial) ||
-            thread.notificationDigestHint?.let { containsPrivateText(it, includeFinancial = includeFinancial) } == true
+            thread.notificationDigestHint?.let {
+                containsPrivateText(it, includeFinancial = includeFinancial, heading = thread.senderName)
+            } == true
         ) return true
         val shortCode = thread.phoneNumber.count(Char::isDigit) in 3..6
-        return thread.messages.any {
-            containsPrivateText(it.body, shortCode, includeFinancial)
-        }
+        return hasPrivateMessages(thread.messages, thread.senderName, shortCode, includeFinancial) { it.body }
     }
 
-    internal fun containsPrivateText(text: String, shortCode: Boolean = false, includeFinancial: Boolean = true): Boolean =
-        when (NotificationPrivacyFilter.classifyText(text)) {
+    internal inline fun <T> hasPrivateMessages(
+        messages: List<T>,
+        sender: String?,
+        shortCode: Boolean,
+        includeFinancial: Boolean = true,
+        bodyOf: (T) -> String,
+    ): Boolean {
+        var previous: String? = null
+        for (message in messages) {
+            val body = bodyOf(message)
+            if (containsPrivateText(body, shortCode, includeFinancial, sender) ||
+                (previous != null && containsPrivateText(body, shortCode, includeFinancial, previous))
+            ) return true
+            if (body.isNotBlank()) previous = body
+        }
+        return false
+    }
+
+    // spec/app/notices/collection.md, "The native digest respects the owner's per-app summary choices"
+    internal fun containsPrivateText(
+        text: String,
+        shortCode: Boolean = false,
+        includeFinancial: Boolean = true,
+        heading: String? = null,
+    ): Boolean =
+        when (NotificationPrivacyFilter.classifyText(if (heading.isNullOrBlank()) text else "$heading\n$text")) {
             Sensitivity.FINANCIAL -> includeFinancial
             Sensitivity.CLEAR -> otpCodeRegex.containsMatchIn(text) &&
                 (shortCode || otpKeywords.any { text.contains(it, ignoreCase = true) })

@@ -1979,6 +1979,24 @@ public final class AlphaFloatingOverlayControllerTest {
         for (String label : List.of("Ask Alpha", "Share", "Clear completed", "Delete", "Back", "More options")) {
             assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", menu, "button", label)), 1));
         }
+        var recording = "notes-recording-active";
+        var review = "notes-recording-discard-review";
+        var pause = nativeAction("notes", recording, "button", "Pause");
+        var resume = nativeAction("notes", recording, "button", "Resume");
+        var keep = nativeAction("notes", review, "button", "Keep");
+        for (var change : List.of(pause, resume)) {
+            assertEquals("Voice recording", AlphaNativeScreen.Offer.parse(notes, List.of(change), 1).text());
+            assertNull(AlphaNativeScreen.Offer.parse(sibling, List.of(change), 1));
+        }
+        assertEquals("Discard this recording?", AlphaNativeScreen.Offer.parse(notes, List.of(keep), 1).text());
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(pause, resume), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(keep, pause), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", recording, "field", "Pause")), 1));
+        assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", review, "button", "Resume")), 1));
+        for (String denied : List.of("Discard", "Stop recording", "Record voice", "Private note title")) {
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", recording, "button", denied)), 1));
+            assertNull(AlphaNativeScreen.Offer.parse(notes, List.of(nativeAction("notes", review, "button", denied)), 1));
+        }
         var analysis = "notes-editor-analysis";
         var dismiss = nativeAction("notes", analysis, "button", "Close note analysis");
         dismiss.getExtras().putString("text", "Private synthetic note analysis");
@@ -2985,7 +3003,7 @@ public final class AlphaFloatingOverlayControllerTest {
             var storage = nativeAction("files", layer, "button", "Internal storage");
             var crumb = nativeAction("files", layer, "button", "Open breadcrumb in position 2");
             assertNotNull(AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb), 8));
-            for (String type : List.of("PDF", "image")) {
+            for (String type : List.of("PDF", "image", "text")) {
                 String prefix = "Open " + type + " in position ";
                 var file = nativeAction("files", layer, "button", prefix + "2");
                 var listing = AlphaNativeScreen.Offer.parse(files, List.of(row, storage, crumb, file), 8);
@@ -2999,7 +3017,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 file.getExtras().putString("name", "private");
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(file), 8));
             }
-            for (String invalid : List.of("Open text in position 1", "Open PDF in position 0", "Open image in position 02",
+            for (String invalid : List.of("Open text in position 01", "Open text in position 1 private", "Open PDF in position 0", "Open image in position 02",
                 "Open PDF in position 1000000000", "Open image in position 2 private")) {
                 assertNull(AlphaNativeScreen.Offer.parse(files, List.of(nativeAction("files", layer, "button", invalid)), 8));
             }
@@ -3159,6 +3177,38 @@ public final class AlphaFloatingOverlayControllerTest {
 
     @Test public void distinguishesMailboxNavigationFromChangesToAnOpenEmail() throws Exception {
         var inbox = new ComponentName("ai.alphacompute.native.inbox", "ai.alphacompute.nativeapp.inbox.InboxActivity");
+        var standalone = new ComponentName("ai.alphacompute.inbox", AlphaSuitePolicy.THIN_ACTIVITY);
+        String emailLabel = "Open email in position 2";
+        var press = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "button").put("label", emailLabel));
+        var extras = new Bundle();
+        extras.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-list","revision":7,"controls":[
+              {"role":"button","label":"Open email in position 2","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """);
+        var host = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var list = AlphaNativeScreen.Offer.parse(standalone, List.of(host), 1);
+        assertNotNull(list);
+        assertNotNull(list.measured(press));
+        var row = AlphaNativeScreen.metadata(list, null, null, 0L).getJSONObject("screen").getJSONArray("controls").getJSONObject(0);
+        assertEquals("destructive", row.getString("consequence"));
+        assertEquals(emailLabel, row.getString("label"));
+        assertFalse(row.has("id"));
+        assertFalse(row.has("value"));
+        String warning = press.draftReviewDetail(list.view(), list.layer());
+        assertTrue(warning.contains("on this phone"));
+        assertTrue(warning.contains("Gmail may mark it as read"));
+        assertTrue(warning.contains("Remote images may load if you allow them"));
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", emailLabel)), 1));
+        var opened = new Bundle();
+        opened.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message","revision":8,"controls":[
+              {"role":"button","label":"Back to the list","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
+            """);
+        var message = AlphaNativeScreen.Offer.parse(standalone,
+            List.of(new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(opened).build()), 2);
+        assertNotNull(message);
+        assertNull(message.measured(press));
         assertNotNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", "Archive")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Archive")), 2));
         for (String layer : List.of("inbox-list", "inbox-search")) {

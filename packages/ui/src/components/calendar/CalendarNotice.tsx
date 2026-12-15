@@ -21,7 +21,7 @@ export function CalendarNotice({ tone = "plain", actions, className, children, .
   );
 }
 
-/** An action of a notice or an event's page: 44px tall, quiet, its words in the text color. */
+/** An action of a notice or an event's page: at least 44px square, quiet, its words in the text color. */
 export function CalendarNoticeAction({ className, ...props }: ComponentProps<"button">) {
-  return <button type="button" className={cn(focusRing, "inline-flex min-h-11 items-center gap-1 rounded-full px-2.5 font-semibold active:bg-accent disabled:opacity-50 [&_svg]:size-4.5", className)} {...props} />;
+  return <button type="button" className={cn(focusRing, "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2.5 font-semibold active:bg-accent disabled:opacity-50 [&_svg]:size-4.5", className)} {...props} />;
 }

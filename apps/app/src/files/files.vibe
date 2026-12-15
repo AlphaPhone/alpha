@@ -62,14 +62,16 @@ const categories: Partial<Record<Kind, FilesCategory>> = { Download: "downloads"
 const primary = "primary"
 
 /** Number the volume and its entries together, preserving the phone's listing order. */
-effect function itemsOf(volume: string, entries: ReadonlyArray<StorageEntry>, kind?: Kind): Item[]!!Handles {
+effect function itemsOf(volume: string, entries: ReadonlyArray<StorageEntry>, kind?: Kind, ticket?: number): Item[]!!Handles {
   if (entries.length === 0) return []
   const numbered = try Handles
   const [root, ...items] = try numbered.many([{ volume, path: "" }, ...entries.map((entry) => ({ volume, path: entry.path }))])
   const rows: Item[] = []
+  const text = new Set<number>()
   for (const [index, entry] of entries.entries()) {
     const id = items[index]
     if (id === undefined || root === undefined) continue
+    if (ticket !== undefined && !entry.directory && entry.mimeType === "text/plain") text.add(id)
     rows.push({
       id,
       name: entry.name,
@@ -80,6 +82,7 @@ effect function itemsOf(volume: string, entries: ReadonlyArray<StorageEntry>, ki
       children: childrenOf(entry),
     })
   }
+  if (ticket !== undefined) try numbered.holdText(ticket, text)
   return rows
 }
 
@@ -148,7 +151,7 @@ effect function looked(ticket: number, trail: ReadonlyArray<number>, category: K
     const reply = try called("storageList", (plugin) => plugin.storageList({ volume, path }))
     if (reply.status === "missing") return { type: "listed", ticket, ok: false, gone: true, complete: false, entries: [] }
     if (reply.status !== "ready") return failed
-    return { type: "listed", ticket, ok: true, gone: false, complete: reply.truncated !== true, entries: try itemsOf(volume, reply.entries ?? []) }
+    return { type: "listed", ticket, ok: true, gone: false, complete: reply.truncated !== true, entries: try itemsOf(volume, reply.entries ?? [], undefined, ticket) }
   } catch () => failed
 }
 

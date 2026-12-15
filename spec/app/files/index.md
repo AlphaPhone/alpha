@@ -1129,9 +1129,11 @@ The receipt waits for that sheet to close and the same selected listing to
 return. Folder names, paths, and the controls that create a folder or
 start a copy or move stay in the owner's view.
 
-In an ordinary nested folder with a settled nonempty listing, Select in
-Files options opens the mode for choosing items. Ask Alpha can press Select
-and then the visible Cancel while no item is marked. Its receipt checks the
+In an ordinary nested folder with a settled nonempty listing, or at the
+root of a volume with a complete nonempty listing, Select in Files options
+opens the mode for choosing items. Ask Alpha can press Select and then the
+visible Cancel while no item is marked. At the volume root only the owner
+can select all. The receipt checks the
 same mounted folder and rows in each mode without picking a file or changing
 storage. An offer from the empty selection only applies to that visit.
 

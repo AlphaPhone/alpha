@@ -125,6 +125,7 @@ export interface TelephonyScene {
   readonly mmsQueries: string[];
   /** What the agent's reply drafter answers: one draft, or none; and every thread it was asked about. */
   replyDraft: string | null;
+  replyDraftGate?: Promise<void>;
   readonly asked: unknown[];
   textReview?: TextReviewScene;
   /**
@@ -213,8 +214,9 @@ export function telephonyRoutes(world: TelephonyScene): Route[] {
   return [
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/messages/reply-draft") return undefined;
-      return request.json().then((thread: unknown) => {
+      return request.json().then(async (thread: unknown) => {
         world.asked.push(thread);
+        if (world.replyDraftGate !== undefined) await world.replyDraftGate;
         return Response.json({ draft: world.replyDraft });
       });
     },

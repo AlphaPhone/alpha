@@ -151,11 +151,12 @@ public final class ThinScreenResultTest {
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-search","revision":1,
              "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Back to inbox"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"field","label":"Search mail"},
-                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clear search"}]}
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4","role":"button","label":"Clear search"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c5","role":"button","label":"Open email in position 4","consequence":"destructive"}]}
             """);
-        for (var button : List.of(offer.controls().getFirst(), offer.controls().getLast())) {
+        for (var button : List.of(offer.controls().getFirst(), offer.controls().get(2), offer.controls().getLast())) {
             var pending = new WebViewBoundary();
-            pending.start(AlphaBaseActivity.screenReadbackDuration(inbox, offer, button, false, false));
+            pending.start(AlphaBaseActivity.screenReadbackDuration(inbox, offer, button, false, button.consequence() != null));
             pending.respond(0, "\"pending\"");
             while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
             pending.respond(pending.calls.size() - 1, "\"applied\"");

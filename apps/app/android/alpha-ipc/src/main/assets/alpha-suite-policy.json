@@ -417,8 +417,7 @@
         "/api/notes/state",
         "/api/notes/interact",
         "/api/notes/trash",
-        "/api/notes/ask",
-        "/api/alpha/notes/transcription"
+        "/api/notes/ask"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],

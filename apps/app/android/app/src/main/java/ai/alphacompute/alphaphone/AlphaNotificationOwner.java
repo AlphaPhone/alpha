@@ -33,6 +33,11 @@ final class AlphaNotificationOwner {
  private static final AtomicReference<Observation> current=new AtomicReference<>(new Observation(0,0,null));
  private static long retired;
 
+ static java.util.function.BooleanSupplier currentVisit() {
+  Observation visit=current.get();
+  return ()->visit==current.get() && visit.scope()!=null && visit.scope().live();
+ }
+
  static String admitted(Context context) {
   Scope scope=current.get().scope();
   return scope!=null && scope.live()?scope.key():null;

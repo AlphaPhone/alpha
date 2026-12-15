@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaRecordsRecovery;
 import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
@@ -338,6 +339,7 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public String lifecycleCommand(String command) {
             String callingPkg = requireAuthorizedPackage();
+            requireLive();
             if ("evictLocalLlm".equals(command)) {
                 if (!isLocalLlmEvictAllowed(policy, callingPkg)) {
                     throw new SecurityException("Local LLM eviction not permitted for " + callingPkg);
@@ -384,8 +386,7 @@ public final class AlphaAgentBrokerService extends Service {
             }
             if (command.startsWith(ARCHIVE_RECOVERY_PREFIX)) {
                 String token = command.substring(ARCHIVE_RECOVERY_PREFIX.length());
-                int archived = AgentService.archiveRecovery(AlphaAgentBrokerService.this, token);
-                return recoveryArchiveJson(archived);
+                return AlphaRecordsRecovery.archiveForApp(token).toString();
             }
             return switch (command) {
                 case "start" -> {
@@ -393,14 +394,16 @@ public final class AlphaAgentBrokerService extends Service {
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "stop" -> {
-                    AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this);
+                    if (!AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this)) {
+                        throw new IllegalStateException("Could not save the agent stop");
+                    }
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "restart" -> {
                     AlphaAgentService.restartAgent(AlphaAgentBrokerService.this);
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
-                case "reviewRecovery" -> recoveryReviewJson(AgentService.reviewRecovery(AlphaAgentBrokerService.this));
+                case "reviewRecovery" -> AlphaRecordsRecovery.reviewForApp(AlphaAgentBrokerService.this).toString();
                 default -> throw new IllegalArgumentException("Unsupported lifecycle command: " + command);
             };
         }
@@ -486,6 +489,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public void retireChatTurn(String callId, boolean leavePage) {
+            if (destroyed) return;
             String pkg = verifyPackageOrNull();
             var bridge = turnBridge;
             if (pkg != null && bridge != null) bridge.retireChatTurn(ownerKey(pkg, Binder.getCallingPid()), callId, leavePage);
@@ -493,6 +497,10 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public void pullCalendarCompletion(String callId, String requestJson, IAlphaRequestCallback cb) {
             if (cb == null) return;
+            if (destroyed) {
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, null);
+                return;
+            }
             String pkg = verifyPackageOrNull();
             int pid = Binder.getCallingPid();
             String[] packages = getPackageManager().getPackagesForUid(Binder.getCallingUid());
@@ -519,6 +527,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public boolean abort(String callId) {
+            if (destroyed) return false;
             String callingPkg = requireAuthorizedPackage();
             if (callId == null || callId.isEmpty()) return false;
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
@@ -605,6 +614,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public void unsubscribeEvents(String subId) {
+            if (destroyed) return;
             String callingPkg = requireAuthorizedPackage();
             if (subId == null || subId.isEmpty()) return;
             cancel(ownerKey(callingPkg, Binder.getCallingPid()), subId, false);
@@ -625,6 +635,11 @@ public final class AlphaAgentBrokerService extends Service {
     @Override public IBinder onBind(Intent intent) {
         Log.i(TAG, "onBind action=" + (intent == null ? "" : intent.getAction()));
         return binder;
+    }
+
+    /** Admission is per service instance. A retained Binder cannot act for its successor. */
+    public void requireLive() {
+        if (destroyed) throw new SecurityException("Agent broker retired");
     }
 
     @Override public void onDestroy() {
@@ -724,9 +739,14 @@ public final class AlphaAgentBrokerService extends Service {
         return statusAndEnsureStarted(null);
     }
 
+    private static final String RETIRED_STATUS =
+        "{\"available\":false,\"state\":\"unavailable\",\"epoch\":0,\"requestBodyLimit\":0}";
+
     private String statusAndEnsureStarted(String verifiedPackage) {
+        if (destroyed) return RETIRED_STATUS;
         triggerAgentStartIfStopped(ioWorkers);
-        return AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
+        String status = AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
+        return destroyed ? RETIRED_STATUS : status;
     }
 
     void subscribeStatusForTest(String owner, String subId, IAlphaEventCallback cb) {
@@ -1424,36 +1444,6 @@ public final class AlphaAgentBrokerService extends Service {
             }
         }
         return obj.toString();
-    }
-
-    private static String recoveryReviewJson(AgentService.Review review) {
-        JSONObject out = new JSONObject();
-        try {
-            if (review == null) {
-                out.put("kind", "unavailable");
-            } else {
-                out.put("kind", "reviewable")
-                    .put("reviewToken", review.token())
-                    .put("retainedCount", review.retainedCount());
-            }
-        } catch (JSONException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-        return out.toString();
-    }
-
-    private static String recoveryArchiveJson(int archived) {
-        JSONObject out = new JSONObject();
-        try {
-            if (archived < 0) {
-                out.put("kind", "unavailable");
-            } else {
-                out.put("kind", "archived").put("archivedCount", archived);
-            }
-        } catch (JSONException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-        return out.toString();
     }
 
     private static String outcomeKindWire(Outcome outcome) {
