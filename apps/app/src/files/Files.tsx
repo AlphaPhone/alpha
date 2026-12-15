@@ -28,7 +28,7 @@ import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { canStart as canStartScanner, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { useMachine as usePreview } from "../../gen/app__files__preview.react.ts";
 import { showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
-import { isListedPreviewKind, Opened, viewListedPreview, type ListedPreviewKind } from "./preview.vibe";
+import { listedPreviewKind, Opened, viewListedPreview, type ListedPreviewKind } from "./preview.vibe";
 import { listedPreviewDrawn, Preview, RecentFiles } from "./Preview.tsx";
 import { Trash, Undo } from "./Trash.tsx";
 import type { TrashFacts } from "./trashFacts.vibe";
@@ -535,6 +535,7 @@ const maxListedPosition = 999_999_999;
 const listedPreviewNames = {
   Pdf: { name: "PDF", layer: "files-preview" },
   Image: { name: "image", layer: "files-preview" },
+  Text: { name: "text", layer: "files-preview" },
   Audio: { name: "audio", layer: "files-preview-audio" },
   Video: { name: "video", layer: "files-preview-video" },
 } satisfies Record<ListedPreviewKind, { readonly name: string; readonly layer: string }>;
@@ -544,6 +545,10 @@ const noGroups: readonly CategoryGroup[] = [];
 
 function readGroups(runtime: FilesProps["runtime"], ticket: number) {
   return runtime.runSync(Effect.flatMap(CategoryGroups, (groups) => groups.read(ticket)));
+}
+
+function listedTextFiles(runtime: FilesProps["runtime"], ticket: number) {
+  return runtime.runSync(Effect.flatMap(Handles, (handles) => handles.plainText(ticket)));
 }
 
 function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: ListedSource, position: number, target: ListedOpen) {
@@ -568,8 +573,8 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
   if (!current(before)) return undefined;
   if (open.type === "view") {
     const item = open.file;
-    const kind = item.kind;
-    if (!isListedPreviewKind(kind)) return undefined;
+    const kind = listedPreviewKind(item, listedTextFiles(runtime, before.listing.ticket));
+    if (kind === undefined) return undefined;
     let viewer: number | undefined;
     return {
       async open() {
@@ -583,6 +588,8 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
           return { shown, content };
         }));
         return shown.viewer === viewer && shown.item === item.id && shown.revision === item.revision
+          && (kind !== "Text" || (content.listedText?.ticket === before.listing.ticket && source.isConnected
+            && source.dataset.alphaThinReady === visit && library.current === source && source.contains(row)))
           && listedPreviewDrawn(anchor, shown, kind, content);
       },
     };
@@ -645,6 +652,7 @@ const Listing = memo(function Listing(props: ListingProps) {
   const grid = state.layout === "Grid";
   const today = new Date(day);
   const showFolder = state.inCategory && state.category !== "Download";
+  const plainText = listedTextFiles(runtime, state.listing.ticket);
   return (
     <div role="group" aria-label="Listed" data-alpha-files-layout={state.layout} data-alpha-files-sort={sortSetting(state)} className={grid ? "grid grid-cols-3 gap-2" : undefined}>
       {sorted.map((item, position) => {
@@ -656,9 +664,10 @@ const Listing = memo(function Listing(props: ListingProps) {
         const detail = summaryOf(runtime, item, showFolder, today);
         const action = selecting ? toggle : open;
         const canClick = owner(action);
-        const privateMedia = item.kind === "Image" || item.kind === "Audio" || item.kind === "Video";
+        const preview = listedPreviewKind(item, plainText);
+        const privateMedia = preview !== undefined && preview !== "Pdf";
         const listedTarget = action.type === "openFolder" ? { name: "folder", layer: "files-library" }
-          : action.type === "view" && isListedPreviewKind(item.kind) ? listedPreviewNames[item.kind] : undefined;
+          : action.type === "view" && preview !== undefined ? listedPreviewNames[preview] : undefined;
         const offered = folderNavigation !== undefined && position < maxListedPosition && canClick
           && (folderNavigation.standalone || privateMedia) && listedTarget !== undefined && action.type !== "toggle"
           ? { item, action, target: listedTarget } : undefined;
@@ -675,7 +684,7 @@ const Listing = memo(function Listing(props: ListingProps) {
               data-screen-fully-visible={offered === undefined ? undefined : ""}
               data-screen-press-receipt={offered !== undefined && !folderNavigation?.standalone ? "" : undefined}
               data-alpha-thin-control={offered?.target.layer}
-              ref={offered === undefined || !folderNavigation?.standalone ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, position, offered)}
+              ref={offered === undefined ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, position, offered)}
               withholdDetails={privateMedia}
               name={item.name}
               detail={detail}

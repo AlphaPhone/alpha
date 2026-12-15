@@ -401,14 +401,15 @@ pure def lawATurnWithoutTheModeIsNeverResent(answer: TurnAnswer): bool = not(res
 
 ### A turn asked while Files shows a readable document attaches it for that turn
 
-When Files is showing a readable text document, each turn the owner asks,
+When Files is showing a readable text document the owner opened, each turn the owner asks,
 typed or spoken, takes with it the text that Files confirmed for that same
 preview and send, and the agent decides whether the question is about it;
 the owner's words are never matched to decide it. Secret text, an
 unreadable file, a file larger than a chat attachment may be, and a file
 whose selection or contents changed supply no attachment, and a sensitive
 screen sends none. The file belongs only to that turn and does not enter
-the typed draft.
+the typed draft. A text preview opened by a screen press stays local
+until the owner explicitly attaches it or opens the file themselves.
 
 ```quint
 type OpenDocumentTurn = { filesShowing: bool, readable: bool, sensitive: bool, currentTurn: bool }

@@ -53,6 +53,17 @@ appears in its own preview at the listed revision. A missing or broken
 image never confirms the press or opens another app. The filename, path
 and image stay on the phone. Closing brings back the same listing.
 
+In the Launcher and standalone Files, **Open text in position N** opens
+a fully visible plain text file in the same settled folder. Both the
+listing and the phone's selection must identify plain text. Files checks
+the selection, name, size and revision before and after reading it on
+the phone. A changed, unreadable or secret file stays closed. The press
+confirms only after the first card of that exact preview appears.
+**Close** confirms the same folder listing has returned. Refreshing the
+listing ends this local preview before any replacement can be read.
+Neither press opens another app or sends the name, path or contents
+to the agent.
+
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
 Viewers are numbered as they open; no viewer is showing when the number is
