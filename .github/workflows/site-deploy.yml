@@ -40,6 +40,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Resolve main after acquiring the production slot, including on reruns.
+          # A delayed job must never republish its original, superseded commit.
+          ref: refs/heads/main
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -81,4 +84,28 @@ jobs:
             echo "The Pages project alphaphone publishes $production, not vibestack: this upload would be a preview." >&2
             exit 1
           fi
-          pnpm dlx wrangler@4.166.0 pages deploy dist --project-name=alphaphone --branch=vibestack --commit-hash="$GITHUB_SHA" --commit-dirty=false
+          pnpm dlx wrangler@4.166.0 pages deploy dist --project-name=alphaphone --branch=vibestack --commit-hash="$(git rev-parse HEAD)" --commit-dirty=false
+      - name: Verify the release on alphaphone.dev
+        working-directory: apps/site/dist
+        run: |
+          set -eo pipefail
+          origin=https://alphaphone.dev
+          check_release() {
+            test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' https://www.alphaphone.dev/)" = "308 $origin/" || return 1
+            curl -fsS --max-time 15 "$origin/" | cmp - index.html || return 1
+            for asset in assets/index-*.js assets/index-*.css og.png; do
+              curl -fsS --max-time 15 "$origin/$asset" | cmp - "$asset" || return 1
+            done
+            # Probe the form handler without submitting an inquiry.
+            test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$origin/api/inquiries")" = 405
+          }
+          for attempt in {1..12}; do
+            if check_release; then
+              echo "Verified $(git rev-parse HEAD) at $origin"
+              exit 0
+            fi
+            echo "Waiting for the public release (attempt $attempt/12)"
+            sleep 5
+          done
+          echo "::error::The public site does not match the uploaded Enterprise build."
+          exit 1
