@@ -27,7 +27,7 @@ import * as Os from "../gen/release__os.ts";
 import { passedPixelInput } from "./cuttlefish-e2e.ts";
 import { NATIVE_SUITE_APKS, type NativeSuiteApkSpec } from "./native-suite-apks.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
-import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, parseLauncherOffer, runCli } from "./release.ts";
+import { ReleaseRefused, checkImageUpdater, checkPilotUpdater, dispatch, ledger, osKept, parseLauncherOffer, runCli, sha256File } from "./release.ts";
 
 export { NATIVE_SUITE_APKS, type NativeSuiteApkSpec };
 
@@ -35,7 +35,6 @@ const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** A path of this package, or of eliza's os package when it starts with `@elizaos/os/`. */
 export const place = (relative: string) => relative.startsWith("@elizaos/os/") ? fileURLToPath(import.meta.resolve(relative)) : join(app, relative);
-const sha256File = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const json = (relative: string): unknown => JSON.parse(readFileSync(place(relative), "utf8"));
 
 export class UsageError extends Data.TaggedError("UsageError")<{ readonly message: string }> {}

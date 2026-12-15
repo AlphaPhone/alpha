@@ -734,6 +734,26 @@ describe("Update an Alpha Pixel by cable, and get back (spec/app/image/index.md,
     expect(otaArguments(["check", "--channel", "other.json"])).toEqual(["check", "--channel", "other.json"]);
   });
 
+  it('hashes the last byte of a stock archive larger than 2 GiB before refusing the wrong image (spec/release/os.md, "Story: Recover an image")', async () => {
+    // spec/release/os.md, "A phone falls back, when steady or interrupted, to the pinned stock factory image or to the known-good release"
+    const directory = scratch();
+    const file = join(directory, "os.json");
+    const archive = join(directory, "factory.zip");
+    const os = (...argv: string[]) => run("os", "--ledger", file, ...argv);
+    expect(await os("stage")).toMatchObject({ ok: true });
+    const before = readFileSync(file, "utf8");
+    const fallback = () => os("fallback", "--to", "stock", "--image", archive);
+    expect(await fallback()).toMatchObject({ ok: false, tag: "InputUnreadable" });
+
+    writeFileSync(archive, "");
+    truncateSync(archive, 2 ** 31);
+    writeFileSync(archive, "x", { flag: "a" });
+    expect(await fallback()).toMatchObject({
+      ok: false, tag: "ReleaseRefused", said: expect.stringContaining("4ec7c05249cde176c7277af25f400dc66e87fabf7158179a191562d4338c42d3"),
+    });
+    expect(readFileSync(file, "utf8")).toBe(before);
+  }, 120_000);
+
   it("keeps the image's updater off until every gate passed, and records a drill only once it was run (spec/release/os.md, \"Story: Enrol the image's updater\"; spec/release/os.md, \"Story: Run the drills\")", async () => {
     const directory = scratch();
     const os = (...argv: string[]) => run("os", "--ledger", join(directory, "os.json"), ...argv);

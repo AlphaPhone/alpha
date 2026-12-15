@@ -119,7 +119,6 @@ export const osKept = (url: string, asset: string, tag: string = osChannelTag) =
   osArchiveTagOf(url, asset, tag) !== undefined;
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const sha256File = (file: string) => sha256(readFileSync(file));
 const hours = () => Math.floor(Date.now() / 3_600_000);
 
 interface SignerRecord { readonly signerSha256: string; readonly lastRelease?: { readonly versionCode: number | null; readonly versionName?: string | null; readonly recordedAt?: string | null }; readonly apkSigningRotation?: unknown }
@@ -889,7 +888,7 @@ export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinn
     const downgrades = Object.hasOwn(metadata, "ota-downgrade");
     const abType = metadata["ota-type"] === "AB";
     const preDevice = metadata["pre-device"] ?? "";
-    const sha = digestFile(file);
+    const sha = sha256File(file);
     const sizeBytes = statSync(file).size;
     return {
       sha256: sha,
@@ -1373,7 +1372,7 @@ const commands = {
     const tools = yield* attempt(() => {
       const archive = "/srv/releasetools/otatools.zip";
       const expected = readFileSync("/srv/releasetools/otatools.sha256", "utf8").trim();
-      if (!HEX.test(expected) || digestFile(archive) !== expected) return refuse("the OTA tools differ from the protected signer image pin");
+      if (!HEX.test(expected) || sha256File(archive) !== expected) return refuse("the OTA tools differ from the protected signer image pin");
       return unpackTools(archive, join(work, "tools"));
     });
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
@@ -2290,7 +2289,7 @@ export function pixelSigningRequest(file: string) {
     throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
   }
   const targetFiles = resolve(request.targetFiles);
-  if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
+  if (sha256File(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
   const out = resolve(request.out);
   if (existsSync(out)) return refuse("the Pixel release output already exists");
   return { ...request, targetFiles, out, apksigner: "/usr/local/bin/apksigner" };
@@ -2364,7 +2363,7 @@ export interface ToolsPin {
 const toolsPin = (): ToolsPin => JSON.parse(readFileSync(OTA_TOOLS, "utf8")) as ToolsPin;
 
 /** The SHA-256 of a file of any size, read a megabyte at a time. */
-function digestFile(file: string) {
+export function sha256File(file: string) {
   const hash = createHash("sha256");
   const handle = openSync(file, "r");
   try {
@@ -2615,7 +2614,7 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   readonly secrets: Readonly<Record<string, string>>; readonly scratch: string;
 }) {
   const pin = toolsPin();
-  const inputs = digestFile(target) === osPlanOf(text, reviewed, pin).plan.targetFiles.sha256 && digestFile(tools) === pin.sha256;
+  const inputs = sha256File(target) === osPlanOf(text, reviewed, pin).plan.targetFiles.sha256 && sha256File(tools) === pin.sha256;
   const { plan, facts, binding } = osPlanOf(text, reviewed, pin, inputs);
   if (!osPlanAdmitted(facts)) throw new ReleaseRefused({ message: `the OS signing plan is not admitted: ${JSON.stringify(facts)}` });
   const { build, updaterOnReviewedChannel, postTime } = await osBuildOf(target, plan, pin, binding);
@@ -2638,7 +2637,7 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   if (!osSignedKept(signed)) throw new ReleaseRefused({ message: `the signed OS update is not kept: ${JSON.stringify(signed)}` });
   const receipt = {
     schema: "alpha-preserving-os-ota/v1", updaterTargetFilesSha256: plan.targetFiles.sha256, sourceCommit: plan.sourceCommit, targetFingerprint: plan.targetFingerprint, otaCertificateSha256: expected,
-    sha256: digestFile(output), bytes: statSync(output).size, outputObject: plan.outputObject, platformAPEXOrAVBKeysRotated: false, wipeData: false,
+    sha256: sha256File(output), bytes: statSync(output).size, outputObject: plan.outputObject, platformAPEXOrAVBKeysRotated: false, wipeData: false,
     releaseQualified: false, deviceQualified: false,
   };
   writeFileSync(join(work, "signing-receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx" });
