@@ -158,6 +158,7 @@ const navigationPanels: Readonly<Partial<Record<Page, { readonly layer: string; 
   General: { layer: "settings-general", title: "General" },
   Display: { layer: "settings-display", title: "Display" },
   NetworkPage: { layer: "settings-network", title: "Network" },
+  CarrierPage: { layer: "settings-carrier", title: "Carrier & SIM setup" },
   PhonePage: { layer: "settings-phone", title: "Phone" },
   Permissions: { layer: "settings-app-permissions", title: "App permissions" },
   PrivacyNotifications: { layer: privacyNotificationsLayer, title: "Notifications" },
@@ -817,7 +818,7 @@ function settingsNavigation(state: Pages, destination: Pages, mount: number, sou
         if (anchor !== frame || frame.dataset.settingsVisit !== toVisit || !leftSource) return false;
         const shown = frame.querySelector(toPanel);
         return shown !== previous && shown?.closest(concealedPanel) === null
-          && (destination.page !== "Display" || shown.hasAttribute("data-settings-settled"));
+          && ((destination.page !== "Display" && destination.page !== "CarrierPage") || shown.hasAttribute("data-settings-settled"));
       };
     }, fromVisit);
   };

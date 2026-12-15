@@ -1114,10 +1114,13 @@ the signed Photos viewer can offer **Video position** as a field. The
 offer omits the time and file details. Photos accepts seconds to the
 nearest tenth and confirms the seek on that same player and slider.
 Settings can open
-General, Display, Sound, Battery, Notifications, Phone on an Alpha image,
+General, Display, Sound, Battery, Notifications, Carrier & SIM setup on
+a phone, Phone on an Alpha image,
 About, and Licenses, fill
 Search components, open a visible public license and go Back to the same
-search. On their General route, the standalone Sound, Battery,
+search. In standalone Settings, Carrier & SIM setup reports its fixed title
+and Back to General until the owner requests identifiers. That request
+withholds the page until a fresh visit. On their General route, the standalone Sound, Battery,
 Notifications and Phone screen reports contain only the fixed page title and Back
 to General. The owner reads the phone facts and manages Android settings,
 channels and notification collection through the page. Notifications

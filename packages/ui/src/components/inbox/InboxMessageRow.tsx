@@ -71,6 +71,7 @@ export function InboxMessageRow({ sender, initial, subject, snippet, time, unrea
       <span aria-hidden className="absolute inset-0 flex items-center justify-end bg-secondary px-6 text-muted-foreground"><Archive className="size-5.5" /></span>
       <button type="button" role={selecting ? "checkbox" : undefined} aria-checked={selecting ? chosen : undefined} aria-current={current || undefined}
         ref={thinOpen?.bind} data-screen-label={thinOpen?.label} data-screen-value-withheld=""
+        data-story={thinOpen ? 'spec/app/inbox/message.md, "Story: Read a message"' : undefined} data-quint={thinOpen && "open"}
         data-alpha-thin-control={thinOpen ? "inbox-message" : undefined} data-screen-fully-visible={thinOpen ? "" : undefined}
         disabled={selecting ? !onChosenChange : !onOpen} onClick={activate}
         onPointerDown={start} onPointerUp={end} onPointerCancel={() => { swipeFromRef.current = undefined; }} onLostPointerCapture={() => { swipeFromRef.current = undefined; }}

@@ -1050,10 +1050,18 @@ it(`Keeps a signed-out draft separate from a signed-in Calendar and reviews nati
   expect(await button("Resume event draft").count()).toBe(0);
 });
 
+// spec/app/calendar/index.md, "Story: Look at an event"
 it('Retains the launcher Calendar reminder and its owner controls (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
-  const { phone, page } = await preview("index");
+  const { phone, page, ask, submit } = await preview("index");
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
+  const invitation = await ask("What controls are visible");
+  expect(invitation).toContain("Open invitation in position 1");
+  expect(invitation).not.toMatch(/Accept|Decline|Firmware Demo/);
+  await submit("Press Open invitation in position 1");
+  expect(await control("cal-ev-rsvp").innerText()).toContain("Invited");
+  expect(await ask("What controls are visible")).not.toMatch(/Going|Maybe|Firmware Demo|Main Auditorium/);
+  await phone.locator('[data-act="cal-close-detail"]').click();
   await control("cal-block-cal-rem-1").click();
   await control("cal-rem-done").click();
   await control("cal-rem-reopen").click();
@@ -2003,6 +2011,26 @@ it.each([
   expect(await review.count()).toBe(0);
   expect(await confirm.count()).toBe(0);
   expect(await card.getByRole("button", { name: "Start agent" }).count()).toBe(0);
+});
+
+// spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+it('Reviews an Inbox row from the focused Ask Alpha field (spec/app/inbox/message.md, "Story: Read a message")', async () => {
+  const { ask, phone, page } = await preview("inbox");
+  await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Inbox");
+  const summary = await ask("What controls are visible");
+  expect(summary).toContain("Open email in position 1");
+  expect(summary).not.toMatch(/Maya Chen|Hardware demo timing/);
+  await phone.locator('[data-act="asst-open-typing"]').click();
+  const prompt = phone.getByRole("textbox", { name: "Ask Alpha" });
+  expect(await prompt.evaluate(field => field === document.activeElement)).toBe(true);
+  await page.keyboard.type("Press Open email in position 1");
+  await page.keyboard.press("Enter");
+  const review = phone.locator('[data-proto-id="screen-review"]');
+  await review.getByRole("button", { name: "Approve" }).click();
+  expect(await phone.locator('[data-proto-id="inbox-msg-header"]').innerText()).toContain("Hardware demo timing");
+  const reader = await ask("What controls are visible");
+  expect(reader).toContain("Back to Inbox");
+  expect(reader).not.toMatch(/Maya Chen|Can we move Thursday|Open email in position/);
 });
 
 it('Withholds the native signed-out Inbox during Search and keeps the query across Account (spec/app/inbox/index.md, "Story: See my mail"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {

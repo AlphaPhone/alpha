@@ -1117,7 +1117,7 @@ function renderSettingsSubPage(S, ctx) {
       ${ui.listGroup({
         id: "general-core-group",
         rows: [
-          ui.listRow({ id: "gen-carrier-row", title: "Carrier & SIM setup", detail: esc(sys.carrier.carrier), leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Carrier" } }),
+          ui.listRow({ id: "gen-carrier-row", title: "Carrier & SIM setup", detail: "IMEI, SIM status and activation", leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Carrier", "data-story": 'spec/app/settings/index.md, "Story: Find a setting and come back"', "data-quint": "open" } }),
           ui.listRow({ id: "gen-display-row", title: "Display", detail: `${esc(S.themePack)} · Text ${esc(S.textSize)}`, leading: ui.icon("sun"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Display" } }),
           ui.listRow({ id: "gen-notif-row", title: "Notifications", detail: sys.notifications.dnd ? "Do Not Disturb on" : "Alpha notifications on", leading: ui.icon("bell"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Notifications" } }),
           ui.listRow({ id: "gen-sound-row", title: "Sound", detail: `Media ${Math.round((sys.sound.media.level / sys.sound.media.max) * 100)}%`, leading: ui.icon("volume"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Sound" } }),

@@ -1527,9 +1527,10 @@ P.registerDomain("assistant", {
       if (P.COMMS_VIEWS.has(S.view)) S.assistant.commsReturnView = S.view;
       S.assistantDetent = "Sheet";
     },
-    "asst-open-typing": (S) => {
+    "asst-open-typing": (S, _el, ctx) => {
       if (P.COMMS_VIEWS.has(S.view)) S.assistant.commsReturnView = S.view;
       S.assistantDetent = "Typing";
+      return focusComposer(ctx);
     },
     "asst-toggle-full": (S) => {
       S.assistantDetent = S.assistantDetent === "Full" ? "Sheet" : "Full";

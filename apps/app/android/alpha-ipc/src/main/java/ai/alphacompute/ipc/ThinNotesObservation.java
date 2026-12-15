@@ -170,9 +170,10 @@ public final class ThinNotesObservation {
     private static final Set<String> WITHHELD = Set.of("wallet", "passwords", "approvals");
     private static final Set<String> STILL_FILTERS = Set.of("Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir");
     private static final Set<String> CROP_ASPECTS = Set.of("Free crop", "Square crop", "4:3 crop", "16:9 crop");
+    private static final String CARRIER_SETUP = "Carrier & SIM setup";
     private static final Map<String, String> SETTINGS_GENERAL_CHILD_TITLES = Map.of(
         "settings-sound", "Sound", "settings-battery", "Battery", "settings-notifications", "Notifications",
-        "settings-network", "Network", "settings-phone", "Phone");
+        "settings-network", "Network", "settings-phone", "Phone", "settings-carrier", CARRIER_SETUP);
     private static final Map<String, String> SETTINGS_PRIVACY_CHILD_TITLES = Map.of(
         "settings-privacy-calendar", "Calendar", "settings-privacy-inbox", "Inbox",
         "settings-privacy-notifications", "Notifications");
@@ -1163,6 +1164,8 @@ public final class ThinNotesObservation {
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 String id = control.opt(ID) instanceof String value ? value : null;
                 boolean namedButton = id != null && control.length() == 3 && "button".equals(role);
+                if (CARRIER_SETUP.equals(label) && !(namedButton && "settings-general".equals(layer)
+                    && "settings".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()))) return null;
                 if (label.stripLeading().regionMatches(true, 0, MAPS_RESULT_PREFIX, 0, MAPS_RESULT_PREFIX.length())) {
                     var row = MAPS_RESULT.matcher(label);
                     if (!mapsSearch || !namedButton || !row.matches()) return null;
@@ -1603,7 +1606,7 @@ public final class ThinNotesObservation {
                     || ("clock".equals(profile.app().id()) && "Vibrate".equals(label)
                         && ((!alarmDraft && !savedAlarm) || id == null || disabled || consequence != null || !"toggle".equals(role)))
                     || (settingsTitle != null && (id == null || !"button".equals(role)
-                        || ((privacy || "settings-phone".equals(layer)) && control.length() != 3)
+                        || ((privacy || "settings-phone".equals(layer) || "settings-carrier".equals(layer)) && control.length() != 3)
                         || !(settingsBack.equals(label) || settingsForward.contains(label))))
                     || ((runHistory || runDetails) && (id == null || disabled || consequence != null))
                     || (digestList && (id == null || !("button".equals(role) && ("Back".equals(label) || "Schedule digest".equals(label)))))

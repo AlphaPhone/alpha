@@ -3120,6 +3120,13 @@ describe("Browser hit-test", () => {
     } finally {
       draftsReady.resolve();
     }
+    await actThin("Drafts, more folders");
+    await actThin("Trash");
+    const trashMenu = await actThin("Trash, more folders");
+    await expect.element(draft).toBeVisible();
+    await actThin("Starred");
+    await expect.element(page.getByRole("button", { name: "Starred, more folders", exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(trashMenu)).toBe("refused");
     expect(inbox.inbox.changes).toEqual([]);
     expect(JSON.stringify(thinOffer())).not.toContain(privateMail);
   });
@@ -8618,6 +8625,43 @@ describe("Browser hit-test", () => {
     const generalRow = page.getByRole("button", { name: "General", exact: true });
     await expect.element(generalRow).toBeVisible();
     await generalRow.click();
+    // spec/app/settings/index.md, "Story: Find a setting and come back"; spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"
+    const setupRow = page.getByRole("button", { name: /^Carrier & SIM setup/ });
+    const setupRead = Promise.withResolvers<void>();
+    let identifierReads = 0;
+    settings.settings.carrier.beforeRead = () => { identifierReads += 1; return setupRead.promise; };
+    const setupOffer = {
+      protocol: "ai.alphacompute.screen.v1", view: "settings", layer: "settings-carrier", revision: expect.any(Number) as unknown,
+      controls: [{ role: "button", label: "Back to General", id: expect.any(String) as unknown }],
+    };
+    await actThin("Carrier & SIM setup");
+    await expect.poll(thinOffer).toEqual(setupOffer);
+    const oldSetupBack = thinOffer()?.controls[0]?.id ?? "";
+    await hardware("back");
+    await expect.element(setupRow).toHaveFocus();
+    await setupRow.click();
+    await expect.element(page.getByRole("button", { name: "Show identifiers", exact: true })).toBeEnabled();
+    expect(thinBridge()?.perform(oldSetupBack)).toBe("refused");
+    await expect.poll(thinOffer).toEqual(setupOffer);
+    expect(identifierReads).toBe(0);
+    const beforeReading = thinOffer()?.controls[0]?.id ?? "";
+    try {
+      await page.getByRole("button", { name: "Show identifiers", exact: true }).click();
+      await expect.poll(() => identifierReads).toBe(1);
+      expect(thinBridge()?.perform(beforeReading)).toBe("refused");
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      setupRead.resolve();
+    }
+    await expect.element(page.getByRole("button", { name: "Refresh identifiers", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await hardware("back");
+    await expect.element(setupRow).toHaveFocus();
+    await actThin("Carrier & SIM setup");
+    await expect.poll(thinOffer).toEqual(setupOffer);
+    await actThin("Back to General");
+    await expect.element(setupRow).toHaveFocus();
+    expect([identifierReads, settings.settings.copied, settings.settings.opened]).toEqual([1, [], []]);
     const phoneRow = page.getByRole("button", { name: "Phone", exact: true });
     await phoneRow.click();
     await expect.element(page.getByRole("heading", { name: "Phone", exact: true })).toBeVisible();
