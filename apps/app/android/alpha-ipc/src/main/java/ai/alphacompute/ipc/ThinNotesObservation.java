@@ -1504,7 +1504,7 @@ public final class ThinNotesObservation {
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || ("Recenter".equalsIgnoreCase(label.strip())
                         && (!"Recenter".equals(label) || !canRecenter(profile, layer) || !namedButton))
-                    || ((mapsShare || mapsPlace && ("Back".equals(label) || "Share".equals(label))) && !namedButton)
+                    || ((mapsShare || mapsPlace && ("Back".equals(label) || "Share".equals(label) || "Clear search".equals(label))) && !namedButton)
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsPlace || mapsCredits)
                         || ((mapsSearch || mapsPlace) && control.length() != 3)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
@@ -1674,7 +1674,8 @@ public final class ThinNotesObservation {
             // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
             if (labels.contains("press Recenter") && (labels.contains("press Retry map")
                 || labels.contains("press Raise the search") || labels.contains("press Lower the search"))) return null;
-            if (mapsPlace && (labels.contains("press Map credits") || labels.contains("press Back") || labels.contains("press Share"))
+            if (mapsPlace && (labels.contains("press Map credits") || labels.contains("press Back") || labels.contains("press Share")
+                    || labels.contains("press Clear search"))
                 && allowed.stream().noneMatch(control -> "Close place".equals(control.label()) && control.id() != null)) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
@@ -1817,7 +1818,7 @@ public final class ThinNotesObservation {
         if (fillsBrowseSearch(profile, layer, role, label)) return true;
         return maps(profile) && "button".equals(role) && (("Recenter".equals(label) && canRecenter(profile, layer))
             || ("maps-browse".equals(layer) && "Search".equals(label))
-            || ("maps-place".equals(layer) && "Resize place sheet".equals(label))
+            || ("maps-place".equals(layer) && ("Resize place sheet".equals(label) || "Clear search".equals(label)))
             || ("maps-search".equals(layer) && (MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
                 || MAPS_RESULT.matcher(label).matches()))
             || ("maps-directions".equals(layer) && ("Resize directions sheet".equals(label) || "Back to place".equals(label))));
@@ -1835,7 +1836,8 @@ public final class ThinNotesObservation {
                     || MAPS_RESULT.matcher(label).matches())));
             case "maps-place" -> maps(profile) && "button".equals(role)
                 && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label)
-                    || "Resize place sheet".equals(label) || "Map credits".equals(label) || "Back".equals(label) || "Share".equals(label));
+                    || "Resize place sheet".equals(label) || "Map credits".equals(label) || "Back".equals(label)
+                    || "Clear search".equals(label) || "Share".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))

@@ -7821,7 +7821,9 @@ describe("Browser hit-test", () => {
     }
     const details = thinOffer();
     expect(details).toMatchObject({ view: "maps", layer: "maps-place" });
-    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Back", "Close place", "Rename place", "Resize place sheet", "Share"]);
+    expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Back", "Clear search", "Close place", "Rename place", "Resize place sheet", "Share"]);
+    const staleClear = details?.controls.find(({ label }) => label === "Clear search")?.id ?? "";
+    expect(staleClear).not.toBe("");
     const staleRename = details?.controls.find(({ label }) => label === "Rename place")?.id ?? "";
     const staleBack = details?.controls.find(({ label }) => label === "Back")?.id ?? "";
     expect(staleBack).not.toBe("");
@@ -7833,6 +7835,7 @@ describe("Browser hit-test", () => {
     expect(share?.reviewOffer).toBeUndefined();
     expect(JSON.stringify(share)).not.toMatch(/Dropped pin|43\.73|7\.42|Copy link|Email/);
     expect(thinBridge()?.perform(staleBack)).toBe("refused");
+    expect(thinBridge()?.perform(staleClear)).toBe("refused");
     const closeShare = await actThin("Close share");
     expect(place.element()).toBe(card);
     expect(thinBridge()?.perform(openShare)).toBe("refused");
@@ -7880,6 +7883,18 @@ describe("Browser hit-test", () => {
     await actThin("Cancel");
     await actThin("Close place");
     expect(thinOffer()?.layer).toBe("maps-search");
+    await expect.element(mapsSearch).toHaveValue(coordinates);
+    await mapsSearch.click();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => thinOffer()?.layer).toBe("maps-place");
+    expect(thinBridge()?.perform(staleClear)).toBe("refused");
+    const cleared = await actThin("Clear search");
+    await expect.element(place).not.toBeInTheDocument();
+    await expect.element(searchSheet).toBeVisible();
+    await expect.element(mapsSearch).toHaveValue("");
+    expect(mapsSearch.element()).toBe(original);
+    expect(thinOffer()?.layer).toBe("maps-search");
+    expect(thinBridge()?.perform(cleared)).toBe("refused");
     expect(signedOut.maps.asked.filter(({ path }) => path.includes("/places/") || path.includes("/routes"))).toEqual([]);
     expect(localStorage.getItem(savedKey)).toBe(savedPlaces);
   }, 30_000);

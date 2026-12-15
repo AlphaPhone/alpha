@@ -374,9 +374,12 @@ The quiet location check on opening Maps need not finish before Ask
 Alpha resizes an empty Search, opens its visible map credits or chooses
 a category. Resizing or showing credits leaves that check alone. Choosing
 a category ends it like typing a search. Recenter waits for an idle map.
-Ask Alpha can press Clear search in the ordinary
-Search view. Maps confirms it after the same search field and sheet show
-the empty prompt. With the field empty and a provider working for the
+Ask Alpha can press **Clear search** in Search or on a settled place
+card that returns to Search. The card's field stays read-only. Clearing
+it closes the same card and returns to the empty prompt without sending
+the query to the agent. A newer search must survive. Maps confirms the
+press once the original field is empty and editable and the Search sheet
+is in place. With the field empty and a provider working for the
 signed-in account, Ask Alpha can press a fully visible Coffee, Food, Gas,
 Pharmacy, Groceries or Gym button. Each starts the same search as the
 owner's tap, including “gas station” for Gas. The provider can use a

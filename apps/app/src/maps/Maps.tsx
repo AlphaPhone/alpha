@@ -407,8 +407,14 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const clear = () => typing("");
   // spec/app/maps/index.md, "Story: Search for a place": the field's Clear on a place leaves it for an empty search, as v119's clearQuery did (ui/maps/maps-screen.ts:612-624)
   const clearPlace = () => {
-    setTyped("");
-    void send({ type: "goBack" }).then(() => send({ type: "search", query: "", chars: 0 }));
+    void send({ type: "goBack" }).then((result) => {
+      if (!Exit.isSuccess(result)) return;
+      const returned = result.value.state;
+      if (readMapScreen(runtime)[0] !== returned) return;
+      setTyped("");
+      if (canSearch(returned, "", 0)) void runtime.runPromiseExit(ScreenMachine.use((machine) =>
+        machine.send({ type: "search", query: "", chars: 0 }, (current) => current === returned)));
+    });
   };
   const alternatives = seen.ways.get(state.trip.route) ?? [];
   const { cardHeight, numericFloat, floatBottom } = mapsFloatLayout(now, state, spot, alternatives.length);
@@ -462,14 +468,16 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
   const thinRetry = standalone && retryMap && !googleMapMissing && !info.infoOpen && ordinaryBrowse(state);
   const searchRuntime = !info.infoOpen && ordinarySearch(state) ? runtime : undefined;
-  const thinClear = standalone && searchRuntime && typed !== ""
-    ? { layer: "maps-search" as const, ref: (button: HTMLButtonElement | null) => bindClearSearch(button, runtime, state, typed) } : undefined;
   const placeReturnLayer = disclosing || info.infoOpen || holding(state.link) || state.waitingProvider
     || state.question !== "NoQuestion" || state.explaining || state.fromEvent !== 0
     ? undefined : state.searching ? "maps-search" : "maps-browse";
   const placeVisit = spot === undefined || (placeReturnLayer === undefined && !(now === "Place" && info.infoOpen)) ? undefined : mapPlaceVisit(state);
   const placeExit = standalone && placeReturnLayer && placeVisit && ordinaryPlaceResize(state)
     ? { layer: placeReturnLayer, ref: (button: HTMLButtonElement | null) => bindPlaceExit(button, runtime, state) } as const : undefined;
+  const clearCard = placeExit?.layer === "maps-search" && ordinarySearch(backState(state).state);
+  const thinClear = standalone && typed !== "" && (searchRuntime || clearCard)
+    ? { layer: "maps-search" as const, ref: (button: HTMLButtonElement | null) => clearCard
+      ? bindPlaceExit(button, runtime, state, typed) : bindClearSearch(button, runtime, state, typed) } : undefined;
   const directionsOnScreen = now === "Directions" && placeVisit !== undefined;
   const settledDirections = directionsOnScreen && state.trip.plan.status !== "Loading";
   const backToPlace = directionsOnScreen && goBack !== undefined && mode(backState(state).state) === "Place" ? placeVisit : undefined;
@@ -1137,7 +1145,7 @@ function bindPlaceNavigation(button: HTMLButtonElement | null, source: "maps-pla
 const cardVisit = (state: State) => JSON.stringify([placeResizeVisit(state), state.link.session, state.searching, state.search.ticket]);
 
 // spec/app/maps/index.md, "Story: Look at a place"
-function bindPlaceExit(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
+function bindPlaceExit(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State, clearText?: string) {
   if (!button) return;
   const visit = cardVisit(state);
   return thinScreenDestination(button, () => {
@@ -1146,13 +1154,22 @@ function bindPlaceExit(button: HTMLButtonElement | null, runtime: MapsRuntime, s
     const [before, info] = readMapScreen(runtime);
     if (!root || !card || info.infoOpen || !ordinaryPlaceResize(before) || cardVisit(before) !== visit
       || card.dataset.alphaMapsPlaceVisit !== mapPlaceVisit(before) || !visiblePlaceClose(card) || !sheetAtRest(root, card)) return undefined;
-    const expected = backState(before).state;
+    const returned = backState(before).state;
+    const input = button.form?.querySelector<HTMLInputElement>("input[type='search']");
+    if (clearText !== undefined && (!input?.readOnly || !root.contains(input) || input.value !== clearText
+      || !ordinarySearch(returned) || searchVisit(before) !== searchVisit(state) || before.query !== state.query)) return undefined;
+    const expected = clearText === undefined ? returned : searchState(returned, "", 0).state;
     return (anchor) => {
       const [after, credits] = readMapScreen(runtime);
-      return anchor === root && !card.isConnected && !credits.infoOpen && mode(after) === mode(expected)
-        && mapSurfaceVisit(after) === mapSurfaceVisit(expected) && searchVisit(after) === searchVisit(expected);
+      if (anchor !== root || card.isConnected || credits.infoOpen || mode(after) !== mode(expected)
+        || mapSurfaceVisit(after) !== mapSurfaceVisit(expected) || searchVisit(after) !== searchVisit(expected)) return false;
+      if (clearText === undefined) return true;
+      const sheet = root.querySelector<HTMLElement>("section[aria-label='Search results']");
+      return !!input && root.contains(input) && !input.readOnly && input.value === "" && !button.isConnected
+        && ordinarySearch(after) && after.query === "" && after.results === 0 && !after.pausing && !after.waitingProvider
+        && !!sheet?.querySelector("[aria-label='Kinds of place']") && sheetAtRest(root, sheet);
     };
-  }, visit);
+  }, visit, clearText === undefined ? undefined : "layout");
 }
 
 /** A place's card: its name and kind, Directions, Save, Share and the like, its address and number. */

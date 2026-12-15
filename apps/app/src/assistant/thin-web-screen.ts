@@ -241,12 +241,13 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
       && element.closest("section[aria-label='Maps']") === anchor.parentElement && destinations.has(element)
       && !isScreenTargetProtected(element) && screenFullyVisible(element));
     if (credits) visible.push(credits);
-    const back = seen.controls.find(({ element, near, control }) => near && control.role === "button" && control.label === "Back"
+    const searchButtons = seen.controls.filter(({ element, near, control }) => near && control.role === "button"
+      && (control.label === "Back" || (control.label === "Clear search" && element.getAttribute(controlMarker) === "maps-search"))
       && element.matches("form[role='search'] > button[data-alpha-thin-control]")
       && element.closest("section[aria-label='Maps']") === anchor.parentElement && destinations.has(element)
       && element.getAttribute(controlMarker) === close.element.getAttribute(controlMarker)
       && !isScreenTargetProtected(element) && screenFullyVisible(element));
-    if (back) visible.push(back);
+    visible.push(...searchButtons);
   } else if (layer === "maps-place") {
     const share = visible.findIndex(({ control }) => control.label === "Share");
     if (share >= 0) visible.splice(share, 1);

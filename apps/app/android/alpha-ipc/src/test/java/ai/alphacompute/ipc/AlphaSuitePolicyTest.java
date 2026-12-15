@@ -4270,7 +4270,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, place.replace("Close place", "Directions")));
         assertNull(ThinNotesObservation.offer(maps, place.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"", "")));
         assertNull(ThinNotesObservation.offer(maps, place.replace("\"Map credits\"", "\"Map credits\",\"value\":\"private place\"")));
-        for (String label : List.of("Back", "Share")) {
+        for (String label : List.of("Back", "Share", "Clear search")) {
             String navigation = place.replace("Map credits", label);
             assertNotNull(ThinNotesObservation.offer(maps, navigation));
             assertNull(ThinNotesObservation.offer(wrongCarrier, navigation));
