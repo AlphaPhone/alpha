@@ -562,6 +562,59 @@ class AlphaAgentTransportTest {
         assertEquals("#", computeMonogramInitials("   "))
     }
 
+    // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+    @Test
+    fun controlStatusFollowsTheServingVisitAcrossStandbyRestartAndAccountChange() = runTest {
+        fun session(owner: Char, epoch: Long) = requireNotNull(
+            ResidentSession.read("""{"ownerScope":"${owner.toString().repeat(64)}","epoch":$epoch,"state":"running"}"""),
+        )
+        val first = session('a', 1)
+        val sessions = MutableStateFlow<ResidentSession?>(first)
+        val requests = mutableListOf<BrokerRequestFrame>()
+        val blocked = CompletableDeferred<Unit>()
+        val probe = object : BinderBrokerProbe by FakeBinderProbe(true) {
+            override val ownerSession = sessions
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                requests += frame
+                val number = requests.size
+                if (number == 2) blocked.await()
+                return BrokerResponseFrame(frame.callId, 200, """{"mode":"visit-$number"}""")
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+        transport.refreshRuntimeStatus()
+        val initial = transport.connectionState.value
+        assertEquals("visit-1", initial.forResident(first).controlBridgeStatus)
+        assertEquals("Standby", initial.forResident(null).controlBridgeStatus)
+        assertEquals("Standby", initial.forResident(session('a', 1)).controlBridgeStatus)
+        val late = async(start = CoroutineStart.UNDISPATCHED) { transport.refreshRuntimeStatus() }
+        sessions.value = null
+        transport.refreshRuntimeStatus()
+        assertEquals("Standby", transport.connectionState.value.controlBridgeStatus)
+        assertEquals(2, requests.size)
+        val restarted = session('a', 2)
+        sessions.value = restarted
+        transport.refreshRuntimeStatus()
+        assertEquals("visit-3", transport.connectionState.value.controlBridgeStatus)
+        val other = session('b', 3)
+        sessions.value = other
+        assertEquals("Standby", transport.connectionState.value.forResident(other).controlBridgeStatus)
+        transport.refreshRuntimeStatus()
+        blocked.complete(Unit)
+        late.await()
+        assertEquals("visit-4", transport.connectionState.value.controlBridgeStatus)
+        assertEquals(4, requests.size)
+        requests.zip(listOf(first, first, restarted, other)).forEach { (request, expected) ->
+            assertEquals(AlphaBinderContract.PATH_CONTROL_STATE, request.path)
+            val headers = JSONObject(request.headersJson)
+            assertEquals(expected.ownerScope, headers.getString("X-Alpha-Owner-Scope"))
+            assertEquals(expected.epoch.toString(), headers.getString("X-Alpha-Owner-Epoch"))
+        }
+        transport.disconnect()
+        assertEquals("Standby", transport.connectionState.value.controlBridgeStatus)
+    }
+
     @Test
     fun refreshRuntimeStatusRunsOnceAsyncBindTransitionsToBinderLive() = runTest {
         var pendingOnConnected: ((String?) -> Unit)? = null

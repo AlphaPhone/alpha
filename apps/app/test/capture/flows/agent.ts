@@ -1,6 +1,6 @@
 import type { AreaFlows } from "../flow.ts";
 import { awayAndBack } from "../steps.ts";
-import { agentActivity, control, field, openChat, send, shows, write } from "./assistant.ts";
+import { control, field, openChat, send, shows, write } from "./assistant.ts";
 import { digestsPanel } from "./digests.ts";
 import { deviceNoteWorld, deviceNoticesPhone, startStatementDeviceReview } from "./workflows.ts";
 
@@ -71,15 +71,31 @@ export const agent: AreaFlows = {
         await capture.shot("Home with the resident agent failed");
         await openChat(page);
         await write(page, "Are you there?");
-        await page.waitForTimeout(600);
+        await page.getByRole("button", { name: "Send", exact: true, disabled: true }).waitFor();
         await capture.shot("Ask Alpha with the agent failed: Send dimmed");
         await field(page).fill("");
-        await agentActivity(capture).catch(() => undefined);
+        await capture.press("home");
+        await capture.open("Settings");
+        await control(page, "About").click();
+        await control(page, /Agent activity/).click();
         await page.getByRole("button", { name: "Restart Alpha" }).waitFor();
         await capture.shot("Agent activity: the agent failed, Restart Alpha offered");
         await page.getByRole("button", { name: "Restart Alpha" }).click();
-        await page.getByRole("button", { name: "Archive and restart" }).click();
-        await page.waitForTimeout(5000);
+        const review = page.getByRole("alertdialog", { name: "Restart Alpha?" });
+        await review.getByText("Archive 3 records and restart.").waitFor();
+        await capture.onPhone(({ settings }) => {
+          if (settings.recovery?.starts !== 0 || settings.recovery.tokens.length) throw new Error("The recovery ran before confirmation");
+        });
+        await capture.shot("The owner reviews three records before restarting");
+        await review.getByRole("button", { name: "Archive and restart" }).click();
+        await review.waitFor({ state: "hidden" });
+        await page.getByLabel("Refresh phone actions", { exact: true }).waitFor();
+        await capture.onPhone(({ settings }) => {
+          const recovery = settings.recovery;
+          if (recovery?.starts !== 1 || recovery.tokens.length !== 1 || recovery.tokens[0] !== "1.check") {
+            throw new Error("Expected one archive of the reviewed records and one restart");
+          }
+        });
         await capture.shot("the agent started again");
         await control(page, /^Load(ing)? conversations$/).click();
         await control(page, "Restore conversation: Weekend in Big Sur").click();

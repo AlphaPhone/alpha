@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { mounts } from "../src/areas.ts";
+import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
@@ -422,17 +423,55 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const slowUsers = Promise.withResolvers<void>();
     world.slack.holdUsers = new Map([["b", slowUsers.promise]]);
     onTestFinished(() => slowUsers.resolve());
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     await choose("Slack options", "New message");
     await fill("Find a person", "b");
+    const finder = () => screenShown("slack", 1, false, true, false);
+    const first = finder();
+    const available = (offer: ReturnType<typeof finder>) => [
+      screenRunNow({ type: "screen_fill", label: "Find a person", value: "next" }, false, screenVisit(offer, "Fill Find a person with next")),
+      screenRunNow({ type: "screen_press", label: "Close new message" }, false, screenVisit(offer, "Press Close new message")),
+    ];
+    expect(available(first)).toEqual(["ControlRunsNow", "ControlRunsNow"]);
     await fill("Find a person", "ben");
     await vi.waitFor(() => expect(button(/Ben Ito/)).toBeDefined());
+    expect(available(first)).toEqual(["ControlNotRun", "ControlNotRun"]);
+    const withMatches = finder();
+    expect(available(withMatches)).toEqual(["ControlRunsNow", "ControlRunsNow"]);
+    expect(JSON.stringify(withMatches?.description)).not.toMatch(/ben|ito|U3\b|Acme/iu);
     await drawn(() => slowUsers.resolve());
     await drawn(() => Promise.resolve());
     expect(button(/Bella Chen/)).toBeUndefined();
+    const secondLookup = Promise.withResolvers<void>();
+    onTestFinished(() => secondLookup.resolve());
+    world.slack.holdUsers.set("bella", secondLookup.promise);
+    await fill("Find a person", "bella");
+    await vi.waitFor(() => expect(world.slack.holdUsers?.has("bella")).toBe(false));
+    expect(button(/Ben Ito/)).toBeUndefined();
+    await drawn(() => secondLookup.resolve());
+    await vi.waitFor(() => expect(button(/Bella Chen/)).toBeDefined());
     await pressOnTop("Close new message");
     await choose("Slack options", "New message");
     await vi.waitFor(() => expect(input("Find a person")?.value).toBe(""));
     expect(shownText()).toContain("Search your workspace");
+    expect(available(withMatches)).toEqual(["ControlNotRun", "ControlNotRun"]);
+    const previousOwner = Promise.withResolvers<void>();
+    onTestFinished(() => previousOwner.resolve());
+    world.slack.holdUsers.set("ito", previousOwner.promise);
+    await fill("Find a person", "ito");
+    await vi.waitFor(() => expect(world.slack.holdUsers?.has("ito")).toBe(false));
+    const held = finder();
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Next team", userId: "U5", userName: "next" }];
+    slackChanged(world.slack, { kind: "accounts", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(shownText()).toContain("Next team"));
+    expect(available(held)).toEqual(["ControlNotRun", "ControlNotRun"]);
+    expect(input("Find a person")).toBeNull();
+    await drawn(() => previousOwner.resolve());
+    await vi.waitFor(() => expect(world.slack.userLookups).toContain("ito"));
+    await choose("Slack options", "New message");
+    await vi.waitFor(() => expect(input("Find a person")?.value).toBe(""));
+    expect(button(/Ben Ito/)).toBeUndefined();
   });
 
   it("cancels first-time sign-in on hardware back, locks draft send while in flight, and shows honest failure on a refused draft", async () => {

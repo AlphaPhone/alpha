@@ -178,15 +178,21 @@ export const notices: AreaFlows = {
       id: "toast",
       title: "A toast stays long enough to read, then goes",
       stories: ['spec/app/notices/toasts.md, "Story: Read a toast before it goes"'],
-      phone: () => {
-        localStorage.setItem("alpha.home.tiles", "{not a record");
-      },
       async run({ page, shot }) {
-        await toastOf(page).waitFor();
+        await page.clock.install();
+        await page.evaluate(() => localStorage.setItem("alpha.home.tiles", "{not a record"));
+        await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 5_000);
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 180_000 });
+        const warning = toastOf(page).filter({ hasText: "Couldn't read your saved Home" });
+        for (let step = 0; step < 120 && !(await warning.isVisible()); step += 1) await page.clock.runFor(50);
+        await warning.waitFor();
+        await homeOf(page).first().waitFor();
         await shot("a toast as Home starts");
-        await page.waitForTimeout(300);
+        await page.clock.runFor(300);
+        await warning.waitFor();
         await shot("a moment later");
-        await page.waitForTimeout(5700);
+        await page.clock.runFor(5700);
+        await warning.waitFor({ state: "hidden" });
         await shot("gone once its time is up");
       },
     },

@@ -34,12 +34,15 @@ export service ChangeReviewPort {
   take(attempt: number): (Work | undefined)!!
 }
 
-const changeWords = Layer.sync(ChangeReviewPort, () => {
+export const changeWords = Layer.sync(ChangeReviewPort, () => {
   let unlocked: ChangeReview = {}
   let pending: Work | undefined
   return {
     get: () => sync(() => unlocked),
-    set: (next: ChangeReview) => sync(() => { unlocked = next }),
+    set: (next: ChangeReview) => sync(() => {
+      if (next.selection !== unlocked.selection) pending = undefined
+      unlocked = next
+    }),
     stage: (work: Work) => sync(() => { pending = work }),
     take: (attempt: number) => sync(() => {
       if (pending?.attempt !== attempt) return undefined
@@ -50,8 +53,9 @@ const changeWords = Layer.sync(ChangeReviewPort, () => {
   }
 })
 
-type View = Effect.Services<typeof accountIsInFront>
-type Inputs = View | Cloud | Change.Machine | ChangeReviewPort | BillingSession | Billing.Machine | Codes.Machine | AccountWrites | KeyValueStore.KeyValueStore
+const reviewing = BillingSession.use((session) => session.inFront)
+type View = Effect.Services<typeof reviewing>
+type Inputs = View | Cloud | Change.Machine | ChangeReviewPort | Billing.Machine | Codes.Machine | AccountWrites | KeyValueStore.KeyValueStore
 
 effect function holdingAccount(): boolean!!(Billing.Machine | Codes.Machine) {
   const bill = try (try Billing.Machine).get()
@@ -60,13 +64,13 @@ effect function holdingAccount(): boolean!!(Billing.Machine | Codes.Machine) {
 }
 
 effect function liveSelection(selection: Pick<Selection, "buyer" | "subscription">): boolean!!(View | Cloud) {
-  if (!(try accountIsInFront)) return false
+  if (!(try reviewing)) return false
   const cloud = try Cloud
   const buyer = selection.buyer
   const client = cloud.clientFor(buyer.credentialId)
   if (client === undefined || !sameBuyer(buyer, try reviewedBuyer(cloud))) return false
   const snapshot = tryPromise((signal) => client.snapshot({ signal })) catch () => undefined
-  return samePlan(selection.subscription, billingSubscription(snapshot)) && (try accountIsInFront) &&
+  return samePlan(selection.subscription, billingSubscription(snapshot)) && (try reviewing) &&
     sameBuyer(buyer, try reviewedBuyer(cloud))
 }
 
@@ -76,15 +80,33 @@ const directionOf = (choice: Selection["choice"]): PlanDirection | undefined =>
 const billingAuthorityKey = "alpha/account/plan-change-authority"
 const planCommandKey = "alpha/account/plan-command"
 
-effect function pendingCommand() {
+/** Only a successful read of an absent record releases the slot for a new command. */
+effect function commandSlot() {
   const storage = try KeyValueStore.KeyValueStore
-  const raw = storage.get(planCommandKey) catch () => undefined
-  if (raw === undefined) return undefined
-  const saved = Schema.decodeUnknownOption(Schema.fromJsonString(CommandBindingSchema))(raw)
-  return Option.isSome(saved) ? saved.value : undefined
+  const raw = try exit(storage.get(planCommandKey))
+  if (Exit.isFailure(raw)) return "Unreadable" as const
+  if (raw.value === undefined) return undefined
+  const saved = Schema.decodeUnknownOption(Schema.fromJsonString(CommandBindingSchema))(raw.value)
+  return Option.isSome(saved) ? saved.value : "Unreadable" as const
 }
 
-effect function forgetCommand(binding: CommandBinding) {
+export effect function pendingCommand() {
+  const slot = try commandSlot()
+  return slot === "Unreadable" ? undefined : slot
+}
+
+export effect function planCommandHeld(credentialId: string) {
+  const slot = try commandSlot()
+  return slot === "Unreadable" || slot?.owner === credentialId
+}
+
+export effect function rememberCommand(binding: CommandBinding) {
+  if ((try commandSlot()) !== undefined) return false
+  const storage = try KeyValueStore.KeyValueStore
+  return try contained(storage.set(planCommandKey, JSON.stringify(binding)), "retaining the exact plan command")
+}
+
+export effect function forgetCommand(binding: CommandBinding) {
   const storage = try KeyValueStore.KeyValueStore
   const previous = try pendingCommand()
   if (previous?.owner === binding.owner && previous.commandId === binding.commandId) try ignore(storage.remove(planCommandKey))
@@ -98,12 +120,16 @@ export effect function bindPlanChanges(owner: CloudProfile): void!!(Change.Machi
   const machine = try Change.Machine
   const shelf = try ChangeReviewPort
   try (try AccountWrites).admission.withPermits(1)(effect {
-    const recorded = storage.get(billingAuthorityKey) catch () => undefined
-    if (recorded === buyer.credentialId) return
+    const recorded = try exit(storage.get(billingAuthorityKey))
+    if (Exit.isFailure(recorded) || recorded.value === buyer.credentialId) return
+    const previous = try commandSlot()
+    if (previous === "Unreadable") return
     try (try BillingSession).retire()
     try shelf.set({})
-    try ignore(storage.remove(planCommandKey))
-    try contained(machine.send({ type: "reset", signIn: signInOf(buyer) }), "binding plan changes to the signed-in owner")
+    if (previous?.owner !== buyer.credentialId) {
+      if (previous !== undefined) try forgetCommand(previous)
+      try contained(machine.send({ type: "reset", signIn: signInOf(buyer) }), "binding plan changes to the signed-in owner")
+    }
     try ignore(storage.set(billingAuthorityKey, buyer.credentialId))
   })
 }
@@ -116,12 +142,12 @@ export effect function changeIsOpen(): boolean!!Change.Machine {
 
 // spec/app/account/billing.md, "Only the signed-in owner can open the billing portal for an eligible account"
 export effect function manageSubscription(buyer: Buyer, subscription: SnapshotSubscription, ticket: number): boolean!!Inputs {
-  if (!(try accountIsInFront)) return false
+  if (!(try reviewing)) return false
   return try (try AccountWrites).admission.withPermits(1)(effect {
     if ((try holdingAccount()) || (try changeIsOpen()) || !(try liveSelection({ buyer, subscription }))) return false
     const machine = try Billing.Machine
     const state = try machine.get()
-    if (state.offers.status !== "Loaded" || state.offers.ticket !== ticket || !(try accountIsInFront)) return false
+    if (state.offers.status !== "Loaded" || state.offers.ticket !== ticket || !(try reviewing)) return false
     return try contained(machine.send({ type: "manageBilling", signIn: signInOf(buyer), origin: "ByOwner",
       elsewhere: false, eligible: true, now: untimed }), "opening subscription billing")
   })
@@ -130,17 +156,17 @@ export effect function manageSubscription(buyer: Buyer, subscription: SnapshotSu
 /** Ask for fresh account proof without staging a plan change or a payment. */
 export effect function requestPortalVerification(buyer: Buyer, subscription: SnapshotSubscription) {
   const machine = try Change.Machine
-  if (!(try accountIsInFront) || (try changeIsOpen())) return
+  if (!(try reviewing) || (try changeIsOpen())) return
   try (try BillingSession).retire()
   try (try ChangeReviewPort).set({ selection: { choice: "Portal", buyer, subscription } })
   try contained(machine.send({ type: "askToVerify", member: true, authorized: false }), "confirming the portal owner")
 }
 
 /** Elect a control for the exact displayed subscription. The effect is still guarded by the server's fresh session. */
-export effect function chooseChange(choice: Choice, subscription: SnapshotSubscription): boolean!!Inputs {
+export effect function chooseChange(choice: Choice, subscription: SnapshotSubscription, displayedCredential?: string): boolean!!Inputs {
   const cloud = try Cloud
   const buyer = try reviewedBuyer(cloud)
-  if (buyer === undefined || !(try accountIsInFront)) return false
+  if (buyer === undefined || (displayedCredential !== undefined && buyer.credentialId !== displayedCredential) || !(try reviewing)) return false
   const machine = try Change.Machine
   return try (try AccountWrites).admission.withPermits(1)(effect {
     const live = try (try ChangeReviewPort).get()
@@ -148,16 +174,14 @@ export effect function chooseChange(choice: Choice, subscription: SnapshotSubscr
       try (try BillingSession).retire()
       try contained(machine.send({ type: "reset", signIn: signInOf(buyer) }), "retiring the previous plan")
     }
-    if (!(try accountIsInFront) || (try holdingAccount())) return false
-    const previousCommand = try pendingCommand()
-    if (previousCommand?.owner === buyer.credentialId) return false
+    if (!(try reviewing) || (try holdingAccount())) return false
+    if ((try planCommandHeld(buyer.credentialId))) return false
     const selection = { choice, subscription, buyer }
     if (!(try liveSelection(selection))) return false
     const shelf = try ChangeReviewPort
     const previous = try shelf.get()
-    const state = try machine.get()
     const action = directionOf(choice) ?? (choice === "Cancel" ? "cancel" : "undo")
-    if (!Change.quiet(state) || !permitsAction(subscription, action)) return false
+    if ((try changeIsOpen()) || !permitsAction(subscription, action)) return false
     try shelf.set({ selection })
     const accepted = choice === "Cancel"
       ? try contained(machine.send({ type: "askCancel", member: true, ending: subscription.cancelAtPeriodEnd, elsewhere: false }), "reviewing cancellation")
@@ -217,13 +241,18 @@ effect function submit(attempt: number): Change.Event!!(Inputs | Attempts) {
   const binding = try bindCommand(work.action, owner, key)
   const stored = try (try AccountWrites).admission.withPermits(1)(effect {
     if ((try shelf.get()).selection !== select || !Change.canConcluded(try machine.get(), attempt) ||
-        !(try accountIsInFront) || !sameBuyer(owner, try reviewedBuyer(cloud))) return false
+        !(try reviewing) || !sameBuyer(owner, try reviewedBuyer(cloud))) return false
     const storage = try KeyValueStore.KeyValueStore
     const authority = storage.get(billingAuthorityKey) catch () => undefined
-    if (authority !== owner.credentialId || (try pendingCommand()) !== undefined) return false
-    return try contained(storage.set(planCommandKey, JSON.stringify(binding)), "retaining the exact plan command")
+    return authority === owner.credentialId && (try rememberCommand(binding))
   })
   if (!stored) return missing
+  const authorized = try (try BillingSession).authorized(owner)
+  if (!authorized || (try shelf.get()).selection !== select || !Change.canConcluded(try machine.get(), attempt) ||
+      !(try reviewing) || (work.action.tag === "Change" && work.action.quote.answer.review.expiresAt <= (try Clock.currentTimeMillis))) {
+    try (try AccountWrites).admission.withPermits(1)(forgetCommand(binding))
+    return authorized ? missing : { ...missing, result: "NotAuthorized" }
+  }
   const verdict = try sendPlanAction((request) => cloud.callBillingFor(request, owner.credentialId), work.action, key, binding)
   const after = try reviewedBuyer(cloud)
   const current = try machine.get()
@@ -241,46 +270,76 @@ effect function submit(attempt: number): Change.Event!!(Inputs | Attempts) {
   return { type: "concluded", attempt, result: verdict.result }
 }
 
+export interface PlanDecision {
+  readonly view: ChangeReview
+  readonly kind: "change" | "leave"
+  readonly shown: number
+}
+
+function stillShown(decision: PlanDecision, state: Change.Change): boolean {
+  const question = state[decision.kind]
+  return question.showing && question.shown === decision.shown && question.revision === decision.shown
+}
+
+export effect function dismissReviewedChange(decision: PlanDecision): boolean!!(Change.Machine | ChangeReviewPort | AccountWrites) {
+  return try (try AccountWrites).admission.withPermits(1)(effect {
+    if ((try (try ChangeReviewPort).get()) !== decision.view) return false
+    const machine = try Change.Machine
+    const event: Change.Event = decision.kind === "leave" ? { type: "keepCancelling" } : { type: "notNow" }
+    return try contained(machine.send(event, (live) => stillShown(decision, live)), "dismissing the displayed plan review")
+  })
+}
+
 /** Take the exact review once, before it expires and while its owner is still in Account. */
-export effect function confirmReviewedChange(): boolean!!Inputs {
+export effect function confirmReviewedChange(decision: PlanDecision): boolean!!Inputs {
   return try (try AccountWrites).admission.withPermits(1)(effect {
     const machine = try Change.Machine
     const shelf = try ChangeReviewPort
-    const view = try shelf.get()
+    const view = decision.view
     const selected = view.selection
-    if (selected === undefined || (try holdingAccount()) || !(try liveSelection(selected))) return false
-    const state = try machine.get()
+    if (selected === undefined || (try shelf.get()) !== view || (selected.choice === "Cancel") !== (decision.kind === "leave")
+      || !stillShown(decision, try machine.get()) || (try holdingAccount()) || !(try liveSelection(selected))) return false
     const { subscription, buyer } = selected
     const authorized = try (try BillingSession).authorized(buyer)
+    const catalogTicket = (try (try Billing.Machine).get()).offers.ticket
+    const now = try Clock.currentTimeMillis
+    const state = try machine.get()
+    if ((try shelf.get()) !== view || !stillShown(decision, state) || !(try reviewing)) return false
+    const current = (live: Change.Change) => stillShown(decision, live)
     if (!authorized) {
-      if (Change.canNotNow(state)) try ignore(machine.send({ type: "notNow" }))
-      if (Change.canKeepCancelling(state)) try ignore(machine.send({ type: "keepCancelling" }))
+      const event: Change.Event = decision.kind === "leave" ? { type: "keepCancelling" } : { type: "notNow" }
+      if (!(try contained(machine.send(event, current), "retiring the expired plan review"))) return false
       try shelf.set({ selection: selected })
       return try contained(machine.send({ type: "askToVerify", member: true, authorized: false }), "reconfirming the plan owner")
     }
-    if (selected.choice === "Cancel" && Change.canCancelPlan(state, subscription.revision, authorized)) {
-      try shelf.stage({ attempt: state.attempt.id + 1, action: { tag: "Cancel", subscription, buyer } })
-      return try contained(machine.send({ type: "cancelPlan", revision: subscription.revision, authorized }), "canceling the reviewed plan at period end")
+    const attempt = state.attempt.id + 1
+    let event: Change.Event
+    if (decision.kind === "leave") {
+      if (!Change.canCancelPlan(state, subscription.revision, authorized)) return false
+      try shelf.stage({ attempt, action: { tag: "Cancel", subscription, buyer } })
+      event = { type: "cancelPlan", revision: subscription.revision, authorized }
+    } else {
+      if (view.quote === undefined || !sameBuyer(view.quote.buyer, buyer) || !Change.canConfirmChange(state, now, authorized)) return false
+      try shelf.stage({ attempt, action: { tag: "Change", quote: view.quote }, catalogTicket })
+      event = { type: "confirmChange", now: untimed, authorized }
     }
-    const now = try Clock.currentTimeMillis
-    if (view.quote === undefined || !sameBuyer(view.quote.buyer, buyer) || !Change.canConfirmChange(state, now, authorized)) return false
-    const catalogTicket = (try (try Billing.Machine).get()).offers.ticket
-    try shelf.stage({ attempt: state.attempt.id + 1, action: { tag: "Change", quote: view.quote }, catalogTicket })
-    return try contained(machine.send({ type: "confirmChange", now: untimed, authorized }), "confirming the exact quote")
+    const accepted = try contained(machine.send(event, current), "confirming the displayed plan review")
+    if (!accepted) try shelf.take(attempt)
+    return accepted
   })
 }
 
 export effect function beginBillingVerification(): BillingVerification!!Inputs {
   const selected = (try (try ChangeReviewPort).get()).selection
   const state = try (try Change.Machine).get()
-  return selected === undefined || state.notice !== "ConfirmItIsYou" || !(try accountIsInFront) ? { tag: "Unavailable" }
+  return selected === undefined || state.notice !== "ConfirmItIsYou" || !(try reviewing) ? { tag: "Unavailable" }
     : try (try BillingSession).email(selected.buyer)
 }
 
 export effect function sendBillingFactor(): boolean!!Inputs {
   const selected = (try (try ChangeReviewPort).get()).selection
   const state = try (try Change.Machine).get()
-  return selected !== undefined && state.notice === "ConfirmItIsYou" && (try accountIsInFront) && (try (try BillingSession).sendSms(selected.buyer))
+  return selected !== undefined && state.notice === "ConfirmItIsYou" && (try reviewing) && (try (try BillingSession).sendSms(selected.buyer))
 }
 
 export effect function leaveBillingVerification(): void!!Inputs {
@@ -293,7 +352,7 @@ export effect function leaveBillingVerification(): void!!Inputs {
 export effect function settleBillingVerification(typed: string, factor?: "sms" | "totp"): BillingVerification!!Inputs {
   const shelf = try ChangeReviewPort
   const selected = (try shelf.get()).selection
-  if (selected === undefined || (try (try Change.Machine).get()).notice !== "ConfirmItIsYou" || !(try accountIsInFront)) return { tag: "Unavailable" }
+  if (selected === undefined || (try (try Change.Machine).get()).notice !== "ConfirmItIsYou" || !(try reviewing)) return { tag: "Unavailable" }
   const result = try (try BillingSession).verify(selected.buyer, typed, factor)
   if (result.tag !== "Verified") return result
   return try (try AccountWrites).admission.withPermits(1)(effect {
@@ -323,7 +382,7 @@ export effect function payInvoice(attempt: number, ticket?: number): void!!Input
     const payment = view.payment
     const change = try (try Change.Machine).get()
     if (!payment || change.attempt.id !== attempt || (!change.unsettled && change.notice !== "FinishPayment")
-        || (ticket === undefined && payment.visit !== undefined) || !(try accountIsInFront) || (try holdingAccount())) return
+        || (ticket === undefined && payment.visit !== undefined) || !(try reviewing) || (try holdingAccount())) return
     const billing = try Billing.Machine
     const state = try billing.get()
     if (state.offers.status !== "Loaded" || state.offers.ticket !== (ticket ?? payment.ticket)
@@ -351,7 +410,7 @@ export effect function openPlanInvoice(visit: number, displayed: () => boolean):
     const current = effect {
       const binding = try pendingCommand()
       return binding?.owner === buyer.credentialId && matchesCommand(command, binding) &&
-        sameBuyer(buyer, try reviewedBuyer(cloud)) && (try accountIsInFront) &&
+        sameBuyer(buyer, try reviewedBuyer(cloud)) && (try reviewing) &&
         (try shelf.get()).payment === payment && (try active) && displayed()
     }
     if (!(try current)) return false
@@ -364,8 +423,8 @@ export effect function openPlanInvoice(visit: number, displayed: () => boolean):
 }
 
 /** Check the exact retained request through the owner's read-only command history. */
-export effect function checkPlanChange(refresh: () => void, fromOwner?: Buyer) {
-  if (!(try accountIsInFront)) return
+export effect function checkPlanChange(refresh?: () => void, fromOwner?: Buyer) {
+  if (!(try reviewing)) return
   const model = try Change.Machine
   const state = try model.get()
   if (!state.unsettled && state.notice !== "FinishPayment") return
@@ -379,7 +438,7 @@ export effect function checkPlanChange(refresh: () => void, fromOwner?: Buyer) {
   let command: SubscriptionCommand | undefined
   for (let index = 0; index < 10; index++) {
     const page = tryPromise((signal) => client.subscriptionCommands({ limit: 100, ...(cursor === undefined ? {} : { cursor }) }, { signal })) catch () => undefined
-    if (page === undefined || !(try accountIsInFront) || !sameBuyer(buyer, try reviewedBuyer(cloud))) return
+    if (page === undefined || !(try reviewing) || !sameBuyer(buyer, try reviewedBuyer(cloud))) return
     command = page.items.find((entry) => matchesCommand(entry, binding))
     if (command !== undefined || page.nextCursor === null || page.nextCursor === cursor) break
     cursor = page.nextCursor
@@ -390,24 +449,26 @@ export effect function checkPlanChange(refresh: () => void, fromOwner?: Buyer) {
     try (try AccountWrites).admission.withPermits(1)(effect {
       const saved = try pendingCommand()
       if (saved?.owner !== binding.owner || saved.commandId !== binding.commandId ||
-          !(try accountIsInFront) || !sameBuyer(buyer, try reviewedBuyer(cloud))) return
+          !sameBuyer(buyer, try reviewedBuyer(cloud)) || !(try reviewing) || (try model.get()).attempt.id !== state.attempt.id) return
       const shelf = try ChangeReviewPort
       const view = try shelf.get()
       if (view.payment && sameBuyer(buyer, view.payment.buyer) && matchesCommand(view.payment.command, binding)) return
       try shelf.set({ ...view, payment: { buyer, command: payment } })
-      try sync(refresh)
+      if (refresh) try sync(refresh)
     })
     return
   }
   if (command.status !== "succeeded" && command.status !== "rejected") return
+  if (command.status === "succeeded" && (command.resultRevision ?? 0) <= binding.expectedRevision) return
   const snapshot = tryPromise((signal) => client.snapshot({ signal })) catch () => undefined
   if (snapshot?.account.status !== "active" || snapshot.subscription?.id !== binding.subscriptionId ||
       snapshot.subscription.revision < (command.resultRevision ?? binding.expectedRevision)) return
   try (try AccountWrites).admission.withPermits(1)(effect {
     const saved = try pendingCommand()
     if (saved?.owner !== binding.owner || saved.commandId !== binding.commandId ||
-        !(try accountIsInFront) || !sameBuyer(buyer, try reviewedBuyer(cloud))) return
+        !sameBuyer(buyer, try reviewedBuyer(cloud)) || !(try reviewing)) return
     const now = try model.get()
+    if (now.attempt.id !== state.attempt.id || (!now.unsettled && now.notice !== "FinishPayment")) return
     if (Change.canPlanAnswered(now)) try contained(model.send({ type: "planAnswered" }), "reconciling the plan command")
     if (now.notice === "FinishPayment" || now.notice === "OutcomeUnknown") {
       try contained(model.send({ type: "dismissNotice" }), "retiring the settled plan action")
@@ -417,7 +478,7 @@ export effect function checkPlanChange(refresh: () => void, fromOwner?: Buyer) {
     try shelf.set(selection === undefined ? {} : { selection })
     try forgetCommand(binding)
   })
-  try sync(refresh)
+  if (refresh) try sync(refresh)
 }
 
 function effects(refresh: () => void) {
@@ -432,13 +493,15 @@ function effects(refresh: () => void) {
   }
 }
 
+export const quoteTimers = (state: Change.Change) => state.step === "Quoted"
+  ? [due<Change.Event, []>("quote-expiry", state.quoteEnds, { type: "notNow" })]
+  : []
+
 export function managePlan(refresh: () => void) {
   return Layer.provideMerge(reacting(Change, {
     keep: 1,
     open: [{ type: "restart" }],
-    timers: (state) => state.step === "Quoted"
-      ? [due<Change.Event, []>("quote-expiry", state.quoteEnds, { type: "notNow" })]
-      : [],
+    timers: quoteTimers,
     carry: effects(refresh),
-  }), Layer.merge(changeWords, billingSession))
+  }), Layer.merge(changeWords, billingSession(accountIsInFront)))
 }

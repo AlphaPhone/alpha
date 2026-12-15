@@ -50,6 +50,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -62,7 +63,10 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private val custody = probe.alertSession
     val visits = MapsVisits({ sessions.value }, { custody.value?.ownerScope })
     private fun current() = visits.workIsCurrent()
-    private val remote = HybridMapsRemoteService(AndroidMapsPlatformBrokerProbe(application, ::current), isCurrent = ::current)
+    private val remote = HybridMapsRemoteService(
+        AndroidMapsPlatformBrokerProbe(application, ::current), elapsedMs = SystemClock::elapsedRealtime, isCurrent = ::current,
+    )
+    val cloudWait = remote.cloudWait
     val store = MapsStore(
         remote, SqliteSavedPlacesPersistence(database),
         elapsedMs = SystemClock::elapsedRealtime, cancelFinder = ::cancelFinder,
@@ -91,6 +95,14 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
+            cloudWait.collectLatest { wait ->
+                if (wait != null) {
+                    delay((wait.untilElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                    remote.expireWait()
+                }
+            }
+        }
+        viewModelScope.launch {
             combine(sessions, custody) { _, _ -> Unit }.collect { refreshOwner() }
         }
         viewModelScope.launch {
@@ -110,7 +122,9 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     private fun refreshOwner(leaving: Boolean = false) {
         val running = scope != null
         val guiding = store.uiState.value.isNavigating
+        val owner = visits.current.value.owner
         if (!visits.refresh(store, leaving) { stopWork() }) return
+        if (owner != visits.current.value.owner) remote.forgetAccount()
         speech.close()
         pendingGuide = null
         arrival?.clearArrival()
@@ -123,6 +137,7 @@ internal class MapsTask(application: Application) : AndroidViewModel(application
     }
 
     fun start() {
+        remote.expireWait()
         binding = runCatching { probe.tryBind({}, {}) }.getOrDefault(false)
         refreshOwner()
         if (scope == null) startWork() else tiles.start()
@@ -575,6 +590,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     store.uiState.value.let { it.activeRoute === shownRoute && it.isNavigating }
                 MapsScreen(
                     uiState = uiState,
+                    cloudWait = task.cloudWait.collectAsState().value,
                     announceStatus = foreground() && editor == null && !uiState.googleMapMissing,
                     tileLoader = task.tiles,
                     placements = placements,

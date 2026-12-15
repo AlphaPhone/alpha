@@ -118,16 +118,16 @@ public final class AlphaLocalAgentRunner {
   enum LaunchReason { START, RESTART, PREFERENCES }
 
   // A queued replacement must be identifiable before the serial worker picks it up.
+  // spec/app/account/provider.md, "A key is secret, and what the page asks of the phone names the revision it was made on"
   record LaunchInputs(Map<String, String> environment, AgentConfig.GoogleConsent consent,
-                      AlphaDirectConfigStore.LlmConfig directLlm, Map<String, String> secrets) {
+                      AlphaDirectConfigStore.LlmConfig directLlm) {
     @Override public String toString() { return "LaunchInputs[redacted]"; }
   }
-  private static final LaunchInputs EMPTY_LAUNCH = new LaunchInputs(Map.of(), null, null, Map.of());
+  private static final LaunchInputs EMPTY_LAUNCH = new LaunchInputs(Map.of(), null, null);
   private volatile LaunchInputs requested = EMPTY_LAUNCH;
   private volatile String activeMode = "local";
   private volatile long activeDirectLlmVersion;
   private volatile long servingDirectEpoch;
-  private volatile long activeDirectVoiceUpdatedAtMs;
   private int restartAttempt;
   private volatile AlphaAgentCredentials.Owner activeOwner;
   private volatile AlphaAgentCredentials.Owner publishedOwner;
@@ -233,11 +233,6 @@ public final class AlphaLocalAgentRunner {
     return activeDirectLlmVersion;
   }
 
-  /** Returns the direct voice configuration timestamp currently configured for this runner, or 0 when unset. */
-  public long activeDirectVoiceUpdatedAtMs() {
-    return activeDirectVoiceUpdatedAtMs;
-  }
-
   /** Returns the {@code ElizaAgent.getStatus()} JSON snapshot for the local runner. */
   public JSONObject statusJson() {
     Status current = status;
@@ -278,58 +273,32 @@ public final class AlphaLocalAgentRunner {
 
   /** Starts the local Node 26 agent if not already starting or running. */
   public void start(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
-    start(environment, consent, null, Map.of(), 0L);
-  }
-
-  /** Starts the local Node 26 agent with optional BYOK own-key LLM credentials and memory-only secret env. */
-  public void start(
-    Map<String, String> environment,
-    AgentConfig.GoogleConsent consent,
-    AlphaDirectConfigStore.LlmConfig directLlm,
-    Map<String, String> secretEnv,
-    long directVoiceUpdatedAtMs
-  ) {
-    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, LaunchReason.START);
+    requestLaunch(environment, consent, null, LaunchReason.START);
   }
 
   /** Restarts the local Node 26 agent with updated environment and consent. */
   public void restart(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
-    restart(environment, consent, null, Map.of(), 0L);
-  }
-
-  /** Restarts the local Node 26 agent with updated environment, consent, BYOK own-key credentials, and secret env. */
-  public void restart(
-    Map<String, String> environment,
-    AgentConfig.GoogleConsent consent,
-    AlphaDirectConfigStore.LlmConfig directLlm,
-    Map<String, String> secretEnv,
-    long directVoiceUpdatedAtMs
-  ) {
-    requestLaunch(environment, consent, directLlm, secretEnv, directVoiceUpdatedAtMs, LaunchReason.RESTART);
+    requestLaunch(environment, consent, null, LaunchReason.RESTART);
   }
 
   void requestLaunch(
     Map<String, String> environment,
     AgentConfig.GoogleConsent consent,
     AlphaDirectConfigStore.LlmConfig directLlm,
-    Map<String, String> secretEnv,
-    long directVoiceUpdatedAtMs,
     LaunchReason reason
   ) {
     var owner = AlphaAgentCredentials.owner(appContext);
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
-    Map<String, String> secretCopy = secretEnv == null ? Map.of() : Map.copyOf(secretEnv);
     AlphaDirectConfigStore.LlmConfig activeDirect = directLlm != null && directLlm.isUsable() ? directLlm : null;
-    var inputs = new LaunchInputs(envCopy, consent, activeDirect, secretCopy);
+    var inputs = new LaunchInputs(envCopy, consent, activeDirect);
     synchronized (lifecycleLock) {
       if (reason == LaunchReason.START && (status.phase() == Phase.STARTING || status.phase() == Phase.RUNNING)
         && Objects.equals(activeOwner, owner)) return;
       if (reason == LaunchReason.PREFERENCES && status.phase() == Phase.STARTING && matchesOwner(owner)
-          && activeDirectVoiceUpdatedAtMs == directVoiceUpdatedAtMs && inputs.equals(requested)) return;
+          && inputs.equals(requested)) return;
       activeOwner = owner;
       activeMode = activeDirect != null ? "own-key" : "local";
       activeDirectLlmVersion = activeDirect != null ? activeDirect.version() : 0L;
-      activeDirectVoiceUpdatedAtMs = directVoiceUpdatedAtMs;
       long targetEpoch = beginLaunch(true);
       requested = inputs;
       serial.execute(() -> {
@@ -337,7 +306,7 @@ public final class AlphaLocalAgentRunner {
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();
-        launchLocked(targetEpoch, envCopy, consent, activeDirect, secretCopy);
+        launchLocked(targetEpoch, inputs);
       });
     }
   }
@@ -351,7 +320,6 @@ public final class AlphaLocalAgentRunner {
       activeOwner = null;
       activeMode = "local";
       activeDirectLlmVersion = 0L;
-      activeDirectVoiceUpdatedAtMs = 0L;
       status = STOPPED;
       requested = EMPTY_LAUNCH;
       publishedOwner = null;
@@ -437,13 +405,10 @@ public final class AlphaLocalAgentRunner {
     AlphaAgentService.retireStaleBridges();
   }
 
-  private void launchLocked(
-    long epoch,
-    Map<String, String> environment,
-    AgentConfig.GoogleConsent consent,
-    AlphaDirectConfigStore.LlmConfig directLlm,
-    Map<String, String> secretEnv
-  ) {
+  private void launchLocked(long epoch, LaunchInputs inputs) {
+    var environment = inputs.environment();
+    var consent = inputs.consent();
+    var directLlm = inputs.directLlm();
     if (status.epoch() != epoch) return;
     try {
       RuntimeUpdatePause.beforeStart();
@@ -547,13 +512,6 @@ public final class AlphaLocalAgentRunner {
       procEnv.put("TMPDIR", tmpDir.toAbsolutePath().toString());
       procEnv.put("ELIZA_STATE_DIR", stateDir.toAbsolutePath().toString());
       procEnv.putAll(processEnvironment);
-      if (secretEnv != null) {
-        for (Map.Entry<String, String> entry : secretEnv.entrySet()) {
-          if (entry.getKey() != null && entry.getValue() != null && !entry.getKey().isEmpty()) {
-            procEnv.put(entry.getKey(), entry.getValue());
-          }
-        }
-      }
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
       if (status.epoch() != epoch) return;
@@ -750,7 +708,7 @@ public final class AlphaLocalAgentRunner {
           inputs = requested;
           next = beginLaunch(false);
         }
-        launchLocked(next, inputs.environment(), inputs.consent(), inputs.directLlm(), inputs.secrets());
+        launchLocked(next, inputs);
       }, RESTART_DELAYS_MS[restartAttempt++], TimeUnit.MILLISECONDS);
     }
   }

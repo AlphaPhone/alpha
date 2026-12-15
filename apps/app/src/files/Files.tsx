@@ -18,7 +18,7 @@ import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/
 import { Time } from "../runtime/index.vibe";
 import { Handles } from "./handles.vibe";
 import { changedOn, folderLocation, itemCount, parentPath, sized, validFileName } from "./entries.vibe";
-import { CategoryGroups } from "./category.vibe";
+import { type CategoryGroup, CategoryGroups } from "./category.vibe";
 import { Machine as PreviewMachine } from "../../gen/app__files__preview.effect.vibe";
 import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe";
@@ -37,7 +37,7 @@ import { fileRowHeld, moveDestinationParent, selectListedFile } from "./files.vi
 import { type scan, startScan } from "./scan.vibe";
 import { scanDocumentLayer, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
-import { bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
@@ -429,7 +429,9 @@ function folderListingVisit(state: FilesState): string | undefined {
 }
 
 function emptySelectionFolderVisit(state: FilesState): string | undefined {
-  return !state.handed && backLayer(state) === "UpLayer" && settledLibrary(state) ? folderListingVisit(state) : undefined;
+  const layer = backLayer(state);
+  const volume = layer === "TopLayer" && state.trail.length === 1 && !state.partial;
+  return !state.handed && (layer === "UpLayer" || volume) && settledLibrary(state) ? folderListingVisit(state) : undefined;
 }
 
 function bindListingDisplay({ element, runtime, currentLibrary, source, change }: {
@@ -525,7 +527,10 @@ interface ListingProps {
   readonly folderNavigation?: { readonly library: RefObject<HTMLDivElement | null>; readonly visit: string; readonly standalone: boolean };
 }
 
-type ListedOpen = Extract<FilesEvent, { type: "openFolder" | "view" }>;
+type ListedSource = Pick<ListingProps, "runtime" | "state" | "folderNavigation">;
+type ListedOpen =
+  | { readonly item: Item; readonly action: Extract<FilesEvent, { type: "openFolder" | "view" }> }
+  | { readonly group: CategoryGroup; readonly action: Extract<FilesEvent, { type: "openCategoryGroup" }> };
 const maxListedPosition = 999_999_999;
 const listedPreviewNames = {
   Pdf: { name: "PDF", layer: "files-preview" },
@@ -535,11 +540,16 @@ const listedPreviewNames = {
 } satisfies Record<ListedPreviewKind, { readonly name: string; readonly layer: string }>;
 
 const listedPresses = new WeakMap<HTMLButtonElement, () => Promise<void>>();
+const noGroups: readonly CategoryGroup[] = [];
 
-function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: Pick<ListingProps, "runtime" | "state" | "folderNavigation">,
-  item: Item, position: number, open: ListedOpen) {
+function readGroups(runtime: FilesProps["runtime"], ticket: number) {
+  return runtime.runSync(Effect.flatMap(CategoryGroups, (groups) => groups.read(ticket)));
+}
+
+function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: ListedSource, position: number, target: ListedOpen) {
   if (folderNavigation === undefined) return undefined;
-  const { library, visit } = folderNavigation;
+  const { library, visit, standalone } = folderNavigation;
+  const open = target.action;
   const source = library.current;
   const listing = button.closest("[data-alpha-files-layout]");
   const row = button.closest("[data-alpha-thin-row]");
@@ -547,13 +557,17 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
   const current = (live: FilesState) => library.current === source && source.contains(listing)
     && listing.contains(button) && row.contains(button) && !button.disabled && !isScreenTargetProtected(button)
     && source.dataset.alphaFilesNavigation === visit && libraryVisit(live) === visit
-    && !live.inCategory && !live.handed && !live.partial && settledLibrary(live)
+    && !live.handed && !live.partial && settledLibrary(live)
     && live.items === state.items && live.layout === state.layout && sortSetting(live) === sortSetting(state)
-    && orderItems(live.items, live)[position] === item && thinScreenRowAt(listing, row, position)
+    && ("group" in target
+      ? grouped(live) && displaysListing(listing, live) && readGroups(runtime, live.listing.ticket)[position] === target.group
+      : !live.inCategory && orderItems(live.items, live)[position] === target.item)
+    && thinScreenRowAt(listing, row, position)
     && enabled(live, open, "Owner");
   const before = readFilesState(runtime);
   if (!current(before)) return undefined;
   if (open.type === "view") {
+    const item = open.file;
     const kind = item.kind;
     if (!isListedPreviewKind(kind)) return undefined;
     let viewer: number | undefined;
@@ -581,21 +595,46 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
       accepted = Exit.isSuccess(result);
     },
     arrived(anchor: Element) {
-      if (!accepted || anchor !== source || anchor !== library.current
-        || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
+      if (!accepted || source !== library.current || (standalone ? anchor !== source : !anchor.contains(source))
+        || source.dataset.alphaFilesNavigation !== destination) return false;
       const after = readFilesState(runtime);
-      return settledLibrary(after) && libraryVisit(after) === destination;
+      return settledLibrary(after) && libraryVisit(after) === destination
+        && (open.type !== "openCategoryGroup" || (!after.partial
+          && source.querySelector('nav[aria-label="Folder path"] > [aria-current="location"]') !== null));
     },
   };
 }
 
-function bindListedOpen(button: HTMLButtonElement, props: ListingProps, item: Item, position: number, open: ListedOpen) {
+function bindListedOpen(button: HTMLButtonElement, props: ListedSource, position: number, target: ListedOpen) {
+  if (!props.folderNavigation) return undefined;
+  if (!props.folderNavigation.standalone) return bindScreenControlVisit(button, props.folderNavigation);
+  const source = "group" in target ? props.folderNavigation
+    : JSON.stringify([props.folderNavigation.visit, props.state.layout, sortSetting(props.state), position, target.item.id, target.item.revision]);
   return thinScreenDestination(button, () => {
-    const pending = captureListedOpen(button, props, item, position, open);
+    const pending = captureListedOpen(button, props, position, target);
     if (pending === undefined) return undefined;
     listedPresses.set(button, () => pending.open());
     return (anchor) => pending.arrived(anchor);
-  }, JSON.stringify([props.folderNavigation?.visit, props.state.layout, sortSetting(props.state), position, item.id, item.revision]), "read");
+  }, source, "read");
+}
+
+function listedClick(props: ListedSource, position: number, target: ListedOpen | undefined, owner: () => void): ComponentProps<typeof FilesRow>["onClick"] {
+  return (event) => {
+    const button = event.currentTarget;
+    const prepared = event.isTrusted ? undefined : listedPresses.get(button);
+    listedPresses.delete(button);
+    if (prepared !== undefined) { void prepared(); return; }
+    if (target !== undefined && claimScreenPress(button, async () => {
+      const pending = captureListedOpen(button, props, position, target);
+      if (pending === undefined) return false;
+      await pending.open();
+      return { destination: "same-view", confirmed: () => {
+        const shown = seeScreen(button.ownerDocument)?.root;
+        return shown !== undefined && pending.arrived(shown);
+      } };
+    })) return;
+    owner();
+  };
 }
 
 /** What a folder or category lists, re-rendered only when the listing, the marks or the machine change, never for a draft or a dialog of Files. */
@@ -622,24 +661,9 @@ const Listing = memo(function Listing(props: ListingProps) {
           : action.type === "view" && isListedPreviewKind(item.kind) ? listedPreviewNames[item.kind] : undefined;
         const offered = folderNavigation !== undefined && position < maxListedPosition && canClick
           && (folderNavigation.standalone || privateMedia) && listedTarget !== undefined && action.type !== "toggle"
-          ? { action, target: listedTarget } : undefined;
+          ? { item, action, target: listedTarget } : undefined;
         const label = offered === undefined ? undefined : `Open ${offered.target.name} in position ${position + 1}`;
-        const onClick: ComponentProps<typeof FilesRow>["onClick"] = canClick ? (event) => {
-          const button = event.currentTarget;
-          const prepared = event.isTrusted ? undefined : listedPresses.get(button);
-          listedPresses.delete(button);
-          if (prepared !== undefined) { void prepared(); return; }
-          if (offered !== undefined && claimScreenPress(button, async () => {
-            const pending = captureListedOpen(button, props, item, position, offered.action);
-            if (pending === undefined) return false;
-            await pending.open();
-            return { destination: "same-view", confirmed: () => {
-              const shown = seeScreen(button.ownerDocument)?.root;
-              return shown !== undefined && pending.arrived(shown);
-            } };
-          })) return;
-          tell(action);
-        } : undefined;
+        const onClick = canClick ? listedClick(props, position, offered, () => tell(action)) : undefined;
         return (
           <div key={item.id} data-alpha-thin-row={folderNavigation === undefined ? undefined : ""} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
             <FilesRow
@@ -651,7 +675,7 @@ const Listing = memo(function Listing(props: ListingProps) {
               data-screen-fully-visible={offered === undefined ? undefined : ""}
               data-screen-press-receipt={offered !== undefined && !folderNavigation?.standalone ? "" : undefined}
               data-alpha-thin-control={offered?.target.layer}
-              ref={offered === undefined || !folderNavigation?.standalone ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, item, position, offered.action)}
+              ref={offered === undefined || !folderNavigation?.standalone ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, position, offered)}
               withholdDetails={privateMedia}
               name={item.name}
               detail={detail}
@@ -1045,7 +1069,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
   readonly state: FilesState;
   readonly shown: ReturnType<typeof browse>;
   readonly groupedCategory: boolean;
-  readonly folderGroups: ReadonlyArray<{ readonly folder: string; readonly name: string; readonly count: number; readonly trail: readonly number[] }>;
+  readonly folderGroups: readonly CategoryGroup[];
   readonly CategoryIcon: LucideIcon;
   readonly category: string | undefined;
   readonly grid: boolean;
@@ -1060,6 +1084,7 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
   readonly tell: (event: FilesEvent) => void;
   readonly folderNavigation?: ListingProps["folderNavigation"];
 }) {
+  const source = { runtime, state, folderNavigation };
   return (
     <>
       {shown === "Reading" && (state.items.length === 0 || groupedCategory) && <div className="mx-2 my-2"><Spinner label="Loading" /></div>}
@@ -1068,9 +1093,18 @@ function FilesFolderContent({ runtime, state, shown, groupedCategory, folderGrou
       {shown === "Showing" && state.partial && <Alert variant="info">Partial listing</Alert>}
       {groupedCategory && folderGroups.length > 0 && (
         <div role="group" aria-label="Folders" data-alpha-files-layout={state.layout} data-alpha-files-sort={sortSetting(state)} className={grid ? "grid grid-cols-3 gap-2" : undefined}>
-          {folderGroups.map((group) => {
+          {folderGroups.map((group, position) => {
             const open = { type: "openCategoryGroup", groupTrail: [...group.trail], ticket: state.listing.ticket } satisfies FilesEvent;
-            return <FilesRow key={group.folder} layout={grid ? "tile" : "row"} name={group.name} detail={group.folder || "Internal storage"} count={String(group.count)} icon={<CategoryIcon />} aria-label={`Open ${group.name}`} disabled={!owner(open)} onClick={() => tell(open)} />;
+            const canOpen = owner(open);
+            const offered = folderNavigation && canOpen && position < maxListedPosition ? { group, action: open } : undefined;
+            return <FilesRow key={group.folder} layout={grid ? "tile" : "row"} name={group.name} detail={group.folder || "Internal storage"}
+              count={String(group.count)} icon={<CategoryIcon />} aria-label={`Open ${group.name}`} withholdDetails
+              data-alpha-thin-row="" data-alpha-thin-control={offered && "files-library"}
+              data-screen-withheld={offered ? undefined : ""} data-screen-fully-visible=""
+              data-screen-label={offered && `Open folder in position ${position + 1}`}
+              data-screen-press-receipt={offered && !folderNavigation?.standalone ? "" : undefined}
+              ref={offered === undefined ? undefined : (button) => button === null ? undefined : bindListedOpen(button, source, position, offered)}
+              disabled={!canOpen} onClick={listedClick(source, position, offered, () => tell(open))} />;
           })}
         </div>
       )}
@@ -1302,9 +1336,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const grid = state.layout === "Grid";
   const category = categories.find(([kind]) => kind === state.category)?.[1];
   const groupedCategory = grouped(state);
-  const folderGroups = groupedCategory
-    ? runtime.runSync(Effect.flatMap(CategoryGroups, (groups) => groups.read(state.listing.ticket)))
-    : [];
+  const folderGroups = groupedCategory ? readGroups(runtime, state.listing.ticket) : noGroups;
   const CategoryIcon = icons[state.category];
   const primary = state.volumes[0];
   const place = state.inCategory ? category : state.trail.length === 1 && state.trail[0] === primary?.id ? "All files" : label(state.trail.at(-1) ?? 0);
@@ -1326,10 +1358,11 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const filterVisit = libraryVisit(state);
   const unblockedLibrary = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined;
   const navigationVisit = unblockedLibrary && settledLibrary(state) ? filterVisit : undefined;
-  const listPositionVisit = !atTop && !state.inCategory && !state.handed && !state.partial ? navigationVisit : undefined;
-  const folderVisit = standalone ? listPositionVisit : undefined;
+  const listPositionVisit = !atTop && (!state.inCategory || groupedCategory) && !state.handed && !state.partial ? navigationVisit : undefined;
+  const folderVisit = standalone && !state.inCategory ? listPositionVisit : undefined;
+  const display = listingDisplayVisit(state);
   const folderNavigation = useMemo(() => listPositionVisit === undefined ? undefined
-    : { library: libraryRef, visit: listPositionVisit, standalone }, [listPositionVisit, standalone]);
+    : { library: libraryRef, visit: listPositionVisit, standalone, display, folderGroups }, [listPositionVisit, standalone, display, folderGroups]);
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
     : bindLibraryMove({ element, from: "move" in move ? move : { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
@@ -1338,7 +1371,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const listingCovered = previewing || selecting || filtering || activeNaming !== undefined;
   const listingVisit = listingCovered ? undefined : folderListingVisit(state);
   const listingRows = groupedCategory ? folderGroups.length : sorted.length;
-  const layoutVisit = !listingCovered && looked === "NoFilter" && listingRows > 0 ? listingDisplayVisit(state) : undefined;
+  const layoutVisit = !listingCovered && looked === "NoFilter" && listingRows > 0 ? display : undefined;
   const sortVisit = looked === "NoFilter" ? listingVisit : undefined;
   const clearFilter = { type: "clearFilter" } as const;
   const filterTicket = appliedFilterTicket(state);

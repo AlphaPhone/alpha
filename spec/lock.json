@@ -376,13 +376,13 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "d8f485c92dc3",
-        "d667138a8ed9",
+        "2e7af945b8e2",
+        "e0091d035fda",
         "73ac10d3fcc8"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
         "4a0939fc03b3",
-        "d9d607fdaaf1"
+        "78bf32755ef1"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
         "22609fd5abbf",
@@ -539,12 +539,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "ee1f348f8c38"
+        "754e7345dd00"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -4463,7 +4463,7 @@
         "9d0d4509e415"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "af368d5ba162",
+        "849fb87b3ce9",
         "66443768ff3e",
         "e74ec73b2f8e"
       ],
@@ -5656,7 +5656,7 @@
         "6884f3ebeda6"
       ],
       "Story: Find in page / The find bar opens over a shown page": [
-        "a261cbd438aa",
+        "7b84f900d877",
         "feda9a319979",
         "c289fc6df7fa"
       ],
@@ -12035,7 +12035,7 @@
         "76fa8075f95c"
       ],
       "Story: Edit Home / A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read": [
-        "1de4f94d2696",
+        "42d450e6ee81",
         "412c177beb56",
         "51fae1bd4f13"
       ],
@@ -12104,8 +12104,8 @@
         "a421ca19984b"
       ],
       "Story: What Alpha's agent may do on Home / The agent cannot choose an app, open the shade, or rearrange Home on its own": [
-        "da6901d0c23e",
-        "2ee3379283d2",
+        "321047cf482e",
+        "8d0b61903e78",
         "fd73832c1caa"
       ]
     },
@@ -13357,7 +13357,7 @@
         "e1aa80b1a76e"
       ],
       "Story: See my mail / Back from a search shows its folder without the search, before Back leaves Inbox": [
-        "74c97edb8f7e",
+        "8b5d20a62aa1",
         "59f9744febd9",
         "1ed73edc2950"
       ],
@@ -14257,7 +14257,7 @@
         "e77300cbc3f8"
       ],
       "Story: Serve Maps through my cloud account / A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": [
-        "b4667cd337fc",
+        "047b6ff6c50f",
         "d5f8d510f57d",
         "5f6911792742"
       ],
@@ -14460,7 +14460,7 @@
         "c85f816af9d7"
       ],
       "Story: Show the right copyright for the map I am looking at / The credits panel opens from the badge or the information button of a drawn surface": [
-        "b4dd1a3b79ec",
+        "1745518c113c",
         "1cd1631a46fd",
         "c85f816af9d7"
       ]
@@ -15835,7 +15835,7 @@
         "0f701c473010"
       ],
       "Story: Write a note / The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background": [
-        "68b9154c64c8",
+        "8704b3296ec2",
         "8024fe81efa2",
         "aac42e97a09e"
       ],
@@ -16115,7 +16115,7 @@
         "830ce7273a8b"
       ],
       "## Story: Open a note": [
-        "8fdd945b3ebb"
+        "1863428d3af0"
       ],
       "Story: Open a note / The owner opens a note the list shows, when nothing else of Notes is open, and it opens as listed": [
         "0959fc773415",
@@ -18895,7 +18895,7 @@
         "c56478c13b8d"
       ],
       "Story: See my recent calls / The Voicemail tab is offered only while the carrier's visual voicemail is ready": [
-        "81a86fcd6ffe",
+        "d5d8bc4ab635",
         "15efdb143c9f",
         "c56478c13b8d"
       ],
@@ -20054,7 +20054,7 @@
         "79303d3c5ab8"
       ],
       "## Story: Look at a photo or video": [
-        "921b3474479e"
+        "679d6ef6ea88"
       ],
       "Story: Look at a photo or video / An item opens from what Photos lists, and is read from the phone; from the lock screen only one of that session's captures opens": [
         "3e765b6ccbaa",
@@ -20917,7 +20917,7 @@
         "11cfa075f261"
       ],
       "Story: Answer for what the agent did on the phone / A proposal can be declined, and an unsettled action marked as happened or not, while the agent is ready, from a journal read and not being read again": [
-        "da3392a1f7b1",
+        "5ae058d4ab83",
         "d3c4031ef365",
         "84935c9b7fbc"
       ],
@@ -20927,9 +20927,9 @@
         "d97f25eb0507"
       ],
       "Story: Answer for what the agent did on the phone / Leaving the history forgets the proposals and retires a read": [
-        "83b54e5577a1",
-        "725afe639856",
-        "30a4be67b2ef"
+        "375d006a91de",
+        "ff2a18e58124",
+        "de855a068d3c"
       ],
       "Story: Answer for what the agent did on the phone / Nothing has been listed until the journal was read": [
         "e3b0c44298fc",
@@ -22298,7 +22298,7 @@
         "2a362731a126"
       ],
       "## Story: See what changed in Slack while it is open": [
-        "fa2f5f1dc287"
+        "2f82af069ced"
       ],
       "Story: See what changed in Slack while it is open / While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back": [
         "f33ceee8d25c",
@@ -26395,7 +26395,7 @@
     },
     "spec/site/index.md": {
       "@document": [
-        "5f27e1521495"
+        "25f33e6ba8f6"
       ],
       "## Story: Walk through what Alpha does": [
         "4faead849f39"
@@ -26448,7 +26448,7 @@
         "dc8ef462c12b"
       ],
       "Story: Read Alpha Cloud's policies / Each policy has its own public address": [
-        "73324d5b5e81",
+        "4cfb5e76edde",
         "d93b86eb193a"
       ]
     }

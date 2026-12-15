@@ -584,7 +584,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
-    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+    // spec/app/account/provider.md, "Only removing the text key in use clears the provider choice in Account"
     @Test
     public void timingOutAnOverlayProbeReleasesOnlyItsOwnAdmission() throws Exception {
         var policy = new ChannelPolicy();
@@ -833,23 +833,35 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertTrue(channel.open(1, "owned-lost", Path.of("/tmp/owned-lost.sock")));
         try (var client = new AlphaOverlayChatClient(app, listener)) {
             client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
-            for (String lost : List.of("deadline", "unavailable", "exception")) {
+            for (String lost : List.of("deadline", "unavailable", "exception", "press", "noPreview", "applied", "refused")) {
                 var settled = new CountDownLatch(1);
                 listener.nextSettled.set(settled);
                 var preview = new JSONObject().put("kind", "preview").put("text", "Settled.");
                 var access = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
-                    turn.reply(preview);
+                    if (!lost.equals("noPreview")) turn.reply(preview);
                     switch (lost) {
                         case "deadline" -> org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(turn.remainingMillis() + 1));
                         case "unavailable" -> turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+                        case "press", "noPreview", "applied", "refused" -> {
+                            assertTrue(turn.beginAction());
+                            assertFalse(turn.beginAction());
+                            if (lost.equals("applied") || lost.equals("refused")) turn.settleAction(lost.equals("applied"));
+                            if (lost.equals("noPreview")) turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+                            else org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(turn.remainingMillis() + 1));
+                        }
                         default -> throw new IllegalStateException("lost bridge");
                     }
                 }, () -> null);
                 client.sendPrompt("Check my note", null, true, false, offer, access);
                 assertTrue(settled.await(5, TimeUnit.SECONDS));
-                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(
-                    "Settled.\n\nAlpha couldn’t confirm the result. Check the conversation before sending again.",
-                    false, AlphaOverlayChatClient.ErrorAction.NONE)), listener.failures);
+                String expected = switch (lost) {
+                    case "press" -> "Settled.\n\nI couldn’t confirm that action. Check the app before trying again.";
+                    case "noPreview" -> "I couldn’t confirm that action. Check the app before trying again.";
+                    case "applied" -> "Settled.\n\nDone · reply cut off";
+                    case "refused" -> "Alpha couldn’t start that action.";
+                    default -> "Settled.\n\nAlpha couldn’t confirm the result. Check the conversation before sending again.";
+                };
+                assertEquals(List.of(new AlphaOverlayChatClient.TurnError(expected, false, AlphaOverlayChatClient.ErrorAction.NONE)), listener.failures);
                 listener.failures.clear();
                 assertTrue(listener.replies.isEmpty());
                 assertTrue(requests.isEmpty());
@@ -903,6 +915,24 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertEquals(2L, channel.policy().servingEpoch());
             assertEquals(List.of("Fresh answer"), listener.replies);
             assertEquals(1, listener.errors.size());
+            assertEquals(1, requests.size());
+
+            var afterPress = new CountDownLatch(1);
+            listener.nextSettled.set(afterPress);
+            var preview = new JSONObject().put("kind", "preview").put("text", "Previous account");
+            var dispatched = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false, turn -> {
+                turn.reply(preview);
+                assertTrue(turn.beginAction());
+                channel.retire(2);
+                channel.open(3, "third", Path.of("/tmp/third.sock"));
+                turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
+            }, () -> null);
+            client.sendPrompt("Press Edit", null, true, false, offer, dispatched);
+            assertTrue(afterPress.await(5, TimeUnit.SECONDS));
+            assertEquals(3L, channel.policy().servingEpoch());
+            assertEquals(List.of("Fresh answer"), listener.replies);
+            assertEquals(2, listener.errors.size());
+            assertEquals("I couldn’t confirm that action. Check the app before trying again.", listener.errors.get(1));
             assertEquals(1, requests.size());
         } finally {
             channel.retire(channel.policy().servingEpoch());

@@ -53,7 +53,7 @@ class AlphaAutofillService : AutofillService() {
             return
         }
 
-        val extracted = extractStructure(latestStructure)
+        val extracted = extractStructure(latestStructure, forSave = false)
         val form = AlphaAutofillEngine.parseForm(
             packageName = extracted.packageName,
             nodes = extracted.nodes,
@@ -71,7 +71,9 @@ class AlphaAutofillService : AutofillService() {
         val passwordId = form.passwordNodeId?.let { extracted.idMap[it] }
         val confirmPasswordId = form.confirmPasswordNodeId?.let { extracted.idMap[it] }
         val targetIds = listOfNotNull(usernameId, passwordId, confirmPasswordId)
-        if (targetIds.isEmpty()) {
+        if (targetIds.isEmpty() || targetIds.size != form.autofillTargetNodeIds.size ||
+            targetIds.distinct().size != targetIds.size
+        ) {
             callback.onSuccess(null)
             return
         }
@@ -88,7 +90,7 @@ class AlphaAutofillService : AutofillService() {
                     usernameId = usernameId,
                     passwordId = passwordId,
                     confirmPasswordId = confirmPasswordId,
-                    allowUnlockPrompt = true,
+                    authenticatedForFill = false,
                 )
                 if (!cancellationSignal.isCanceled) {
                     callback.onSuccess(response)
@@ -109,12 +111,16 @@ class AlphaAutofillService : AutofillService() {
         request: SaveRequest,
         callback: SaveCallback,
     ) {
-        val parsedForms = request.fillContexts.mapNotNull { fillContext ->
-            val structure = fillContext.structure ?: return@mapNotNull null
-            val extracted = extractStructure(structure)
+        val parsedForms = request.fillContexts.map { fillContext ->
+            val structure = fillContext.structure ?: run {
+                callback.onSuccess()
+                return
+            }
+            val extracted = extractStructure(structure, forSave = true)
             AlphaAutofillEngine.parseForm(
                 packageName = extracted.packageName,
                 nodes = extracted.nodes,
+                forSave = true,
             )
         }
         if (parsedForms.isEmpty()) {
@@ -160,6 +166,7 @@ class AlphaAutofillService : AutofillService() {
         private const val MAX_TRAVERSE_NODES = 600
         private const val MAX_TRAVERSE_DEPTH = 48
         private val authRequestCode = AtomicInteger(4000)
+        private val credentialAttributes = setOf("type", "autocomplete", "id", "name", "placeholder", "aria-label")
 
         internal fun isDeviceSecure(context: Context): Boolean {
             return try {
@@ -175,7 +182,7 @@ class AlphaAutofillService : AutofillService() {
             usernameId: AutofillId?,
             passwordId: AutofillId?,
             confirmPasswordId: AutofillId?,
-            allowUnlockPrompt: Boolean,
+            authenticatedForFill: Boolean,
         ): FillResponse? {
             if (!isDeviceSecure(context)) {
                 return null
@@ -184,21 +191,13 @@ class AlphaAutofillService : AutofillService() {
                 usernameId = usernameId,
                 passwordId = passwordId,
             )
-            val vault = AlphaKeystorePasswordVault.forAndroid(context)
-
-            if (!vault.hasVaultFile()) {
-                return saveInfo?.let { FillResponse.Builder().setSaveInfo(it).build() }
-            }
-
-            val records = try {
-                vault.loadAll()
+            val matches = try {
+                AlphaAutofillEngine.matchesForFill(form, authenticatedForFill) {
+                    AlphaKeystorePasswordVault.forAndroid(context).loadAll()
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "Autofill vault load failed cleanly: ${t.javaClass.simpleName}")
                 return null
-            }
-            val matches = AlphaAutofillEngine.matchCredentials(form, records)
-            if (matches.isEmpty()) {
-                return saveInfo?.let { FillResponse.Builder().setSaveInfo(it).build() }
             }
 
             val responseBuilder = FillResponse.Builder()
@@ -206,7 +205,7 @@ class AlphaAutofillService : AutofillService() {
                 responseBuilder.setSaveInfo(saveInfo)
             }
 
-            if (!AlphaAutofillSession.isUnlocked() && allowUnlockPrompt) {
+            if (matches == null) {
                 val authIds = listOfNotNull(usernameId, passwordId, confirmPasswordId).toTypedArray()
                 val authIntent = AlphaAutofillAuthActivity.createIntent(
                     context = context,
@@ -222,17 +221,12 @@ class AlphaAutofillService : AutofillService() {
                     context,
                     authRequestCode.incrementAndGet(),
                     authIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                    PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
                 )
-                val subtitle = if (matches.size == 1) {
-                    "1 saved login ready"
-                } else {
-                    "${matches.size} saved logins ready"
-                }
                 val presentation = buildPresentation(
                     packageName = context.packageName,
                     title = "Unlock Alpha Password Vault",
-                    subtitle = subtitle,
+                    subtitle = "Check for saved logins",
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     val presentations = Presentations.Builder()
@@ -364,14 +358,29 @@ class AlphaAutofillService : AutofillService() {
             setTextViewText(R.id.autofill_item_subtitle, subtitle)
         }
 
-        internal fun extractStructure(structure: AssistStructure): ExtractedStructure {
+        internal fun extractStructure(structure: AssistStructure, forSave: Boolean): ExtractedStructure {
             val packageName = structure.activityComponent?.packageName.orEmpty()
             val nodes = mutableListOf<AutofillNodeSnapshot>()
             val idMap = LinkedHashMap<String, AutofillId>()
             var counter = 0
 
-            fun traverse(node: AssistStructure.ViewNode, depth: Int) {
-                if (depth > MAX_TRAVERSE_DEPTH || nodes.size >= MAX_TRAVERSE_NODES) return
+            var complete = true
+            fun traverse(
+                node: AssistStructure.ViewNode,
+                depth: Int,
+                parentDomain: String = "",
+                parentScheme: String = "",
+                parentVisible: Boolean = true,
+            ) {
+                if (depth > MAX_TRAVERSE_DEPTH || nodes.size >= MAX_TRAVERSE_NODES) {
+                    complete = false
+                    return
+                }
+                // Inherit only within a single Android view subtree. A sibling WebView cannot
+                // supply a site for a native field or another window.
+                val domain = node.webDomain.orEmpty().ifBlank { parentDomain }
+                val scheme = node.webScheme.orEmpty().ifBlank { parentScheme }
+                val visible = parentVisible && node.visibility == View.VISIBLE
                 val autofillId = node.autofillId
                 val nodeId = "n-${counter++}"
                 if (autofillId != null) {
@@ -382,12 +391,13 @@ class AlphaAutofillService : AutofillService() {
                 val htmlInfo = node.htmlInfo
                 htmlInfo?.attributes?.forEach { pair ->
                     val k = pair.first?.trim()?.lowercase().orEmpty()
+                    if (k !in credentialAttributes) return@forEach
                     val v = pair.second?.trim().orEmpty()
-                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                    if (v.isNotEmpty()) {
                         htmlAttrs[k] = v
                     }
                 }
-                val textVal = runCatching {
+                val textVal = if (!forSave) "" else runCatching {
                     val afValue = node.autofillValue
                     if (afValue != null && afValue.isText) {
                         afValue.textValue?.toString().orEmpty()
@@ -407,33 +417,42 @@ class AlphaAutofillService : AutofillService() {
                         inputType = node.inputType,
                         autofillType = node.autofillType,
                         textValue = textVal,
-                        webDomain = node.webDomain.orEmpty(),
-                        webScheme = node.webScheme.orEmpty(),
+                        webDomain = domain,
+                        webScheme = scheme,
                         htmlTag = htmlInfo?.tag.orEmpty(),
                         htmlAttrs = htmlAttrs,
                         isFocused = node.isFocused,
-                        isVisible = node.visibility == View.VISIBLE,
+                        isVisible = visible,
                         isFocusable = node.isFocusable,
                     ),
                 )
 
                 val childCount = node.childCount
                 for (i in 0 until childCount) {
-                    if (nodes.size >= MAX_TRAVERSE_NODES) break
-                    val child = node.getChildAt(i) ?: continue
-                    traverse(child, depth + 1)
+                    if (!complete) break
+                    val child = node.getChildAt(i)
+                    if (child == null) {
+                        complete = false
+                        break
+                    }
+                    traverse(child, depth + 1, domain, scheme, visible)
                 }
             }
 
             val windowCount = structure.windowNodeCount
             for (i in 0 until windowCount) {
-                val root = structure.getWindowNodeAt(i)?.rootViewNode ?: continue
+                if (!complete) break
+                val root = structure.getWindowNodeAt(i)?.rootViewNode
+                if (root == null) {
+                    complete = false
+                    break
+                }
                 traverse(root, 0)
             }
             return ExtractedStructure(
                 packageName = packageName,
-                nodes = nodes,
-                idMap = idMap,
+                nodes = if (complete) nodes else emptyList(),
+                idMap = if (complete) idMap else emptyMap(),
             )
         }
 

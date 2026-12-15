@@ -23,7 +23,9 @@ This spec holds only what the phone decides beyond them.
 From the ordinary signed-in list in the launcher or standalone Telegram, Ask Alpha can
 press New chat, fill Username or phone number in that sheet, and press
 Close new chat. The launcher keeps Ask Alpha in the sheet while the
-owner types. Closing clears the unsubmitted draft and returns to
+owner types. It confirms a fill only while that exact edit is still
+drawn in the same field. If the owner changes the name and then restores
+it, the earlier fill stays unconfirmed. Closing clears the unsubmitted draft and returns to
 the same mounted list and filter. Only the owner's Open starts a contact
 lookup. A change of sign-in clears the draft and any sign-out confirmation
 and prevents a queued lookup or sign-out from acting on the new account.

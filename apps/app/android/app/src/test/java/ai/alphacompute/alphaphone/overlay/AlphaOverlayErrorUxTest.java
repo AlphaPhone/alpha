@@ -624,6 +624,66 @@ public final class AlphaOverlayErrorUxTest {
         }
     }
 
+    // spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"
+    @Test
+    public void queuedVoiceDraftRequiresTheSameLiveRouteUntilItReachesTheEditor() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        var owner = new AlphaAgentService.Session(1L, "owner");
+        var controller = new AlphaFloatingOverlayController(app, () -> owner);
+        var client = controller.chatClientForTest();
+        var host = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try {
+            client.configureAgentForTest(() -> null, () -> {}, cb -> () -> {}, 15_000L, 200L);
+            client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", id, "status", "recording")));
+                    case "stopRecording", "transcribeLocalRecording", "discardRecording", "cancelRecording" -> resolve.accept(new JSONObject());
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            });
+            controller.attachFallbackService(app);
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            java.util.function.Consumer<String> begin = words -> client.continueHandedOffVoice("", words,
+                ignored -> { throw new AssertionError("A silent continuation cannot send"); }, null, host::get);
+            begin.accept("stopped");
+            assertTrue(client.finishCurrentRecording());
+            client.stopActiveVoiceSession();
+            drainFrame();
+            assertFalse(controller.isSheetExpanded());
+
+            begin.accept("lost host");
+            assertTrue(client.finishCurrentRecording());
+            host.set(false);
+            drainFrame();
+            assertFalse(controller.isSheetExpanded());
+
+            host.set(true);
+            begin.accept("superseded");
+            assertTrue(client.finishCurrentRecording());
+            begin.accept("current words");
+            drainFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertTrue(client.finishCurrentRecording());
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            EditText input = controller.debugSheetWindowRoot().findViewById(R.id.alpha_overlay_input);
+            assertEquals("current words", input.getText().toString());
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.collapseToPill();
+            controller.detachFallbackService(app);
+            drainFrame();
+            client.close();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     // spec/app/voice/index.md, "Story: Hold a spoken conversation"
     // spec/app/assistant/index.md, "Story: Ask Alpha something"
     // spec/app/assistant/chats.md, "Story: Act on Alpha's newest answer"

@@ -40,6 +40,7 @@ import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./li
 import { askAboutPage, PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
 import type { SiteRows } from "./site.vibe";
+import { openSavedLogin } from "./autofill.vibe";
 import { offerOf } from "../../gen/app__browser__autofill.ts";
 import type { Machine as AutofillMachine } from "../../gen/app__browser__autofill.effect.vibe";
 import { useMachine as useAutofill } from "../../gen/app__browser__autofill.react.ts";
@@ -786,7 +787,8 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
             <Button variant="outline" consequence="outward" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
           </div>
         )}
-        <BrowserAutofillPill runtime={runtime} />
+        {native && !privateTab && state.phase === "Shown" && state.secure && tabs.layer === "Uncovered" && tabs.erasing === "Kept"
+          && <BrowserAutofillPill runtime={runtime} tab={tab} />}
       </div>
       <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
         {state.phase === "Blank"
@@ -854,18 +856,21 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps)
   );
 }
 
-function BrowserAutofillPill({ runtime }: Pick<BrowserProps, "runtime">) {
+function BrowserAutofillPill({ runtime, tab }: Pick<BrowserProps, "runtime"> & { tab: number }) {
   const { state, can, send } = useAutofill(runtime);
-  const offer = state === undefined ? { tag: "NoOffer" as const } : offerOf(state);
+  if (state === undefined || state.tab !== tab) return null;
+  const offer = offerOf(state);
   if (offer.tag !== "OfferLogin") return null;
-  const dismiss = { type: "dismissOffer" } as const;
+  const dismiss = { type: "dismissOffer", ticket: state.ticket } as const;
   return (
-    <div className="flex shrink-0 items-center justify-center gap-2 px-4 py-1.5" data-story='spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"'>
-      <Button variant="outline" size="sm" onClick={() => void runtime.runPromise(openPasswords)}>
+    <div data-screen-withheld="" className="flex shrink-0 items-center justify-center gap-2 px-4 py-1.5">
+      <Button variant="outline" size="sm" onClick={() => void runtime.runPromise(openSavedLogin(state.ticket))}>
         <Lock aria-hidden className="size-3.5" />Fill {offer.host} login
       </Button>
       {can(dismiss) && (
-        <Button variant="ghost" size="sm" aria-label="Dismiss login autofill" data-quint="dismissOffer" onClick={() => void send(dismiss)}>
+        <Button variant="ghost" size="sm" aria-label="Dismiss login autofill"
+          data-story='spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site"'
+          data-quint="dismissOffer" onClick={() => void send(dismiss)}>
           Dismiss
         </Button>
       )}

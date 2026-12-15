@@ -361,10 +361,26 @@ coverage is read where it may be, and the search is sent once a provider
 is installed; Back or another search drops it. A hidden screen takes no
 input.
 
-In standalone Maps, Ask Alpha can press Clear search in the ordinary
+In standalone Maps, Ask Alpha confirms opening Search once the same
+map shows the empty field and the half-height sheet has settled. That
+lets the next press resize it immediately, even without a provider.
+The quiet location check on opening Maps need not finish before Ask
+Alpha resizes an empty Search, opens its visible map credits or chooses
+a category. Resizing or showing credits leaves that check alone. Choosing
+a category ends it like typing a search. Recenter waits for an idle map.
+Ask Alpha can press Clear search in the ordinary
 Search view. Maps confirms it after the same search field and sheet show
-the empty prompt. Previous searches and saved places stay available to the
-owner. Query text and place details stay on the phone.
+the empty prompt. With the field empty and a provider working for the
+signed-in account, Ask Alpha can press a fully visible Coffee, Food, Gas,
+Pharmacy, Groceries or Gym button. Each starts the same search as the
+owner's tap, including “gas station” for Gas. The provider can use a
+location Maps already has permission to use. This press never asks for
+permission. Maps confirms the press when the same field shows the
+category query and the same sheet is loading or showing that search.
+An edit, a different account or provider, or a disclosure cancels the
+offer. Previous searches and saved places stay available to the owner.
+The offer and receipt send no field value, history, place details, result
+contents or coordinates to Ask Alpha.
 
 When Back closes Search, the field gives up focus. Selecting it again
 opens a new search even when the keyboard stayed on screen.
@@ -601,6 +617,17 @@ pure def alwaysResultsAnswerTheQuery(m: Maps): bool =
 ```
 
 ### A result opens its place
+
+In the launcher and standalone Maps, Ask Alpha can open a fully visible
+result by its position in the provider's list of up to ten. Scrolling
+preserves the positions. Only the results of the current, settled search for the
+signed-in account are available. An edit, a new search, a different
+provider or replacing that result cancels its offer.
+
+Maps confirms the press when the selected place's card opens with a way
+back to Search. The provider can supply the card's details as for the
+owner's tap. The offer names the result only by its position. It includes
+no query, place name, provider identifier, address or coordinates.
 
 ```quint
 pure def canPickResult(m: Maps, place: int): bool =
@@ -1733,6 +1760,22 @@ opening. In directions, asking again from "Your location" while its route
 is on its way or shown reuses that fix; after a failed route it locates
 again. An answer from Android that allows location locates at once with
 Maps on screen, and on coming back otherwise.
+
+In standalone Maps, Ask Alpha can press **Recenter** when the button
+and map centre are visible in Browse or under an empty Search lowered
+to its peek. The map must be drawn and idle with location already
+allowed. Maps checks Android's current grant without asking for access
+and starts just one fix for the same account, map and search. Changing
+the grant or opening Settings stays with the owner.
+
+Maps checks again before starting a location watch. If Android reports
+that location is no longer allowed, Maps retires that request without
+starting the watch or looking up a network position. A late check for
+an earlier session cannot cancel its replacement.
+
+Success requires that session's fix, the same canvas settled at the new
+location and the phone dot visible at its centre. An unconfirmed press
+is never repeated. The screen offer contains no coordinates.
 
 ```quint
 pure def reusesTheFix(m: Maps): bool =

@@ -10,6 +10,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * AlphaCore {@code ElizaAgent} plugin routing lifecycle commands and status observations through
@@ -46,6 +47,15 @@ public final class AlphaAgentPlugin extends AgentPlugin {
 
   @Override @PluginMethod public void restart(PluginCall call) {
     runLifecycle(call, () -> lifecycle.start(getContext(), ClassicLifecycle.Start.RESTART));
+  }
+
+  // spec/app/account/records.md, "Story: Restart after a failure that kept records"
+  @Override @PluginMethod public void reviewRecovery(PluginCall call) {
+    call.resolve(answer(AlphaRecordsRecovery.reviewForApp(getContext())));
+  }
+
+  @Override @PluginMethod public void archiveRecovery(PluginCall call) {
+    call.resolve(answer(AlphaRecordsRecovery.archiveForApp(call.getString("reviewToken", ""))));
   }
 
   @Override @PluginMethod public void request(PluginCall call) {
@@ -93,8 +103,12 @@ public final class AlphaAgentPlugin extends AgentPlugin {
   }
 
   private JSObject combinedStatus() {
+    return answer(AlphaAgentService.status(getContext()));
+  }
+
+  private static JSObject answer(JSONObject value) {
     try {
-      return JSObject.fromJSONObject(AlphaAgentService.status(getContext()));
+      return JSObject.fromJSONObject(value);
     } catch (JSONException impossible) {
       throw new IllegalStateException(impossible);
     }

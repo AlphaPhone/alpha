@@ -1032,6 +1032,25 @@ public final class AlphaSuitePolicyTest {
         }
     }
 
+    @Test public void readsOnlyTheFixedInboxFolderOptionsFromTheSignedMenu() {
+        var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var other = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-folders","revision":12,"controls":[
+            {"role":"option","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]}
+            """;
+        for (var label : List.of("Starred", "All mail", "Drafts", "Spam", "Trash")) {
+            var current = offered.formatted(label);
+            var result = ThinNotesObservation.offer(inbox, current);
+            assertNotNull(result);
+            assertTrue(ThinNotesObservation.readsInboxFolder(inbox, result.layer(), result.controls().get(0).role(), label));
+            assertNull(ThinNotesObservation.offer(other, current));
+            assertNull(ThinNotesObservation.offer(inbox, current.replace("\"option\"", "\"button\"")));
+            assertNull(ThinNotesObservation.offer(inbox, current.replace(",\"id\"", ",\"disabled\":true,\"id\"")));
+        }
+        assertNull(ThinNotesObservation.offer(inbox, offered.formatted("Personal folder")));
+    }
+
     @Test public void admitsOnlyRefreshInTheSignedInboxOptionsMenu() {
         var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
@@ -1082,6 +1101,28 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(profile, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"private\"")));
             assertNull(ThinNotesObservation.offer(profile, offered.replace(layer, view.equals("Files") ? "camera-access" : "files-access")));
             assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION), offered));
+        }
+    }
+
+    @Test public void describesOnlyTheGmailCopyStatusWithoutAnyActionOrPrivateContent() {
+        var policy = AlphaSuitePolicy.defaults();
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var other = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        for (var state : List.of("saving", "saved", "deleting", "unknown")) {
+            String offered = """
+                {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-copy-%s","revision":12,"controls":[]}
+                """.formatted(state);
+            var receipt = ThinNotesObservation.offer(inbox, offered);
+            assertNotNull(receipt);
+            assertNotNull(receipt.publicTitle());
+            assertTrue(receipt.controls().isEmpty());
+            assertNull(ThinNotesObservation.offer(other, offered));
+            assertNull(ThinNotesObservation.offer(slack, offered.replace("\"view\":\"inbox\"", "\"view\":\"slack\"")));
+            assertNull(ThinNotesObservation.offer(inbox, offered.replace("[]", """
+                [{"role":"button","label":"Check Gmail copy","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]
+                """)));
+            assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"private draft\"")));
         }
     }
 
@@ -3569,7 +3610,7 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, displayed.replace(id, "123")));
     }
 
-    @Test public void admitsPrivateCalendarEventPositionsOnlyOnTheSignedDay() {
+    @Test public void admitsPrivateCalendarEventPositionsOnlyOnSignedCalendarLists() {
         var policy = AlphaSuitePolicy.defaults();
         var app = policy.ruleForView("Calendar");
         var calendar = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
@@ -3600,6 +3641,17 @@ public final class AlphaSuitePolicyTest {
         for (String layer : List.of("calendar-search", "calendar-event-detail", "calendar-new-event")) {
             assertNull(ThinNotesObservation.offer(calendar, displayed.replace("calendar-day", layer)));
         }
+        var search = displayed.replace("calendar-day", "calendar-search")
+            .replace("\"button\",\"label\":\"Today\"", "\"field\",\"label\":\"Search events\"");
+        var results = ThinNotesObservation.offer(calendar, search);
+        assertNotNull(results);
+        assertEquals(offer.controls().subList(1, 3), results.controls().subList(1, 3));
+        assertNull(ThinNotesObservation.offer(otherCarrier, search));
+        assertNull(ThinNotesObservation.offer(mislabeled, search));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace("Search events", "Search events in London")));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace(label, "Open event in position 4").replace(last, label)));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace(label, label + " private title")));
+        assertNull(ThinNotesObservation.offer(calendar, search.replace("\"" + id + "\"}", "\"" + id + "\",\"value\":\"private title\"}")));
         for (String malformed : List.of("Open event in position 0", "Open event in position 01", "Open event in position 1000000000",
             "Open event in position 1 with a private title", "Open event in position 1 ", " open event in position 1", last)) {
             assertNull(ThinNotesObservation.offer(calendar, displayed.replace(label + "\"", malformed + "\"")));
@@ -3656,6 +3708,22 @@ public final class AlphaSuitePolicyTest {
         assertEquals("Calendar reminder draft", draft.publicTitle());
         assertTrue(draft.controls().isEmpty());
         assertNull(ThinNotesObservation.offer(calendar, encoded.replace("calendar-reminder-discard", "calendar-reminder-draft")));
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void calendarConflictReportsOnlyTheFixedStatusOnTheAppSurface() {
+        var app = AlphaSuitePolicy.defaults().ruleForView("Calendar");
+        var calendar = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+        var encoded = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-event-changed","revision":1,"controls":[]}
+            """;
+        var offer = ThinNotesObservation.offer(calendar, encoded);
+        assertNotNull(offer);
+        assertEquals("Event changed", offer.publicTitle());
+        assertTrue(offer.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("[]", "[{\"role\":\"button\",\"label\":\"Keep my changes\"}]")));
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("[]", "[],\"title\":\"private title\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION), encoded));
     }
 
     @Test public void describesCalendarRepeatPhoneDestinationAndAlertOnItsSignedNewEventDraft() {
@@ -3784,6 +3852,34 @@ public final class AlphaSuitePolicyTest {
         var overview = ThinNotesObservation.offer(reminders, lists);
         assertNotNull(overview);
         assertTrue(ThinNotesObservation.opensReminderPosition(reminders, overview.layer(), "button", "Open list in position 32"));
+        String picker = lists.replace("reminders-lists", "reminders-task-list")
+            .replace("\"label\":\"Open list", "\"consequence\":\"destructive\",\"label\":\"Select list");
+        var choices = ThinNotesObservation.offer(reminders, picker);
+        assertNotNull(choices);
+        assertEquals("List", choices.publicTitle());
+        String firstChoice = "Select list in position 1";
+        String lastChoice = "Select list in position 32";
+        assertEquals(List.of(new ThinNotesObservation.Control(backId, "button", "Back", null, false),
+            new ThinNotesObservation.Control(id, "button", firstChoice, "destructive", false),
+            new ThinNotesObservation.Control(lastId, "button", lastChoice, "destructive", false)), choices.controls());
+        assertTrue(ThinNotesObservation.opensReminderPosition(reminders, choices.layer(), "button", lastChoice));
+        assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(reminders, choices.layer(), "button", firstChoice));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(reminders, choices.layer(), "button", "Back"));
+        assertNull(ThinNotesObservation.offer(otherCarrier, picker));
+        assertNull(ThinNotesObservation.offer(mislabeled, picker));
+        assertNull(ThinNotesObservation.offer(otherApp, picker.replace("\"reminders\"", "\"browser\"")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("reminders-task-list", "reminders-lists")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("\"consequence\":\"destructive\",", "")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("Back", "Save")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace(lastId, id)));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("\"id\":\"" + id + "\"", "\"value\":\"Private\"")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("\"id\":\"" + id, "\"value\":\"Private\",\"id\":\"" + id)));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace(lastChoice, "Select list in position 2").replace(firstChoice, "Select list in position 3")));
+        for (String invalid : List.of("Private", "Select list in position 0", "Select list in position 01", "Select list in position 33",
+            "Select list in position 32 Private", "Select list in position 32 ", "Open list in position 2", firstChoice)) {
+            assertNull(ThinNotesObservation.offer(reminders, picker.replace(lastChoice, invalid)));
+        }
         assertNull(ThinNotesObservation.offer(otherCarrier, lists));
         assertNull(ThinNotesObservation.offer(mislabeled, lists));
         assertNull(ThinNotesObservation.offer(reminders, lists.replace("reminders-lists", "reminders-items")));
@@ -3905,7 +4001,7 @@ public final class AlphaSuitePolicyTest {
             var resized = ThinNotesObservation.offer(maps, raised.replace("Raise the search", label));
             assertNotNull(resized);
             assertEquals(label, resized.controls().getLast().label());
-            assertTrue(ThinNotesObservation.resizesMapsSheet(maps, resized.layer(), "button", label));
+            assertTrue(ThinNotesObservation.waitsForMapsSheet(maps, resized.layer(), "button", label));
         }
         assertNull(ThinNotesObservation.offer(otherCarrier, raised));
         assertNull(ThinNotesObservation.offer(maps, raised.replace("Clear search", "Lower the search")));
@@ -3924,6 +4020,52 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace("\"Map credits\"", "\"Map credits\",\"value\":\"private query\"")));
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c6\"", "")));
         assertNull(ThinNotesObservation.offer(maps, withCredits.replace("maps-search", "maps-credits")));
+        String categories = withCredits.replace("Clear search", "Coffee");
+        int position = 0;
+        for (String category : List.of("Food", "Gas", "Pharmacy", "Groceries", "Gym")) {
+            categories = categories.replace("]}", ",{\"role\":\"button\",\"label\":\"" + category
+                + "\",\"id\":\"" + new UUID(0L, ++position) + "\"}]}");
+        }
+        var empty = ThinNotesObservation.offer(maps, categories);
+        assertNotNull(empty);
+        assertEquals(List.of("Search Maps", "Back", "Coffee", "Raise the search", "Map credits", "Food", "Gas", "Pharmacy", "Groceries", "Gym"),
+            empty.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, categories));
+        var recenter = categories.replace("Coffee", "Recenter");
+        assertNotNull(ThinNotesObservation.offer(maps, recenter));
+        assertNull(ThinNotesObservation.offer(otherCarrier, recenter));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Recenter", "Recenter on home")));
+        assertNull(ThinNotesObservation.offer(maps, withCredits.replace("Map credits", "Recenter")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Clear search")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Gym")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("Coffee", "Private cafe")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("\"button\",\"label\":\"Coffee\"", "\"field\",\"label\":\"Coffee\"")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c4\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, categories.replace("\"Coffee\"", "\"Coffee\",\"value\":\"private search\"")));
+        String rows = withCredits.replace("]}", """
+            ,{"role":"button","label":"Open result in position 2","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7"},
+             {"role":"button","label":"Open result in position 10","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c8"}]}
+            """);
+        var results = ThinNotesObservation.offer(maps, rows);
+        assertNotNull(results);
+        assertEquals("Open result in position 10", results.controls().getLast().label());
+        assertNull(ThinNotesObservation.offer(otherCarrier, rows));
+        for (String ordinal : List.of("0", "1", "2", "09", "11", "9 Cafe")) {
+            assertNull(ThinNotesObservation.offer(maps, rows.replace("position 10", "position " + ordinal)));
+        }
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("Clear search", "Coffee")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("maps-search", "maps-place")));
+        String one = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"maps","layer":"maps-search","revision":2,
+             "controls":[{"role":"button","label":"Open result in position 1","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c7"}]}
+            """;
+        assertNotNull(ThinNotesObservation.offer(maps, one));
+        assertNull(ThinNotesObservation.offer(maps, one.replace("maps-search", "maps-unknown")));
+        assertNull(ThinNotesObservation.offer(maps, one.replace("maps-search", "maps-unknown").replace("Open result in position 1", "Coffee")));
+        assertNull(ThinNotesObservation.offer(maps, one.replace("maps-search", "maps-unknown").replace("Open result", " open result")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("\"button\",\"label\":\"Open result", "\"field\",\"label\":\"Open result")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c7\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, rows.replace("position 2\"", "position 2\",\"value\":\"private spot\"")));
     }
 
     @Test public void admitsOnlyTheSignedBrowseMapRetry() {
@@ -3940,6 +4082,12 @@ public final class AlphaSuitePolicyTest {
         assertEquals(List.of("Search", "Retry map"), shown.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(otherCarrier, retry));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("maps-browse", "maps-place")));
+        var recenter = retry.replace("Retry map", "Recenter");
+        assertNotNull(ThinNotesObservation.offer(maps, recenter));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("Search", "Retry map")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("maps-browse", "maps-place")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("\"Recenter\"", "\"Recenter\",\"value\":\"location\"")));
+        assertNull(ThinNotesObservation.offer(maps, recenter.replace("\"button\",\"label\":\"Recenter\"", "\"field\",\"label\":\"Recenter\"")));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("Retry map", "Retry connection")));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("\"label\":\"Retry map\"", "\"label\":\"Retry map\",\"consequence\":\"outward\"")));
         assertNull(ThinNotesObservation.offer(maps, retry.replace("\"label\":\"Retry map\"", "\"label\":\"Retry map\",\"disabled\":true")));
@@ -3958,6 +4106,13 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(wrongCarrier, close));
         assertNull(ThinNotesObservation.offer(maps, close.replace("Map credits", "Provider attribution")));
         assertNull(ThinNotesObservation.offer(maps, close.replace("maps-credits", "maps-place")));
+        String place = open.replace("maps-browse", "maps-place").replace("]}", ",{\"role\":\"button\",\"label\":\"Close place\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"}]}");
+        assertEquals("Place details", ThinNotesObservation.offer(maps, place).publicTitle());
+        assertNull(ThinNotesObservation.offer(wrongCarrier, place));
+        assertNull(ThinNotesObservation.offer(maps, place.replace("maps-place", "maps-place-name")));
+        assertNull(ThinNotesObservation.offer(maps, place.replace("Close place", "Directions")));
+        assertNull(ThinNotesObservation.offer(maps, place.replace(",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c5\"", "")));
+        assertNull(ThinNotesObservation.offer(maps, place.replace("\"Map credits\"", "\"Map credits\",\"value\":\"private place\"")));
     }
 
     @Test public void admitsOnlyTheExactSignedVoicemailPlaybackButton() {
@@ -4876,6 +5031,39 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(slack, options.replace("button", "field")));
         assertNull(ThinNotesObservation.offer(slack, options.replace("Slack options", "Conversation options")));
         assertNull(ThinNotesObservation.offer(slack, options.replace(",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24285\"", "")));
+        String opener = "{\"role\":\"button\",\"label\":\"New message\",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24286\"}";
+        String workspace = sections.replace("[", "[" + opener + ",");
+        var withOpener = ThinNotesObservation.offer(slack, workspace);
+        assertNotNull(withOpener);
+        assertEquals("New message", withOpener.controls().get(0).label());
+        assertNull(ThinNotesObservation.offer(slack, offer.replace("[", "[" + opener + ",")));
+        assertNull(ThinNotesObservation.offer(slack, workspace.replace(opener, opener.replace("button", "field"))));
+        assertNull(ThinNotesObservation.offer(slack, workspace.replace("\"New message\"", "\"New message\",\"disabled\":true")));
+
+        String close = "{\"role\":\"button\",\"label\":\"Close new message\",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24287\"}";
+        String person = "{\"role\":\"field\",\"label\":\"Find a person\",\"id\":\"644ec0a6-e56e-4ed4-aaf0-53b384d24288\"}";
+        String sheet = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"slack-new-dm","revision":9,"controls":[%s,%s]}
+            """.formatted(close, person);
+        var finder = ThinNotesObservation.offer(slack, sheet);
+        assertNotNull(finder);
+        assertEquals("New message", finder.publicTitle());
+        assertEquals(List.of("Close new message", "Find a person"), finder.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertTrue(ThinNotesObservation.acceptsInput(slack, finder.layer(), "field", "Find a person", "Ana Lima"));
+        assertFalse(ThinNotesObservation.acceptsInput(slack, finder.layer(), "field", "Find a person", "Ana\nLima"));
+        assertFalse(ThinNotesObservation.acceptsInput(slack, finder.layer(), "field", "Find a person", "a".repeat(4_001)));
+        assertFalse(ThinNotesObservation.acceptsInput(slack, allowed.layer(), "field", "Find a person", "Ana"));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(slack.app(), ThinNotesObservation.ACTION), sheet));
+        String other = sheet.replace("slack-new-dm", "slack-other");
+        assertNull(ThinNotesObservation.offer(slack, other));
+        assertNull(ThinNotesObservation.offer(slack, other.replace(close + "," + person, opener)));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace(close + ",", "")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace(person, person + "," + opener)));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("Close new message", "Ana Lima")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("Find a person", "Message")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("field", "button")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("\"Find a person\"", "\"Find a person\",\"value\":\"Ana\"")));
+        assertNull(ThinNotesObservation.offer(slack, sheet.replace("d24288", "d24287")));
         Map.of("slack-options", "Slack options", "slack-conversation-options", "Conversation options").forEach((layer, title) -> {
             String menu = """
                 {"protocol":"ai.alphacompute.screen.v1","view":"slack","layer":"%s","revision":8,"controls":[]}
@@ -5104,6 +5292,27 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/auth/me"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.os.settings", "/api/alpha/local-llm/status"));
         String settings = "ai.alphacompute.os.settings";
+        // spec/app/calendar/link.md, "Story: Disconnect Google from Calendar without leaving sync running"
+        String sync = "/api/lifeops/calendar/sync-control";
+        assertFalse(policy.isAgentRouteAllowed(settings, sync));
+        assertTrue(policy.isAgentUnaryRequestAllowed(settings, "GET", sync, null, false));
+        for (String path : List.of(sync + "/destinations", sync + "?all=1", sync + "/")) {
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "GET", path, null, false));
+        }
+        for (boolean pause : List.of(true, false)) {
+            String body = AlphaSuitePolicy.calendarSyncBody(pause, 15);
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            assertTrue(policy.isAgentUnaryRequestAllowed(settings, "POST", sync, payload, false));
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "GET", sync, payload, false));
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", sync, payload, true));
+            assertFalse(policy.isAgentUnaryRequestAllowed(settings, "DELETE", sync, payload, false));
+            assertFalse(policy.isAgentUnaryRequestAllowed("ai.alphacompute.native.inbox", "POST", sync, payload, false));
+            for (String bad : List.of(body.replace("pause", "select").replace("resume", "select"),
+                body.replace("15", "-1"), body.replace("15", "1.5"), body.replace("15", "9007199254740992"),
+                body.replace("15,", "16,"), body.replace("}", ",\"destination\":{}}"))) {
+                assertFalse(policy.isAgentUnaryRequestAllowed(settings, "POST", sync, bad.getBytes(StandardCharsets.UTF_8), false));
+            }
+        }
         String pii = "/api/alpha/privacy/local-pii";
         byte[] choice = "{\"enabled\":false}".getBytes(StandardCharsets.UTF_8);
         assertTrue(policy.isAgentUnaryRequestAllowed(settings, "GET", pii, null, false));

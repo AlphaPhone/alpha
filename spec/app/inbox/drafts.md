@@ -125,8 +125,17 @@ On standalone Inbox's readable list, Ask Alpha can use Compose and fill
 Subject and Message in the open local new-message draft. The offer gives
 these control labels without draft text or account, contact and file
 details. Choosing people or files and reviewing a Gmail action stay with
-the owner. The composer withdraws the offer during those steps and when
-the draft has a Gmail copy, conflict or send outcome.
+the owner. The composer withdraws the field controls during those steps
+and when the draft has a Gmail copy, conflict or send outcome.
+
+For a new message, the owner can ask what is happening to Gmail's copy.
+With the same account readable and the status fully visible, standalone
+Inbox can describe just **Saving to Gmail**, **Saved to Gmail**,
+**Deleting Gmail copy** or **Alpha cannot confirm what happened to
+Gmail's copy**. Deleting replaces the earlier success notice while the
+request is pending. No account, recipient, draft content or action
+accompanies this status. A review, a picker, attachments, a conflict,
+an active check or a send outcome withholds this description.
 
 ```quint
 pure def canCompose(s: Composer, kind: L::Kind, account: int, others: int, files: int, mib: int): bool =
@@ -802,7 +811,10 @@ pure def alwaysTheShelfHoldsOtherDraftsOfThisSession(s: Composer): bool =
 ### Discarding asks the owner first, and then forgets the draft on the phone
 
 A copy saved in Gmail's Drafts stays there until it is deleted as an
-operation, which warns that it is permanent.
+operation, which warns that it is permanent. The composer offers
+Discard only once the hand-over ends. Confirmation names the same
+draft at the revision shown. If a send or a change to the Gmail copy
+is unconfirmed, the question says so without guessing what Gmail kept.
 
 In native Mail, Back and the composer arrow ask before closing a nonempty
 draft. Only the owner can confirm on that same draft. Keep, dismissal and
@@ -811,7 +823,8 @@ If Gmail did not confirm a send, the question warns that it may have gone.
 Closing the local draft never resends or recalls an email.
 
 ```quint
-pure def canAskDiscard(s: Composer, by: Actor): bool = by == Owner and editable(s)
+pure def canAskDiscard(s: Composer, by: Actor): bool =
+  by == Owner and editable(s) and s.letter.sending == 0 and s.letter.draft.sync != D::Saving
 
 pure def askDiscard(s: Composer, by: Actor): Composer = { ...s, discarding: true }
 
@@ -819,11 +832,11 @@ pure def canKeepDraft(s: Composer): bool = s.discarding
 
 pure def keepDraft(s: Composer): Composer = { ...s, discarding: false }
 
-pure def canDiscard(s: Composer, by: Actor): bool =
-  by == Owner and s.open and s.discarding and s.write.status != R::Loading and s.letter.sending == 0
-    and s.letter.draft.sync != D::Saving
+pure def canDiscard(s: Composer, draft: int, revision: int, by: Actor): bool =
+  by == Owner and ready(s) and s.open and s.discarding and s.letter.id == draft and s.letter.revision == revision
+    and s.write.status != R::Loading and s.letter.sending == 0 and s.letter.draft.sync != D::Saving
 
-pure def discard(s: Composer, by: Actor): Written =
+pure def discard(s: Composer, draft: int, revision: int, by: Actor): Written =
   { state: closing(s.letter, s), out: List(Forget({ session: s.session, draft: s.letter.id })) }
 ```
 

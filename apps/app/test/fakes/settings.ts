@@ -74,6 +74,7 @@ export interface SettingsScene {
   readonly paymentCards: SavedPaymentCardSummary[];
   readonly paymentCardEdits: Array<PasswordEditorInput | undefined>;
   readonly matchedLoginOrigins: string[];
+  beforeLoginMatch?: (origin: string) => Promise<void>;
   mirror: MirrorStatus;
   readonly mirrorChoices: MirrorChoice[];
   readonly mirrorHistory: MirrorHistoryRow[];
@@ -401,6 +402,12 @@ export function elizaSense(scene: SettingsScene, listener: ListenerScene): Faked
 
 /** Android's autofill status and provider picker through the native Passwords bridge. */
 export function elizaPasswords(scene: SettingsScene): Faked {
+  const checkEditor = () => {
+    if (!scene.passwordsUnlocked) throw rejection("locked");
+    if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
+    if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+    return undefined;
+  };
   const check = (choice: "copy" | "reveal" | "remove", id: string, revision: number | undefined) => {
     if (!scene.passwordsUnlocked) throw rejection("locked");
     const index = scene.passwords.findIndex((entry) => entry.id === id && entry.revision === revision);
@@ -440,9 +447,8 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       return { removed: true };
     }),
     openEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput>): ReturnType<ElizaPasswordsPlugin["openEditor"]> => answered(() => {
-      if (!scene.passwordsUnlocked) throw rejection("locked");
-      if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
-      if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+      const declined = checkEditor();
+      if (declined) return declined;
       if (entryId === undefined && expectedRevision === undefined) {
         scene.passwordEdits.push(undefined);
         scene.passwords.push({ id: "entry-new", label: "New account", username: "owner", updatedAt: 1000, revision: 1,
@@ -466,9 +472,8 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       return { cards: structuredClone(scene.paymentCards) };
     }),
     openCardEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput> = {}) => answered(() => {
-      if (!scene.passwordsUnlocked) throw rejection("locked");
-      if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
-      if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+      const declined = checkEditor();
+      if (declined) return declined;
       if (entryId === undefined && expectedRevision === undefined) {
         scene.paymentCardEdits.push(undefined);
         scene.paymentCards.push({
@@ -492,9 +497,11 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       scene.paymentCards.splice(idx, 1);
       return { removed: true };
     }),
-    matchingLogin: ({ origin }: { origin: string }) => Promise.resolve({
-      matched: scene.matchedLoginOrigins.includes(origin),
-    }),
+    matchingLogin: async ({ origin }: { origin: string }) => {
+      const matched = scene.matchedLoginOrigins.includes(origin);
+      await scene.beforeLoginMatch?.(origin);
+      return { matched };
+    },
     redactKnownSecrets: ({ text }: { text: string }) => Promise.resolve({
       redacted: text,
       replacementCount: 0,

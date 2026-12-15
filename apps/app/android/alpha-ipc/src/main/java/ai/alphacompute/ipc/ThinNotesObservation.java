@@ -143,14 +143,23 @@ public final class ThinNotesObservation {
     private static final String SEARCH_REMINDERS = "Search reminders";
     private static final String REMINDER_POSITION = "Open reminder in position";
     private static final String REMINDER_LIST_POSITION = "Open list in position";
+    private static final String REMINDERS_TASK_LIST = "reminders-task-list";
+    private static final String SELECT_REMINDER_LIST = "Select list in position";
+    private static final Pattern REMINDER_CHOICE = Pattern.compile(SELECT_REMINDER_LIST + " (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Pattern REMINDER_LIST_LABEL = Pattern.compile(REMINDER_LIST_POSITION + " (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Pattern REMINDER_POSITION_LABEL = Pattern.compile(REMINDER_POSITION + " [1-9][0-9]{0,8}");
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
     private static final Set<String> MAPS_SEARCH_RESIZES = Set.of("Raise the search", "Lower the search", "Show half the search");
+    private static final Set<String> MAPS_CATEGORIES = Set.of("Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym");
+    private static final String MAPS_RESULT_PREFIX = "Open result in position";
+    private static final Pattern MAPS_RESULT = Pattern.compile(MAPS_RESULT_PREFIX + " ([1-9]|10)");
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final String CONTACT_POSITION_PREFIX = "Open contact in position";
     private static final Pattern CONTACT_POSITION_LABEL = Pattern.compile(CONTACT_POSITION_PREFIX + " [1-9][0-9]{0,8}");
     private static final Set<String> SLACK_LIST_FILTERS = Set.of("All", "Unread", "Mentions", "Channels", "DMs");
+    private static final String SLACK_NEW_DM = "slack-new-dm";
+    private static final String SLACK_PERSON = "Find a person";
+    private static final Map<String, String> SLACK_NEW_DM_ROLES = Map.of(SLACK_PERSON, "field", "Close new message", "button");
     private static final Set<String> TELEGRAM_LIST_FILTERS = Set.of("All", "Unread", "Personal", "Groups", "Channels");
     private static final Pattern WORKFLOW_STEP_ORDINAL = Pattern.compile("Step (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Set<String> WORKFLOW_STEP_OPERATIONS = Set.of("Supplied text", "Selected notes", "Reminders", "Calendar",
@@ -390,9 +399,12 @@ public final class ThinNotesObservation {
         return "Inbox".equals(label) || "Sent".equals(label) || "Archive".equals(label);
     }
 
+    private static final Set<String> INBOX_MORE_FOLDERS = Set.of("Starred", "All mail", "Drafts", "Spam", "Trash");
+
     public static boolean readsInboxFolder(Profile profile, String layer, String role, String label) {
         return profile != null && "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && "inbox-list".equals(layer) && "toggle".equals(role) && inboxPrimaryFolder(label);
+            && ("inbox-list".equals(layer) && "toggle".equals(role) && inboxPrimaryFolder(label)
+                || "inbox-folders".equals(layer) && "option".equals(role) && label != null && INBOX_MORE_FOLDERS.contains(label));
     }
 
     public static boolean refreshesInbox(Profile profile, String layer, String role, String label) {
@@ -447,6 +459,12 @@ public final class ThinNotesObservation {
         return "files-scan-document".equals(layer) && label != null && READ_SCANNER_PAGE.matcher(label).matches();
     }
 
+    public static boolean opensClockCityPicker(Profile profile, String layer, String role, String label) {
+        return APP_ACTION.equals(profile.carrier()) && "clock".equals(profile.app().id())
+            && "ai.alphacompute.clock".equals(profile.app().applicationId()) && "clock-world".equals(layer)
+            && "button".equals(role) && "Add city".equals(label);
+    }
+
     public static boolean addsClockCity(String layer, String role, String label) {
         return "clock-add-city".equals(layer) && "button".equals(role)
             && label != null && CLOCK_CITY_RESULT_LABEL.matcher(label).matches();
@@ -490,9 +508,12 @@ public final class ThinNotesObservation {
             && "calendar".equals(profile.app().id()) && "ai.alphacompute.calendar".equals(profile.app().applicationId());
     }
 
+    private static boolean calendarList(Profile profile, String layer) {
+        return signedCalendarApp(profile) && ("calendar-day".equals(layer) || "calendar-search".equals(layer));
+    }
+
     public static boolean resumesCalendarEventDraft(Profile profile, String layer, String role, String label) {
-        return signedCalendarApp(profile) && ("calendar-day".equals(layer) || "calendar-search".equals(layer))
-            && "button".equals(role) && RESUME_EVENT_DRAFT.equals(label);
+        return calendarList(profile, layer) && "button".equals(role) && RESUME_EVENT_DRAFT.equals(label);
     }
 
     public static boolean readsContactsList(Profile profile, String layer, String role, String label) {
@@ -540,10 +561,15 @@ public final class ThinNotesObservation {
 
     public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
         if (!signedRemindersApp(profile)) return false;
+        if (REMINDERS_TASK_LIST.equals(layer)) return selectsReminderList(layer, role, label);
         if ("reminders-lists".equals(layer)) {
             return "button".equals(role) && label != null && REMINDER_LIST_LABEL.matcher(label).matches();
         }
         return ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer)) && isReminderPosition(role, label);
+    }
+
+    public static boolean selectsReminderList(String layer, String role, String label) {
+        return REMINDERS_TASK_LIST.equals(layer) && "button".equals(role) && label != null && REMINDER_CHOICE.matcher(label).matches();
     }
 
     public static boolean isCalendarEventPosition(String role, String label) {
@@ -678,8 +704,13 @@ public final class ThinNotesObservation {
             if (filesMediaLayer(layer)) return filesMediaOffer(profile, revision.longValue(), layer, controls);
             String status = switch (layer) {
                 case "calendar-reminder-draft" -> "Calendar reminder draft";
+                case "calendar-event-changed" -> "Event changed";
                 case "browser-loading" -> "Loading page";
                 case "camera-recording" -> "Recording video";
+                case "inbox-copy-saving" -> "Saving to Gmail";
+                case "inbox-copy-saved" -> "Saved to Gmail";
+                case "inbox-copy-deleting" -> "Deleting Gmail copy";
+                case "inbox-copy-unknown" -> "Alpha cannot confirm what happened to Gmail's copy";
                 default -> null;
             };
             if (status != null) {
@@ -780,6 +811,8 @@ public final class ThinNotesObservation {
             boolean browserLibrary = "browser-library".equals(layer);
             boolean calendarNewEvent = "calendar-new-event".equals(layer);
             boolean remindersOverview = "reminders-lists".equals(layer);
+            boolean pickingList = REMINDERS_TASK_LIST.equals(layer);
+            if (pickingList && !signedRemindersApp(profile)) return null;
             boolean remindersSortFilter = REMINDERS_SORT_FILTER.equals(layer);
             boolean remindersSearch = REMINDERS_SEARCH.equals(layer);
             boolean voicemailPlayback = "phone-voicemail-playback".equals(layer);
@@ -817,6 +850,8 @@ public final class ThinNotesObservation {
                     ? new Offer(revision.longValue(), layer, List.of(), "Sign in to Alpha") : null;
             }
             boolean inboxList = "inbox-list".equals(layer);
+            boolean inboxFolders = "inbox-folders".equals(layer);
+            if (inboxFolders && (!inbox || controls.length() > INBOX_MORE_FOLDERS.size())) return null;
             boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);
             boolean inboxSearch = "inbox-search".equals(layer);
@@ -845,15 +880,18 @@ public final class ThinNotesObservation {
                     ? new Offer(revision.longValue(), layer, List.of(), "Telegram options") : null;
             }
             boolean slackApp = "slack".equals(profile.app().id());
+            boolean slack = slackApp && APP_ACTION.equals(profile.carrier());
             if ("slack-options".equals(layer) || "slack-conversation-options".equals(layer)) {
                 String title = "slack-options".equals(layer) ? "Slack options" : "Conversation options";
-                return slackApp && APP_ACTION.equals(profile.carrier()) && controls.length() == 0
+                return slack && controls.length() == 0
                     ? new Offer(revision.longValue(), layer, List.of(), title) : null;
             }
             boolean slackSections = "slack-sections".equals(layer);
+            boolean slackNewDm = SLACK_NEW_DM.equals(layer);
             boolean slackThread = "slack-thread".equals(layer);
             boolean mapsSearch = "maps-search".equals(layer);
             boolean mapsCredits = "maps-credits".equals(layer);
+            boolean mapsPlace = "maps-place".equals(layer);
             boolean directions = "maps-directions".equals(layer);
             String composerBack = switch (layer) {
                 case "telegram-composer" -> "Back to chats";
@@ -912,7 +950,7 @@ public final class ThinNotesObservation {
             if (browserSwitcher && (!browser || controls.length() > MAX_BROWSER_OTHER_TABS + 2)) return null;
             if ((browserMenu || browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
-            if (mapsSearch && (!maps(profile) || controls.length() > 5)) return null;
+            if (mapsSearch && (!maps(profile) || controls.length() > 15)) return null;
             if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
             if (remindersSearch && !signedRemindersApp(profile)) return null;
             if ((remindersOverview || remindersSortFilter)
@@ -933,8 +971,9 @@ public final class ThinNotesObservation {
             if (inboxFailedList && (!inbox || controls.length() > 3)) return null;
             if ((inboxMessage || inboxAttachment || inboxOptions) && (!inbox || controls.length() != 1)) return null;
             if (inboxSearch && (!inbox || controls.length() < 2 || controls.length() > 3)) return null;
-            if (slackSections && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() > SLACK_LIST_FILTERS.size() + 2)) return null;
-            if (slackThread && (!slackApp || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
+            if (slackSections && (!slack || controls.length() > SLACK_LIST_FILTERS.size() + 3)) return null;
+            if (slackNewDm && (!slack || controls.length() != SLACK_NEW_DM_ROLES.size())) return null;
+            if (slackThread && (!slack || controls.length() != 1)) return null;
             if (directions && (!maps(profile) || controls.length() > 6)) return null;
             if (composerBack != null && (!messageComposer(profile, layer) || controls.length() > 3)) return null;
             if ((telegramChat || telegramMenu || telegramProfile || telegramFile) && (!telegram || controls.length() != 1)) return null;
@@ -1044,7 +1083,7 @@ public final class ThinNotesObservation {
                 case "inbox-search" -> "Search mail";
                 case "messages-list" -> "Messages";
                 case "messages-search" -> "Search conversations";
-                case "messages-new" -> "New message";
+                case "messages-new", SLACK_NEW_DM -> "New message";
                 case "messages-conversation" -> "Conversation";
                 case "slack-thread" -> "Thread";
                 case "telegram-chat" -> "Chat";
@@ -1063,6 +1102,7 @@ public final class ThinNotesObservation {
                 case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
                 case REMINDERS_SORT_FILTER -> "Sort and filter";
+                case REMINDERS_TASK_LIST -> "List";
                 case REMINDERS_SEARCH -> SEARCH_REMINDERS;
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
@@ -1084,6 +1124,9 @@ public final class ThinNotesObservation {
             boolean videoSoundSeen = false;
             int scannerControls = 0;
             int browserTabPositions = 0;
+            int lastMapResult = 0;
+            int lastEvent = 0;
+            int lastListChoice = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -1091,10 +1134,21 @@ public final class ThinNotesObservation {
                     || !labels.add(("field".equals(role) ? "field " : "press ") + label)) return null;
                 String id = control.opt(ID) instanceof String value ? value : null;
                 boolean namedButton = id != null && control.length() == 3 && "button".equals(role);
+                if (label.stripLeading().regionMatches(true, 0, MAPS_RESULT_PREFIX, 0, MAPS_RESULT_PREFIX.length())) {
+                    var row = MAPS_RESULT.matcher(label);
+                    if (!mapsSearch || !namedButton || !row.matches()) return null;
+                    int position = Integer.parseInt(row.group(1));
+                    if (position <= lastMapResult) return null;
+                    lastMapResult = position;
+                }
                 if ("Voicemail".equals(label) && (!opensVoicemail(profile, layer, role, label) || id == null || control.length() != 3)) return null;
                 if ("Photo actions".equals(label) && !(photos && namedButton
                     && ("photos-still-viewer".equals(layer) || "photos-clip-viewer".equals(layer)))) return null;
-                if ("Slack options".equals(label) && !(slackSections && namedButton)) return null;
+                boolean slackHeader = "Slack options".equals(label) || slackApp && "New message".equals(label);
+                if (slackHeader && !(slackSections && namedButton)) return null;
+                if (slackNewDm) {
+                    if (id == null || control.length() != 3 || !role.equals(SLACK_NEW_DM_ROLES.get(label))) return null;
+                } else if (slackApp && SLACK_NEW_DM_ROLES.containsKey(label)) return null;
                 if ("Telegram options".equals(label) && !(telegramList && namedButton)) return null;
                 if ("Conversation options".equals(label) && !(slackApp && "slack-composer".equals(layer) && namedButton)) return null;
                 if (fileDetails && !("button".equals(role) && "Close details".equals(label))) return null;
@@ -1149,12 +1203,23 @@ public final class ThinNotesObservation {
                 if (browserFailed && (!"button".equals(role) || !"Edit address".equals(label) || id == null || control.length() != 3)) return null;
                 if (browserPositionLabel && (!opensBrowserTabPosition(profile, layer, role, label)
                     || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;
-                if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())
-                    && (!signedCalendarApp(profile) || !"calendar-day".equals(layer)
-                        || !isCalendarEventPosition(role, label) || control.length() != 3 || id == null)) return null;
+                if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())) {
+                    if (!calendarList(profile, layer) || !namedButton || !isCalendarEventPosition(role, label)) return null;
+                    int position = Integer.parseInt(label.substring(CALENDAR_EVENT_POSITION.length() + 1));
+                    if (position <= lastEvent) return null;
+                    lastEvent = position;
+                }
                 if (label.stripLeading().regionMatches(true, 0, RESUME_EVENT_DRAFT, 0, RESUME_EVENT_DRAFT.length())
                     && (!resumesCalendarEventDraft(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
+                if (pickingList) {
+                    if (reminderPosition) {
+                        if (control.length() != 4 || id == null || !"destructive".equals(consequence)) return null;
+                        int position = Integer.parseInt(label.substring(SELECT_REMINDER_LIST.length() + 1));
+                        if (position <= lastListChoice) return null;
+                        lastListChoice = position;
+                    } else if (!namedButton || !"Back".equals(label)) return null;
+                } else if (label.stripLeading().regionMatches(true, 0, SELECT_REMINDER_LIST, 0, SELECT_REMINDER_LIST.length())) return null;
                 if ((label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
                     || label.stripLeading().regionMatches(true, 0, REMINDER_LIST_POSITION, 0, REMINDER_LIST_POSITION.length()))
                     && (!reminderPosition || control.length() != 3 || id == null)) return null;
@@ -1375,8 +1440,9 @@ public final class ThinNotesObservation {
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
-                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsCredits)
-                        || (mapsSearch && control.length() != 3)
+                    || ("Recenter".equals(label) && (!canRecenter(profile, layer) || !namedButton))
+                    || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsPlace || mapsCredits)
+                        || ((mapsSearch || mapsPlace) && control.length() != 3)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
                     || (files && "Browse storage".equals(label) && (!fileOptions || id == null || disabled || consequence != null || !"button".equals(role)))
                     || (hasFilesLibraryPositionPrefix(label)
@@ -1414,6 +1480,7 @@ public final class ThinNotesObservation {
                         && (id == null || disabled || consequence != null || !loadsMoreInbox(profile, layer, role, label)))
                     || ("inbox".equals(profile.app().id()) && inboxPrimaryFolder(label)
                         && (id == null || disabled || consequence != null || !readsInboxFolder(profile, layer, role, label)))
+                    || (inboxFolders && (!readsInboxFolder(profile, layer, role, label) || consequence != null || (!disabled && id == null)))
                     || (inboxOptions && (id == null || disabled || consequence != null || !refreshesInbox(profile, layer, role, label)))
                     || (inboxFailedList && (id == null || disabled || consequence != null || !"button".equals(role)
                         || !(refreshesInbox(profile, layer, role, label) || "Compose".equals(label) || "More folders".equals(label)
@@ -1462,7 +1529,7 @@ public final class ThinNotesObservation {
                         || (("Close chat search".equals(label) || "Clear chat search".equals(label)) && !telegramSearch)
                         || ("Search in chat".equals(label) && !telegramMenu && !telegramSearch)))
                     || (slackThread && (id == null || !"button".equals(role) || !"Back to channel".equals(label)))
-                    || (slackSections && !(slackSection || slackSearch || "Slack options".equals(label)))
+                    || (slackSections && !(slackSection || slackSearch || slackHeader))
                     || (slackApp && ("Search Slack".equals(label) || "Clear search".equals(label)) && !slackSearch)
                     || (cityPicker && (id == null || !("field".equals(role) && "Search cities".equals(label))
                         && !("button".equals(role) && (cityResult || "Clear".equals(label) || "Close add city".equals(label)))))
@@ -1473,6 +1540,7 @@ public final class ThinNotesObservation {
                         || "contacts".equals(profile.app().id()) && CONTACTS_LIST_READS.contains(label))
                         && (control.length() != 3 || id == null || disabled || consequence != null || !readsContactsList(profile, layer, role, label)))
                     || (mapsSearch && "Clear search".equals(label) && id == null)
+                    || (maps(profile) && MAPS_CATEGORIES.contains(label) && (!mapsSearch || !namedButton))
                     || (MAPS_SEARCH_RESIZES.contains(label) && (!mapsSearch || id == null || control.length() != 3))
                     || ("This phone's calendar".equals(label) && (!calendarNewEvent || id == null))
                     || ("calendar".equals(profile.app().id()) && CALENDAR_EVENT_ALERTS.contains(label)
@@ -1500,7 +1568,9 @@ public final class ThinNotesObservation {
                 String visibleValue = remindersSortFilter && id == null ? "selected" : wireValue;
                 allowed.add(new Control(id, role, label, consequence, disabled, visibleValue));
             }
+            if (lastEvent > 0 && "calendar-search".equals(layer) && !labels.contains("field Search events")) return null;
             if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
+            if (pickingList && !labels.contains("press Back")) return null;
             if (photoSections) {
                 boolean opensAlbum = allowed.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
                 if (opensAlbum ? !activePhotoAlbums(allowed) : allowed.size() > 4) return null;
@@ -1531,11 +1601,16 @@ public final class ThinNotesObservation {
             if (telegramList && (allowed.stream().map(Control::label).distinct().count() != allowed.size()
                 || labels.contains("press Clear search") && labels.contains("press Telegram options"))) return null;
             if (mapsSearch && allowed.stream().filter(control -> MAPS_SEARCH_RESIZES.contains(control.label())).count() > 1) return null;
+            if (mapsSearch && (lastMapResult > 0 || labels.contains("press Clear search"))
+                && (labels.contains("press Recenter") || allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label())))) return null;
+            if (labels.contains("press Recenter") && labels.contains("press Retry map")) return null;
+            if (mapsPlace && labels.contains("press Map credits")
+                && allowed.stream().noneMatch(control -> "Close place".equals(control.label()) && control.id() != null)) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
             if (workflowsClock && !workflowClockDraft(allowed)) return null;
             if (composerBack != null && allowed.stream().noneMatch(control -> "field".equals(control.role()))) return null;
             if (slackSections && labels.contains("press Clear search") && (labels.contains("press Slack options")
-                || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
+                || labels.contains("press New message") || labels.contains("press Unread") || labels.contains("press Mentions"))) return null;
             if (photoCrop && allowed.stream().noneMatch(control -> "Cancel crop".equals(control.label()))) return null;
             if (workflowsReview && allowed.stream().noneMatch(control -> "Cancel".equals(control.label()))) return null;
             return new Offer(revision.longValue(), layer, List.copyOf(allowed), publicTitle);
@@ -1550,6 +1625,7 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (selectsReminderList(layer, role, label) && signedRemindersApp(profile)) return "destructive";
         if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
         if (WORKFLOWS_RENAME_EDITED.equals(layer)) {
             return signedWorkflowsApp(profile) && workflowRenameControl(role, label) ? "destructive" : null;
@@ -1654,23 +1730,33 @@ public final class ThinNotesObservation {
         return profile != null && "maps".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
     }
 
+    private static boolean canRecenter(Profile profile, String layer) {
+        return maps(profile) && "ai.alphacompute.maps".equals(profile.app().applicationId())
+            && ("maps-browse".equals(layer) || "maps-search".equals(layer));
+    }
+
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
-    public static boolean resizesMapsSheet(Profile profile, String layer, String role, String label) {
-        return maps(profile) && "button".equals(role) && (("maps-place".equals(layer) && "Resize place sheet".equals(label))
-            || ("maps-search".equals(layer) && MAPS_SEARCH_RESIZES.contains(label))
+    public static boolean waitsForMapsSheet(Profile profile, String layer, String role, String label) {
+        return maps(profile) && "button".equals(role) && (("Recenter".equals(label) && canRecenter(profile, layer))
+            || ("maps-browse".equals(layer) && "Search".equals(label))
+            || ("maps-place".equals(layer) && "Resize place sheet".equals(label))
+            || ("maps-search".equals(layer) && (MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
+                || MAPS_RESULT.matcher(label).matches()))
             || ("maps-directions".equals(layer) && "Resize directions sheet".equals(label)));
     }
 
     private static boolean mapsControl(Profile profile, String layer, String role, String label) {
         return switch (layer) {
             case "maps-browse" -> maps(profile) && "button".equals(role)
-                && ("Search".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
+                && ("Search".equals(label) || "Recenter".equals(label) || "Retry map".equals(label) || "Map credits".equals(label));
             case "maps-credits" -> maps(profile) && "button".equals(role) && "Map credits".equals(label);
             case "maps-search" -> maps(profile) && (("field".equals(role) && "Search Maps".equals(label))
-                || ("button".equals(role) && ("Back".equals(label) || "Clear search".equals(label)
-                    || "Map credits".equals(label) || MAPS_SEARCH_RESIZES.contains(label))));
+                || ("button".equals(role) && ("Back".equals(label) || "Recenter".equals(label) || "Clear search".equals(label)
+                    || "Map credits".equals(label) || MAPS_SEARCH_RESIZES.contains(label) || MAPS_CATEGORIES.contains(label)
+                    || MAPS_RESULT.matcher(label).matches())));
             case "maps-place" -> maps(profile) && "button".equals(role)
-                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label) || "Resize place sheet".equals(label));
+                && ("Rename place".equals(label) || "Close place".equals(label) || "Directions".equals(label)
+                    || "Resize place sheet".equals(label) || "Map credits".equals(label));
             case "maps-place-name" -> maps(profile) && (("field".equals(role) && "Place name".equals(label))
                 || ("button".equals(role) && "Cancel".equals(label)));
             case "maps-directions" -> maps(profile) && (("field".equals(role) && "Starting point".equals(label))
@@ -1687,6 +1773,12 @@ public final class ThinNotesObservation {
     }
 
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        if (SLACK_NEW_DM.equals(layer) || SLACK_PERSON.equals(label)) {
+            return profile != null && APP_ACTION.equals(profile.carrier()) && "slack".equals(profile.app().id())
+                && SLACK_NEW_DM.equals(layer) && "field".equals(role) && SLACK_PERSON.equals(label)
+                && value.length() <= 4_000 && value.codePoints().noneMatch(code -> Character.isISOControl(code)
+                    || code == 0x2028 || code == 0x2029 || Character.getType(code) == Character.SURROGATE);
+        }
         if (workflowRenameLayer(layer) || ("Workflow name".equals(label) && signedWorkflowsApp(profile))) {
             return signedWorkflowsApp(profile) && workflowRenameLayer(layer) && "field".equals(role)
                 && "Workflow name".equals(label) && !value.isBlank() && value.length() <= 80 && value.codePoints().noneMatch(code ->

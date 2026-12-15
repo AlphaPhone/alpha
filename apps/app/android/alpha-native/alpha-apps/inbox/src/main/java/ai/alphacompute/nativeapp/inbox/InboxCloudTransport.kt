@@ -221,7 +221,8 @@ class InboxCloudClient(
     val isConnected: Boolean
         get() = probe.isConnected
 
-    suspend fun fetchAccounts(): CloudCallResult<List<GoogleMailAccount>> {
+    suspend fun fetchAccounts(known: List<GoogleMailAccount> = emptyList()): CloudCallResult<List<GoogleMailAccount>> {
+        val unknown = CloudCallResult.Failed("Couldn’t verify Google accounts. Try again.")
         if (!probe.isConnected) return CloudCallResult.Offline("Alpha Cloud broker unavailable")
         val listResp = probe.cloudRequest(
             CloudRequestFrame(
@@ -230,12 +231,11 @@ class InboxCloudClient(
                 path = AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS,
             ),
         )
-        if (listResp != null) {
-            if (listResp.isReauthError) return CloudCallResult.ReauthRequired
-            if (listResp.isSuccess) {
-                return CloudCallResult.Ok(InboxJsonCodec.parseAccounts(listResp.bodyJson))
-            }
-        }
+        if (listResp == null) return CloudCallResult.Offline("Could not reach Alpha Cloud")
+        if (listResp.isReauthError) return CloudCallResult.ReauthRequired
+        if (listResp.isSuccess) return CloudCallResult.Ok(InboxJsonCodec.parseAccounts(listResp.bodyJson) ?: return unknown)
+        if (listResp.status == 0 || listResp.errorCode == "network") return CloudCallResult.Offline("Offline")
+        if (listResp.status != 404 || known.size > 1) return unknown
         val statusResp = probe.cloudRequest(
             CloudRequestFrame(
                 callId = nextId("g-status"),
@@ -251,7 +251,9 @@ class InboxCloudClient(
                 CloudCallResult.Failed(statusResp.errorMessage ?: "HTTP ${statusResp.status}")
             }
         }
-        return CloudCallResult.Ok(InboxJsonCodec.parseAccounts(statusResp.bodyJson))
+        val fallback = InboxJsonCodec.parseAccounts(statusResp.bodyJson, single = true) ?: return unknown
+        if (known.isNotEmpty() && fallback.singleOrNull()?.connectionId != known.single().connectionId) return unknown
+        return CloudCallResult.Ok(fallback)
     }
 
     suspend fun initiateGoogleConnect(): CloudCallResult<String> {

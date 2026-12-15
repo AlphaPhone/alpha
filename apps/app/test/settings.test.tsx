@@ -585,9 +585,13 @@ describe("Settings", () => {
     expect(recovery.starts).toBe(archived === recovery.retained ? 1 : 0);
   });
 
-  it.each(["Sheet", "Full"] as const)('Manage plan lowers %s over Settings, checks the visit and opens only the current plan (spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing")', async (detent) => {
+  it.each([
+    { detent: "Sheet", panel: false },
+    { detent: "Full", panel: false },
+    { detent: "Full", panel: true },
+  ] as const)('Manage plan lowers $detent over Settings, checks the visit and opens only the current plan (panel=$panel, spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing")', async ({ detent, panel }) => {
     const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
-    const { alpha } = await settingsOpen({ ...scene(), phone: true, checkout });
+    const { alpha } = await settingsOpen({ ...scene(), phone: true, checkout }, ...(panel ? ["settings/account"] as const : []));
     const runtime = accountRuntime(alpha);
     await until(alpha, runtime, Session.Machine, (s) => Session.currentSignIn(s) > 0);
     await until(alpha, runtime, Plan.Machine, (s) => s.standing === "Unfunded");
@@ -599,9 +603,20 @@ describe("Settings", () => {
     expect(await act(() => alpha.runtime.runPromise(openPlanFromReply(route)))).toBe(true);
     expect((await visit()).assistant).toBe("Bar");
     await until(alpha, runtime, Plan.Machine, (s) => s.funding);
-    await untilProfile(alpha);
-    await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
-    expect(document.querySelector<HTMLDetailsElement>('[role="dialog"] details')?.open).toBe(true);
+    if (panel) {
+      await vi.waitFor(() => {
+        const tab = document.querySelector('[role="tab"][data-tab="billing"][aria-selected="true"]');
+        const billing = document.getElementById(tab?.getAttribute("aria-controls") ?? "");
+        expect(billing?.hidden).toBe(false);
+        expect(billing?.textContent).toContain("Plus - $19.50/month");
+        expect(button("Subscribe")?.closest('[role="tabpanel"]')).toBe(billing);
+      });
+      expect(button("Continue to Stripe")).toBeUndefined();
+    } else {
+      await untilProfile(alpha);
+      await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
+      expect(document.querySelector<HTMLDetailsElement>('[role="dialog"] details')?.open).toBe(true);
+    }
     expect(checkout.starts).toEqual([]);
     expect(checkout.opened).toEqual([]);
     await backFromAccount(alpha);
@@ -2003,16 +2018,26 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(titled("Personal Visa")).toBeDefined());
     expect(world.settings.paymentCardEdits).toEqual([{ entryId: "card-1", expectedRevision: 2 }, undefined]);
 
-    await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    const deleteItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent === "Delete card");
-    await vi.waitFor(() => expect(deleteItem()).toBeDefined());
-    await drawn(() => deleteItem()?.click());
+    const reviewRemoval = async () => {
+      await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+      const deleteItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) => row.textContent === "Delete card");
+      await vi.waitFor(() => expect(deleteItem()).toBeDefined());
+      await drawn(() => deleteItem()?.click());
+      await vi.waitFor(() => expect(button("Delete")).toBeDefined());
+    };
+    await reviewRemoval();
+    await seen(false);
+    await until(alpha, machines, PaymentCards.Machine, (s) => !s.front && !s.unlocked && !s.rows.length && s.remove.tag === "NoCardRemoval");
+    await seen(true);
+    await vi.waitFor(() => expect(titled("Unlock")).toBeDefined());
+    await tap("Unlock");
+    await vi.waitFor(() => expect(titled("Personal Visa")).toBeDefined());
+    expect(button("Delete")).toBeUndefined();
+    await reviewRemoval();
     await press("Cancel");
     expect(world.settings.paymentCards.some(({ id }) => id === "card-new")).toBe(true);
 
-    await drawn(() => button("Options for Personal Visa")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    await vi.waitFor(() => expect(deleteItem()).toBeDefined());
-    await drawn(() => deleteItem()?.click());
+    await reviewRemoval();
     await press("Delete");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Payment card deleted"));
     expect(world.settings.paymentCards.some(({ id }) => id === "card-new")).toBe(false);

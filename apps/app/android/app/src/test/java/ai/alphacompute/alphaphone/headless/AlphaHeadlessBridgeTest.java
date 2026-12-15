@@ -926,7 +926,7 @@ public final class AlphaHeadlessBridgeTest {
             (method, path, body, headers) -> CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(404, "")),
             path -> {
                 if (path.equals("/api/v1/eliza/google/accounts?side=owner")) {
-                    return new AlphaHeadlessWidgetSync.HttpReply(200, "{\"accounts\":[{\"connectionId\":\"grant-gmail-2\",\"connected\":true,\"grantedCapabilities\":[\"google.gmail.mailbox\"]}]}");
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, "{\"accounts\":[{\"connectionId\":\"grant-gmail-2\",\"connected\":true,\"grantedCapabilities\":[\"google.gmail.triage\",\"google.gmail.mailbox\"]}]}");
                 }
                 if (path.startsWith("/api/v1/eliza/google/gmail/search?grantId=grant-gmail-2")) {
                     return new AlphaHeadlessWidgetSync.HttpReply(200, "{\"messages\":[]}");
@@ -1103,7 +1103,11 @@ public final class AlphaHeadlessBridgeTest {
              "grantedCapabilities":["google.gmail.triage"]}
             """;
         for (var denied : List.of(new JSONObject(owner).put("configured", false),
-                new JSONObject(owner).put("provider", "other"), new JSONObject(owner).put("side", "agent"))) {
+                new JSONObject(owner).put("provider", "other"), new JSONObject(owner).put("side", "agent"),
+                new JSONObject(owner.replace("google.gmail.triage", "google.gmail.manage")),
+                new JSONObject(owner.replace("google.gmail.triage", "google.gmail.mailbox")),
+                new JSONObject(owner.replace("google.gmail.triage", "google.gmail.drafts")),
+                new JSONObject(owner.replace("google.gmail.triage", " google.gmail.triage ")))) {
             searches.clear();
             accounts.set("[" + denied + "]");
             assertTrue(sync.syncOnce(provider -> provider == AlphaMailWidgetProvider.class).mailUpdated());

@@ -175,11 +175,12 @@ class MessagesNotificationHelper(
             val contactName = resolveContactName(address)?.trim()?.takeIf { it.isNotEmpty() }
             val title = (contactName ?: MessagesNotificationContract.formatAddressForDisplay(address))
                 .takeUnless { MessagesOrganizer.containsPrivateText(it) } ?: "New message"
-            val body = bucket
+            val lines = bucket
                 .map { MessagesOrganizer.redactSensitiveTokens(it.body.trim()) }
                 .filter { it.isNotEmpty() }
-                .joinToString(separator = "\n")
-                .ifEmpty { "New text message" }
+            val body = lines.joinToString(separator = "\n").ifEmpty { "New text message" }
+            val hide = MessagesOrganizer.containsPrivateText(body, heading = title) ||
+                (lines.size > 1 && lines.any { MessagesOrganizer.containsPrivateText(it, heading = title) })
             val senderBadgeCount = queryUnreadSmsCountForAddress(address)
                 .coerceAtLeast(0)
                 .coerceAtLeast(bucket.size)
@@ -187,8 +188,8 @@ class MessagesNotificationHelper(
                 notificationId = MessagesNotificationContract.notificationIdForAddress(address),
                 channelId = MessagesNotificationContract.CHANNEL_ID,
                 address = address,
-                title = title,
-                body = body,
+                title = if (hide) "New message" else title,
+                body = if (hide) "Private message" else body,
                 timestampMs = latest.dateEpochMs,
                 badgeCount = senderBadgeCount,
                 notice = latest.notice,

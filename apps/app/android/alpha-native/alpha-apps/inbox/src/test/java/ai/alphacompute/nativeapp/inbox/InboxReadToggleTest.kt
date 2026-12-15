@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 class InboxReadToggleTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
 
-    private val account = GoogleMailAccount("a", "", true, listOf("google.gmail.manage"))
+    private val account = GoogleMailAccount("a", "", true, listOf("google.gmail.triage", "google.gmail.manage"))
 
     private fun reader(unread: Boolean): InboxUiState {
         val selected = MailSummary(

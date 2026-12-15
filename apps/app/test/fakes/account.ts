@@ -56,6 +56,7 @@ export interface AccountScene {
   confirmCheckoutStatus: "open" | "completed" | "expired";
   holdAccountReply?: { readonly target: string | RegExp; readonly wait: Promise<void> };
   planChangeFault?: "wrong command" | "stale revision" | "wrong invoice origin" | "immediate downgrade" | "downgrade charge";
+  changeReviews: number;
   changeRequests: number;
   changeCommand?: SubscriptionCommand;
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
@@ -104,12 +105,16 @@ export interface AccountScene {
   agentStreamEnd?: () => "error" | "aborted";
   /** Holds the next answer to the phone's sign-in status read until it settles. */
   holdSignInStatus?: Promise<void>;
+  holdReauthentication?: Promise<void>;
   emitSignInSettledOnVerify?: boolean;
   retainedRecords: number;
   archivedRecords: number;
+  recoveryReviews: number;
+  recoveryArchives: string[];
   emitSignInSettled?: (receipt: unknown) => void;
   emitAgentStatus?: (status: AgentStatus) => void;
   localLlm?: Faked;
+  providerKeys?: Faked;
   preferences?: Faked;
 }
 
@@ -216,6 +221,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     portalStatus: 200,
     confirmCheckoutStatus: "completed",
     planChangeOutcome: "succeeded",
+    changeReviews: 0,
     changeRequests: 0,
     referral: { code: "ALPHA-REF", total_referrals: 2, is_active: true },
     redeemOutcome: "ok",
@@ -251,6 +257,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     agentStopRefused: false,
     retainedRecords: 0,
     archivedRecords: 0,
+    recoveryReviews: 0,
+    recoveryArchives: [],
     ...overrides,
   };
 }
@@ -340,6 +348,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     },
     (req, url) => {
       if (req.method !== "POST" || (url.pathname !== "/api/v1/subscriptions/upgrade/review" && url.pathname !== "/api/v1/subscriptions/downgrade/review")) return undefined;
+      scene.changeReviews += 1;
       const upgrade = url.pathname.includes("upgrade");
       return Response.json({
         quoteId: upgrade ? "quote-up-1" : "quote-down-1",
@@ -469,6 +478,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const elizaSignInFake = plugin<ElizaSignInPlugin, { signInSettled: unknown }>((emit) => {
     const googleStarts: ((receipt: unknown) => void)[] = [];
     scene.emitSignInSettled = (receipt) => {
+      if (googleStarts.length > 0 && typeof receipt === "object" && receipt !== null && "attempt" in receipt &&
+        "verdict" in receipt && receipt.verdict === "factor-asked") {
+        activeAttempts.set(Number(receipt.attempt), { secondFactorPending: true, reauth: false });
+      }
       emit("signInSettled", receipt);
       for (const answer of googleStarts.splice(0)) answer(receipt);
     };
@@ -533,7 +546,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         if (!entry) return Promise.resolve({ request: requestCounter, attempt, verdict: "try-again", retry: "expired" });
         const settleConfirmed = () => {
           if (entry.reauth) {
-            return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
+            const held = scene.holdReauthentication;
+            scene.holdReauthentication = undefined;
+            const request = requestCounter;
+            return Promise.resolve(held).then(() => ({ request, attempt, verdict: "account-confirmed" as const }));
           }
           scene.signedIn = true;
           const receipt = { request: requestCounter, attempt, verdict: "signed-in-as" as const, credentialId: scene.credentialId, google: "not-requested" as const };
@@ -646,6 +662,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaAgentFake = plugin<ElizaAgentPlugin, AgentEvents>((emit) => {
     let reviewedStop: AccountScene["pendingAgentStop"];
+    let currentReview: string | undefined;
     scene.emitAgentStatus = (status) => emit("status", status);
     let epoch = scene.immediateAgentFailure === "config" || scene.immediateAgentFailure === "credential" ? 0 : 1;
     const currentStatus = (): AgentStatus => {
@@ -753,16 +770,25 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       unsubscribeEvents: () => Promise.resolve({ aborted: false }),
       ...unavailableWalletKeys,
       ...unavailableMessagesReview,
-      reviewRecovery: () => Promise.resolve(scene.agentState === "failed" && scene.agentFailure === "storage" && scene.retainedRecords > 0
-        ? { kind: "reviewable", reviewToken: "rec-tok-1", retainedCount: scene.retainedRecords }
-        : { kind: "unavailable" }),
+      reviewRecovery: () => {
+        if (scene.agentState !== "failed" || scene.agentFailure !== "storage" || scene.retainedRecords <= 0) {
+          return Promise.resolve({ kind: "unavailable" });
+        }
+        scene.recoveryReviews += 1;
+        currentReview = `${epoch}.check-${scene.recoveryReviews}`;
+        return Promise.resolve({ kind: "reviewable", reviewToken: currentReview, retainedCount: scene.retainedRecords });
+      },
       archiveRecovery: ({ reviewToken }) => {
-        if (reviewToken !== "rec-tok-1" || scene.retainedRecords <= 0) return Promise.resolve({ kind: "unavailable" });
+        scene.recoveryArchives.push(reviewToken);
+        if (reviewToken !== currentReview || scene.agentState !== "failed" || scene.agentFailure !== "storage" || scene.retainedRecords <= 0) {
+          return Promise.resolve({ kind: "unavailable" });
+        }
+        currentReview = undefined;
         const count = scene.archivedRecords > 0 ? scene.archivedRecords : scene.retainedRecords;
-        if (count >= scene.retainedRecords) {
+        if (count <= scene.retainedRecords) scene.retainedRecords -= count;
+        if (scene.retainedRecords === 0) {
           scene.agentFailure = undefined;
           scene.agentState = "stopped";
-          scene.retainedRecords = 0;
         }
         return Promise.resolve({ kind: "archived", archivedCount: count });
       },
@@ -792,6 +818,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     ...(scene.phoneSignIn ? { ElizaSignIn: elizaSignInFake } : {}),
     ...(scene.preferences ? { AlphaPreferences: scene.preferences } : {}),
     ...(scene.localLlm ? { AlphaLocalLlm: scene.localLlm } : {}),
+    ...(scene.providerKeys ? { AlphaProviderKeys: scene.providerKeys } : {}),
     ElizaCloud: elizaCloudFake,
     ElizaAgent: elizaAgentFake,
     AlphaDevice: alphaDeviceFake,

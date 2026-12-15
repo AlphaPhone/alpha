@@ -1,7 +1,7 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Select and delete notes"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/trash.md, "Story: Delete a note and get it back"
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, Sheet, SheetContent, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
 import { Effect, Exit } from "effect";
-import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
+import { Copy, Download, Ellipsis, FileDown, FileUp, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
 import { memo, use, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import * as Notes from "../../gen/app__notes.ts";
@@ -677,20 +677,33 @@ function checklistFields({ current, creation, content, pending, readEditor, noMe
   };
 }
 
-function bindCurrentDiscard(
+function bindNewNoteMenu(
   trigger: HTMLButtonElement, origin: NonNullable<ReturnType<typeof useNewDraftOrigin>>,
   current: Editor.Editor, readEditor: () => Editor.Editor,
   content: Readable<{ readonly draft: DraftWords | undefined; readonly collection: Collection }>,
+  pristine: DraftWords | undefined,
 ) {
-  return bindNoteDiscard(trigger, () => {
-    const latest = readEditor();
+  const read = (latest = readEditor()) => {
     const { draft, collection } = content.snapshot();
     if (draft?.owner !== origin.identity || collection.owner !== draft.owner || draft.creation !== origin.creation
       || draft.kind !== "Text" || !latest.showing || latest.owner !== current.owner || latest.note !== current.note
       || latest.ticket !== current.ticket || latest.draft.base !== current.draft.base || latest.link.tie !== "NoLink"
       || !(current.fresh ? latest.fresh && Editor.canDiscardDraft(latest, "Owner") : ordinarySavedNote(latest))) return undefined;
     return draft;
-  });
+  };
+  const unbind = bindNoteDiscard(trigger, read);
+  if (!pristine) return unbind;
+  const sameDraft = () => {
+    const latest = readEditor();
+    return !latest.failed && latest.kind === "Text" && latest.made === pristine.made && latest.draft.edits === 0
+      && pristine.id === "" && read(latest) === pristine;
+  };
+  const release = thinScreenDestination(trigger, () => {
+    const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
+    if (!editor || !sameDraft() || trigger.getAttribute("aria-expanded") !== "false") return undefined;
+    return (menu) => editor.contains(trigger) && showsNoteActions(trigger, menu) && sameDraft();
+  }, pristine);
+  return () => { release(); unbind(); };
 }
 
 const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, captureNotesReturn }: {
@@ -851,10 +864,12 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   const deleteRevision = startedHere && startedHere.owner === current.owner && startedHere.creation === creation
     && kind === "Text" && current.link.tie === "NoLink" && (isFresh ? discarding : deletable && ordinarySavedNote(current))
     ? JSON.stringify([current.owner, creation, current.note, current.ticket, current.draft.base, current.draft.edits]) : undefined;
+  const pristine = standalone && isFresh && thinDraft && deleteRevision && !current.failed && current.draft.edits === 0
+    ? content.snapshot().draft : undefined;
   const bindMore = (trigger: HTMLButtonElement | null) => {
     const release = editorScreen().bindMore(trigger);
     if (!trigger || !startedHere || !deleteRevision) return release;
-    const unbind = bindCurrentDiscard(trigger, startedHere, current, readEditor, content);
+    const unbind = bindNewNoteMenu(trigger, startedHere, current, readEditor, content, pristine);
     return () => { unbind(); release?.(); };
   };
   const menu = (isFresh || current.note > 0) &&
@@ -865,7 +880,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
       } else setUnboundMenu(open);
       if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, From.owner);
     }}>
-      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore ? editorActionsLayer : undefined}
+      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore || pristine ? editorActionsLayer : undefined}
         data-screen-press-receipt={offerMore ? "" : undefined}
         onPointerDown={(event) => {
           if (event.button !== 0 || event.ctrlKey) return;
@@ -1692,9 +1707,9 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   };
   const first = shown[0];
   const canOpen = first !== undefined && can({ type: "openRow", id: first.id, covered });
+  const sameOwner = collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
   const offerRows = standalone && canOpen && exposeClear && !covered && available && !selecting
-    && !Notes.writing(state) && !state.review.showing && state.version === collection.version && state.shelf === collection.shelf
-    && collection.owner !== "" && numberOf("owner", collection.owner) === state.owner;
+    && !Notes.writing(state) && !state.review.showing && state.version === collection.version && state.shelf === collection.shelf && sameOwner;
   const row = (entry: Notes.Row, index: number) => {
     const note = collection.noteByNumber.get(entry.id);
     if (note === undefined) return null;
@@ -1743,11 +1758,12 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     </div>
   ) : undefined;
   return <NoteRows data-screen-withheld={selecting ? "" : undefined} screenScrollport={standalone}
-    state={state.read.status === "Failed" || state.read.status === "Idle" || state.owner === 0 ? "unavailable" : state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty ? "listed" : "loading"}
+    state={state.read.status === "Failed" || collection.ownerUnavailable ? "unavailable"
+      : sameOwner && (state.read.status === "Loaded" || state.rows.length > 0 || refreshingEmpty) ? "listed" : "loading"}
     message="Notes unavailable"
     pinned={pinned.map(row)}
     others={shown.filter((item) => !item.pinned).map((item, index) => row(item, pinned.length + index))}
-    filter={state.folders.find((item) => item.id === state.filter)?.name}
+    filter={sameOwner ? state.folders.find((item) => item.id === state.filter)?.name : undefined}
     onClearFilter={canClear ? () => listEvent(clear) : undefined}
     clearFilterButtonProps={offersClear ? { ref: bindClear, "data-alpha-thin-control": "notes-list", "data-consequence": "none" } : undefined}
     onRetry={() => void runtime.runPromise(enter())}
@@ -2129,6 +2145,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const selectionLayer = state.selection === "Picking" && selectionVisit !== undefined
     ? selected === 0 ? emptySelectionLayer : "notes-selection"
     : undefined;
+  const importing = { type: "importText", available } as const;
+  const canImport = hasDocuments && knownOwner && transfer.state?.owner === state.owner && !draftWaiting && !form && !over
+    && transfer.can(importing, "Owner");
   const canOpenTrash = bin.can(openTrash, "Owner");
   const canShowPrevious = previous.can(showPrevious, "Owner");
   const listScreen = () => createNotesListScreenBindings({
@@ -2160,7 +2179,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
     && (state.read.status === "Loaded" || refreshingEmpty) && state.owner !== 0
     && Notes.shown(state).every((item) => item.id === hiddenNote)
     && (canNewNote || canStartRecord);
-  const hasOptionsMenu = canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
+  const hasOptionsMenu = canImport || canSelect || canOpenTrash || canShowPrevious || canAddFolder || rename !== undefined || canRemoveFolder;
   return <Layers>
     <Under covered={over !== undefined}>
     <section ref={listRef} aria-label="Notes" data-alpha-subview="notes-list" data-alpha-thin-layer={selectionLayer ?? (!selecting && !form ? "notes-list" : undefined)}
@@ -2188,6 +2207,9 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
               ref={(item) => listScreen().bindTrash(item)} onSelect={(event) => listScreen().showTrash(event)}><Trash2 /> Recently deleted</MenuItem>}
             {canShowPrevious && <MenuItem className={notesOption} data-alpha-thin-control="notes-previous-list" data-screen-press-receipt=""
               ref={(item) => listScreen().bindPrevious(item)} onSelect={(event) => listScreen().openPrevious(event)}><Folder /> Previous notes</MenuItem>}
+            {canImport && <MenuItem className={notesOption} data-screen-observe-only=""
+              data-story='spec/app/notes/transfer.md, "Story: Import and export a text file"' data-quint="importText"
+              onSelect={() => void transfer.send(importing, From.owner)}><FileUp /> Import text note</MenuItem>}
             {canAddFolder && <MenuItem className={notesOption} data-alpha-thin-control="notes-folder-draft" onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
             {rename && <MenuItem className={notesOption} data-alpha-thin-control={canOfferRename ? renameFolderLayer : undefined}
               ref={canOfferRename ? bindRename : undefined} onSelect={() => { setForm(rename); setFolderName(rename.folder.name); }}>Rename folder</MenuItem>}

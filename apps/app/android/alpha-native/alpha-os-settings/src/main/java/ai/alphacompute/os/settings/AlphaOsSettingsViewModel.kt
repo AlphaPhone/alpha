@@ -147,7 +147,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         bridge = platformBridge,
         reservations = CheckoutReservations.forSettings(appContext),
         onSignOutCompleted = {
-            if (!providerKeysController.state.value.hasSavedLlmKey && client.state.value.localAi.installedCount == 0) {
+            if (!providerKeysController.state.value.coreBridgeSynced && client.state.value.localAi.installedCount == 0) {
                 oobePreferences.setDeviceConfiguredFlag(false)
             }
         },
@@ -172,7 +172,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         keyStore = AlphaByokKeyStore.forAndroid(appContext),
         bridge = platformBridge,
         onSelectLocalAiMode = { client.refreshLocalAiStatus() },
-        onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
     )
     internal val crossAppNotificationsController = CrossAppNotificationsController(
         adapter = BridgeCrossAppNotificationsAdapter(appContext, platformBridge),
@@ -375,6 +374,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun startResidentAgent(reviewed: AccountBillingUiState, current: () -> Boolean) =
         accountController.startResidentAgent(reviewed, unlocked(current))
 
+    fun reviewRecords(reviewed: AccountBillingUiState, current: () -> Boolean, open: (String) -> Unit) =
+        accountController.reviewRecords(reviewed, unlocked(current), open)
+
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
 
     fun upgradeGoogleMailLease(reviewed: SignInAccountInfo, current: () -> Boolean) =
@@ -455,7 +457,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun connectGoogleAccount(drive: GoogleDriveAccess?, reviewed: SignInAccountInfo, current: () -> Boolean) =
         accountController.connectGoogleAccount(drive, reviewed, unlocked(current))
 
-    fun disconnectGoogleAccount(grantId: String) = accountController.disconnectGoogleAccount(grantId)
+    fun disconnectGoogleAccount(grantId: String, reviewed: AccountBillingUiState, current: () -> Boolean) =
+        accountController.disconnectGoogleAccount(grantId, reviewed, unlocked(current))
 
     fun updateAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean, driveChanges: Boolean, reviewed: SignInAccountInfo) =
         accountController.updateAgentGoogleConsent(gmailChanges, calendarEdits, driveChanges, reviewed)
@@ -540,6 +543,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun selectAiEngine(mode: LocalAiMode) = providerKeysController.selectAiEngine(mode)
 
+    fun retireProviderInput() = providerKeysController.retireInput()
+
     fun selectByokLlmProvider(providerId: String) = providerKeysController.selectLlmProvider(providerId)
 
     fun updateByokLlmBaseUrl(url: String) = providerKeysController.updateLlmBaseUrl(url)
@@ -612,6 +617,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun openAndroidSettings(): Boolean = oobeSystemAdapter.openAndroidSettings()
 
     fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
+
+    fun observeOobeConnectivity(): () -> Unit = oobeController.observeConnectivity()
 
     fun refreshOobeSecurityStatus() = oobeController.refreshSecurityStatus()
 

@@ -11,7 +11,7 @@ class PhoneControlReviewTest {
     private val offer = PhoneControlReview.Offer("ticket", notes = true, system = false)
 
     @Test fun onlyTheReviewedScopeCanBeClaimedOnceAfterTheOwnerConfirms() {
-        val visit = review.start()
+        val visit = review.start { true }
         review.show(visit, offer)
         assertNull(review.confirm(offer))
         review.open(offer)
@@ -27,27 +27,39 @@ class PhoneControlReviewTest {
         assertNull(review.offer)
     }
 
+    // spec/app/assistant/context.md, "Story: Be offered only what this phone can do"
     @Test fun cancelAndReentryInvalidateDelayedOffersClaimsAndResults() {
-        val first = review.start()
+        val first = review.start { true }
         review.cancel()
         review.show(first, offer)
         assertNull(review.offer)
-        val second = review.start()
+        val second = review.start { true }
         review.show(second, offer)
         review.open(offer)
         review.confirm(offer)
-        val latest = review.start()
+        var visible = true
+        val latest = review.start { visible }
         review.show(latest, offer.copy())
         review.open(offer)
         assertFalse(review.active)
         assertFalse(review.claim(second, true, false))
         assertNull(review.finish(second, true))
-        assertTrue(review.current(latest))
+        assertFalse(review.onOwnerScreen(second))
+        assertTrue(review.onOwnerScreen(latest))
+        val latestOffer = requireNotNull(review.offer)
+        review.open(latestOffer)
+        assertSame(latest, review.confirm(latestOffer))
+        assertTrue(review.claim(latest, true, false))
+        visible = false
+        assertNull(review.finish(latest, true))
+        visible = true
+        assertFalse(review.onOwnerScreen(latest))
+        assertNull(review.offer)
     }
 
     @Test fun bothTheLiveClaimAndReadbackAreRequiredForSuccess() {
         for (verified in listOf(false, true)) {
-            val visit = review.start()
+            val visit = review.start { true }
             review.show(visit, offer.copy(notes = false))
             assertNull(review.offer)
             review.show(visit, offer)

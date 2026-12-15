@@ -23,7 +23,7 @@ import { allowanceOwner, allowanceSpent } from "../src/account/allowance.vibe";
 import { accountMachines, sheetCommerce } from "../src/account/account.vibe";
 import { choosePurchase, storedBilling } from "../src/account/billing.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
-import { beginBillingVerification, chooseChange, confirmReviewedChange, manageSubscription, payInvoice, settleBillingVerification } from "../src/account/change.vibe";
+import { beginBillingVerification, ChangeReviewPort, chooseChange, confirmReviewedChange, dismissReviewedChange, manageSubscription, payInvoice, settleBillingVerification } from "../src/account/change.vibe";
 import { checkCodePlan, readReferral, submitCode, visibleCodes } from "../src/account/codes.vibe";
 import { accountProfile, closeCatalog, openAccount, openCatalog, profileShelf } from "../src/account/profile.vibe";
 import { From, rooted, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -335,6 +335,41 @@ describe("Account story specifications", () => {
     expect(scene.openedExternalUrls).toEqual([]);
   });
 
+  it.each(["Upgrade", "Cancel"] as const)('refuses an old decision for another %s review of the same subscription (spec/app/account/change.md, "Story: Change or cancel my plan")', async (choice) => {
+    const scene = accountScene({});
+    const { runtime } = await compactAccount(scene);
+    const subscription = scene.snapshot.subscription;
+    if (!subscription) throw new Error("Expected a paid plan");
+    const machine = await runtime.runPromise(PlanChange.Machine);
+    const ask = async () => {
+      expect(await runtime.runPromise(chooseChange(choice, subscription))).toBe(true);
+      if ((await runtime.runPromise(machine.get())).notice === "ConfirmItIsYou") {
+        expect(await runtime.runPromise(beginBillingVerification())).toMatchObject({ tag: "EnterCode" });
+        expect(await runtime.runPromise(settleBillingVerification(scene.expectedCode))).toEqual({ tag: "Verified" });
+      }
+      const kind = choice === "Upgrade" ? "change" : "leave";
+      const shown = await vi.waitFor(async () => {
+        const review = (await runtime.runPromise(machine.get()))[kind];
+        expect(review.showing).toBe(true);
+        return review.shown;
+      });
+      const view = await runtime.runPromise(ChangeReviewPort.use((port) => port.get()));
+      return { kind, shown, view } as const;
+    };
+    const first = await ask();
+    const delayed = confirmReviewedChange(first);
+    expect(await runtime.runPromise(dismissReviewedChange(first))).toBe(true);
+    const next = await ask();
+    expect(next.shown).toBeGreaterThan(first.shown);
+    expect(await runtime.runPromise(delayed)).toBe(false);
+    expect(await runtime.runPromise(dismissReviewedChange(first))).toBe(false);
+    expect((await runtime.runPromise(machine.get()))[next.kind].showing).toBe(true);
+    expect(scene.changeRequests).toBe(0);
+    expect(await runtime.runPromise(confirmReviewedChange(next))).toBe(true);
+    if (choice === "Upgrade") await vi.waitFor(() => expect(scene.changeRequests).toBe(1));
+    else expect((await runtime.runPromise(machine.get())).notice).toBe("ConfirmItIsYou");
+  });
+
   // spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
   it.each(["returned", "waiting", "replaced", "reopened", "unopened", "wrong origin"] as const)("keeps a compact upgrade invoice in its own billing visit (%s)", async (outcome) => {
     const scene = accountScene({ planChangeOutcome: "awaiting_payment", openExternalFails: outcome === "unopened" });
@@ -351,7 +386,9 @@ describe("Account story specifications", () => {
     const gate = deferred();
     scene.holdAccountReply = { target: /^\/api\/v1\/subscriptions\/upgrade\/cmd_[a-f0-9]{32}\/payment$/, wait: gate.promise };
     try {
-      expect(await runtime.runPromise(confirmReviewedChange())).toBe(true);
+      const view = await runtime.runPromise(ChangeReviewPort.use((port) => port.get()));
+      const shown = (await runtime.runPromise(change.get())).change.shown;
+      expect(await runtime.runPromise(confirmReviewedChange({ view, kind: "change", shown }))).toBe(true);
       await vi.waitFor(() => expect(scene.holdAccountReply).toBeUndefined());
       expect(await runtime.runPromise(billing.get())).toMatchObject({ goal: "Pay", visit: { open: true }, pending: false });
       const state = await runtime.runPromise(change.get());
@@ -799,15 +836,83 @@ describe("Account story specifications", () => {
     expect(declined.state.mode).toBe("OwnKey");
   });
 
+  it('keeps a provider change on the reviewed revision through the reply (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const stopGate = deferred();
+    const { runtime, wait } = await startAccountRuntime({ holdAgentStop: stopGate.promise });
+    await wait(Resident.Machine, (s) => s.phase === "Up");
+    await wait(Provider.Machine, (s) => s.report.status === "Loaded");
+    const stored = { mode: "Undecided", text: false, voice: false, revision: 1 } as const;
+    const updated = { ...stored, revision: 2 };
+    expect(await runtime.runPromise(AccountShelf.use((s) => s.writeProviderMeta(stored, false)))).toBe(true);
+    const requested = await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "askReport" })));
+    const current = await wait(Provider.Machine, (s) => s.report.status === "Loaded" && s.report.ticket === requested.state.report.ticket);
+    expect(current).toMatchObject(stored);
+
+    const reading = Provider.askReport(current).state;
+    const loaded = Provider.reported(reading, reading.report.ticket, true, "CloudAi", true, false, 1);
+    const offered = Provider.offer(loaded, "UseText", "ByOwner");
+    const checking = Provider.askReport(offered).state;
+    expect(Provider.canChoose(checking, false, "ByOwner", 1)).toBe(false);
+    const changed = Provider.reported(checking, checking.report.ticket, true, "CloudAi", true, false, 2);
+    expect(Provider.canChoose(changed, false, "ByOwner", 1)).toBe(false);
+    expect(Provider.canRemoveKey(Provider.askReport(loaded).state, "TextKey", false, "ByOwner", 1)).toBe(false);
+
+    const waiting = Provider.choose(offered, false, "ByOwner", 1).state;
+    expect(Provider.canAskReport(waiting)).toBe(false);
+    const selecting = Provider.agentHeld(waiting, 2);
+    expect(selecting.out).toEqual([{ tag: "SelectProvider", mode: "OwnKey", ticket: selecting.state.ticket, expected: 1 }]);
+    expect(Provider.canAskReport(selecting.state)).toBe(false);
+    const refused = Provider.selected(selecting.state, selecting.state.ticket, false, 2);
+    expect(refused.out.map((effect) => effect.tag)).toEqual(["ReleaseAgent", "ReadProvider"]);
+
+    try {
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseCloud", origin: "ByOwner" })));
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })));
+      await wait(Resident.Machine, (s) => s.forKey && s.phase === "Stopping");
+      expect(await runtime.runPromise(AccountShelf.use((s) => s.writeProviderMeta(updated, false)))).toBe(true);
+    } finally {
+      stopGate.release();
+    }
+    const settled = await wait(Provider.Machine, (s) => s.work === "Resting" && s.report.status === "Loaded");
+    expect(settled).toMatchObject({ ...updated, trouble: "NotSelected", holding: false });
+    await wait(Resident.Machine, (s) => !s.forKey && s.phase === "Up");
+    const readingAfterRelease = await runtime.runPromise(AccountShelf.use((s) => s.readProviderMeta()));
+    expect(readingAfterRelease.meta).toEqual(updated);
+  });
+
+  async function chooseTextKey(started: Awaited<ReturnType<typeof startAccountRuntime>>, voice: boolean) {
+    const { runtime } = started;
+    await reportProvider(started, { mode: "CloudAi", text: true, voice, revision: 1 });
+    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseText", origin: "ByOwner" })));
+    return runtime.runPromise(
+      Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })),
+    );
+  }
+
+  it('releases a pending key hold when the stop is never confirmed (spec/app/account/provider.md, "Story: Choose Cloud or my key")', async () => {
+    const stopGate = deferred();
+    const started = await startAccountRuntime({ holdAgentStop: stopGate.promise });
+    const { wait, stepClock } = started;
+    try {
+      const waiting = await chooseTextKey(started, false);
+      await wait(Resident.Machine, (s) => s.forKey && s.phase === "Stopping");
+      const rollback = waiting.state.since - 1;
+      expect(Provider.canGiveUp(waiting.state, rollback)).toBe(true);
+      expect(Provider.giveUp(waiting.state, rollback).out.map((effect) => effect.tag)).toEqual(["ReleaseAgent", "ReadProvider"]);
+      await stepClock(Provider.holdLimit);
+      const ended = await wait(Provider.Machine, (s) => s.trouble === "Unconfirmed" && s.report.status === "Loaded");
+      expect(Provider.canAgentHeld(ended)).toBe(false);
+      await wait(Resident.Machine, (s) => !s.forKey);
+    } finally {
+      stopGate.release();
+    }
+  });
+
   it('resets provider to undecided and flags interrupted changes on restart, clearing keys on erase (spec/app/account/provider.md, "Story: Restart or erase")', async () => {
     const stopGate = deferred();
     const started = await startAccountRuntime({ holdAgentStop: stopGate.promise });
     const { runtime, wait } = started;
-    await reportProvider(started, { mode: "CloudAi", text: true, voice: true, revision: 1 });
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseText", origin: "ByOwner" })));
-    const waiting = await runtime.runPromise(
-      Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })),
-    );
+    const waiting = await chooseTextKey(started, true);
     expect(waiting.state.work).toBe("Waiting");
 
     const restarted = await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "restart" })));
@@ -824,6 +929,51 @@ describe("Account story specifications", () => {
     expect(erased.state.text).toBe(false);
     expect(erased.state.voice).toBe(false);
     expect(erased.state.work).toBe("Resting");
+  });
+
+  it.each(["credential", "hold"] as const)('refuses archive after a change of %s (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async (change) => {
+    const { scene, runtime, wait } = await startAccountRuntime({ signedIn: true, agentState: "failed", agentFailure: "storage", retainedRecords: 3 });
+    const read = await wait(Records.Machine, (s) => s.showing && s.review.status === "Loaded");
+    const gate = deferred();
+    scene.holdAgentStatus = gate.promise;
+    try {
+      await runtime.runPromise(Records.Machine.use((m) => m.send({ type: "archive", review: read.review.ticket, reviewing: true, held: false })));
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      if (change === "credential") scene.credentialId = "new-credential";
+      else await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.updatePause)));
+    } finally {
+      gate.release();
+    }
+    const refused = await wait(Records.Machine, (s) => s.attempt.outcome === "Refused");
+    expect(refused.review.status).toBe("Failed");
+    expect(scene.recoveryArchives).toEqual([]);
+    expect(scene.retainedRecords).toBe(3);
+    expect((await runtime.runPromise(Resident.Machine.use((m) => m.get()))).phase).toBe("Review");
+  });
+
+  async function expectReviewedArchive(scene: AccountScene, runtime: Awaited<ReturnType<typeof startAccountRuntime>>["runtime"]) {
+    expect(scene.recoveryArchives).toEqual(["1.check-1"]);
+    expect((await runtime.runPromise(Resident.Machine.use((m) => m.get()))).phase).toBe("Review");
+  }
+
+  it('requires a fresh review of the remainder after a partial archive (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async () => {
+    const { scene, runtime, wait } = await startAccountRuntime({ agentState: "failed", agentFailure: "storage", retainedRecords: 3, archivedRecords: 1 });
+    const read = await wait(Records.Machine, (s) => s.showing && s.review.status === "Loaded");
+    await runtime.runPromise(Records.Machine.use((m) => m.send({ type: "archive", review: read.review.ticket, reviewing: true, held: false })));
+    const rest = await wait(Records.Machine, (s) => s.review.status === "Loaded" && s.kept === 2);
+    expect(Records.canArchive(rest, read.review.ticket, true, false)).toBe(false);
+    expect(scene.recoveryReviews).toBe(2);
+    await expectReviewedArchive(scene, runtime);
+  });
+
+  it('treats an archive count above the reviewed total as unconfirmed (spec/app/account/records.md, "Story: Restart after a failure that kept records")', async () => {
+    const { scene, runtime, wait } = await startAccountRuntime({ agentState: "failed", agentFailure: "storage", retainedRecords: 3, archivedRecords: 4 });
+    const read = await wait(Records.Machine, (s) => s.showing && s.review.status === "Loaded");
+    await runtime.runPromise(Records.Machine.use((m) => m.send({ type: "archive", review: read.review.ticket, reviewing: true, held: false })));
+    const unresolved = await wait(Records.Machine, (s) => s.attempt.outcome === "Unknown");
+    expect(Records.phoneMustRestart(unresolved)).toBe(true);
+    expect(scene.recoveryReviews).toBe(1);
+    await expectReviewedArchive(scene, runtime);
   });
 
   it('preserves unknown archive outcomes across app reopen and clears them only on a device reboot (spec/app/account/records.md, "Story: Reopen Alpha during a review")', async () => {
@@ -882,7 +1032,7 @@ describe("Account story specifications", () => {
     const code = await wait(SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
     expect(await runtime.runPromise(shelf.nativeAttempt(code.attempt))).toBeDefined();
     await runtime.runPromise(shelf.setPendingSignIn({ ...identity!, account: loaded.account, method: "Email", created: false }));
-    await runtime.runPromise(shelf.setRecordsToken("recovery"));
+    await runtime.runPromise(shelf.setRecordsReview({ check: 1, owner: loaded.authority, epoch: 1, count: 3, token: "recovery" }));
     await runtime.runPromise(shelf.setInvoiceUrl("https://example.test/invoice"));
 
     const erased = await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "erase" })));
@@ -894,7 +1044,7 @@ describe("Account story specifications", () => {
     expect(Session.onHome(erased.state)).toBe(false);
     expect(shelf.snapshot().identity).toBeUndefined();
     expect(await runtime.runPromise(shelf.pendingSignIn())).toBeUndefined();
-    expect(await runtime.runPromise(shelf.recordsToken())).toBeUndefined();
+    expect(await runtime.runPromise(shelf.takeRecordsReview(1))).toBeUndefined();
     expect(await runtime.runPromise(shelf.invoiceUrl())).toBeUndefined();
     expect(await runtime.runPromise(shelf.latestNativeAttempt())).toBeUndefined();
     expect(await runtime.runPromise(shelf.nativeAttempt(code.attempt))).toBeUndefined();

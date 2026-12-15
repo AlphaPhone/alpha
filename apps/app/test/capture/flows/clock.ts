@@ -49,6 +49,11 @@ async function openClock({ page, open }: Capture) {
 const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true }).click();
 const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first().click();
 
+async function chooseOption(page: Page, trigger: string | RegExp, name: string) {
+  await tap(page, trigger);
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
 /** An alarm the agent holds, at `minutesAhead` minutes from now on the wall clock. */
 function alarmAhead(world: Scene, id: string, label: string, minutesAhead: number, daysMask = 0) {
   const at = new Date(Date.now() + minutesAhead * 60_000);
@@ -163,14 +168,14 @@ export const clock: AreaFlows = {
         await sheet.getByRole("button", { name: "Save" }).click();
         await sheet.waitFor({ state: "detached" });
         await shot("the first alarm now on weekends");
-        await tap(page, /^Delete alarm 7:00/);
+        await chooseOption(page, /^Alarm options 7:00/, "Delete");
         await page.getByRole("button", { name: "Undo" }).waitFor();
         await shot("deleted, Undo offered");
         await tap(page, "Undo");
         await shot("Undo brought it back");
-        await tap(page, /^Delete alarm 7:00/);
+        await chooseOption(page, /^Alarm options 7:00/, "Delete");
         await page.getByRole("button", { name: "Undo" }).waitFor();
-        await tap(page, /^Delete alarm 8:01/);
+        await chooseOption(page, /^Alarm options 8:01/, "Delete");
         await shot("a second deletion commits the first: Undo now for the second");
         await page.getByRole("button", { name: "Undo" }).waitFor({ state: "detached", timeout: 15_000 });
         await shot("the Undo window closed, both deletions kept");
@@ -178,6 +183,7 @@ export const clock: AreaFlows = {
     },
     {
       id: "ring-alarm",
+      requiresLauncher: "Checks an alarm ringing over Home and returns to Clock to inspect its snooze.",
       title: "An alarm rings over any app: mute, snooze, dismiss, missed",
       stories: [
         'spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"',
@@ -243,6 +249,7 @@ export const clock: AreaFlows = {
     },
     {
       id: "timers",
+      requiresLauncher: "Adds time over Home and returns to Clock through the running timer card.",
       title: "Timers: several at once, pause, resume, +1:00, ring, Home card",
       stories: ['spec/app/clock/timers.md, "Story: Run multiple countdown timers"'],
       async run(capture) {
@@ -258,12 +265,12 @@ export const clock: AreaFlows = {
         await tap(page, "Pause 5m timer");
         await shot("the 5m timer paused");
         await tap(page, "Resume 5m timer");
-        await tap(page, "Custom timer");
-        const sheet = page.getByRole("dialog");
+        await tap(page, "New timer");
+        const sheet = page.locator("[data-alpha-clock-sheet]");
         await sheet.getByLabel("Minutes", { exact: true }).fill("25");
         await sheet.getByLabel("Timer label").fill("Focus sprint");
-        await shot("a custom timer sheet");
-        await sheet.getByRole("button", { name: "Start timer" }).click();
+        await shot("a custom timer");
+        await sheet.getByRole("button", { name: "Start", exact: true }).click();
         await sheet.waitFor({ state: "detached" });
         await shot("three timers");
         await press("home");
@@ -336,9 +343,11 @@ export const clock: AreaFlows = {
         await page.getByRole("dialog").getByLabel("Search cities").fill("Tokyo");
         await shot("Tokyo is already pinned: Added, not offered again");
         await page.keyboard.press("Escape");
-        await tap(page, "Move London up");
+        await chooseOption(page, "London options", "Move up");
+        await page.getByRole("button", { name: /^(London|Tokyo) options$/ }).first().and(page.getByRole("button", { name: "London options" })).waitFor();
         await shot("London moved up");
-        await tap(page, "Remove Tokyo");
+        await chooseOption(page, "Tokyo options", "Remove");
+        await page.getByRole("button", { name: "Tokyo options" }).waitFor({ state: "hidden" });
         await shot("Tokyo removed");
       },
     },
@@ -427,19 +436,21 @@ export const clock: AreaFlows = {
         await ringing(page, "alarm").waitFor({ timeout: 30_000 });
         await tap(page, /^Snooze/);
         await ringing(page, "alarm").waitFor({ state: "detached" });
-        await page.getByRole("button", { name: /^Delete alarm/ }).last().click();
+        await chooseOption(page, /^Alarm options .*Pack the gym bag$/, "Delete");
         await page.getByRole("button", { name: "Undo" }).waitFor();
         await shot("the second daily alarm snoozed, the gym bag alarm deleted with Undo held");
         await page.clock.setSystemTime(Date.now() + 40 * 60_000);
         await page.reload();
-        await ringing(page, "alarm").waitFor({ timeout: 60_000 });
-        await shot("forty minutes on, after a restart: the long-due snoozed alarm rings instead of being missed");
-        await tap(page, "Dismiss");
-        await ringing(page, "alarm").waitFor({ state: "detached" });
-        if (await ringing(page, "timer").isVisible()) {
-          await shot("the 5m timer that ran out while closed rings");
-          await tap(page, "Stop");
-        }
+        await ringing(page, "timer").waitFor({ timeout: 60_000 });
+        await shot("the 5m timer that ran out while closed rings");
+        await ringing(page, "timer").getByRole("button", { name: "Stop", exact: true }).click();
+        await ringing(page, "timer").waitFor({ state: "detached" });
+        await tab(page, "Alarms");
+        await page.getByText(/^Missed alarm: .*Stand up and stretch$/).waitFor();
+        if (await ringing(page, "alarm").isVisible()) throw new Error("A timed-out snooze rang again after restart");
+        await shot("forty minutes on, the snoozed alarm is missed");
+        await page.getByRole("button", { name: /Alarm options .*Take the medication/ }).waitFor();
+        if (await page.getByRole("button", { name: "Undo", exact: true }).isVisible()) throw new Error("Undo survived restarting Clock");
         await shot("the gym bag alarm's held Undo gone with the restart");
         await tab(page, "Timers");
         await shot("the timers after the restart");
@@ -465,14 +476,17 @@ export const clock: AreaFlows = {
         await page.clock.setSystemTime(Date.now() + 30 * 60_000);
         await page.reload();
         await page.getByRole("tablist", { name: "Clock sections" }).waitFor({ timeout: 60_000 });
-        await page.getByText(/^Missed alarm:/).first().waitFor({ timeout: 30_000 }).catch(() => undefined);
-        await ringing(page, "alarm").waitFor({ timeout: 30_000 });
-        await shot("reopened half an hour on: the timed-out rings are missed, the alarm due a quarter hour ago rings though it timed out");
-        for (let one = 0; one < 2; one += 1) {
-          await ringing(page, "alarm").getByRole("button", { name: "Dismiss" }).click();
-          await page.waitForTimeout(1500);
-          await shot(one === 0 ? "the alarm minutes late rings too, as it should" : "both dismissed: the rings timed out before the restart stay missed");
+        const alert = ringing(page, "alarm");
+        await alert.getByText("Start the rice", { exact: true }).waitFor({ timeout: 30_000 });
+        await shot("the alarm due two minutes ago rings on reopening");
+        await alert.getByRole("button", { name: "Dismiss" }).click();
+        await alert.waitFor({ state: "detached" });
+        await tab(page, "Alarms");
+        for (const title of ["Morning run", "Catch the 7:40 train", "Call the dentist"]) {
+          await page.getByText(/^Missed alarm:/).filter({ hasText: title }).waitFor();
         }
+        if (await alert.isVisible()) throw new Error("An expired alarm rang again");
+        await shot("the two interrupted rings and the alarm due sixteen minutes ago are missed");
         await page.getByRole("switch", { name: /^Toggle alarm/ }).first().scrollIntoViewIfNeeded();
         await shot("the daily alarm on for tomorrow, the one-off alarm off");
       },
@@ -501,6 +515,7 @@ export const clock: AreaFlows = {
         await page.clock.setSystemTime(Date.now() + 8 * 60_000);
         await page.reload();
         await page.getByRole("tablist", { name: "Clock sections" }).waitFor({ timeout: 60_000 });
+        await tab(page, "Alarms");
         await page.getByText(/^Snoozed/).first().waitFor({ timeout: 30_000 });
         await page.waitForTimeout(1_000);
         await shot("restarted while the snooze is not yet due: still snoozed, with its time");
@@ -538,11 +553,14 @@ export const clock: AreaFlows = {
         await page.reload();
         await page.getByRole("tablist", { name: "Clock sections" }).waitFor({ timeout: 60_000 });
         await page.waitForTimeout(3_000);
+        await tab(page, "Alarms");
+        await page.getByText("Yoga class").first().waitFor();
         await shot("restarted with the agent still not answering: the alarms Alpha kept");
       },
     },
     {
       id: "home-card",
+      requiresLauncher: "Opens Clock from the next alarm card on Home.",
       title: "The next alarm on Home's card, opening Clock",
       stories: ['spec/app/clock/alarms.md, "Story: Manage my alarms"'],
       world(world) {

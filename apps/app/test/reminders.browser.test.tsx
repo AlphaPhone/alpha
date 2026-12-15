@@ -275,6 +275,9 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   const world = { ...scene(), phone: true, image: true };
   holdHomeRole(world);
   const title = "Pack passport";
+  const list = { id: "private-travel", name: "Confidential travel", color: "accent", icon: "list", isDefault: false, order: 1, createdAtMs: world.now, updatedAtMs: world.now } as const;
+  world.reminders.lists.push(list);
+  const schedules = [...world.reminders.scheduled];
   const review = textReview(world.notes.owner, "fill-reminder-title", { type: "screen_fill", label: "Title", value: title });
   world.telephony.textReview = review;
   world.ask.metadata = [];
@@ -333,8 +336,30 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   await expect.element(form.getByRole("button", { name: /^Repeat.*Weekends/ })).toBeVisible();
   expect(world.reminders.items).toEqual([]);
 
-  await send("Press Save", propose("stale-reminder-save", { type: "screen_press", label: "Save" }));
+  await send("Press List", propose("open-reminder-list", { type: "screen_press", label: "List" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-reminder-list", outcome: "applied" }));
+  const picker = page.getByRole("main", { name: "List", exact: true });
+  const choice = picker.getByRole("button", { name: list.name, exact: true });
+  await expect.element(choice).toBeVisible();
+  const label = "Select list in position 2";
+  await send(`Press ${label}`, propose("choose-reminder-list", { type: "screen_press", label }));
   const approve = dock.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  await expect.element(choice).toBeVisible();
+  const offered = world.ask.metadata.at(-1);
+  expect(offered).toHaveProperty("screen.controls", expect.arrayContaining([1, 2].map((position) => ({
+    role: "button", label: `Select list in position ${position}`, consequence: "destructive",
+  }))) as unknown);
+  expect(JSON.stringify(offered)).not.toMatch(/private-travel|Confidential travel/u);
+  await approve.click();
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "choose-reminder-list", outcome: "applied" }));
+  await expect.element(form.getByText(list.name, { exact: true })).toBeVisible();
+  await expect.element(name).toHaveValue(title);
+  await expect.element(dueTime).toHaveValue("14:30");
+  expect([world.reminders.items, [...world.reminders.scheduled]]).toEqual([[], schedules]);
+
+  await send("Press Save", propose("stale-reminder-save", { type: "screen_press", label: "Save" }));
+  expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(/private-travel|Confidential travel/u);
   await expect.element(approve).toBeVisible();
   await expect.element(dock.getByText(`Title: ${title}`, { exact: false })).toBeVisible();
   const updated = "Pack passport and tickets";
@@ -474,11 +499,18 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   const bridge = () => host.alphaThinScreen;
   const offer = () => bridge()?.read()?.offer;
   const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
-  const press = async (label: string, value?: string) => {
-    await expect.poll(() => id(label)).toBeDefined();
-    const handle = id(label) ?? "";
+  const applyHandle = async (handle: string, value?: string) => {
     const outcome = bridge()?.perform(handle, value);
     await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome, { timeout: 4_000 }).toBe("applied");
+  };
+  const overviewRuntime = reminders.runtime(alpha);
+  const refresh = async () => {
+    await overviewRuntime.runPromise(syncRemindersNow());
+    await until(alpha, overviewRuntime, Reminders, (state) => state.sync.status === "Loaded" && !state.again);
+  };
+  const press = async (label: string, value?: string) => {
+    await expect.poll(() => id(label)).toBeDefined();
+    await applyHandle(id(label) ?? "", value);
   };
   const firstPosition = "Open reminder in position 1";
   const secondPosition = "Open reminder in position 2";
@@ -525,7 +557,10 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
   await press("Back");
   const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
-  await press("Search reminders", "Private future");
+  const searchHandle = id("Search reminders");
+  if (!searchHandle) throw new Error("Expected the overview search field");
+  await refresh();
+  await applyHandle(searchHandle, "Private future");
   await expect.element(search).toHaveValue("Private future");
   await expect.element(page.getByText(future.title, { exact: true })).toBeVisible();
   expect(offer()?.layer).toBe("reminders-search");
@@ -542,9 +577,26 @@ it('Opens grouped and completed reminders (spec/app/reminders/editor.md, "Story:
   await expect.element(search).toHaveValue(retainedQuery);
   await expect.element(page.getByText(future.title, { exact: true })).toBeVisible();
   expect(offer()?.layer).toBe("reminders-search");
-  await press("Clear");
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  const staleClear = id("Clear");
+  if (!staleClear) throw new Error("Expected Clear beside the reminder query");
+  await search.fill("No matching reminder");
+  await expect.element(page.getByText("No matches", { exact: true })).toBeVisible();
+  await search.fill(retainedQuery);
+  await expect.element(page.getByText(future.title, { exact: true })).toBeVisible();
+  expect(bridge()?.perform(staleClear)).toBe("refused");
+  const clear = id("Clear");
+  if (!clear) throw new Error("Expected Clear after restoring the reminder query");
+  await refresh();
+  await applyHandle(clear);
   await expect.element(search).toHaveValue("");
   expect(offer()?.layer).toBe("reminders-lists");
+  const openList = id("Open list in position 1");
+  if (!openList) throw new Error("Expected the first visible reminder list");
+  await refresh();
+  await applyHandle(openList);
+  await expect.element(page.getByRole("button", { name: "Sort and filter", exact: true })).toBeVisible();
+  await press("Back");
   expect([writes, world.reminders.items]).toEqual([[], [future, completed, first]]);
 
   // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid"

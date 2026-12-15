@@ -371,11 +371,26 @@ function renderComposer(S) {
   </div>`;
 }
 
-function renderMessageView(S, mail) {
-  const I = S.inbox;
+function threadMessage(I, mail) {
   const thread = mail.thread || [{ sender: senderName(mail.from), time: mail.time, body: mail.body }];
   const pos = Math.min(Math.max(0, I.threadPos), thread.length - 1);
-  const current = thread[pos];
+  return { thread, pos, current: thread[pos] };
+}
+
+P.selectedInboxMail = (S) => {
+  const I = S.inbox;
+  if (S.view !== "Inbox" || !S.account.signedIn || S.scenario === "signed-out" || S.account.sheetOpen ||
+      I.composeOpen || !activeAccount(S)?.grant.read || (I.messageFault && I.messageFault !== "fromPhone")) return null;
+  const mail = I.mails.find((m) => m.id === I.openId && m.account === I.selectedAccount);
+  if (!mail) return null;
+  const { pos, current } = threadMessage(I, mail);
+  return { account: mail.account, id: mail.id, pos, subject: mail.subject || "(no subject)",
+    sender: current.sender || senderName(mail.from), to: (mail.to || []).join(", "), body: current.body };
+};
+
+function renderMessageView(S, mail) {
+  const I = S.inbox;
+  const { thread, pos, current } = threadMessage(I, mail);
   const imagesShown = I.imagesShownIds.includes(mail.id);
   const replyAllCount = new Set([...(mail.to || []), ...(mail.cc || [])].map((x) => x.toLowerCase())).size;
 
@@ -491,7 +506,7 @@ function renderMessageView(S, mail) {
             id: `inbox-att-row-${i}`,
           })).join("")}
         </div>` : ""}
-        <div style="white-space:pre-line;font-size:var(--text-prose);line-height:var(--leading-message);padding:0.25rem 0.125rem" data-proto-id="inbox-msg-body">${esc(current.body)}</div>
+        <div style="white-space:pre-line;font-size:var(--text-prose);line-height:var(--leading-message);padding:0.25rem 0.125rem" data-proto-id="inbox-msg-body" data-screen-withheld>${esc(current.body)}</div>
         ${mail.links && mail.links.length ? `<div style="display:flex;flex-direction:column;gap:0.25rem" data-proto-id="inbox-msg-links">
           <span class="list-heading" style="padding-left:0">Links (reviewed before opening)</span>
           ${mail.links.map((lk, i) => `<button type="button" class="list-row" style="border-radius:var(--radius-md);background:var(--secondary)" data-act="inbox-review-link" data-id="${esc(mail.id)}" data-idx="${i}" data-proto-id="inbox-link-${i}">
@@ -503,7 +518,9 @@ function renderMessageView(S, mail) {
           ${ui.button({ label: "Reply", icon: "reply", variant: "primary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Reply", ...ui.native("Reply") }, id: "inbox-reply-btn" })}
           ${replyAllCount > 1 ? ui.button({ label: "Reply all", icon: "reply", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "ReplyAll", ...ui.native("Reply all") }, id: "inbox-reply-all-btn" }) : ""}
           ${ui.button({ label: "Forward", icon: "forward", variant: "secondary", size: "sm", act: "inbox-compose-reply", attrs: { "data-id": mail.id, "data-kind": "Forward", ...ui.native("Forward") }, id: "inbox-forward-btn" })}
-          ${ui.button({ label: "Ask Alpha", icon: "sparkles", variant: "outline", size: "sm", act: "inbox-ask-alpha", attrs: { "data-id": mail.id }, id: "inbox-ask-alpha-btn" })}
+          ${ui.button({ label: "Ask Alpha", icon: "sparkles", variant: "outline", size: "sm", act: "inbox-ask-alpha",
+            attrs: { "data-id": mail.id, "data-story": 'spec/app/inbox/message.md, "Story: Ask Alpha about a message"', "data-quint": "askAlpha" },
+            id: "inbox-ask-alpha-btn" })}
         </div>
       </div>
     </div>
@@ -968,11 +985,6 @@ P.registerDomain("inbox", {
       ctx.showToast(`Saved ${name} to Files`);
     },
     "inbox-att-gmail": (S, el, ctx) => { S.inbox.attachmentReview = null; ctx.showToast("Opened attachment in Gmail"); },
-    "inbox-ask-alpha": (S, el) => {
-      const m = S.inbox.mails.find((x) => x.id === el.dataset.id);
-      S.assistantDetent = "Sheet";
-      if (m && typeof S.assistantDraft === "string") S.assistantDraft = `Summarize "${m.subject}"`;
-    },
 
     // Reviewed mailbox operations (Archive/Trash/Restore/Star/MarkRead) with Undo window
     "inbox-review-change": (S, el) => {

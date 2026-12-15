@@ -261,6 +261,9 @@ private fun AlphaSettingsNavApp(
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val records = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        viewModel.refreshAccountBilling()
+    }
     val confirmation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         viewModel.coreConfirmationReturned(result.resultCode == Activity.RESULT_OK)
     }
@@ -384,10 +387,20 @@ private fun AlphaSettingsNavApp(
                     onShareReferralCode = { viewModel.shareReferralCode(reviewed, accountCurrent) },
                     onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, accountCurrent) },
                     onConnectGoogle = { drive, owner -> viewModel.connectGoogleAccount(drive, owner, accountCurrent) },
-                    onDisconnectGoogle = viewModel::disconnectGoogleAccount,
+                    onDisconnectGoogle = { grantId ->
+                        viewModel.disconnectGoogleAccount(grantId, reviewed) {
+                            visit != null && foregroundVisit() === visit && navController.presents(entry)
+                        }
+                    },
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
                     serving = resident != null,
                     onStartResidentAgent = { viewModel.startResidentAgent(reviewed, accountCurrent) },
+                    onReviewRecords = {
+                        viewModel.reviewRecords(reviewed, accountCurrent) { ticket ->
+                            records.launch(Intent().setClassName(AlphaIpcContract.CORE_PACKAGE, AlphaIpcContract.CORE_RECORDS_ACTIVITY)
+                                .putExtra(AlphaIpcContract.EXTRA_RECORDS_TICKET, ticket))
+                        }
+                    },
                     onReconnectResidentAgent = viewModel::reconnectResidentAgent,
                     onUpgradeGoogleMailLease = { viewModel.upgradeGoogleMailLease(reviewed.signIn, accountCurrent) },
                 )
@@ -491,6 +504,9 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PROVIDER_KEYS) { entry ->
+            LifecycleResumeEffect(entry, viewModel) {
+                onPauseOrDispose { viewModel.retireProviderInput() }
+            }
             SettingsDetail(SettingsHubSection.PROVIDER_KEYS, entry, navController, onRouteRendered) { back ->
                 ProviderKeysScreen(
                     state = providerKeysState,

@@ -154,6 +154,11 @@ function boxed(element: Element): boolean {
   return element.ownerDocument.defaultView?.getComputedStyle(element).display !== "none";
 }
 
+/** The WebView reports the viewport and the drawn rectangle as independently rounded float32 coordinates. */
+function viewportRoundingStep(edge: number): number {
+  return 2 ** (Math.floor(Math.log2(Math.abs(edge))) - 23);
+}
+
 function inViewport(element: Element, complete = false): boolean {
   const view = element.ownerDocument.defaultView;
   const box = element.getBoundingClientRect();
@@ -165,10 +170,11 @@ function inViewport(element: Element, complete = false): boolean {
     const top = viewport?.offsetTop ?? 0;
     const right = left + (viewport?.width ?? view.innerWidth);
     const bottom = top + (viewport?.height ?? view.innerHeight);
+    if (scroll && (box.top < scroll.top || box.left < scroll.left || box.bottom > scroll.bottom || box.right > scroll.right)) return false;
     return box.width > 0 && box.height > 0
-      && box.top >= Math.max(top, scroll?.top ?? top) && box.left >= Math.max(left, scroll?.left ?? left)
-      && box.bottom <= Math.min(bottom, scroll?.bottom ?? bottom)
-      && box.right <= Math.min(right, scroll?.right ?? right);
+      && box.top >= top - viewportRoundingStep(top) && box.left >= left - viewportRoundingStep(left)
+      && box.bottom <= bottom + viewportRoundingStep(bottom)
+      && box.right <= right + viewportRoundingStep(right);
   }
   if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
@@ -762,6 +768,7 @@ function sameWords(one: string, other: string): boolean {
 export interface OwnedScreenFill {
   readonly apply: () => void;
   readonly confirmed: () => boolean;
+  readonly nextVisit?: object;
   readonly waitForReadback?: true;
   readonly retainedField?: true;
   readonly destinationLayer?: string;
@@ -807,22 +814,40 @@ function fieldValue(element: HTMLElement, value: string): string | undefined {
   return element.isContentEditable ? text : undefined;
 }
 
-/** Types `value` into `element` in place of what it held, as typing does, and tells whether the field took it: its own input handlers decide what is kept, and nothing is submitted. @throws {never} */
-export function fillElement(element: HTMLElement, value: string): boolean {
+/** Resolves the field value before typing and checks what the same input retains. @throws {never} */
+export function prepareHtmlScreenFill(element: HTMLElement, value: string): OwnedScreenFill | undefined {
   const view = element.ownerDocument.defaultView;
   const next = fieldValue(element, value);
-  if (view === null || next === undefined) return false;
-  element.focus({ preventScroll: true });
+  if (view === null || next === undefined) return undefined;
   if (element instanceof HTMLSelectElement || element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     const proto = element instanceof HTMLSelectElement ? view.HTMLSelectElement.prototype
       : element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, next);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    return element.value === next;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+    if (!descriptor?.set) return undefined;
+    return {
+      apply: () => {
+        element.focus({ preventScroll: true });
+        descriptor.set?.call(element, next);
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      confirmed: () => element.value === next,
+    };
   }
-  if (!element.isContentEditable) return false;
-  element.textContent = next;
-  element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: next }));
-  return element.textContent === next;
+  return {
+    apply: () => {
+      element.focus({ preventScroll: true });
+      element.textContent = next;
+      element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: next }));
+    },
+    confirmed: () => element.isContentEditable && element.textContent === next,
+  };
+}
+
+/** Types into the field through its input handlers without submitting it. @throws {never} */
+export function fillElement(element: HTMLElement, value: string): boolean {
+  const fill = prepareHtmlScreenFill(element, value);
+  if (!fill) return false;
+  fill.apply();
+  return fill.confirmed();
 }

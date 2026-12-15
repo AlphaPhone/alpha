@@ -397,6 +397,8 @@ export const maps: AreaFlows = {
         await page.clock.install();
         await openMaps(capture);
         await field(page).click();
+        await button(page, "Coffee").and(page.locator(":enabled")).waitFor();
+        await shot("empty search with categories ready");
         const now = await page.evaluate(() => Date.now());
         await page.clock.pauseAt(now + 15_000);
         await field(page).fill("gall");

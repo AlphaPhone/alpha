@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaRecordsRecovery;
 import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
@@ -384,8 +385,7 @@ public final class AlphaAgentBrokerService extends Service {
             }
             if (command.startsWith(ARCHIVE_RECOVERY_PREFIX)) {
                 String token = command.substring(ARCHIVE_RECOVERY_PREFIX.length());
-                int archived = AgentService.archiveRecovery(AlphaAgentBrokerService.this, token);
-                return recoveryArchiveJson(archived);
+                return AlphaRecordsRecovery.archiveForApp(token).toString();
             }
             return switch (command) {
                 case "start" -> {
@@ -400,7 +400,7 @@ public final class AlphaAgentBrokerService extends Service {
                     AlphaAgentService.restartAgent(AlphaAgentBrokerService.this);
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
-                case "reviewRecovery" -> recoveryReviewJson(AgentService.reviewRecovery(AlphaAgentBrokerService.this));
+                case "reviewRecovery" -> AlphaRecordsRecovery.reviewForApp(AlphaAgentBrokerService.this).toString();
                 default -> throw new IllegalArgumentException("Unsupported lifecycle command: " + command);
             };
         }
@@ -833,7 +833,8 @@ public final class AlphaAgentBrokerService extends Service {
             else notifyStreamEnd(stream, id, "failed", failCodeName(code));
         };
         String guardedPath = AlphaSuitePolicy.normalizePath(path);
-        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath))
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath)
+            || AlphaSuitePolicy.settingsCalendarSync(callingPkg, guardedPath))
             && (stream != null || !policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)
                 || !AlphaIpcContract.isInteractiveAndUnlocked(this))) {
             closeQuietly(bodyFd);
@@ -900,7 +901,8 @@ public final class AlphaAgentBrokerService extends Service {
         var headers = parsed.headers();
         byte[] body = normalizeRequestBody(PfdStreams.unpack(inlineBody, handle.bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         if (handle.ended || !handle.current()) return FailCode.NOT_READY;
-        if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) || AlphaSuitePolicy.settingsCalendarSync(callingPkg, path))
+            && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
             return FailCode.ROUTE_REFUSED;
         }
         if (request != null) return dispatchSignalSync(handle, unary, request, started);
@@ -1422,36 +1424,6 @@ public final class AlphaAgentBrokerService extends Service {
             }
         }
         return obj.toString();
-    }
-
-    private static String recoveryReviewJson(AgentService.Review review) {
-        JSONObject out = new JSONObject();
-        try {
-            if (review == null) {
-                out.put("kind", "unavailable");
-            } else {
-                out.put("kind", "reviewable")
-                    .put("reviewToken", review.token())
-                    .put("retainedCount", review.retainedCount());
-            }
-        } catch (JSONException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-        return out.toString();
-    }
-
-    private static String recoveryArchiveJson(int archived) {
-        JSONObject out = new JSONObject();
-        try {
-            if (archived < 0) {
-                out.put("kind", "unavailable");
-            } else {
-                out.put("kind", "archived").put("archivedCount", archived);
-            }
-        } catch (JSONException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-        return out.toString();
     }
 
     private static String outcomeKindWire(Outcome outcome) {

@@ -3,7 +3,6 @@ package ai.alphacompute.os.settings
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaControlUpgradeVisit
 import android.content.Context
-import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.Handler
@@ -23,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -35,6 +35,7 @@ internal class PhoneControlReview {
     data class Offer(val token: String, val notes: Boolean, val system: Boolean)
 
     private var live: Any? = null
+    private var present: (() -> Boolean)? = null
     private var claimed = false
     var offer by mutableStateOf<Offer?>(null)
         private set
@@ -43,12 +44,15 @@ internal class PhoneControlReview {
     var confirming by mutableStateOf(false)
         private set
 
-    fun start(): Any {
+    fun start(present: () -> Boolean): Any {
         cancel()
+        this.present = present
         return Any().also { live = it }
     }
 
     fun current(visit: Any) = live === visit
+
+    fun onOwnerScreen(visit: Any) = current(visit) && present?.invoke() == true
 
     fun show(visit: Any, offer: Offer) {
         if (current(visit) && this.offer == null && offer.token.isNotBlank() && (offer.notes || offer.system)) {
@@ -75,13 +79,14 @@ internal class PhoneControlReview {
 
     fun finish(visit: Any, verified: Boolean): Boolean? {
         if (!current(visit) || !confirming) return null
-        val success = claimed && verified
+        val success = if (onOwnerScreen(visit)) claimed && verified else null
         cancel()
         return success
     }
 
     fun cancel() {
         live = null
+        present = null
         claimed = false
         offer = null
         active = false
@@ -94,13 +99,12 @@ private class PhoneControlVisit(
     private val review: PhoneControlReview,
     private val visit: Any,
     private val epoch: Long,
-    private val present: () -> Boolean,
 ) : IAlphaControlUpgradeVisit.Stub() {
     private fun onOwnerScreen(action: () -> Boolean): Boolean {
         if (Binder.getCallingUserHandle() != Process.myUserHandle() ||
             Binder.getCallingUid() != context.packageManager.getApplicationInfo(AlphaIpcContract.CORE_PACKAGE, 0).uid
         ) return false
-        val check = FutureTask { review.current(visit) && present() && action() }
+        val check = FutureTask { review.onOwnerScreen(visit) && action() }
         if (!Handler(Looper.getMainLooper()).post(check)) return false
         return try {
             check.get(1, TimeUnit.SECONDS)
@@ -127,7 +131,7 @@ private suspend fun requestControls(context: Context, callback: PhoneControlVisi
                 if (token != null) putString("token", token)
             }
             val method = if (token == null) AlphaIpcContract.CONTROL_UPGRADE_READ else AlphaIpcContract.CONTROL_UPGRADE_CONFIRM
-            context.contentResolver.call(Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING), method, null, args)
+            context.contentResolver.call(AlphaIpcContract.PREFERENCES_URI_STRING.toUri(), method, null, args)
         } catch (_: RuntimeException) {
             null
         }
@@ -135,18 +139,18 @@ private suspend fun requestControls(context: Context, callback: PhoneControlVisi
 
 @Composable
 internal fun PhoneControlDialog(review: PhoneControlReview, epoch: Long, current: () -> Boolean) {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val present by rememberUpdatedState(current)
     val scope = rememberCoroutineScope()
     var callback by remember(review) { mutableStateOf<PhoneControlVisit?>(null) }
     LifecycleResumeEffect(review) {
-        val visit = review.start()
+        val visit = review.start { present() }
         val job = scope.launch {
-            if (!present()) return@launch
-            val auth = PhoneControlVisit(context, review, visit, epoch) { present() }
+            if (!review.onOwnerScreen(visit)) return@launch
+            val auth = PhoneControlVisit(context, review, visit, epoch)
             val reply = requestControls(context, auth) ?: return@launch
             val token = reply.getString("token") ?: return@launch
-            if (!review.current(visit) || !present()) return@launch
+            if (!review.onOwnerScreen(visit)) return@launch
             callback = auth
             review.show(visit, PhoneControlReview.Offer(token, reply.getBoolean("notes"), reply.getBoolean("system")))
             delay(60_000)
@@ -178,10 +182,6 @@ internal fun PhoneControlDialog(review: PhoneControlReview, epoch: Long, current
                 val visit = review.confirm(expected) ?: return@TextButton
                 scope.launch {
                     val verified = requestControls(context, auth, expected.token)?.getBoolean(AlphaIpcContract.PREF_RESULT_OK) == true
-                    if (!present()) {
-                        review.cancel()
-                        return@launch
-                    }
                     val success = review.finish(visit, verified) ?: return@launch
                     val message = if (success) "Controls restored. Ask Alpha again." else "Couldn’t verify this change. Reopen Phone use to check."
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()

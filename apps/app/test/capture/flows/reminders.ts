@@ -4,7 +4,7 @@ import type { Scene } from "../../fakes/scene.ts";
 import type { AreaFlows, Capture } from "../flow.ts";
 import { openChat, send } from "./assistant.ts";
 import { addToHome } from "./clock.ts";
-import { accountPerUser } from "../steps.ts";
+import { accountPerUser, awayAndBack, standalone } from "../steps.ts";
 
 /** The local civil day `days` from today, as Reminders keeps a due date. */
 function day(days: number): string {
@@ -95,6 +95,13 @@ async function choose({ page, shot }: Capture, name: "Repeat" | "Alert" | "Prior
   await editor(page).waitFor();
 }
 
+async function setPriority(capture: Capture, title: string, priority: "High" | "Low") {
+  const { page } = capture;
+  await page.getByRole("button").filter({ has: page.getByText(title, { exact: true }) }).click();
+  await choose(capture, "Priority", priority);
+  await editor(page).getByRole("button", { name: "Save", exact: true }).click();
+}
+
 export const reminders: AreaFlows = {
   area: "reminders",
   flows: [
@@ -107,7 +114,7 @@ export const reminders: AreaFlows = {
         const { page, shot, press } = capture;
         await openReminders(capture);
         await shot("the overview: smart views with counts and my lists");
-        for (const view of ["Today", "Scheduled", "All", "Flagged", "Overdue", "Completed"]) {
+        for (const view of ["Today", "Scheduled", "All", "Overdue", "Completed"]) {
           await tap(page, new RegExp(`${view}$`));
           await shot(`the ${view} view`);
           if (view === "All") {
@@ -116,12 +123,13 @@ export const reminders: AreaFlows = {
             await sortBy(page, "High priority");
             await shot("All filtered to high priority");
             await sortBy(page, "All priorities");
-            await sortBy(page, "Flagged only");
-            await shot("All filtered to flagged only");
-            await sortBy(page, "Show all items");
+            await sortBy(page, "Show completed");
+            await page.getByText("Renew passport", { exact: true }).waitFor();
+            await shot("All includes completed reminders");
+            await sortBy(page, "Hide completed");
             await sortBy(page, "Sort by Due date");
           }
-          await tap(page, "All lists");
+          await tap(page, "Back");
         }
         await tap(page, /^Work/);
         await shot("the Work list");
@@ -136,17 +144,18 @@ export const reminders: AreaFlows = {
         await shot("search finds none");
         await page.getByLabel("Search reminders").fill("");
         await tap(page, "New list");
-        await page.getByLabel("List name").fill("Errands");
+        await page.getByRole("dialog", { name: "New list" }).getByRole("textbox", { name: "Name", exact: true }).fill("Errands");
         await shot("a new list");
         await tap(page, "Create list");
         await tap(page, /^Errands/);
         await shot("the new list, empty");
-        await tap(page, "All lists");
+        await tap(page, "Back");
         await tap(page, "Manage Errands");
         await page.getByRole("menuitem", { name: "Rename list" }).click();
-        await page.getByLabel("List name").fill("Errands this week");
+        await page.getByRole("dialog", { name: "Edit list" }).getByRole("textbox", { name: "Name", exact: true }).fill("Errands this week");
         await shot("renaming the list");
         await tap(page, "Save list");
+        await page.getByRole("button", { name: "Manage Errands this week", exact: true }).waitFor();
         await tap(page, "Manage Groceries");
         await page.getByRole("menuitem", { name: "Delete list" }).click();
         await shot("deleting a list that holds reminders");
@@ -155,7 +164,7 @@ export const reminders: AreaFlows = {
         await tap(page, /Today$/);
         await tap(page, "Complete Water the plants");
         await undo(page).waitFor();
-        await tap(page, "All lists");
+        await tap(page, "Back");
         await tap(page, "Manage Work");
         await shot("while an Undo is held, Delete list is held back");
         await page.keyboard.press("Escape");
@@ -167,18 +176,22 @@ export const reminders: AreaFlows = {
         await tap(page, "Delete list and reminders");
         await shot("Work and its reminders deleted");
         await tap(page, /Completed$/);
-        await tap(page, "Clear completed");
+        await sortBy(page, "Clear completed");
         await shot("clear completed asks first");
         await tap(page, "Clear");
         await shot("completed cleared");
         await press("back");
-        await press("back");
-        await shot("Home after leaving Reminders");
+        await page.getByRole("region", { name: "Smart lists" }).waitFor();
+        if (!standalone(page, "Reminders")) {
+          await press("back");
+          await page.locator("[data-alpha-home-layer]:not([inert])").first().waitFor();
+          await shot("Home after leaving Reminders");
+        }
       },
     },
     {
       id: "items-and-undo",
-      title: "Reminders: add, flag, move, complete and delete, with Undo",
+      title: "Reminders: add, prioritize, move, complete and delete, with Undo",
       stories: ['spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"'],
       world: week,
       async run(capture) {
@@ -190,9 +203,11 @@ export const reminders: AreaFlows = {
         await shot("quick add with Tomorrow");
         await page.getByLabel("Quick add reminder").press("Enter");
         await shot("added to the list");
-        await tap(page, "Flag Book the car service");
-        await shot("flagged");
-        await row(page, "Book the car service");
+        await setPriority(capture, "Book the car service", "High");
+        await editor(page).waitFor({ state: "hidden" });
+        await page.getByLabel("High priority", { exact: true }).waitFor();
+        await shot("saved at high priority");
+        await page.getByRole("button").filter({ has: page.getByText("Book the car service", { exact: true }) }).click();
         await choose(capture, "List", "Work");
         await shot("moving it to Work");
         await tap(page, "Save");
@@ -215,14 +230,14 @@ export const reminders: AreaFlows = {
         await shot("the dentist completed, Undo held for five seconds");
         await undo(page).waitFor({ state: "detached", timeout: 15_000 });
         await shot("the five seconds passed: completion kept");
-        await tap(page, "All lists");
+        await tap(page, "Back");
         await tap(page, /All$/);
         await tap(page, "Complete Oat milk");
         await undo(page).waitFor();
         await tap(page, "Complete Sourdough bread from the bakery on the corner of the long street");
         await shot("a second completion settles the first: Undo for the second only");
         await undo(page).waitFor({ state: "detached", timeout: 15_000 });
-        await tap(page, "All lists");
+        await tap(page, "Back");
         await tap(page, /Completed$/);
         await shot("both completions kept in Completed");
         await tap(page, "Reopen Oat milk");
@@ -282,6 +297,7 @@ export const reminders: AreaFlows = {
     },
     {
       id: "due-alerts",
+      requiresLauncher: "Checks a due banner over Home and Notes, then opens the reminder from the banner.",
       title: "Due reminders alert over any app: complete, snooze, dismiss, open",
       stories: ['spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"'],
       world(world) {
@@ -333,8 +349,9 @@ export const reminders: AreaFlows = {
         await banner(page).waitFor({ state: "detached" });
         await shot("snoozed ten minutes: nothing rings");
         await page.reload();
-        await page.locator("[data-alpha-home-layer]").first().waitFor({ timeout: 60_000 });
-        await shot("after a restart nothing rings early");
+        await openReminders(capture);
+        if (await banner(page).isVisible()) throw new Error("A snoozed reminder rang early");
+        await shot("after a restart Reminders opens without ringing early");
         await page.clock.fastForward("10:30");
         await banner(page).waitFor({ timeout: 30_000 });
         await shot("ten minutes on, the snoozed reminder rings again");
@@ -364,6 +381,7 @@ export const reminders: AreaFlows = {
     },
     {
       id: "sync-and-restart",
+      requiresLauncher: "Creates a reminder through the launcher conversation over Reminders.",
       title: "Reminders stay in step with the agent, offline and across a restart",
       stories: ['spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"'],
       world(world) {
@@ -373,12 +391,13 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot, world, press } = capture;
         await openReminders(capture);
-        await page.getByRole("button", { name: "Retry" }).waitFor();
-        await shot("the agent cannot be reached: Retry offered");
+        const offline = page.getByText("Offline", { exact: true }).first();
+        await offline.waitFor();
+        await shot("the resident agent is offline");
         world.reminders.failStatus = undefined;
         held(world, "r-chat", "Pick up the dry cleaning (from chat)", { dueDate: day(0), agentTaskId: "task-chat" });
-        await tap(page, "Retry");
-        await page.getByRole("button", { name: "Retry" }).waitFor({ state: "detached" });
+        await awayAndBack(page, 500);
+        await offline.waitFor({ state: "hidden", timeout: 35_000 });
         await shot("reached again, a reminder from chat counted");
         await tap(page, /Today$/);
         await tap(page, "Complete Pick up the dry cleaning (from chat)");
@@ -406,6 +425,7 @@ export const reminders: AreaFlows = {
     },
     {
       id: "sync-states",
+      requiresLauncher: "Checks a change from the launcher conversation while a write is unanswered.",
       title: "Reminders read again: one gone, one changed while a write waits, two deletes at once, a read and an Undo over a restart",
       stories: ['spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"'],
       world: week,
@@ -430,7 +450,7 @@ export const reminders: AreaFlows = {
         await inChat(() => { world.reminders.items = world.reminders.items.filter((one) => one.id !== "r-plants"); }, "Forget the plants", "I removed Water the plants.");
         await shot("a reminder the agent no longer holds, forgotten here too");
         await holding(items);
-        await tap(page, "Unflag Send the quarterly report");
+        await setPriority(capture, "Send the quarterly report", "Low");
         await page.waitForTimeout(1200);
         await inChat(() => { held(world, "r-late", "Book the train (from chat)", { dueDate: day(0), agentTaskId: "task-late" }); }, "Remind me to book the train today", "I added Book the train.");
         await shot("a write still unanswered while the agent changed the reminders");
@@ -510,7 +530,7 @@ export const reminders: AreaFlows = {
     },
     {
       id: "offline-change",
-      title: "A reminder added while Reminders says Offline — changes kept locally, and the agent read again",
+      title: "A reminder added while offline, and the agent read again",
       stories: [sync],
       world(world) {
         week(world);
@@ -519,23 +539,24 @@ export const reminders: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await openReminders(capture);
-        await page.getByText("Offline — changes kept locally").waitFor();
+        await page.getByText("Offline", { exact: true }).first().waitFor();
         await tap(page, /^Reminders\s?\d+$/);
-        await page.getByText("Offline — changes kept locally").waitFor();
-        await shot("the agent cannot be reached: Offline — changes kept locally, Retry");
+        await page.getByText("Offline", { exact: true }).first().waitFor();
+        await shot("the agent cannot be reached, Reminders reports Offline");
         await page.getByLabel("Quick add reminder").fill("Buy stamps");
         await page.getByLabel("Quick add reminder").press("Enter");
-        await page.getByText("Buy stamps").first().waitFor();
+        await page.getByText("Buy stamps", { exact: true }).first().waitFor();
         await page.waitForTimeout(3_000);
         await shot("Buy stamps added while offline, its write refused by the agent: what the banner says now");
         world.reminders.failStatus = undefined;
-        await refreshedFromChat(capture);
+        if (standalone(page, "Reminders")) await awayAndBack(page, 1500);
+        else await refreshedFromChat(capture);
         await shot("the agent read again: what is left of Buy stamps");
       },
     },
     {
       id: "write-refused",
-      title: "A flag the agent refuses, and one whose answer is lost, with no restart",
+      title: "A priority change the agent refuses and another whose answer is lost",
       stories: [sync],
       world: week,
       async run(capture) {
@@ -544,19 +565,25 @@ export const reminders: AreaFlows = {
         await openReminders(capture);
         await tap(page, /Today$/);
         await page.route(items, (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "reminders_unavailable" }) }));
-        await tap(page, "Flag Water the plants");
+        await setPriority(capture, "Water the plants", "High");
         await page.waitForTimeout(3_000);
-        await shot("the agent refused the flag (503): what Water the plants shows, and what is said");
+        await shot("the agent refused the priority change for Water the plants");
+        if (await editor(page).isVisible()) await tap(page, "Back");
         await page.unroute(items);
         await page.route(items, (route) => route.abort("connectionreset"));
-        await tap(page, /^(Un)?[Ff]lag Prepare standup notes$/);
+        await setPriority(capture, "Prepare standup notes", "High");
         await page.waitForTimeout(3_000);
-        await shot("the answer to a flag lost on its way: what Prepare standup notes shows, and what is said");
+        await shot("the answer to a priority change was lost");
+        if (await editor(page).isVisible()) await tap(page, "Back");
         await page.unroute(items);
-        await refreshedFromChat(capture);
-        await tap(page, /Today$/);
+        if (standalone(page, "Reminders")) await awayAndBack(page, 1500);
+        else await refreshedFromChat(capture);
+        if (await page.getByRole("region", { name: "Smart lists" }).isVisible()) await tap(page, /Today$/);
         await page.waitForTimeout(1_000);
-        await shot("the next read: the two flags the agent never took");
+        for (const id of ["r-plants", "r-standup"]) {
+          if (capture.world.reminders.items.find((item) => item.id === id)?.priority !== "none") throw new Error("The agent accepted a refused change");
+        }
+        await shot("the next read shows neither priority change reached the agent");
       },
     },
     {
@@ -588,6 +615,7 @@ export const reminders: AreaFlows = {
     },
     {
       id: "hold-agent-change",
+      requiresLauncher: "Renames an item in the launcher conversation while Undo is pending.",
       title: "The agent changes the reminder an Undo is holding",
       stories: [sync],
       world: week,
@@ -625,14 +653,21 @@ export const reminders: AreaFlows = {
         const { page, shot } = capture;
         await openReminders(capture);
         await page.waitForTimeout(1_500);
-        await shot("207 reminders from the agent: the counts");
+        await shot("the counts after the agent returned 207 reminders");
         await tap(page, /^Reminders\s?\d+$/);
         await page.waitForTimeout(1_000);
-        await shot("the default list, all of them kept");
-        await page.getByLabel("Quick add reminder").fill("One more errand");
-        await page.getByLabel("Quick add reminder").press("Enter");
-        await page.getByText("Reminders holds 200 reminders. Delete one to add another.").waitFor();
-        await shot("adding one more: Reminders holds 200 reminders. Delete one to add another.");
+        await shot("the default list at the local limit");
+        const create = page.getByRole("button", { name: "New reminder", exact: true });
+        await create.waitFor();
+        if (await create.isEnabled() || await page.getByLabel("Quick add reminder").isEnabled()) throw new Error("Reminders allowed another creation at its limit");
+        await shot("adding another reminder is disabled at the 200-reminder limit");
+        await tap(page, "Back");
+        const search = page.getByLabel("Search reminders");
+        await search.fill("Errand 1");
+        await page.getByText("Errand 1", { exact: true }).waitFor();
+        await shot("search still finds reminders at the limit");
+        await search.fill("");
+        await page.getByRole("region", { name: "Smart lists" }).waitFor();
       },
     },
     {
@@ -649,22 +684,27 @@ export const reminders: AreaFlows = {
           writes += 1;
           if (writes > 1) await route.continue();
         });
-        await tap(page, "Flag Water the plants");
-        await shot("a flag sent, the agent not yet answering");
+        await setPriority(capture, "Water the plants", "High");
+        if (writes !== 1) await page.waitForTimeout(800);
+        if (writes !== 1) throw new Error("Expected one pending priority update");
+        await shot("a priority change sent, the agent not yet answering");
         const read = page.waitForResponse((one) => one.request().method() === "GET" && new URL(one.url()).pathname.endsWith("/api/alpha/reminders"), { timeout: 120_000 });
         await page.reload();
         await page.getByRole("region", { name: "Smart lists" }).waitFor({ timeout: 60_000 });
         await shot("after a restart Reminders reopens with no change in flight");
-        const held = ((await (await read).json()) as { items: { id: string; flagged: boolean }[] }).items.find((one) => one.id === "r-plants");
-        if (held?.flagged !== false || world.reminders.items.find((one) => one.id === "r-plants")?.flagged !== false) throw new Error("The agent took the flag");
+        const held = ((await (await read).json()) as { items: { id: string; priority: string }[] }).items.find((one) => one.id === "r-plants");
+        const priority = () => world.reminders.items.find((one) => one.id === "r-plants")?.priority;
+        if (held?.priority !== "none" || priority() !== "none") throw new Error("The agent took the interrupted edit");
         await page.waitForTimeout(4000);
-        if (writes !== 1) throw new Error("The flag was sent again");
+        if (writes !== 1) throw new Error("The interrupted edit was sent again");
         await tap(page, /Today$/);
-        await shot("the agent's answer taken after the restart: what Water the plants shows, its flag never received");
-        const flagged = page.getByRole("button", { name: "Unflag Water the plants", exact: true });
-        await tap(page, /^(Un)?[Ff]lag Water the plants$/);
-        await page.waitForTimeout(800);
-        await shot(`${(await flagged.isVisible()) ? "flagged again" : "the flag taken off"}, the controls free`);
+        await shot("the original priority after a restart with no duplicate write");
+        const saved = page.waitForResponse((reply) => reply.ok() && new URL(reply.url()).pathname.includes("/api/alpha/reminders/items/"));
+        await setPriority(capture, "Water the plants", "High");
+        await saved;
+        await editor(page).waitFor({ state: "hidden" });
+        if (priority() !== "high") throw new Error("A fresh edit did not reach the agent after recovery");
+        await shot("a fresh high priority edit succeeds after restart");
       },
     },
   ],

@@ -588,7 +588,10 @@ pure def sometimesMarkedReadAsSmsApp(s: Messages): bool = s.smsApp and content(s
 A tap on a message opens or closes its actions. A stationary primary
 press opens the actions while held and releasing it keeps them open.
 Moving to scroll or cancelling the press opens no actions. Following an
-inline link or selecting text leaves the message menu alone.
+inline link or selecting text leaves the message menu alone. Standalone
+Messages hands Browser only the tapped web address, with no sender,
+conversation or message text. A failed handoff leaves the conversation in
+front and tells the owner the link could not be opened.
 
 ```quint
 type MessageGesture = TapMessage | StationaryHold | HoldRelease | ScrollOrCancel | InlineLinkOrSelection
@@ -879,6 +882,10 @@ is then empty it fills To with the selected number; where a recipient stayed
 with kept text or pictures, it leaves that recipient and the text in place
 and adds nothing. It leaves Send to the owner. The address belongs to the receiving
 Messages route, and it can be saved only after that route has opened New.
+In a standalone task the handoff carries the one selected number to
+Messages, without a contact name, voicemail transcript, message body or
+send request. It leaves the original record open. A second handoff cannot
+replace a draft already open or change a recipient the owner kept.
 If opening the draft or saving the address fails, the owner can retry while
 that route and, once open, that New visit are still current.
 

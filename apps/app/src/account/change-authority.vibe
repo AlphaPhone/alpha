@@ -2,7 +2,7 @@
 import { type SignInAttempt, type SignInReceipt, signInCode } from "@elizaos/os-bridges"
 import { type Account, Cloud } from "../platform/index.vibe"
 import { CLOUD_ENVIRONMENT, signInAccounts } from "../platform/index.vibe"
-import { accountIsInFront, type Buyer, buyerOf, readAccount, sameBuyer } from "./profile.vibe"
+import { type accountIsInFront, type Buyer, buyerOf, readAccount, sameBuyer } from "./profile.vibe"
 
 type Visit = Effect.Services<typeof accountIsInFront>
 type Attempt = { readonly number: SignInAttempt; readonly buyer: Buyer; readonly expiresAt: number }
@@ -15,10 +15,11 @@ export type BillingVerification =
   | { readonly tag: "Unavailable" }
 
 export service BillingSession {
+  readonly inFront: boolean!!Visit
   authorized(buyer: Buyer): boolean!!
-  email(buyer: Buyer): BillingVerification!!
-  sendSms(buyer: Buyer): boolean!!
-  verify(buyer: Buyer, typed: string, factor?: "sms" | "totp"): BillingVerification!!
+  email(buyer: Buyer): BillingVerification!!Visit
+  sendSms(buyer: Buyer): boolean!!Visit
+  verify(buyer: Buyer, typed: string, factor?: "sms" | "totp"): BillingVerification!!Visit
   retire(): void!!
 }
 
@@ -27,19 +28,18 @@ export effect function reviewedBuyer(cloud: Account): (Buyer | undefined)!! {
   return profile === undefined ? undefined : try buyerOf(profile)
 }
 
-export const billingSession = Layer.effect(BillingSession, effect {
+export const billingSession = (inFront: boolean!!Visit) => Layer.effect(BillingSession, effect {
   const cloud = try Cloud
-  const ctx = try Effect.context<Visit>()
   const lock = try Semaphore.make(1)
   let attempt: Attempt | undefined
   let verified: Verified | undefined
   let epoch = 0
 
   effect function profileFor(buyer: Buyer) {
-    if (!(try Effect.provideContext(accountIsInFront, ctx))) return undefined
+    if (!(try inFront)) return undefined
     const profile = readAccount(cloud) catch () => undefined
     const current = profile === undefined ? undefined : try buyerOf(profile)
-    return sameBuyer(buyer, current) && (try Effect.provideContext(accountIsInFront, ctx)) ? profile : undefined
+    return sameBuyer(buyer, current) && (try inFront) ? profile : undefined
   }
 
   effect function retireAttempt(): void!! {
@@ -50,6 +50,7 @@ export const billingSession = Layer.effect(BillingSession, effect {
 
   const unavailable = { tag: "Unavailable" } as const
   return {
+    inFront,
     authorized: (buyer: Buyer) => effect {
       const proof = verified
       return proof !== undefined && sameBuyer(proof.buyer, buyer) && (try Clock.currentTimeMillis) < proof.expiresAt
@@ -62,7 +63,7 @@ export const billingSession = Layer.effect(BillingSession, effect {
       if (!email || epoch !== started) return unavailable
       const receipt = tryPromise(() => signInAccounts().reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "email", email })) catch () => undefined
       if (receipt?.verdict.kind !== "CodeOnItsWay") return unavailable
-      if ((try profileFor(buyer)) === undefined || epoch !== started) {
+      if ((try profileFor(buyer)) === undefined || epoch !== started || (try Clock.currentTimeMillis) >= receipt.verdict.expiresAt) {
         try ignore(tryPromise(() => signInAccounts().cancel({ attempt: receipt.attempt })))
         return unavailable
       }
@@ -75,7 +76,8 @@ export const billingSession = Layer.effect(BillingSession, effect {
       if (pending === undefined || !sameBuyer(pending.buyer, buyer) || (try Clock.currentTimeMillis) >= pending.expiresAt ||
           (try profileFor(buyer)) === undefined || epoch !== started) return false
       const sent = tryPromise(() => signInAccounts().sendFactorCode({ attempt: pending.number })) catch () => undefined
-      return sent === pending.number && epoch === started && attempt === pending && (try profileFor(buyer)) !== undefined
+      return sent === pending.number && (try profileFor(buyer)) !== undefined && epoch === started &&
+        attempt === pending && (try Clock.currentTimeMillis) < pending.expiresAt
     }),
     verify: (buyer: Buyer, typed: string, factor?: "sms" | "totp") => lock.withPermits(1)(effect {
       const pending = attempt
@@ -89,6 +91,11 @@ export const billingSession = Layer.effect(BillingSession, effect {
       })) catch () => undefined
       if (receipt?.attempt !== pending.number || (try profileFor(buyer)) === undefined || epoch !== started || attempt !== pending) return unavailable
       const reply = receipt.verdict
+      const now = try Clock.currentTimeMillis
+      if (now >= pending.expiresAt || (reply.kind === "FactorAsked" && now >= reply.expiresAt)) {
+        try retireAttempt()
+        return unavailable
+      }
       if (reply.kind === "FactorAsked") {
         attempt = { ...pending, expiresAt: reply.expiresAt }
         return { tag: "UseFactor", factors: reply.factors, expiresAt: reply.expiresAt } as const
@@ -96,7 +103,7 @@ export const billingSession = Layer.effect(BillingSession, effect {
       if (reply.kind === "TryAgain") return { tag: "TryAgain" } as const
       attempt = undefined
       if (reply.kind !== "AccountConfirmed") return unavailable
-      verified = { buyer, expiresAt: (try Clock.currentTimeMillis) + 3_600_000 }
+      verified = { buyer, expiresAt: now + 3_600_000 }
       return { tag: "Verified" } as const
     }),
     retire: () => effect {
