@@ -126,6 +126,28 @@ lemma removed_ensures(s: Provider, ticket: int, ok: bool, revision: int)
   if s.holding { assert after.out[0] == Effect.ReleaseAgent; assert after.out[0] in after.out; }
 }
 
+lemma stopWaiting_ensures(s: Provider)
+  ensures (inv(s) ==> canStopWaiting(s) ==> alwaysOwnKeyNeedsASavedKey(stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> alwaysAnOfferFitsWhatWasChecked(stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> alwaysTheRequestFitsItsForm(stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> alwaysAKeyIsUsedOnlyAsOffered(stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepTheProviderChangesOnlyOnThePhonesWord(s, "stopWaiting", stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepEveryRequestTakesTheNextNumber(s, stopWaiting(s).state, stopWaiting(s).out))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepCheckingAKeyChangesNoKey(s, "stopWaiting", stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepOwnKeyIsSelectedOnlyAfterItsDisclosure(s, "stopWaiting", stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepSavingAKeyNotInUseNeverHoldsTheAgent(s, "stopWaiting", stopWaiting(s).state, stopWaiting(s).out))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepEveryChangeFollowsAConfirmedChoice(s, "stopWaiting", stopWaiting(s).state, stopWaiting(s).out))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepAChangeToWhatTheAgentRunsOnWaitsForIt(s, "stopWaiting", stopWaiting(s).state, stopWaiting(s).out))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepTheAgentIsLetGoWhenTheChangeEnds(s, "stopWaiting", stopWaiting(s).state, stopWaiting(s).out))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepTheAgentIsHeldOnlyOnItsWord(s, "stopWaiting", stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepRemovingTheKeyNeverSwitchesToCloud(s, "stopWaiting", stopWaiting(s).state))
+  ensures (inv(s) ==> canStopWaiting(s) ==> stepErasingLeavesNoKey(s, "stopWaiting", stopWaiting(s).state))
+{
+  var after := stopWaiting(s);
+  assert after.out[0] == Effect.ReleaseAgent;
+  assert after.out[0] in after.out;
+}
+
 lemma giveUp_ensures(s: Provider, now: int)
   ensures (inv(s) ==> canGiveUp(s, now) ==> alwaysOwnKeyNeedsASavedKey(giveUp(s, now).state))
   ensures (inv(s) ==> canGiveUp(s, now) ==> alwaysAnOfferFitsWhatWasChecked(giveUp(s, now).state))
