@@ -43,7 +43,7 @@ internal fun conversationRecipients(phoneNumber: String): List<String> {
         .distinct()
 }
 
-// spec/app/messages/index.md, "pure def isShortCode(digits: int): bool = digits <= 6"
+// Short codes (six digits or fewer) never offer an inline "Add contact" prompt.
 internal fun isShortCodeNumber(phoneNumber: String): Boolean {
     val digits = phoneNumber.count(Char::isDigit)
     return digits in 1..6
