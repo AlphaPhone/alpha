@@ -537,7 +537,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
         "out, dest = map(Path, sys.argv[1:])",
         "with ZipFile(dest, 'w') as archive:",
         " archive.writestr('SYSTEM/build.prop', 'ro.build.date.utc=1796985458\\n')",
-        " for partition in ('product', 'system_ext'):",
+        " for partition in ('product', 'system_ext', 'oem'):",
         "  for file in (out/partition).rglob('*'):",
         "   if file.is_file(): archive.write(file, partition.upper() + '/' + file.relative_to(out/partition).as_posix())",
       ].join("\n"), out, pilotTargets]);
@@ -570,6 +570,13 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     includeDex(systemUiApk, "Keyboard.dex", "classes2.dex");
     expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration")] });
     includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
+    const extraSystemUi = join(out, "oem/priv-app/SystemUI/SystemUI.apk");
+    mkdirSync(dirname(extraSystemUi), { recursive: true });
+    copyFileSync(join(out, systemUiApk), extraSystemUi);
+    const duplicate = { ok: false, problems: [expect.stringContaining("exactly one SystemUI")] };
+    expect(await checkPilot()).toMatchObject(duplicate);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(duplicate);
+    rmSync(extraSystemUi);
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -619,6 +626,9 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     const product = write(held.root, "physical-product.json", {});
     await refused("LatinIME is missing its settings migration");
     includeDex(keyboardApk, "Keyboard.dex");
+    copyFileSync(join(out, systemUiApk), extraSystemUi);
+    await refused("exactly one SystemUI");
+    rmSync(extraSystemUi);
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
     rmSync(product);
     const features = join(held.root, "brand/image-features");

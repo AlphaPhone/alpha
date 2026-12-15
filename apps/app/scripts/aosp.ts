@@ -728,7 +728,8 @@ const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* 
     for (const migration of PIXEL_INPUT_MIGRATIONS) {
       const files = inputPaths(migration.apk).map(file => join(out, file)).filter(file => existsSync(file));
       const [apk] = files;
-      if (!apk || files.length !== 1) {
+      const misplaced = ["vendor", "odm", "oem"].some(partition => existsSync(join(out, partition, migration.apk)));
+      if (!apk || files.length !== 1 || misplaced) {
         problems.push(`Pixel image must have exactly one ${migration.name}`);
         continue;
       }
