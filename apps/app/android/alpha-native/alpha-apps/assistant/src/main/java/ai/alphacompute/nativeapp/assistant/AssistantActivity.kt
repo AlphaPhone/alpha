@@ -331,7 +331,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     )
                 }
 
-                LaunchedEffect(connectionState.mode) {
+                LaunchedEffect(connectionState.mode, session) {
                     if (connectionState.mode == TransportMode.BINDER_LIVE) {
                         transport.refreshRuntimeStatus()
                     }
@@ -345,7 +345,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
 
                 AssistantScreen(
                     uiState = uiState,
-                    connectionState = connectionState,
+                    connectionState = connectionState.forResident(session),
                     inferenceProvider = key(owner) { owner?.inferenceProvider?.collectAsState()?.value },
                     navigation = navigation,
                     keyboardViewportBottom = ::keyboardViewportBottom,

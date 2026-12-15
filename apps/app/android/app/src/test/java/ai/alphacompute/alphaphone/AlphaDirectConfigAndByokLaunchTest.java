@@ -385,6 +385,57 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         return AlphaDirectConfigStore.loadActiveLlm(app);
     }
 
+    // spec/app/account/provider.md, "Erasing Alpha leaves no key and no provider, and refuses every answer still in flight"
+    @Test
+    public void pendingResetStopsSplitRequestsAndAReadAlreadyInsideTheVault() throws Exception {
+        var isolated = Files.createTempDirectory(app.getCacheDir().toPath(), "review-").toFile();
+        var marker = new android.content.ContextWrapper(app) {
+            @Override public java.io.File getNoBackupFilesDir() { return isolated; }
+        };
+        var host = new android.content.ContextWrapper(app) {
+            @Override public android.content.Context getApplicationContext() { return this; }
+            @Override public android.content.Context createDeviceProtectedStorageContext() { return marker; }
+        };
+        var key = saveDirect("prior-owner-fixture");
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("provider", "cartesia").put("apiKey", "voice-fixture"));
+        var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        byte[] sealed = Files.readAllBytes(file);
+        assertFalse(AlphaResetPlugin.RESET.pending(host));
+        beforeDecrypt = () -> {
+            try {
+                Files.write(isolated.toPath().resolve("reset-alpha.failures"), "0:0".getBytes(StandardCharsets.US_ASCII),
+                    java.nio.file.StandardOpenOption.CREATE_NEW);
+                Files.write(isolated.toPath().resolve("reset-alpha.pending"), new byte[] {1},
+                    java.nio.file.StandardOpenOption.CREATE_NEW);
+            } catch (java.io.IOException failure) {
+                throw new AssertionError(failure);
+            }
+        };
+        assertFalse(AlphaDirectConfigStore.verifyLlm(host, key));
+        assertTrue(AlphaResetPlugin.RESET.pending(host));
+        assertFalse(AlphaResetPlugin.RESET.pending(app));
+        assertFalse(AlphaDirectConfigStore.matchesCachedLlm(key));
+        beforeDecrypt = () -> { throw new AssertionError("A pending reset must not reopen the store"); };
+        assertNull(AlphaDirectConfigStore.loadActiveLlm(host));
+        assertNull(AlphaDirectConfigStore.loadActiveVoice(host));
+        assertThrows(java.io.IOException.class, () -> AlphaDirectConfigStore.saveLlm(host, new JSONObject()));
+        assertThrows(java.io.IOException.class, () -> AlphaDirectConfigStore.clearVoice(host));
+        var policy = AlphaSuitePolicy.defaults();
+        for (String[] call : new String[][] {
+            {"ElizaDirectLlm", "getConfig"}, {"ElizaDirectLlm", "saveConfig"},
+            {"ElizaDirectVoice", "getVoiceConfig"}, {"ElizaDirectVoice", "saveVoiceConfig"},
+            {"AlphaLocalLlm", "setMode"}
+        }) {
+            String raw = AlphaCorePluginDispatch.invokeSyncJson(host, policy, AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE,
+                call[0], call[1], new JSONObject().put("mode", "own-key").toString());
+            var reply = new JSONObject(raw);
+            assertFalse(reply.getBoolean("ok"));
+            assertEquals("UNAVAILABLE", reply.getString("error"));
+            assertFalse(raw.contains("fixture"));
+        }
+        org.junit.Assert.assertArrayEquals(sealed, Files.readAllBytes(file));
+    }
+
     @Test
     public void confirmingTheSameKeyPreservesTheLaunchButAnIdenticallyMaskedReplacementDoesNot() throws Exception {
         var first = saveDirect("same-first-ends");

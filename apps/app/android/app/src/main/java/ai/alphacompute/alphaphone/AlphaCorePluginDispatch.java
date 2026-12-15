@@ -30,7 +30,6 @@ import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemSettingsPages;
 import android.Manifest;
 import android.app.ActivityOptions;
-import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
@@ -49,7 +48,6 @@ import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
-import android.service.notification.StatusBarNotification;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
@@ -61,8 +59,6 @@ import com.getcapacitor.JSObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -457,11 +453,16 @@ public final class AlphaCorePluginDispatch {
         String resolvedCaller = (callingPackage == null || callingPackage.isBlank())
             ? AlphaIpcContract.CORE_PACKAGE
             : callingPackage;
-        if (("ElizaDirectLlm".equals(pluginName)
-            || "ElizaDirectVoice".equals(pluginName)
-            || ("AlphaLocalLlm".equals(pluginName) && "setMode".equals(method) && args.has("directConfig")))
+        boolean modeChange = "AlphaLocalLlm".equals(pluginName) && "setMode".equals(method);
+        boolean direct = "ElizaDirectLlm".equals(pluginName) || "ElizaDirectVoice".equals(pluginName);
+        if ((direct || modeChange && args.has("directConfig"))
             && !AlphaPlatformBrokerService.isDirectConfigControlAllowed(resolvedCaller)) {
             reject.accept("UNAUTHORIZED", "Direct provider key controls require Alpha Settings.");
+            return true;
+        }
+        // spec/app/account/provider.md, "Erasing Alpha leaves no key and no provider, and refuses every answer still in flight"
+        if ((direct || modeChange) && AlphaDirectConfigStore.resetPending(appContext)) {
+            reject.accept("UNAVAILABLE", "Provider settings are unavailable during reset.");
             return true;
         }
         switch (pluginName) {
@@ -516,7 +517,7 @@ public final class AlphaCorePluginDispatch {
             }
             case "ElizaNotifications" -> {
                 boolean settingsOnly = switch (method) {
-                    case "notificationApps", "notificationHistory", "setNotificationPolicy", "resumeCrossApp",
+                    case "crossAppStatus", "notificationApps", "notificationHistory", "setNotificationPolicy", "resumeCrossApp",
                          "pauseCrossApp", "clearNotificationHistory" -> true;
                     default -> false;
                 };
@@ -530,7 +531,20 @@ public final class AlphaCorePluginDispatch {
                     reject.accept("LOCKED", "Unlock the phone to review notification settings");
                     return true;
                 }
-                handleNotifications(appContext, method, args, resolve, reject);
+                if (settingsOnly) {
+                    var currentVisit = AlphaNotificationOwner.currentVisit();
+                    handleNotifications(appContext, method, args, result -> {
+                        if (!AlphaAssistActivity.unlocked(appContext)) {
+                            reject.accept("LOCKED", "Unlock the phone to review notification settings");
+                        } else if (!currentVisit.getAsBoolean()) {
+                            reject.accept("UNAVAILABLE", "Notification settings are no longer available");
+                        } else {
+                            resolve.accept(result);
+                        }
+                    }, reject);
+                } else {
+                    handleNotifications(appContext, method, args, resolve, reject);
+                }
                 return true;
             }
             case "ElizaPasswords" -> {
@@ -1262,45 +1276,6 @@ public final class AlphaCorePluginDispatch {
                     } catch (RuntimeException ignored) {
                     }
                     resolve.accept(jsonPair("opened", opened));
-                }
-                case "list" -> {
-                    JSONArray items = new JSONArray();
-                    boolean locked = !AlphaAssistActivity.unlocked(context);
-                    String label = context.getString(R.string.app_name);
-                    StatusBarNotification[] rows = manager.getActiveNotifications();
-                    Arrays.sort(rows, Comparator.comparingLong(StatusBarNotification::getPostTime).reversed());
-                    for (StatusBarNotification row : rows) {
-                        Notification n = row.getNotification();
-                        boolean hidden = locked || n.visibility == Notification.VISIBILITY_SECRET;
-                        String id = row.getKey() + ":" + row.getPostTime();
-                        JSONObject item = new JSONObject();
-                        item.put("id", id);
-                        item.put("revision", id);
-                        item.put("source", "own");
-                        item.put("kind", "other");
-                        item.put("appLabel", label);
-                        item.put("title", hidden
-                            ? label + " notification"
-                            : NotificationMirrorPolicy.bounded(n.extras.getCharSequence(Notification.EXTRA_TITLE), NotificationMirrorPolicy.TITLE_LIMIT));
-                        item.put("text", hidden
-                            ? (locked ? "Unlock to view" : "Content hidden")
-                            : NotificationMirrorPolicy.bounded(
-                                n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT, n.extras.getCharSequence(Notification.EXTRA_TEXT)),
-                                NotificationMirrorPolicy.TEXT_LIMIT
-                            ));
-                        item.put("at", row.getPostTime());
-                        item.put("clearable", row.isClearable());
-                        item.put("canOpen", !hidden && n.contentIntent != null);
-                        items.put(item);
-                    }
-                    try {
-                        JSONArray external = AlphaNotificationsPlugin.MIRROR.list(context);
-                        for (int i = 0; i < external.length(); i++) {
-                            items.put(external.get(i));
-                        }
-                    } catch (Exception ignored) {
-                    }
-                    resolve.accept(new JSONObject().put("items", items).put("scope", "alpha-phone"));
                 }
                 case "pendingWorkflowTap" -> resolve.accept(new JSONObject());
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaNotifications method: " + method);

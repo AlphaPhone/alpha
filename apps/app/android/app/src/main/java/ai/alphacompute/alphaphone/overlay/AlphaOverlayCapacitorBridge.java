@@ -345,7 +345,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  ]},"
             + "  { name: 'ElizaNotifications', methods: ["
             + "   { name: 'workflowPresentationCapabilities', rtype: 'promise' }, { name: 'status', rtype: 'promise' },"
-            + "   { name: 'list', rtype: 'promise' }, { name: 'crossAppStatus', rtype: 'promise' },"
+            + "   { name: 'crossAppStatus', rtype: 'promise' },"
             + "   { name: 'pendingWorkflowTap', rtype: 'promise' }, { name: 'addListener' }, { name: 'removeListener' }"
             + "  ]},"
             + "  { name: 'ElizaPasswords', methods: ["
