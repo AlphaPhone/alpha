@@ -3726,14 +3726,8 @@ public final class AlphaHeadlessDeviceActionClient {
                     new JSONObject().put("kind", "contact-show").put("status", "shown"));
                 return ExecutionOutcome.APPLIED;
             }
-            if (status == ContactShowStatus.NOT_FOUND) {
-                postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-                    new JSONObject().put("kind", "contact-show").put("status", "not-found"));
-                return ExecutionOutcome.NOT_FOUND;
-            }
-            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-                new JSONObject().put("kind", "contact-show").put("status", "unavailable"));
-            return ExecutionOutcome.UNAVAILABLE;
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return status == ContactShowStatus.NOT_FOUND ? ExecutionOutcome.NOT_FOUND : ExecutionOutcome.UNAVAILABLE;
         }
         if (op instanceof ContactCreateOperation create) {
             boolean opened = actionExecutor.openContactCreateDraft(
@@ -3742,8 +3736,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 create.emailAddresses()
             );
             if (!opened) {
-                postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-                    new JSONObject().put("kind", "contact-draft").put("status", "unavailable"));
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
                 return ExecutionOutcome.UNAVAILABLE;
             }
             postResultReceipt(rpc, state, id, digest, attemptId, "applied",
@@ -4243,18 +4236,19 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (status == ContactWriteStatus.NOT_FOUND) {
-            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-                new JSONObject().put("kind", "contact-write").put("status", "not-found"));
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.NOT_FOUND;
         }
         if (status == ContactWriteStatus.UNCHANGED) {
-            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-                new JSONObject().put("kind", "contact-write").put("status", "unchanged"));
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.ABORTED;
         }
-        String wire = status == ContactWriteStatus.FAILED ? "failed" : "unavailable";
-        postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-            new JSONObject().put("kind", "contact-write").put("status", wire));
+        if (status == ContactWriteStatus.FAILED) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "contact-write").put("status", "failed"));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
         return ExecutionOutcome.UNAVAILABLE;
     }
 
@@ -4273,13 +4267,15 @@ public final class AlphaHeadlessDeviceActionClient {
             return ExecutionOutcome.APPLIED;
         }
         if (status == ContactWriteStatus.NOT_FOUND) {
-            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-                new JSONObject().put("kind", "contact-write").put("status", "not-found"));
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.NOT_FOUND;
         }
-        String wire = status == ContactWriteStatus.FAILED ? "failed" : "unavailable";
-        postResultReceipt(rpc, state, id, digest, attemptId, "failed",
-            new JSONObject().put("kind", "contact-write").put("status", wire));
+        if (status == ContactWriteStatus.FAILED) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "contact-write").put("status", "failed"));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
         return ExecutionOutcome.UNAVAILABLE;
     }
 

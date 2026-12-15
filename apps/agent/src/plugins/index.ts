@@ -24,7 +24,7 @@ import {
 } from "./local-pii-engine.ts";
 import { AlphaLocalPiiController, localPiiRoutes } from "./local-pii.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
-import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
+import { decidePendingReviewAction, formatPendingReviewsNote, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
 import { guardPhoneDialFallback } from "./phone-dial.ts";
 import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
@@ -99,6 +99,8 @@ export function createAlphaAppsPlugin(options: {
   const askFirst = new DestructiveActionGate();
   const reminders = remindersAction(store, timeZone, askFirst);
   turnNotes.set(reminders, (_runtime, message) => formatRecentVoiceTurnsNote(message));
+  const decidePendingReview = decidePendingReviewAction();
+  turnNotes.set(decidePendingReview, (_runtime, message) => formatPendingReviewsNote(message));
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
     description: "Alpha first-party Clock, Reminders, Contacts, Weather, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
@@ -180,7 +182,7 @@ export function createAlphaAppsPlugin(options: {
       reminders,
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...(memoryGraphEnabled ? memoryGraphActions(memoryGraph) : []),
-      decidePendingReviewAction(),
+      decidePendingReview,
       ...contactsActions(contacts),
       ...weatherActions(weather),
     ],

@@ -4859,6 +4859,159 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals(0, normalCollapse.get());
     }
 
+    @Test
+    public void contactNotDispatchedOutcomesSettleNothingRanWhileWriteFailuresRemainUncertain() throws Exception {
+        FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        exec.allowContactCreate = false;
+        AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> null,
+            exec,
+            testExecutor
+        );
+
+        // contact_show NOT_FOUND and UNAVAILABLE settle via DEVICE_NOT_DISPATCHED (never ReportedUnknown).
+        for (var st : List.of(
+            AlphaHeadlessDeviceActionClient.ContactShowStatus.NOT_FOUND,
+            AlphaHeadlessDeviceActionClient.ContactShowStatus.UNAVAILABLE
+        )) {
+            exec.contactShowStatus = st;
+            List<RecordedRpc> calls = new ArrayList<>();
+            JSONObject prop = proposalJson(
+                "prop-c-show-" + st.name().toLowerCase(java.util.Locale.ROOT),
+                TEST_DIGEST,
+                TEST_ENROLLMENT_ID,
+                "pending",
+                "2026-12-09T19:00:00Z",
+                new JSONObject().put("type", "contact_show").put("query", "Test User")
+            );
+            var expectedOutcome = st == AlphaHeadlessDeviceActionClient.ContactShowStatus.NOT_FOUND
+                ? AlphaHeadlessDeviceActionClient.ExecutionOutcome.NOT_FOUND
+                : AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE;
+            assertEquals(
+                expectedOutcome,
+                client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, prop), 1L, (t, d, a, c, ch) -> ch.accept(true))
+                    .get(0).get(5, TimeUnit.SECONDS)
+            );
+            JSONObject receipt = lastReceipt(calls);
+            assertEquals("failed", receipt.getString("outcome"));
+            assertEquals("DEVICE_NOT_DISPATCHED", receipt.getString("code"));
+            assertFalse("not-dispatched receipt must omit result per spec/agent/deviceActions/operations.md", receipt.has("result"));
+        }
+
+        // contact_create launch refusal settles via DEVICE_NOT_DISPATCHED.
+        List<RecordedRpc> createCalls = new ArrayList<>();
+        JSONObject createProp = proposalJson(
+            "prop-c-create-unavail",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "contact_create")
+                .put("contact", new JSONObject().put("displayName", "Test User").put("phoneNumbers", new JSONArray().put("5550100")))
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(createCalls, createProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        JSONObject createReceipt = lastReceipt(createCalls);
+        assertEquals("failed", createReceipt.getString("outcome"));
+        assertEquals("DEVICE_NOT_DISPATCHED", createReceipt.getString("code"));
+        assertFalse(createReceipt.has("result"));
+
+        // contact_update NOT_FOUND, UNCHANGED, UNAVAILABLE settle via DEVICE_NOT_DISPATCHED.
+        for (var st : List.of(
+            AlphaHeadlessDeviceActionClient.ContactWriteStatus.NOT_FOUND,
+            AlphaHeadlessDeviceActionClient.ContactWriteStatus.UNCHANGED,
+            AlphaHeadlessDeviceActionClient.ContactWriteStatus.UNAVAILABLE
+        )) {
+            exec.contactUpdateStatus = st;
+            List<RecordedRpc> calls = new ArrayList<>();
+            JSONObject prop = proposalJson(
+                "prop-c-upd-" + st.name().toLowerCase(java.util.Locale.ROOT),
+                TEST_DIGEST,
+                TEST_ENROLLMENT_ID,
+                "pending",
+                "2026-12-09T19:00:00Z",
+                new JSONObject().put("type", "contact_update")
+                    .put("query", "Test User")
+                    .put("set", new JSONObject().put("phoneNumbers", new JSONArray().put("5550199")))
+            );
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, prop), 1L, (t, d, a, c, ch) -> ch.accept(true))
+                .get(0).get(5, TimeUnit.SECONDS);
+            JSONObject receipt = lastReceipt(calls);
+            assertEquals("failed", receipt.getString("outcome"));
+            assertEquals("DEVICE_NOT_DISPATCHED", receipt.getString("code"));
+            assertFalse(receipt.has("result"));
+        }
+
+        // contact_update FAILED (e.g. applyBatch threw) MUST stay uncertain (no DEVICE_NOT_DISPATCHED).
+        exec.contactUpdateStatus = AlphaHeadlessDeviceActionClient.ContactWriteStatus.FAILED;
+        List<RecordedRpc> updateFailedCalls = new ArrayList<>();
+        JSONObject updateFailedProp = proposalJson(
+            "prop-c-upd-failed",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "contact_update")
+                .put("query", "Test User")
+                .put("set", new JSONObject().put("phoneNumbers", new JSONArray().put("5550199")))
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(updateFailedCalls, updateFailedProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        JSONObject updateFailedReceipt = lastReceipt(updateFailedCalls);
+        assertEquals("failed", updateFailedReceipt.getString("outcome"));
+        assertFalse(updateFailedReceipt.has("code"));
+        assertEquals("contact-write", updateFailedReceipt.getJSONObject("result").getString("kind"));
+        assertEquals("failed", updateFailedReceipt.getJSONObject("result").getString("status"));
+
+        // contact_delete NOT_FOUND and UNAVAILABLE settle via DEVICE_NOT_DISPATCHED; FAILED stays uncertain.
+        for (var st : List.of(
+            AlphaHeadlessDeviceActionClient.ContactWriteStatus.NOT_FOUND,
+            AlphaHeadlessDeviceActionClient.ContactWriteStatus.UNAVAILABLE
+        )) {
+            exec.contactDeleteStatus = st;
+            List<RecordedRpc> calls = new ArrayList<>();
+            JSONObject prop = proposalJson(
+                "prop-c-del-" + st.name().toLowerCase(java.util.Locale.ROOT),
+                TEST_DIGEST,
+                TEST_ENROLLMENT_ID,
+                "pending",
+                "2026-12-09T19:00:00Z",
+                new JSONObject().put("type", "contact_delete").put("query", "Test User")
+            );
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calls, prop), 1L, (t, d, a, c, ch) -> ch.accept(true))
+                .get(0).get(5, TimeUnit.SECONDS);
+            JSONObject receipt = lastReceipt(calls);
+            assertEquals("failed", receipt.getString("outcome"));
+            assertEquals("DEVICE_NOT_DISPATCHED", receipt.getString("code"));
+            assertFalse(receipt.has("result"));
+        }
+
+        exec.contactDeleteStatus = AlphaHeadlessDeviceActionClient.ContactWriteStatus.FAILED;
+        List<RecordedRpc> deleteFailedCalls = new ArrayList<>();
+        JSONObject deleteFailedProp = proposalJson(
+            "prop-c-del-failed",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "contact_delete").put("query", "Test User")
+        );
+        client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(deleteFailedCalls, deleteFailedProp), 1L, (t, d, a, c, ch) -> ch.accept(true))
+            .get(0).get(5, TimeUnit.SECONDS);
+        JSONObject deleteFailedReceipt = lastReceipt(deleteFailedCalls);
+        assertEquals("failed", deleteFailedReceipt.getString("outcome"));
+        assertFalse(deleteFailedReceipt.has("code"));
+        assertEquals("contact-write", deleteFailedReceipt.getJSONObject("result").getString("kind"));
+        assertEquals("failed", deleteFailedReceipt.getJSONObject("result").getString("status"));
+    }
+
     private static CompletableFuture<AgentChannel.Response> okJson(JSONObject obj) {
         return statusJson(200, obj);
     }
