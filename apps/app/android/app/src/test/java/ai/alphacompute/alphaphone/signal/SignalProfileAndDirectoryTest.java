@@ -480,6 +480,12 @@ public class SignalProfileAndDirectoryTest {
         }
     }
 
+    private static SignalStorageService.GroupV2Details readGroup(byte[] key, ByteArrayOutputStream group) throws Exception {
+        ByteArrayOutputStream response = new ByteArrayOutputStream();
+        writeBytes(response, 1, group.toByteArray());
+        return SignalStorageService.decryptGroupV2Response(key, response.toByteArray());
+    }
+
     @Test
     public void groupsV2CipherDecryptsTitleMembersProfileKeysAndAvatar() throws Exception {
         byte[] groupMasterKeyBytes = fixedBytes(32, 61);
@@ -518,12 +524,7 @@ public class SignalProfileAndDirectoryTest {
         writeBytes(groupProto, 7, m2.toByteArray());
         writeBytes(groupProto, 11, cipher.encryptBlob(descBlob.toByteArray()));
 
-        ByteArrayOutputStream respProto = new ByteArrayOutputStream();
-        writeBytes(respProto, 1, groupProto.toByteArray());
-
-        SignalStorageService.GroupV2Details details = SignalStorageService.decryptGroupV2Response(
-            groupMasterKeyBytes, respProto.toByteArray()
-        );
+        SignalStorageService.GroupV2Details details = readGroup(groupMasterKeyBytes, groupProto);
         assertEquals("Alpha Founders", details.title());
         assertEquals("Hardware & OS launch", details.description());
         assertEquals("avatars/alpha-founders", details.avatarUrl());
@@ -532,6 +533,33 @@ public class SignalProfileAndDirectoryTest {
         assertTrue(details.members().get(0).admin());
         assertEquals(peerUuid.toString(), details.members().get(1).aci());
         assertArrayEquals(peerPkBytes, details.members().get(1).profileKey());
+        assertEquals(4, details.revision());
+        assertEquals(List.of(peerAci), details.recipientsFor(selfUuid.toString()));
+        assertThrows(IOException.class, () -> details.recipientsFor(UUID.randomUUID().toString()));
+
+        ByteArrayOutputStream freshGroup = new ByteArrayOutputStream();
+        writeUint(freshGroup, 6, 5);
+        writeBytes(freshGroup, 7, m1.toByteArray());
+        writeUint(freshGroup, 12, 1);
+        ByteArrayOutputStream replacement = new ByteArrayOutputStream();
+        ServiceId.Aci newPeer = new ServiceId.Aci(UUID.randomUUID());
+        writeBytes(replacement, 1, cipher.encrypt(newPeer).serialize());
+        writeUint(replacement, 2, 1);
+        writeBytes(freshGroup, 7, replacement.toByteArray());
+        SignalStorageService.GroupV2Details changed = readGroup(groupMasterKeyBytes, freshGroup);
+        assertEquals(5, changed.revision());
+        assertEquals(List.of(newPeer), changed.recipientsFor(selfUuid.toString()));
+        assertThrows(IOException.class, () -> changed.recipientsFor(newPeer.toServiceIdString()));
+        assertThrows(IOException.class, () -> changed.recipientsFor(peerUuid.toString()));
+        writeUint(freshGroup, 14, 1);
+        SignalStorageService.GroupV2Details ended = readGroup(groupMasterKeyBytes, freshGroup);
+        assertThrows(IOException.class, () -> ended.recipientsFor(selfUuid.toString()));
+
+        writeBytes(groupProto, 7, m2.toByteArray());
+        SignalStorageService.GroupV2Details duplicate = readGroup(groupMasterKeyBytes, groupProto);
+        assertThrows(IOException.class, () -> duplicate.recipientsFor(selfUuid.toString()));
+        writeBytes(groupProto, 7, new byte[0]);
+        assertThrows(IOException.class, () -> readGroup(groupMasterKeyBytes, groupProto));
 
         // Encrypt & decrypt group avatar blob
         byte[] rawJpeg = jpegBytes(96, 96, 0xffcc4411);

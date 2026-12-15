@@ -1797,13 +1797,16 @@ public final class SignalClientEngine {
             SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
             boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
             byte[] groupMasterKey = isGroup ? decodeGroupMasterKey(chatId) : null;
-            List<ServiceId> recipientServiceIds = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
-            requireTrustedRecipients(recipientServiceIds);
-            AuthenticatedChatConnection activeConn = requireConnectedChat();
+            Delivery delivery = deliveryFor(acct, chatId, existingChat, groupMasterKey);
+            List<ServiceId> recipientServiceIds = delivery.recipients();
+            AuthenticatedChatConnection activeConn = delivery.connection();
 
             UploadedAttachmentBundle uploaded = (attachments == null || attachments.isEmpty())
                 ? new UploadedAttachmentBundle(List.of(), List.of(), Map.of())
                 : prepareAndUploadAttachments(attachments, () -> requestUploadForm(activeConn));
+            if (isGroup && !uploaded.pointers().isEmpty() && !delivery.equals(deliveryFor(acct, chatId, existingChat, groupMasterKey))) {
+                throw new BridgeException(409, "Conflict", "GROUP_CHANGED", "Signal group changed during upload");
+            }
 
             long timestamp = System.currentTimeMillis();
             String safeText = text == null ? "" : text;
@@ -1812,7 +1815,7 @@ public final class SignalClientEngine {
                 : safeText;
             int expireTimer = expireTimerOverride != null
                 ? Math.max(0, expireTimerOverride)
-                : (existingChat != null ? Math.max(0, existingChat.disappearingSeconds()) : 0);
+                : delivery.expireTimer();
 
             SignalProtoWire.DataMessage dataMessage = new SignalProtoWire.DataMessage(
                 wireBody,
@@ -1824,13 +1827,14 @@ public final class SignalClientEngine {
                 quote,
                 reaction,
                 delete,
-                0
+                delivery.revision()
             );
             byte[] paddedContent = SignalProtoWire.padMessage(SignalProtoWire.encodeDataContent(dataMessage));
             SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
 
             try {
                 for (ServiceId recipient : recipientServiceIds) {
+                    if (isGroup) requireCurrentGroupLink(acct, activeConn);
                     sendToRecipientWithRetry(activeConn, localAddress, recipient, paddedContent, timestamp);
                 }
 
@@ -1901,32 +1905,45 @@ public final class SignalClientEngine {
             }
         }
 
-        private List<ServiceId> resolveRecipients(
-            String chatId,
-            SignalEncryptedStore.ChatRecord existingChat,
-            boolean isGroup,
-            String selfAci
+        private record Delivery(AuthenticatedChatConnection connection, List<ServiceId> recipients, int revision, int expireTimer) {}
+
+        private void requireCurrentGroupLink(SignalEncryptedStore.AccountState acct, AuthenticatedChatConnection connection)
+            throws BridgeException {
+            if (unlinking || scheduler.isShutdown() || connection != authConnection || !websocketConnected
+                || !store.matchesLinkedDevice(acct)) throw retiredLink();
+        }
+
+        private Delivery deliveryFor(
+            SignalEncryptedStore.AccountState acct, String chatId, SignalEncryptedStore.ChatRecord existingChat, byte[] groupKey
         ) throws BridgeException {
-            if (isGroup) {
-                List<String> memberIds = existingChat != null ? existingChat.memberIds() : List.of();
-                List<ServiceId> out = new ArrayList<>();
-                for (String member : memberIds) {
-                    if (member == null || member.isBlank() || member.equalsIgnoreCase(selfAci)) continue;
-                    try {
-                        out.add(parseServiceIdNormalized(member));
-                    } catch (ServiceId.InvalidServiceIdException ignored) {
-                    }
-                }
-                if (out.isEmpty()) {
-                    throw new BridgeException(
-                        400,
-                        "Bad Request",
-                        "INVALID_ARGUMENT",
-                        "Group has no reachable members yet"
-                    );
-                }
-                return out;
+            if (groupKey == null) {
+                List<ServiceId> direct = directRecipients(chatId, existingChat);
+                requireTrustedRecipients(direct);
+                return new Delivery(requireConnectedChat(), direct, 0, existingChat == null ? 0 : Math.max(0, existingChat.disappearingSeconds()));
             }
+            AuthenticatedChatConnection connection = requireConnectedChat();
+            requireCurrentGroupLink(acct, connection);
+            try {
+                GroupAuthCredential credential = requestGroupAuthCredential(connection);
+                if (credential == null) throw new IOException("Missing group credential");
+                requireCurrentGroupLink(acct, connection);
+                SignalStorageService.GroupV2Details details = readGroupV2(
+                    acct, groupKey, credential.redemptionTime(), credential.credentialBytes()
+                );
+                requireCurrentGroupLink(acct, connection);
+                List<ServiceId> peers = details.recipientsFor(normalizeAciServiceId(acct.aci()));
+                requireTrustedRecipients(peers);
+                return new Delivery(connection, peers, details.revision(), details.disappearingSeconds());
+            } catch (BridgeException known) {
+                throw known;
+            } catch (Exception failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new BridgeException(409, "Conflict", "GROUP_UNAVAILABLE", "Could not verify current Signal group membership");
+            }
+        }
+
+        private static List<ServiceId> directRecipients(String chatId, SignalEncryptedStore.ChatRecord existingChat)
+            throws BridgeException {
             String recipientIdStr = existingChat != null && existingChat.aci() != null ? existingChat.aci() : chatId;
             try {
                 return List.of(parseServiceIdNormalized(recipientIdStr));
@@ -2278,20 +2295,18 @@ public final class SignalClientEngine {
             SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
             boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
             byte[] groupMasterKey = isGroup ? decodeGroupMasterKey(chatId) : null;
-            List<ServiceId> recipients = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
-            requireTrustedRecipients(recipients);
-            AuthenticatedChatConnection activeConn = requireConnectedChat();
+            Delivery delivery = deliveryFor(acct, chatId, existingChat, groupMasterKey);
+            AuthenticatedChatConnection activeConn = delivery.connection();
             long now = System.currentTimeMillis();
             SignalProtoWire.DataMessage editedData = new SignalProtoWire.DataMessage(
-                newText,
-                now,
-                groupMasterKey,
-                List.of()
+                newText, now, groupMasterKey, List.of(), 0, isGroup ? delivery.expireTimer() : 0,
+                null, null, null, delivery.revision()
             );
             byte[] padded = SignalProtoWire.padMessage(SignalProtoWire.encodeEditContent(targetTimestamp, editedData));
             SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
             try {
-                for (ServiceId recipient : recipients) {
+                for (ServiceId recipient : delivery.recipients()) {
+                    if (isGroup) requireCurrentGroupLink(acct, activeConn);
                     sendToRecipientWithRetry(activeConn, localAddress, recipient, padded, now);
                 }
             } catch (BridgeException known) {
@@ -2365,14 +2380,15 @@ public final class SignalClientEngine {
                 try {
                     SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
                     boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
-                    byte[] groupId = isGroup ? decodeGroupMasterKey(chatId) : null;
-                    List<ServiceId> recipients = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
+                    if (isGroup) return new JSONObject().put("ok", true).put("typing", false);
+                    List<ServiceId> recipients = directRecipients(chatId, existingChat);
+                    requireTrustedRecipients(recipients);
                     long now = System.currentTimeMillis();
                     byte[] padded = SignalProtoWire.padMessage(
                         SignalProtoWire.encodeTypingContent(
                             now,
                             typing ? SignalProtoWire.TYPING_ACTION_STARTED : SignalProtoWire.TYPING_ACTION_STOPPED,
-                            groupId
+                            null
                         )
                     );
                     SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
@@ -2989,6 +3005,24 @@ public final class SignalClientEngine {
             }
         }
 
+        private SignalStorageService.GroupV2Details readGroupV2(
+            SignalEncryptedStore.AccountState expected, byte[] groupMasterKey32, long redemptionTimeSeconds, byte[] authCredentialResponseBytes
+        ) throws Exception {
+            String normAci = normalizeAciServiceId(expected.aci());
+            String normPni = normalizePniServiceId(expected.pni());
+            if (normAci == null || normPni == null) throw new IOException("Missing group identity");
+            ServiceId.Aci selfAci = ServiceId.Aci.parseFromString(normAci);
+            ServiceId.Pni selfPni = ServiceId.Pni.parseFromString(normPni);
+            return SignalStorageService.fetchAndDecryptGroupV2(
+                storageHttpClient,
+                groupMasterKey32,
+                selfAci,
+                selfPni,
+                redemptionTimeSeconds,
+                authCredentialResponseBytes
+            );
+        }
+
         /** Fetches, decrypts, and persists Groups V2 metadata, member profile keys, and group avatar thumbnail. */
         boolean refreshGroupV2Now(
             SignalEncryptedStore.AccountState expected,
@@ -2998,19 +3032,7 @@ public final class SignalClientEngine {
             boolean createIfMissing
         ) throws Exception {
             if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return false;
-            String normAci = normalizeAciServiceId(expected.aci());
-            String normPni = normalizePniServiceId(expected.pni());
-            if (normAci == null || normPni == null) return false;
-            ServiceId.Aci selfAci = ServiceId.Aci.parseFromString(normAci);
-            ServiceId.Pni selfPni = ServiceId.Pni.parseFromString(normPni);
-            SignalStorageService.GroupV2Details details = SignalStorageService.fetchAndDecryptGroupV2(
-                storageHttpClient,
-                groupMasterKey32,
-                selfAci,
-                selfPni,
-                redemptionTimeSeconds,
-                authCredentialResponseBytes
-            );
+            SignalStorageService.GroupV2Details details = readGroupV2(expected, groupMasterKey32, redemptionTimeSeconds, authCredentialResponseBytes);
             if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return false;
             SignalThumbnail avatarThumb = null;
             if (details.avatarUrl() != null && !details.avatarUrl().isBlank()) {

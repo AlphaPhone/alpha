@@ -13,6 +13,7 @@ import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -140,6 +141,7 @@ final class SignalStorageService {
             HttpURLConnection conn = opener.open(URI.create(urlStr).toURL());
             conn.setRequestMethod(method);
             conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             if (authorizationHeader != null && !authorizationHeader.isBlank()) {
@@ -298,6 +300,7 @@ final class SignalStorageService {
         int disappearingSeconds,
         boolean announcementsOnly,
         boolean terminated,
+        int revision,
         List<GroupMemberInfo> members
     ) {
         GroupV2Details {
@@ -307,6 +310,27 @@ final class SignalStorageService {
 
         @Override public byte[] masterKey() {
             return masterKey == null ? null : masterKey.clone();
+        }
+
+        List<ServiceId> recipientsFor(String selfAci) throws IOException {
+            if (terminated || selfAci == null) throw new IOException("Group is unavailable");
+            boolean allowed = false;
+            LinkedHashSet<ServiceId> peers = new LinkedHashSet<>();
+            for (GroupMemberInfo member : members) {
+                if (member.aci().equalsIgnoreCase(selfAci)) {
+                    allowed = !announcementsOnly || member.admin();
+                } else {
+                    try {
+                        peers.add(ServiceId.Aci.parseFromString(member.aci()));
+                    } catch (ServiceId.InvalidServiceIdException invalid) {
+                        throw new IOException("Invalid group member", invalid);
+                    }
+                }
+            }
+            if (!allowed || peers.isEmpty() || peers.size() + 1 != members.size()) {
+                throw new IOException("Group membership does not allow delivery");
+            }
+            return List.copyOf(peers);
         }
     }
 
@@ -558,33 +582,30 @@ final class SignalStorageService {
         }
         int disappearingSeconds = 0;
         if (raw.timerCiphertext() != null && raw.timerCiphertext().length > 0) {
-            try {
-                disappearingSeconds = Math.max(0, decodeGroupAttributeBlob(cipher.decryptBlob(raw.timerCiphertext())).disappearingSeconds());
-            } catch (VerificationFailedException | IOException ignored) {
-            }
+            disappearingSeconds = decodeGroupAttributeBlob(cipher.decryptBlob(raw.timerCiphertext())).disappearingSeconds();
+            if (disappearingSeconds < 0) throw new IOException("Invalid group timer");
         }
 
         List<GroupMemberInfo> members = new ArrayList<>(raw.members().size());
         for (RawGroupMember m : raw.members()) {
-            if (m.userId() == null || m.userId().length == 0) continue;
-            try {
-                ServiceId memberId = cipher.decrypt(new UuidCiphertext(m.userId()));
-                if (!(memberId instanceof ServiceId.Aci memberAci)) continue;
-                byte[] profileKey = null;
-                if (m.profileKey() != null && m.profileKey().length > 0) {
-                    try {
-                        ProfileKey pk = cipher.decryptProfileKey(new ProfileKeyCiphertext(m.profileKey()), memberAci);
-                        profileKey = pk.serialize();
-                    } catch (InvalidInputException | VerificationFailedException ignored) {
-                    }
-                }
-                members.add(new GroupMemberInfo(
-                    memberAci.toServiceIdString().toLowerCase(Locale.ROOT),
-                    m.role() == MEMBER_ROLE_ADMIN,
-                    profileKey
-                ));
-            } catch (InvalidInputException | VerificationFailedException ignoredMember) {
+            if (m.userId() == null || m.userId().length == 0 || m.role() == 0) {
+                throw new IOException("Incomplete group member");
             }
+            ServiceId memberId = cipher.decrypt(new UuidCiphertext(m.userId()));
+            if (!(memberId instanceof ServiceId.Aci memberAci)) throw new IOException("Invalid group member");
+            byte[] profileKey = null;
+            if (m.profileKey() != null && m.profileKey().length > 0) {
+                try {
+                    ProfileKey pk = cipher.decryptProfileKey(new ProfileKeyCiphertext(m.profileKey()), memberAci);
+                    profileKey = pk.serialize();
+                } catch (InvalidInputException | VerificationFailedException ignored) {
+                }
+            }
+            members.add(new GroupMemberInfo(
+                memberAci.toServiceIdString().toLowerCase(Locale.ROOT),
+                m.role() == MEMBER_ROLE_ADMIN,
+                profileKey
+            ));
         }
 
         return new GroupV2Details(
@@ -595,6 +616,7 @@ final class SignalStorageService {
             disappearingSeconds,
             raw.announcementsOnly(),
             raw.terminated(),
+            raw.version(),
             members
         );
     }
@@ -856,7 +878,11 @@ final class SignalStorageService {
             if (field == 2 && wire == 2) title = r.readBytes();
             else if (field == 3 && wire == 2) avatarUrl = r.readString();
             else if (field == 4 && wire == 2) timer = r.readBytes();
-            else if (field == 6 && wire == 0) version = (int) r.readVarint();
+            else if (field == 6 && wire == 0) {
+                long revision = r.readVarint();
+                if (revision < 0 || revision > Integer.MAX_VALUE) throw new IOException("Invalid group revision");
+                version = (int) revision;
+            }
             else if (field == 7 && wire == 2) members.add(decodeRawMember(r.readBytes()));
             else if (field == 11 && wire == 2) description = r.readBytes();
             else if (field == 12 && wire == 0) announcementsOnly = r.readVarint() != 0L;
@@ -876,7 +902,11 @@ final class SignalStorageService {
             int field = tag >>> 3;
             int wire = tag & 7;
             if (field == 1 && wire == 2) userId = r.readBytes();
-            else if (field == 2 && wire == 0) role = (int) r.readVarint();
+            else if (field == 2 && wire == 0) {
+                long value = r.readVarint();
+                if (value != 1 && value != MEMBER_ROLE_ADMIN) throw new IOException("Invalid group role");
+                role = (int) value;
+            }
             else if (field == 3 && wire == 2) profileKey = r.readBytes();
             else r.skip(wire);
         }
