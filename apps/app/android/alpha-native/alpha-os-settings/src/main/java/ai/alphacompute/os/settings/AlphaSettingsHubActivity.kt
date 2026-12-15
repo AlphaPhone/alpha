@@ -25,6 +25,7 @@ import ai.alphacompute.os.settings.screens.ProviderKeysScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
+import ai.alphacompute.os.settings.screens.VaultWindowProtection
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import ai.alphacompute.os.settings.vault.VaultClipboard
@@ -262,6 +263,7 @@ private fun AlphaSettingsNavApp(
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val vaultProtection = remember { VaultWindowProtection() }
     val records = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         viewModel.refreshAccountBilling()
     }
@@ -481,6 +483,7 @@ private fun AlphaSettingsNavApp(
             }
             SettingsDetail(SettingsHubSection.PASSWORDS, entry, navController, onRouteRendered) { back ->
                 PasswordVaultScreen(
+                    protection = vaultProtection,
                     state = if (vaultState.unlocked && !viewModel.vaultVisible(vaultState.unlockVisit)) {
                         PasswordVaultUiState()
                     } else vaultState,
