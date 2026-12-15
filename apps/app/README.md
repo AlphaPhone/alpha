@@ -65,3 +65,14 @@ which `pnpm install` makes where the checkout is built, on this package's one co
 | `pnpm eliza:page` | `pnpm dev` and one conversation through the page in Chromium |
 | `ALPHA_DEV_MODEL=cerebras node test/eliza/notes.ts` | `pnpm dev` over a real model and the owner's Notes opens in Chromium at 390x844, each typed in Ask Alpha and spoken to Talk (the page on the fake phone's plugins, `test/eliza/phone.ts`, over the same agent): by title, by topic, the most recent, and a checklist created and opened in one turn, also over a note that shares its title. One line per turn: whether the note the turn meant opened, how long the reply and the open took, and each model call's step and time from `ALPHA_MODEL_TIMING_LOG`. `ALPHA_NOTES_ORIGIN` reuses a `pnpm dev` already serving, `ALPHA_NOTES_SHOTS` keeps a screenshot of each turn, `ALPHA_NOTES_ONLY` names the cases to run and `ALPHA_NOTES_HOW` the routes (`typed`, `spoken`). A spoken turn's line also gives what Talk said and how often the phone's relay was started, stopped and hushed, and a turn whose reply stream the page dropped says when; `ALPHA_NOTES_TRACE=1` adds each change of those, sampled as the replay waits for the note, timed from the words being heard. It exits 1 when a note did not open |
 | `pnpm typecheck`, `pnpm build` | `vibelang --noEmit`; `vite build` to `dist/`, each screen in its own chunk. Both stop with the command to run where eliza is not built |
+
+## Practice in the Android browser
+
+With the shared [website simulators](https://github.com/SlopDotCash/vibestack-emulators) running in device mode, set `TWINS` to that checkout and `SESSION` to its local session record. Run these commands in the Alpha repository with Android SDK 36 and the API 35 default emulator image installed.
+
+```sh
+pnpm android:twins "$(node "$TWINS/qa/android.mjs" --certificate "$SESSION")"
+node "$TWINS/qa/android.mjs" alpha "$SESSION" apps/app/artifacts/website-twins/browser-debug.apk --hold
+```
+
+The first command builds a debug-only Browser APK with package suffix `.twins`. Its temporary public certificate applies only to `127.0.0.1`. The second command creates a disposable virtual phone, opens the directory in Alpha and visits the 17 local websites. Omit `--hold` to close it after the checks. Sessions use separate certificates, so rebuild when starting a new device server.
