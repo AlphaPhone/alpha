@@ -1077,6 +1077,15 @@ public final class AlphaFloatingOverlayController implements
         detachFallbackService(service);
     }
 
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again"
+    void onVoiceCallStarted() {
+        AlphaVoiceContinuation.abort(takePendingVoiceHandoff());
+        if (assistEntry != null && assistEntry.action() == PillAction.TALK) cancelAssistEntry();
+        if (pendingExpand != null && pendingExpand.action() == PillAction.TALK) clearPendingExpand();
+        chatClient.interruptVoiceForCall();
+        if (mode == Mode.VOICE_ACTIVE) setMode(restingMode(), false);
+    }
+
     /** Detaches {@link AlphaFloatingOverlayService} when the service stops. */
     public void detachFallbackService(Context serviceContext) {
         mainHandler.post(() -> {

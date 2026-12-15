@@ -1581,6 +1581,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const world = { ...scene(), phone };
     const { alpha, runtime } = await openAssistant(world);
     const asked = () => world.ask.warmUps.length;
+    if (phone) {
+      await settled(alpha, () => listenerCount("ElizaSignIn", "signInSettled") > 0, asked);
+      await later(alpha, 10);
+    }
     await settled(alpha, () => asked() === 1, asked);
     await seen(false);
     await seen(true);
