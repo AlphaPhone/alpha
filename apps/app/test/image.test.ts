@@ -489,8 +489,10 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.android.internal.systemui.navbar.gestural"><overlay android:targetPackage="android" android:category="com.android.internal.navigation_bar_mode" /></manifest>',
       { "integer/config_navBarInteractionMode": mode });
     gestureMode("2");
+    const keyboardApk = "product/app/LatinIME/LatinIME.apk";
+    const systemUiApk = "system_ext/priv-app/SystemUI/SystemUI.apk";
     const writeLatinIme = (theme: string, darkBg: string, contactsNotice = "", showNotice = "false") =>
-      resourceApk("product/app/LatinIME/LatinIME.apk", `<manifest package="com.android.inputmethod.latin" />\n`, {
+      resourceApk(keyboardApk, '<manifest package="com.android.inputmethod.latin"><application /></manifest>', {
         "integer/config_default_keyboard_theme": theme,
         "color/key_background_lxx_dark": darkBg,
         "important_notice_suggest_contact_names": contactsNotice,
@@ -498,6 +500,24 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       });
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
+    resourceApk(systemUiApk, '<manifest package="com.android.systemui"><application /></manifest>', {});
+    const dex = mkdtempSync(join(directory, "dex-"));
+    writeFileSync(join(dex, "Input.java"), [
+      'class Old { static String key() { return "old"; } }',
+      'class Keyboard { static String key() { return "alpha_keyboard_theme_v1"; } }',
+      'class Navigation { static String key() { return "alpha_gesture_navigation_v1"; } }',
+    ].join("\n"));
+    execFileSync(join(dirname(tools.keytool), "javac"), ["--release", "8", "Input.java"], { cwd: dex });
+    execFileSync(join(dirname(tools.aapt2), "d8"), ["--min-api", "30", "--file-per-class", "Old.class", "Keyboard.class", "Navigation.class"], { cwd: dex });
+    const includeDex = (apk: string, source: string, entry = "classes.dex") => {
+      mkdirSync(dirname(join(dex, entry)), { recursive: true });
+      copyFileSync(join(dex, source), join(dex, entry));
+      execFileSync("zip", ["-q", join(out, apk), entry], { cwd: dex });
+    };
+    includeDex(keyboardApk, "Keyboard.dex");
+    includeDex(keyboardApk, "Keyboard.dex", "assets/classes.dex");
+    includeDex(systemUiApk, "Old.dex");
+    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
     const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
     const updaterManifest = readFileSync(new URL(import.meta.resolve("@elizaos/os/aosp/system-updater/AndroidManifest.xml")), "utf8");
     const pilotUpdater = (enabled: boolean, versionCode = 219148658) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
@@ -517,8 +537,9 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
         "out, dest = map(Path, sys.argv[1:])",
         "with ZipFile(dest, 'w') as archive:",
         " archive.writestr('SYSTEM/build.prop', 'ro.build.date.utc=1796985458\\n')",
-        " for file in (out/'product').rglob('*'):",
-        "  if file.is_file(): archive.write(file, 'PRODUCT/' + file.relative_to(out/'product').as_posix())",
+        " for partition in ('product', 'system_ext'):",
+        "  for file in (out/partition).rglob('*'):",
+        "   if file.is_file(): archive.write(file, partition.upper() + '/' + file.relative_to(out/partition).as_posix())",
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
@@ -534,6 +555,21 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(await checkPilot()).toMatchObject(threeButtons);
     expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(threeButtons);
     gestureMode("2");
+    includeDex(keyboardApk, "Old.dex");
+    const staleKeyboard = { ok: false, problems: [expect.stringContaining("LatinIME is missing its settings migration")] };
+    expect(await checkPilot()).toMatchObject(staleKeyboard);
+    expect(await run("sign-input-check", "--target-files", pilotTargets)).toMatchObject(staleKeyboard);
+    const request = write(directory, "request.json", {
+      targetFiles: pilotTargets, targetFilesSha256: digestOf(readFileSync(pilotTargets)),
+      out: join(directory, "signed"), keysDir: join(directory, "keys"), releasetools: join(directory, "tools"),
+      source: { profile: { name: "pixel10a", file: join(directory, "source.json"), sha256: digest("source") }, sourceRoot: directory },
+      keyMap: {},
+    });
+    expect(await run("sign", "--request", request, "--dry-run")).toMatchObject(staleKeyboard);
+    includeDex(keyboardApk, "Keyboard.dex");
+    includeDex(systemUiApk, "Keyboard.dex", "classes2.dex");
+    expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("SystemUI is missing its settings migration")] });
+    includeDex(systemUiApk, "Navigation.dex", "classes2.dex");
     const admittedPilot = await checkPilot();
     expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
     pilotUpdater(true, 37);
@@ -545,6 +581,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");
     pilotUpdater(true);
     writeLatinIme("3", "#101010");
+    includeDex(keyboardApk, "Keyboard.dex");
     expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
     writeLatinIme("4", "#101010");
     const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
@@ -579,6 +616,11 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     };
     const initial = await built();
     expect(initial, initial.ok ? undefined : JSON.stringify(initial)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const product = write(held.root, "physical-product.json", {});
+    await refused("LatinIME is missing its settings migration");
+    includeDex(keyboardApk, "Keyboard.dex");
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    rmSync(product);
     const features = join(held.root, "brand/image-features");
     mkdirSync(features, { recursive: true });
     writeFileSync(join(features, "product.mk"), "");

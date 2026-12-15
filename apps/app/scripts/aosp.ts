@@ -475,8 +475,13 @@ const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutt
 /** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on monolith images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
 const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
 const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
-const LATIN_IME_PACKAGE = "com.android.inputmethod.latin";
-const LATIN_IME_APKS = ["product/app/LatinIME/LatinIME.apk", "system/app/LatinIME/LatinIME.apk", "system_ext/app/LatinIME/LatinIME.apk"] as const;
+const LATIN_IME = { name: "LatinIME", packageName: "com.android.inputmethod.latin", apk: "app/LatinIME/LatinIME.apk", key: "alpha_keyboard_theme_v1" } as const;
+const PIXEL_INPUT_MIGRATIONS = [
+  LATIN_IME,
+  { name: "SystemUI", packageName: "com.android.systemui", apk: "priv-app/SystemUI/SystemUI.apk", key: "alpha_gesture_navigation_v1" },
+] as const;
+const inputPaths = (apk: string) => ["product", "system", "system_ext"].map(partition => join(partition, apk));
+const LATIN_IME_APKS = inputPaths(LATIN_IME.apk);
 const KEYBOARD_DEFAULT_THEME_RES = "integer/config_default_keyboard_theme";
 const LATIN_IME_THEME_SOURCE = "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java";
 const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
@@ -633,7 +638,8 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
     && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
   const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
   const pixel = existsSync(join(staged, "physical-product.json"));
-  const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2, pixel || (yield* attempt(() => readsDefaultKeyboardTheme(aospSource))));
+  const uxDefaults = yield* (pixel ? pixelInputProblems(out, aapt2)
+    : builtKeyboardAndNavigationProblems(out, aapt2, yield* attempt(() => readsDefaultKeyboardTheme(aospSource))));
   return [...built.problems.map(said), ...nativeTelephonyProblems, ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
 });
 
@@ -678,7 +684,7 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
     problems.push(`the built product has no LatinIME.apk at ${LATIN_IME_APKS.join(" or ")}`);
   } else {
     const keyboard = yield* appliedResources({
-      out, aapt2, target: LATIN_IME_PACKAGE, base: latinIme,
+      out, aapt2, target: LATIN_IME.packageName, base: latinIme,
       resources: [KEYBOARD_DEFAULT_THEME_RES, KEYBOARD_DARK_BG_RES, KEYBOARD_CONTACTS_NOTICE_RES, KEYBOARD_CONTACTS_NOTICE_ENABLED],
     });
     const themeEntry = keyboard.applied[KEYBOARD_DEFAULT_THEME_RES];
@@ -702,6 +708,41 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultT
     }
   }
   return problems;
+});
+
+/** A migration preference is an ASCII DEX string, with a one-byte length and a zero terminator. */
+function hasMigrationKey(apk: string, key: string) {
+  const dex = execFileSync("unzip", ["-Z1", apk], { encoding: "utf8", maxBuffer: 8 << 20 })
+    .split("\n").filter(name => /^classes\d*\.dex$/.test(name));
+  const names = new Set(dex);
+  if (!dex.every((_, i) => names.has(i === 0 ? "classes.dex" : `classes${i + 1}.dex`))) return false;
+  const literal = Buffer.concat([Buffer.of(key.length), Buffer.from(key), Buffer.of(0)]);
+  return dex.some(name => {
+    const bytes = execFileSync("unzip", ["-p", apk, name], { maxBuffer: 128 << 20 });
+    return bytes.toString("latin1", 0, 4) === "dex\n" && bytes[7] === 0 && bytes.includes(literal);
+  });
+}
+
+const pixelInputProblems = (out: string, aapt2: string) => Effect.gen(function* () {
+  const problems = yield* builtKeyboardAndNavigationProblems(out, aapt2, true);
+  return yield* attempt(() => {
+    for (const migration of PIXEL_INPUT_MIGRATIONS) {
+      const files = inputPaths(migration.apk).map(file => join(out, file)).filter(file => existsSync(file));
+      const [apk] = files;
+      if (!apk || files.length !== 1) {
+        problems.push(`Pixel image must have exactly one ${migration.name}`);
+        continue;
+      }
+      const manifest = compiledManifest(aapt2, apk);
+      const app = manifest?.children.find(node => node.name === "application");
+      if (manifest?.attrs.package !== migration.packageName || manifest.attrs.split || !app || app.attrs.enabled === "false" || app.attrs.hasCode === "false") {
+        problems.push(`Pixel ${migration.name} must be the enabled ${migration.packageName} package`);
+      } else if (!hasMigrationKey(apk, migration.key)) {
+        problems.push(`Pixel ${migration.name} is missing its settings migration (${migration.key})`);
+      }
+    }
+    return problems;
+  });
 });
 
 const APP_PARTITIONS = ["system", "system_ext", "product", "vendor", "odm"];
@@ -912,10 +953,14 @@ async function verifyPixelSigningUpdater(archive: string) {
   return checkImageUpdater(archive, { ...reviewed, product: Os.pinned.product, device: Os.pinned.device });
 }
 
-const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
-  const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+const verifyPixelSigningInputs = (archive: string) => Effect.gen(function* () {
   yield* verifyArchiveInputDefaults(archive, resolveAapt2Path() ?? "aapt2");
   return yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(archive), catch: cause => new InputUnreadable({ message: String(cause) }) });
+});
+
+const signInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const [archive = ""] = yield* attempt(() => required(flags(argv, { valued: ["target-files"] }), "target-files"));
+  return yield* verifyPixelSigningInputs(archive);
 });
 
 const sign = (argv: readonly string[]) => Effect.gen(function* () {
@@ -929,7 +974,7 @@ const sign = (argv: readonly string[]) => Effect.gen(function* () {
   const options = yield* signReleaseRequest({ ...request, ...alpha }, switches.has("dry-run"));
   const remapped = sources.find(({ source, role }) => Object.hasOwn(options.keyMap, source) && options.keyMap[source] !== role);
   if (remapped) return yield* new UsageError({ message: `Pixel APK source ${remapped.source} must use its enrolled ${remapped.role} identity` });
-  yield* Effect.tryPromise({ try: () => verifyPixelSigningUpdater(options.targetFiles), catch: cause => new InputUnreadable({ message: String(cause) }) });
+  yield* verifyPixelSigningInputs(options.targetFiles);
   return yield* signRelease(options);
 });
 
@@ -3104,18 +3149,18 @@ const verifyArchiveInputDefaults = (archive: string, aapt2: string) => Effect.ge
       const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 32 << 20 }).trimEnd().split("\n");
       if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pixel image contains a competing keyboard");
       for (const name of entries) {
-        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/.*\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
+        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(.+)$/.exec(name);
         if (!member) continue;
-        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pixel overlay activation order cannot be verified");
         const [, partition = "", relative = ""] = member;
+        if (!/^(overlay\/.*\.(?:apk|xml)|(?:etc\/)?build\.prop)$/.test(relative) && !PIXEL_INPUT_MIGRATIONS.some(app => app.apk === relative)) continue;
+        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pixel overlay activation order cannot be verified");
         if (relative.split("/").some(part => !/^[\w.+-]+$/.test(part) || part === "." || part === "..")) throw new Error("Invalid Pixel archive path");
         const dest = join(work, partition.toLowerCase(), relative);
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, execFileSync("unzip", ["-p", archive, name], { maxBuffer: 256 << 20 }), { flag: "wx" });
       }
-      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pixel image must have exactly one LatinIME");
     });
-    const problems = yield* builtKeyboardAndNavigationProblems(work, aapt2, true);
+    const problems = yield* pixelInputProblems(work, aapt2);
     if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
   }), Effect.sync(() => rmSync(work, { recursive: true, force: true })));
 });
