@@ -313,6 +313,9 @@ export { withSlackActions } from "./slack.vibe";
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";
 
+/** @public Wraps the bundled workflow plugin so `occurrencesOn()` works when Node disables Temporal. */
+export { withWorkflowScheduleCompat } from "./workflow-schedule.ts";
+
 /** @public Path E Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
 export {
   ALPHA_APP_GUIDE_SECTIONS,
