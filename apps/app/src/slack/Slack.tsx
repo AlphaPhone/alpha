@@ -49,6 +49,7 @@ import { type ChangeEvent, memo, use, useCallback, useMemo, useRef, useState } f
 import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, screenControlVisit } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenMenu, useChatAttachments } from "../assistant/thin-web-screen.ts";
+import { useAttachmentTask } from "../messaging/attachments.ts";
 import { BackButton, CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
@@ -1078,8 +1079,10 @@ function SlackAttachSheet({
   const [error, setError] = useState<string | undefined>(undefined);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const task = useAttachmentTask();
 
   const reset = () => {
+    task.cancel();
     setStaged(undefined);
     setCaption("");
     setSending(false);
@@ -1091,7 +1094,9 @@ function SlackAttachSheet({
     event.target.value = "";
     if (!file) return;
     setError(undefined);
+    const signal = task.begin();
     const prepared = await prepareSlackMediaFile(file, kind);
+    if (signal.aborted) return;
     if (!prepared.ok) {
       setError(prepared.error);
       return;
@@ -1103,7 +1108,9 @@ function SlackAttachSheet({
     if (staged === undefined || sending) return;
     setSending(true);
     setError(undefined);
+    const signal = task.begin();
     const result = await onUpload(staged, caption.trim());
+    if (signal.aborted) return;
     if (result.outcome === "uploaded") {
       reset();
       onClose();
@@ -1118,6 +1125,7 @@ function SlackAttachSheet({
   return (
     <AttachMediaSheet
       open={open}
+      bodyProps={{ ref: task.ref }}
       thinClose={sending || caption !== "" ? undefined : thinClose}
       onOpenChange={(next) => {
         if (!next) {

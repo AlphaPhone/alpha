@@ -164,6 +164,10 @@ return to that same empty composer and account. Starting any file, photo
 or voice choice ends the offer. Only the fixed title Attachments and
 control labels reach Ask Alpha. Chat identity, files, captions, recording
 and sending stay with the owner.
+Closing the picker, leaving the chat or hiding Telegram stops voice
+capture. A late microphone grant releases its tracks without recording.
+Only the current choice can supply a preview. A late file, recording or
+send result cannot change or close a picker opened again.
 
 ```quint
 import read as R from "../../kit/read"

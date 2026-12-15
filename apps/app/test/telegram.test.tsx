@@ -747,6 +747,38 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     });
     await vi.waitFor(() => expect(shownText()).toContain("Updated layout shot"));
 
+    const grant = Promise.withResolvers<{ getTracks: () => { stop: () => void }[] }>();
+    const microphone = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    const tracks = [{ stop: vi.fn() }, { stop: vi.fn() }];
+    const activeTrack = { stop: vi.fn() };
+    const start = vi.fn();
+    const getUserMedia = vi.fn().mockReturnValueOnce(grant.promise).mockResolvedValue({ getTracks: () => [activeTrack] });
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+    vi.stubGlobal("MediaRecorder", class extends EventTarget {
+      static isTypeSupported = () => true;
+      start = start;
+      stop() { this.dispatchEvent(new Event("stop")); }
+    });
+    try {
+      await press("Attach media");
+      await pressOnTop("Voice note");
+      await pressOnTop("Close attachments");
+      await press("Attach media");
+      await drawn(() => grant.resolve({ getTracks: () => [...tracks] }));
+      for (const track of tracks) expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+      await pressOnTop("Voice note");
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      expect(activeTrack.stop).not.toHaveBeenCalled();
+      await pressOnTop("Close attachments");
+      expect(activeTrack.stop).toHaveBeenCalledTimes(1);
+      expect(world.telegram.sentMedia).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      if (microphone) Object.defineProperty(navigator, "mediaDevices", microphone);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+
     await press("Attach media");
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());
     await pressOnTop("Voice note");
