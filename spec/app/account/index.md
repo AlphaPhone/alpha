@@ -62,7 +62,8 @@ account screen shows from the phone and the shell.
 The connection numbers each start and each stop, knows whether the start
 launched the agent or joined one already running, why the agent last went
 down, how many retries it has made in this recovery attempt, who holds
-it stopped, when it last checked that the agent is alive and whether
+it stopped, whether a change is stopping an agent left running after a
+cancelled join, when it last checked that the agent is alive and whether
 another check is waiting.
 
 ```quint
@@ -79,14 +80,14 @@ type Effect =
   | Probe({ check: int }) | Kept | Unbind
 type Resident = {
   phase: Phase, why: Why, launch: int, owned: bool, tries: int, downAt: int,
-  halt: int, forSignIn: bool, forKey: bool, forUpdate: bool, erasing: bool,
+  halt: int, forSignIn: bool, forKey: bool, forUpdate: bool, erasing: bool, cancelledJoin: bool,
   liveness: R::Read, checkedAt: int, checkPending: bool,
 }
 type Moved = { state: Resident, out: List[Effect] }
 
 pure val initial: Resident = {
   phase: Down, why: NotYet, launch: 0, owned: false, tries: 0, downAt: 0,
-  halt: 0, forSignIn: false, forKey: false, forUpdate: false, erasing: false,
+  halt: 0, forSignIn: false, forKey: false, forUpdate: false, erasing: false, cancelledJoin: false,
   liveness: R::unread, checkedAt: 0, checkPending: false,
 }
 
@@ -197,6 +198,8 @@ pure def waitsForTheOwner(s: Resident): bool = s.phase == Down and gaveUp(s)
 pure def stepAnAgentWaitingForTheOwnerIsStartedOnlyByThem(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
   ((waitsForTheOwner(before) and launches(out)) implies via == "start")
     and (via == "start" implies (ownerIsAsked(before) and launches(out)))
+    and ((via == "halted" and before.cancelledJoin and after.phase != Unstopped) implies
+      (after.phase == Down and after.why == Cancelled and not(launches(out))))
     and out.every(e => match e {
       | Launch(l) => l.explicit iff (via == "start")
       | _ => true
@@ -269,6 +272,8 @@ pure def canHalted(s: Resident, ticket: int): bool = s.phase == Stopping and tic
 
 pure def halted(s: Resident, ticket: int, confirmed: bool, now: int): Moved =
   if (not(confirmed)) { state: { ...s, phase: Unstopped }, out: List() }
+  else if (s.cancelledJoin)
+    { state: { ...s, phase: Down, why: Cancelled, cancelledJoin: false, downAt: now }, out: heldFor(s) }
   else if (s.why == ForChange and not(held(s))) launched(false, false, { ...s, tries: 0 })
   else { state: { ...s, phase: Down, downAt: now }, out: heldFor(s) }
 
@@ -316,8 +321,9 @@ pure def alwaysALaunchIsOwnedOnlyWhileStarting(s: Resident): bool = s.owned impl
 Offline is the phone's network, whatever the agent is doing. Recovering
 is an agent that failed, was found dead, could not be stopped, waits for
 a review, is being started again or waits for the owner. A change of
-sign-in or key, and an update, show as starting. Stopped is an agent
-erased with Alpha.
+sign-in or key, and an update, show as starting. While erasing Alpha,
+an outstanding or unconfirmed stop still shows as recovering. Only
+an agent already down after erase shows as stopped.
 
 ```quint
 type Seen = SeenStarting | SeenReady | SeenRecovering | SeenStopped | SeenOffline
@@ -328,10 +334,16 @@ pure def failing(s: Resident): bool =
 
 pure def seen(online: bool, s: Resident): Seen =
   if (not(online)) SeenOffline
-  else if (s.erasing) SeenStopped
+  else if (s.erasing) (if (s.phase == Down) SeenStopped else SeenRecovering)
   else if (s.phase == Up) SeenReady
   else if (failing(s)) SeenRecovering
   else SeenStarting
+
+pure def lawAnEraseIsNotShownStoppedBeforeConfirmation(confirmed: bool): bool =
+  val stoppingNow = erase(started(boot(initial, false).state, 1, Came, 0).state).state
+  val reply = halted(stoppingNow, stoppingNow.halt, confirmed, 0).state
+  seen(true, stoppingNow) == SeenRecovering and
+    seen(true, reply) == (if (confirmed) SeenStopped else SeenRecovering)
 
 pure def lawOfflineIsShownWhateverTheAgentDoes(launch: int, tries: int): bool =
   seen(false, { ...initial, phase: Up, launch: launch, tries: tries }) == SeenOffline
@@ -414,11 +426,18 @@ pure def lawAStartComesDue(since: int, tries: int): bool =
   due(since, tries, since + 60000) and due(since, tries, since - 1) and not(due(since, tries, since))
 ```
 
-### A down agent with retries left is started again
+### A down agent with retries left is started again unless recovery is interrupted
+
+A retry that stays due must run. A hold or erase interrupts the wait.
+Reopening starts a fresh check. The phone may also report a running
+agent to join or a stop still waiting for confirmation.
 
 ```quint
 pure def leadsToADownAgentIsStartedAgain(s: Resident, later: Resident): bool =
-  waitsForRetry(s) implies not(waitsForRetry(later))
+  waitsForRetry(s) implies (not(waitsForRetry(later)) and (
+    (later.phase == Starting and later.launch == s.launch + 1 and later.tries == s.tries + 1)
+    or held(later) or canBoot(later) or later.phase == Up or later.phase == Unstopped
+  ))
 
 pure val fair_retry = "weak"
 ```
@@ -587,11 +606,16 @@ pure def sometimesWaitingForAReview(s: Resident): bool = s.phase == Review and s
 hold and wait for `Held` before they store, replace or remove anything;
 the update area waits for it before it installs. An agent that is not
 running is held at once; one whose stop was not confirmed keeps the
-holder waiting. Holding keeps `Cancelled` and `LeftRunning` (and an
-update hold keeps any failure), so letting go never overrides a cancelled
-start; a sign-in or key change clears a prior failure (`StartFailed`,
-`FoundDead` or `CannotStart`) to `ForChange` so letting go starts the
-agent on the new sign-in or key.
+holder waiting. Cancelling a join leaves the agent running. A later
+change must stop that agent temporarily and wait for
+confirmation before telling any holder it is down. Even if the hold ends
+early, confirming that stop leaves the owner to decide whether to start.
+Retrying an unconfirmed stop keeps that decision. An agent already
+stopped by a cancellation also waits for the owner after a hold. An
+update hold keeps any failure.
+A sign-in or key change clears a prior failure (`StartFailed`, `FoundDead`
+or `CannotStart`) to `ForChange` so letting go starts the agent on the
+new sign-in or key.
 
 ```quint
 pure def holds(s: Resident, by: Changer): bool =
@@ -604,20 +628,29 @@ pure def clearsFailureForChange(s: Resident, by: Changer): bool =
   (by == SignInChange or by == KeyChange) and s.phase == Down
     and (s.why == StartFailed or s.why == FoundDead or s.why == CannotStart)
 
+pure def joinLeftRunning(s: Resident): bool = s.phase == Down and s.why == LeftRunning
+
+pure def needsHalt(s: Resident): bool = s.phase == Starting or s.phase == Up or joinLeftRunning(s)
+
 pure def canHold(s: Resident, by: Changer): bool = not(s.erasing) and not(holds(s, by))
 
 pure def hold(s: Resident, by: Changer): Moved =
   val h = marked(true, by, s)
-  if (s.phase == Starting or s.phase == Up) stopping(ForChange, h)
+  if (needsHalt(s)) stopping(ForChange, { ...h, cancelledJoin: joinLeftRunning(s) })
   else if (clearsFailureForChange(s, by)) { state: { ...h, why: ForChange, tries: 0 }, out: List(Held({ by: by })) }
   else if (s.phase == Down or s.phase == Review) { state: h, out: List(Held({ by: by })) }
   else { state: h, out: List() }
 
 pure def alwaysNothingRunsWhileHeld(s: Resident): bool =
-  held(s) implies (s.phase == Down or s.phase == Stopping or s.phase == Unstopped or s.phase == Review)
+  held(s) implies (not(joinLeftRunning(s)) and
+    (s.phase == Down or s.phase == Stopping or s.phase == Unstopped or s.phase == Review))
 
 pure def stepAHolderIsToldOnlyOnceTheAgentIsDown(before: Resident, after: Resident, out: List[Effect]): bool =
   out.every(e => match e { | Held(h) => (after.phase == Down or after.phase == Review) and holds(after, h.by) | _ => true })
+    and ((joinLeftRunning(before) and held(after)) implies (
+      after.phase == Stopping and (after.cancelledJoin iff not(after.erasing)) and
+      out.some(e => match e { | Halt(h) => h.temporary iff not(after.erasing) | _ => false })
+    ))
 ```
 
 ### The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key
@@ -636,14 +669,16 @@ pure def stepAChangeEndsWithTheAgentStarted(before: Resident, via: str, after: R
 
 ### Erasing Alpha stops the agent, and nothing starts it again
 
-The phone still confirms the stop; until then the agent is stopping.
+Erasing also stops an agent left running after a cancelled join. The
+phone still confirms the stop. Until then the agent is stopping.
 
 ```quint
 pure def canErase(s: Resident): bool = not(s.erasing)
 
 pure def erase(s: Resident): Moved =
-  val e = { ...s, erasing: true, forSignIn: false, forKey: false, forUpdate: false, liveness: O::retire(s.liveness) }
-  if (s.phase == Starting or s.phase == Up) stopping(Erased, e)
+  val e = { ...s, erasing: true, forSignIn: false, forKey: false, forUpdate: false,
+    cancelledJoin: false, liveness: O::retire(s.liveness) }
+  if (needsHalt(s)) stopping(Erased, e)
   else if (s.phase == Stopping or s.phase == Unstopped) { state: e, out: List() }
   else { state: { ...e, phase: Down, why: ForChange }, out: List() }
 
@@ -665,6 +700,7 @@ pure def alwaysEachPhaseHasItsReason(s: Resident): bool = and {
   (s.phase == Stopping or s.phase == Unstopped) implies (s.why == Cancelled or s.why == ForChange or s.why == Erased),
   (s.phase == Down and s.why == ForChange) implies held(s),
   s.why == Erased implies s.erasing,
+  s.cancelledJoin implies ((s.phase == Stopping or s.phase == Unstopped) and s.why == ForChange and not(s.erasing)),
 }
 ```
 
@@ -685,12 +721,23 @@ pure def sometimesAChangeWaitsOnAnUnconfirmedStop(s: Resident): bool = s.phase =
 ```quint
 pure def sometimesAChangeEndsAfterARetriedStop(s: Resident): bool =
   s.phase == Starting and s.halt == 2 and s.launch == 2 and not(held(s))
+
+pure val eval_witness_sometimesAChangeEndsAfterARetriedStop = (
+  ("boot", false, KeyChange), ("started", 1, Came, 0, KeyChange), ("hold", KeyChange),
+  ("halted", 1, false, 0, KeyChange), ("retryStop", KeyChange),
+  ("halted", 2, true, 0, KeyChange), ("release", KeyChange)
+)
 ```
 
 ### An agent that was running can be stopped for good by erasing Alpha
 
 ```quint
 pure def sometimesErasedWhileRunning(s: Resident): bool = s.erasing and s.why == Erased and s.phase == Down and seen(true, s) == SeenStopped
+
+pure val eval_witness_sometimesErasedWhileRunning = (
+  ("boot", false, SignInChange), ("started", 1, Came, 0, SignInChange),
+  ("erase", SignInChange), ("halted", 1, true, 0, SignInChange)
+)
 ```
 
 ## Story: Reopen Alpha
@@ -704,16 +751,21 @@ A sign-in or key change in flight ends with Alpha: its holders are
 reopened too. The update area's pause is kept on the phone, so it holds
 the agent across the restart, and its holder is told again that the
 agent is down. On Android the phone keeps the purpose of an unconfirmed
-stop for this sign-in or signed-out visit and this boot. Reopening
-offers Retry stop without replaying the old launch or sign-in. A retry
-must still belong to that same stop. A new sign-in or a phone restart
+stop for this sign-in or signed-out visit and this boot. A temporary
+stop after cancelling a join keeps the need for an owner start. This
+also applies if the phone first reports that stop on a later check.
+Reopening offers Retry stop without replaying the old launch or sign-in.
+A retry must still belong to that same stop and keep its purpose.
+After confirmation, only the page holding the change can finish it.
+For a cancelled join it waits for the last holder to let go and the owner
+to press Start. A new sign-in or a phone restart
 ends the need to confirm it. Confirming a stop or retiring its retry
 never lifts an owner's separate Stop.
 
 ```quint
 pure def reopened(s: Resident, rebooted: bool): Moved =
   val r = { ...s, owned: false, forSignIn: false, forKey: false, liveness: O::retire(s.liveness), checkPending: false }
-  val d = { ...r, phase: Down, why: if (s.erasing) ForChange else NotYet, tries: 0 }
+  val d = { ...r, phase: Down, why: if (s.erasing) ForChange else NotYet, tries: 0, cancelledJoin: false }
   if (s.phase == Review) { state: r, out: heldFor(r).concat(List(Unbind)) }
   else if ((s.phase == Stopping or s.phase == Unstopped) and not(rebooted)) { state: { ...r, phase: Unstopped }, out: List(Unbind) }
   else { state: d, out: heldFor(d).concat(List(Unbind)) }
@@ -733,6 +785,11 @@ pure def sometimesHeldForAnUpdateAcrossARestart(s: Resident): bool =
 
 ```quint
 pure def sometimesARebootEndsAnUnconfirmedStop(s: Resident): bool = s.phase == Down and s.why == NotYet and s.halt > 0 and s.launch == 1
+
+pure val eval_witness_sometimesARebootEndsAnUnconfirmedStop = (
+  ("boot", false, SignInChange), ("cancelStart", 1, SignInChange),
+  ("halted", 1, false, 0, SignInChange), ("reopened", true, SignInChange)
+)
 ```
 
 ### Rechecking the phone keeps the current stop and retires a superseded retry
@@ -742,24 +799,42 @@ starting or joining, including when a later report says the agent is
 running. An unreadable answer cannot establish that the agent is ready.
 A stop still waiting on this phone goes back to Retry stop.
 If another page confirmed it or the sign-in changed, Alpha
-takes up the phone's current state again. Losing a reply alone cannot
-confirm a stop. No pending change, update or erase is released this way.
+takes up the phone's current state again. That answer is for the launch
+and stop numbers Alpha checked. Discovering a stop on a later launch
+can leave the stop number unchanged, so matching that number alone is
+insufficient. Losing a reply alone cannot confirm a stop. No pending
+change, update or erase is released this way.
 Android confirms a stop only after both the local and Cloud agents have
 stopped serving and the phone has finished shutting down the local
 process. A missing provider key can hide their state in Settings.
 
 ```quint
-pure def canStopFound(s: Resident, ticket: int, why: Why): bool =
-  (canStarted(s, ticket) or canJoinRunning(s, ticket)) and (why == Cancelled or why == ForChange or why == Erased)
+pure def canStopFound(s: Resident, ticket: int, why: Why, cancelledJoin: bool): bool =
+  (canStarted(s, ticket) or canJoinRunning(s, ticket)) and
+    (why == ForChange or (not(cancelledJoin) and (why == Cancelled or why == Erased)))
 
-pure def stopFound(s: Resident, ticket: int, why: Why): Moved =
-  { state: { ...s, phase: Unstopped, why: why, erasing: why == Erased, owned: false }, out: List(Unbind) }
+pure def stopFound(s: Resident, ticket: int, why: Why, cancelledJoin: bool): Moved =
+  { state: { ...s, phase: Unstopped, why: why, erasing: why == Erased, owned: false,
+      cancelledJoin: cancelledJoin }, out: List(Unbind) }
 
-pure def canStopRetired(s: Resident, ticket: int): bool =
-  s.phase == Unstopped and s.halt == ticket and not(held(s))
+pure val eval_witness_canStopFound = (
+  ("boot", true, SignInChange), ("stopFound", 1, ForChange, true, SignInChange)
+)
 
-pure def stopRetired(s: Resident, ticket: int): Moved =
-  { state: { ...s, phase: Down, why: NotYet, tries: 0 }, out: List(Unbind) }
+pure def canStopRetired(s: Resident, ticket: int, launch: int): bool =
+  s.phase == Unstopped and s.halt == ticket and s.launch == launch and not(held(s))
+
+pure def stopRetired(s: Resident, ticket: int, launch: int): Moved =
+  { state: { ...s, phase: Down, why: NotYet, tries: 0, cancelledJoin: false }, out: List(Unbind) }
+
+pure def lawRetirementNeedsBothNumbers(ticket: int, launch: int, readHalt: int, readLaunch: int): bool =
+  val pending = { ...initial, phase: Unstopped, why: Cancelled, halt: ticket, launch: launch }
+  canStopRetired(pending, readHalt, readLaunch) iff (ticket == readHalt and launch == readLaunch)
+
+pure val eval_witness_canStopRetired = (
+  ("boot", false, SignInChange), ("cancelStart", 1, SignInChange),
+  ("halted", 1, false, 0, SignInChange), ("stopRetired", 1, 1, SignInChange)
+)
 
 pure def stepRecheckingNeverConfirmsAStopOrLaunches(before: Resident, via: str, after: Resident, out: List[Effect]): bool =
   (via == "stopFound" or via == "stopRetired") implies

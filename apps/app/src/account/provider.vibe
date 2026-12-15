@@ -2,7 +2,7 @@
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
-import { From, type Job, answer, contained, due, filledStore, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { From, type Job, Time, answer, contained, filledStore, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf } from "./bridge.vibe"
 import { shownSection } from "./sections.vibe"
 import { Device, type ProviderRequest, dropKey, providerKeys, readKeys } from "../platform/index.vibe"
@@ -146,11 +146,37 @@ function carryProvider(fx: Provider.Effect): Job<Provider.Event, ProviderPorts, 
   }
 }
 
-function providerTimers(state: Provider.Provider) {
-  return state.work === "Waiting" || state.work === "Using" || state.work === "Selecting" || state.work === "Removing"
-    ? [due<Provider.Event, []>("providerGiveUp", state.since + Provider.holdLimit, { type: "giveUp", now: untimed })]
-    : []
-}
+// spec/app/account/provider.md, "A change the agent or the phone never answers is given up after two minutes: the agent is let go and the status read again"
+const providerDeadline = started(effect {
+  const machine = try Provider.Machine
+  const device = try Device
+  const time = try Time
+  const stages = Stream.changesWith(machine.changes, (a, b) => a.work === b.work && a.ticket === b.ticket && a.since === b.since)
+  const checks = Stream.switchMap(stages, (state) => Stream.unwrap(effect {
+    if (state.work === "Resting" || state.work === "CheckingKey") return Stream.empty
+    const age = Math.max(0, (try time.now()) - state.since)
+    const start = try Clock.monotonicTimeNanos
+    let wall = try Clock.currentTimeMillis
+    const elapsed = effect { return age + Math.floor(Number((try Clock.monotonicTimeNanos) - start) / 1_000_000) }
+    const alarm = effect {
+      for (let left = Provider.holdLimit - age; left > 0; left = Provider.holdLimit - (try elapsed)) try sleep(left)
+      return true
+    }
+    return Stream.mapEffect(Stream.merge(device.visible, Stream.fromEffect(alarm)), effect () => {
+      const read = try Clock.currentTimeMillis
+      const delta = read < wall ? read - wall : (try elapsed)
+      wall = read
+      const current = try machine.get()
+      if (current.work !== state.work || current.ticket !== state.ticket || current.since !== state.since) return
+      if (Provider.canGiveUp(current, try time.now())) {
+        try contained(machine.send({ type: "giveUp", now: untimed }), "provider deadline")
+      } else if (Provider.canDeadlineElapsed(current, state.ticket, state.since, delta)) {
+        try contained(machine.send({ type: "deadlineElapsed", ticket: state.ticket, anchor: state.since, elapsed: delta }), "provider elapsed deadline")
+      }
+    })
+  }))
+  try Stream.runDrain(checks)
+}, "timing provider changes")
 
 const ownKeyEndsRequiredSignIn = following(
   Provider.Machine,
@@ -204,7 +230,8 @@ function storedProvider(key: string, start = Provider.initial) {
 
 /** AI provider selection machine supporting Alpha Cloud, own Cerebras key, and independent voice key swaps. */
 export const providerMachine = together(
-  reacting({ ...Provider, stored: storedProvider }, { keep: 1, open: [{ type: "restart" }], carry: carryProvider, timers: providerTimers }),
+  reacting({ ...Provider, stored: storedProvider }, { keep: 1, open: [{ type: "restart" }], carry: carryProvider }),
+  providerDeadline,
   ownKeyEndsRequiredSignIn,
   providerVisit,
 )

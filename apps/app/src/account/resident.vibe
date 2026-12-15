@@ -35,10 +35,14 @@ effect function stopPurpose(life: Life, inspect = false): string!! {
 }
 
 // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
-effect function checkBeforeStart(life: Life): (Resident.Why | "clear" | "unavailable")!! {
+type PendingStop = { readonly why: Resident.Why; readonly cancelledJoin: boolean }
+
+effect function checkBeforeStart(life: Life): (PendingStop | "clear" | "unavailable")!! {
   const why = try stopPurpose(life)
   if (why === "") return "clear"
-  return why === "Cancelled" || why === "ForChange" || why === "Erased" ? why : "unavailable"
+  if (why === "JoinedChange") return { why: "ForChange", cancelledJoin: true }
+  if (why === "Cancelled" || why === "ForChange" || why === "Erased") return { why, cancelledJoin: false }
+  return "unavailable"
 }
 
 /**
@@ -49,9 +53,9 @@ effect function checkBeforeStart(life: Life): (Resident.Why | "clear" | "unavail
  */
 effect function launchAgent(ticket: number, joining: boolean, explicit: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
-  const why = try checkBeforeStart(life)
-  if (why === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
-  if (why !== "clear") return { type: "stopFound", ticket, why }
+  const stop = try checkBeforeStart(life)
+  if (stop === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
+  if (stop !== "clear") return { type: "stopFound", ticket, ...stop }
   const before = try snapshot(life)
   if (before !== undefined) {
     if (before.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
@@ -79,12 +83,12 @@ effect function launchAgent(ticket: number, joining: boolean, explicit: boolean)
  * status it had before taking it, then reports the change on its status feed, so a stop not yet taken is waited for
  * there, and read once more if no report came.
  */
-effect function haltAgent(ticket: number, temporary: boolean, erasing: boolean): Resident.Event!!Agent {
+effect function haltAgent(ticket: number, temporary: boolean, erasing: boolean, cancelledJoin: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
   // spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry"
   const needsConfirmation = (status: AgentStatus) => status.state === "stopped"
     || (life.checkStop !== undefined && status.state === "failed" && status.failure === "config")
-  let settled = timeout(life.stop(temporary, erasing), patience) catch () => undefined
+  let settled = timeout(life.stop(temporary, erasing, cancelledJoin), patience) catch () => undefined
   if (settled !== undefined && settled.available && !needsConfirmation(settled)) {
     const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), needsConfirmation)), "30 seconds") catch () => Option.none()
     settled = Option.isSome(reported) ? reported.value : try snapshot(life)
@@ -132,7 +136,7 @@ effect function notifyKept(): void!! {
 function carryResident(fx: Resident.Effect, moved: Resident.Moved): Job<Resident.Event, ResidentPorts, SentBy<Resident.Changer>> {
   return match (fx) {
     when { tag: "Launch", let ticket, join: let joining, let explicit }: answer(`agent ${ticket}`, launchAgent(ticket, joining, explicit), { type: "started", ticket, result: "Crashed", now: untimed }, residentBy);
-    when { tag: "Halt", let start, let ticket, let temporary }: answer(`agent ${start}`, haltAgent(ticket, temporary, moved.state.erasing), { type: "halted", ticket, confirmed: false, now: untimed }, residentBy);
+    when { tag: "Halt", let start, let ticket, let temporary }: answer(`agent ${start}`, haltAgent(ticket, temporary, moved.state.erasing, moved.state.cancelledJoin), { type: "halted", ticket, confirmed: false, now: untimed }, residentBy);
     when { tag: "Held", let by }: run(`held ${by}`, notifyHeld(by), residentBy);
     when { tag: "Probe", let check }: answer("probe agent", probeAgent(check), { type: "probed", ticket: check, alive: true, kept: false, now: untimed }, residentBy);
     when { tag: "Kept" }: run("kept records", notifyKept(), residentBy);
@@ -165,8 +169,9 @@ const bootResident = started(effect {
 effect function retireStop(life: Life): void!!Resident.Machine {
   const resident = try Resident.Machine
   const state = try resident.get()
-  if (!Resident.canStopRetired(state, state.halt) || (try stopPurpose(life, true)) !== "retired") return
-  try contained(resident.send({ type: "stopRetired", ticket: state.halt }, residentBy), "resident stop retired")
+  if (!Resident.canStopRetired(state, state.halt, state.launch) || (try stopPurpose(life, true)) !== "retired") return
+  if (!Resident.canStopRetired(try resident.get(), state.halt, state.launch)) return
+  try contained(resident.send({ type: "stopRetired", ticket: state.halt, launch: state.launch }, residentBy), "resident stop retired")
 }
 
 const watchStop = started(effect {
@@ -189,9 +194,9 @@ const watchAgentStatus = started(effect {
     if (status.state === "running") {
       const ticket = state.launch
       if (!Resident.canJoinRunning(state, ticket)) return
-      const why = try checkBeforeStart(agent.life)
-      if (why === "unavailable") return
-      const event: Resident.Event = why === "clear" ? { type: "joinRunning", ticket } : { type: "stopFound", ticket, why }
+      const stop = try checkBeforeStart(agent.life)
+      if (stop === "unavailable") return
+      const event: Resident.Event = stop === "clear" ? { type: "joinRunning", ticket } : { type: "stopFound", ticket, ...stop }
       try contained(resident.send(event, residentBy), "resident join running")
       return
     }
@@ -230,7 +235,7 @@ export const residentMachine = together(
     const life = (try Agent).life
     const purpose = try checkBeforeStart(life)
     const saved = purpose !== "clear" && purpose !== "unavailable"
-      ? Resident.stopping(purpose, { ...Resident.initial, erasing: purpose === "Erased" }).state
+      ? Resident.stopping(purpose.why, { ...Resident.initial, erasing: purpose.why === "Erased", cancelledJoin: purpose.cancelledJoin }).state
       : Resident.initial
     return reacting({ ...Resident, machine: () => Resident.machine(saved) }, {
       open: [{ type: "reopened", rebooted: false }, residentBy], carry: carryResident, timers: residentTimers,

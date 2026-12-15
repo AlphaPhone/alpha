@@ -531,7 +531,8 @@ pure def canSelected(s: Provider, ticket: int): bool = s.work == Selecting and t
 
 pure def selected(s: Provider, ticket: int, ok: bool, revision: int): Moved =
   val done = { ...s, work: Resting, holding: false }
-  if (ok and (s.offer != UseText or s.text)) { state: { ...done, mode: if (s.offer == UseText) OwnKey else CloudAi, revision: revision }, out: letGo(s) }
+  if (ok and revision == s.revision + 1 and (s.offer != UseText or s.text))
+    { state: { ...done, mode: if (s.offer == UseText) OwnKey else CloudAi, revision: revision }, out: letGo(s) }
   else reread(letGo(s), { ...done, trouble: NotSelected })
 
 pure def stepTheAgentIsLetGoWhenTheChangeEnds(before: Provider, via: str, after: Provider, out: List[Effect]): bool =
@@ -584,9 +585,13 @@ pure def stepRemovingTheKeyNeverSwitchesToCloud(before: Provider, via: str, afte
 
 ### A change the agent or the phone never answers is given up after two minutes: the agent is let go and the status read again
 
-A clock that went back gives it up too. The agent records a hold as
-soon as it starts stopping. Even if it never confirms the stop, giving
-up releases that hold before asking for the current status.
+A clock that went back gives it up too. The phone checks on a change
+of visibility and at the deadline. It also measures elapsed time, so
+setting the clock back cannot extend the two minutes. A clock sample
+belongs to the same request and the same start of waiting. The agent
+records a hold as soon as it starts stopping. Even if it never confirms
+the stop, giving up releases that hold before asking for the current
+status.
 
 ```quint
 pure val holdLimit = 120000
@@ -597,6 +602,20 @@ pure def canGiveUp(s: Provider, now: int): bool =
 pure def giveUp(s: Provider, now: int): Moved =
   val done = abandon(letGo(s), s, { ...s, work: Resting, holding: false, removing: false, trouble: Unconfirmed })
   reread(done.out, done.state)
+
+pure val anchorValues = nowValues
+pure val elapsedValues = Set(-1, 119999, 120000)
+
+pure def canDeadlineElapsed(s: Provider, ticket: int, anchor: int, elapsed: int): bool =
+  ticket == s.ticket and anchor == s.since and canGiveUp(s, anchor + elapsed)
+
+pure def deadlineElapsed(s: Provider, ticket: int, anchor: int, elapsed: int): Moved =
+  giveUp(s, anchor + elapsed)
+
+pure def lawDeadlineNeedsTheSameWait(s: Provider, ticket: int, anchor: int, elapsed: int): bool =
+  canDeadlineElapsed(s, ticket, anchor, elapsed) implies
+    (ticket == s.ticket and anchor == s.since and (elapsed < 0 or elapsed >= holdLimit)
+      and deadlineElapsed(s, ticket, anchor, elapsed) == giveUp(s, s.since + elapsed))
 ```
 
 ### The agent is always let go in the end
@@ -628,7 +647,21 @@ pure def sometimesWaitingForTheAgent(s: Provider): bool = s.work == Waiting and 
 
 ### A choice can be refused for an older revision
 
+The phone can refuse a selection made against an old revision. Even a
+success reply must name exactly the revision after the one reviewed.
+A repeated or skipped revision leaves the provider and saved keys
+unchanged, releases the agent and requests a new status.
+
 ```quint
+pure def lawAChoiceNeedsTheNextRevision(s: Provider, ok: bool, revision: int): bool =
+  val answer = selected(s, s.ticket, ok, revision)
+  (canSelected(s, s.ticket) and s.holding and s.report.status == R::Loaded
+    and (not(ok) or revision != s.revision + 1)) implies
+    (answer.state.mode == s.mode and answer.state.text == s.text and answer.state.voice == s.voice
+      and answer.state.revision == s.revision and answer.state.work == Resting and not(answer.state.holding)
+      and answer.state.trouble == NotSelected and answer.state.report.status == R::Loading
+      and answer.out == List(ReleaseAgent, ReadProvider({ check: s.report.ticket + 1 })))
+
 pure def sometimesAChoiceIsRefused(s: Provider): bool = s.trouble == NotSelected and s.report.status == R::Loading
 ```
 

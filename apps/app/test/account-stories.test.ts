@@ -563,6 +563,118 @@ describe("Account story specifications", () => {
     expect(clearedWhileHeld.state.why).toBe("ForChange");
   });
 
+  // spec/app/account/index.md, "A cancelled start stops the agent only if that start launched it"
+  async function cancelJoin() {
+    const run = await startAccountRuntime({ agentState: "unavailable" });
+    const { scene, runtime, wait } = run;
+    await wait(Resident.Machine, (s) => Resident.ownerIsAsked(s));
+    const read = deferred();
+    scene.agentState = "running";
+    scene.holdAgentStatus = read.promise;
+    try {
+      const joining = await runtime.runPromise(Resident.Machine.use((m) =>
+        m.send({ type: "start", found: true, origin: "ByOwner" }, From.signInChange)));
+      await vi.waitFor(() => expect(scene.holdAgentStatus).toBeUndefined());
+      const cancelled = await runtime.runPromise(Resident.Machine.use((m) =>
+        m.send({ type: "cancelStart", ticket: joining.state.launch }, From.signInChange)));
+      expect(cancelled.out).toEqual([]);
+      expect(cancelled.state).toMatchObject({ phase: "Down", why: "LeftRunning" });
+      expect(scene.agentStopCalls).toBe(0);
+      return run;
+    } finally {
+      read.release();
+    }
+  }
+
+  const holders: Resident.Changer[] = ["SignInChange", "KeyChange", "UpdatePause"];
+  it.each(holders)('waits for a cancelled join to stop before acknowledging %s (spec/app/account/index.md, "Story: Change what the agent runs on")', async (by) => {
+    const sender = by === "SignInChange" ? From.signInChange : by === "KeyChange" ? From.keyChange : From.updatePause;
+    const { runtime, scene, wait } = await cancelJoin();
+    const stop = deferred();
+    scene.holdAgentStop = stop.promise;
+    try {
+      const holding = by === "UpdatePause"
+        ? Resident.hold(await runtime.runPromise(Resident.Machine.use((m) => m.get())), by)
+        : await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, sender)));
+      if (by === "UpdatePause") {
+        // spec/app/update/page.md, "A pending update is read for this page, never an older one than the page has taken up"
+        await runtime.runPromise(UpdatePage.Machine.use((m) => m.send({
+          type: "read", activation: 1, bridge: 1, stage: "Paused", canContinue: false, automatic: false,
+        })));
+      }
+      const s = await wait(Resident.Machine, (r) => Resident.holds(r, by));
+      expect(s).toEqual(holding.state);
+      expect(s.phase).toBe("Stopping");
+      expect(holding.out).toEqual([{ tag: "Halt", start: s.launch, ticket: s.halt, temporary: true }, { tag: "Unbind" }]);
+      await vi.waitFor(() => expect(scene.pendingAgentStop).toBe("JoinedChange"));
+      const missed = Resident.halted(s, s.halt, false, 0);
+      expect(missed.out).toEqual([]);
+      const retry = Resident.retryStop(missed.state);
+      expect(retry.out).toEqual([{ tag: "Halt", start: s.launch, ticket: s.halt + 1, temporary: true }]);
+      const down = Resident.halted(retry.state, retry.state.halt, true, 0);
+      expect(down.out).toEqual([{ tag: "Held", by }]);
+      expect(down.state.why).toBe("Cancelled");
+      if (by === "UpdatePause") {
+        const reopened = Resident.reopened(s, false);
+        const resumed = Resident.retryStop(reopened.state);
+        expect(Resident.halted(resumed.state, resumed.state.halt, true, 0).state.why).toBe("Cancelled");
+        const erased = Resident.erase(reopened.state);
+        expect(Resident.retryStop(erased.state).out).toMatchObject([{ tag: "Halt", temporary: false }]);
+      }
+      const early = Resident.release(s, by);
+      const late = Resident.halted(early.state, s.halt, true, 0);
+      expect(late.out).toEqual([]);
+      expect(Resident.ownerIsAsked(late.state)).toBe(true);
+    } finally {
+      stop.release();
+    }
+    const held = await wait(Resident.Machine, (s) => s.phase === "Down" && s.why === "Cancelled");
+    expect(Resident.holds(held, by)).toBe(true);
+    const released = by === "UpdatePause"
+      ? Resident.release(held, by)
+      : await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "release" }, sender)));
+    if (by === "UpdatePause") {
+      await runtime.runPromise(UpdatePage.Machine.use((m) => m.send({
+        type: "endUpdate", activation: 1, bridge: 1, ending: "Gone", resume: false, idle: true,
+      })));
+    }
+    expect(released.out).toEqual([]);
+    const unheld = await wait(Resident.Machine, (r) => !Resident.holds(r, by));
+    expect(unheld).toEqual(released.state);
+    expect(Resident.ownerIsAsked(unheld)).toBe(true);
+    expect(scene.agentState).toBe("stopped");
+    expect(scene.agentStopCalls).toBe(1);
+    expect(scene.agentOwnerStopped).toBe(false);
+    expect(scene.agentResidentStarts).toEqual([]);
+  });
+
+  it('stops an agent left running by a cancelled join when erasing (spec/app/account/index.md, "Erasing Alpha stops the agent, and nothing starts it again")', async () => {
+    const { runtime, scene, wait } = await cancelJoin();
+    const erased = await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "erase" }, From.signInChange)));
+    expect(erased.out).toContainEqual({ tag: "Halt", start: erased.state.launch, ticket: erased.state.halt, temporary: false });
+    await wait(Resident.Machine, (s) => s.phase === "Down" && s.erasing);
+    expect(scene.agentState).toBe("stopped");
+    expect(scene.agentOwnerStopped).toBe(true);
+    expect(scene.agentStopCalls).toBe(1);
+  });
+
+  it('rejects a late inspection after a new launch discovers a stop with the same number (spec/app/account/index.md, "Rechecking the phone keeps the current stop and retires a superseded retry")', async () => {
+    const { scene, runtime, wait } = await startAccountRuntime({ agentState: "running", pendingAgentStop: "Cancelled" });
+    const old = await wait(Resident.Machine, (s) => s.phase === "Unstopped" && s.why === "Cancelled");
+    scene.pendingAgentStop = "ForChange";
+    scene.emitAgentStatus?.({ state: "running", available: true, epoch: 2, requestBodyLimit: 1_048_576 });
+    const found = await wait(Resident.Machine, (s) => s.phase === "Unstopped" && s.why === "ForChange");
+    expect(found.launch).toBe(old.launch + 1);
+    expect(found.halt).toBe(old.halt);
+    const stale = await runtime.runPromiseExit(Resident.Machine.use((m) =>
+      m.send({ type: "stopRetired", ticket: old.halt, launch: old.launch }, From.signInChange)));
+    expect(Exit.isFailure(stale)).toBe(true);
+    expect(await runtime.runPromise(Resident.Machine.use((m) => m.get()))).toEqual(found);
+    expect(Resident.canStopRetired(found, found.halt, found.launch)).toBe(true);
+    expect(scene.agentStopCalls).toBe(0);
+    expect(scene.agentResidentStarts).toEqual([]);
+  });
+
   it('preserves review, update holds, and unconfirmed stops across reopen, clearing unconfirmed stops on reboot (spec/app/account/index.md, "Story: Reopen Alpha")', async () => {
     const stopGate = deferred();
     const { runtime, wait } = await startAccountRuntime({ holdAgentStop: stopGate.promise });
@@ -572,6 +684,9 @@ describe("Account story specifications", () => {
     expect(pausing.state.phase).toBe("Stopping");
     expect(pausing.out).toContainEqual({ tag: "Halt", start: pausing.state.launch, ticket: pausing.state.halt, temporary: true });
 
+    const early = Resident.release(pausing.state, "UpdatePause");
+    const stopped = Resident.halted(early.state, early.state.halt, true, 0);
+    expect(stopped.out).toEqual([{ tag: "Launch", ticket: pausing.state.launch + 1, join: false, explicit: false }]);
     const reopenedSameBoot = await runtime.runPromise(
       Resident.Machine.use((m) => m.send({ type: "reopened", rebooted: false }, From.signInChange)),
     );
@@ -862,8 +977,19 @@ describe("Account story specifications", () => {
     const selecting = Provider.agentHeld(waiting, 2);
     expect(selecting.out).toEqual([{ tag: "SelectProvider", mode: "OwnKey", ticket: selecting.state.ticket, expected: 1 }]);
     expect(Provider.canAskReport(selecting.state)).toBe(false);
+    // spec/app/account/provider.md, "A choice can be refused for an older revision"
     const refused = Provider.selected(selecting.state, selecting.state.ticket, false, 2);
-    expect(refused.out.map((effect) => effect.tag)).toEqual(["ReleaseAgent", "ReadProvider"]);
+    expect(refused.out).toEqual([{ tag: "ReleaseAgent" }, { tag: "ReadProvider", check: selecting.state.report.ticket + 1 }]);
+    expect(refused.state).toMatchObject({
+      trouble: "NotSelected", mode: "CloudAi", text: true, voice: false, revision: 1,
+      work: "Resting", holding: false, report: { status: "Loading" },
+    });
+    for (const revision of [0, 1, 3]) {
+      expect(Provider.selected(selecting.state, selecting.state.ticket, true, revision)).toEqual(refused);
+    }
+    const selected = Provider.selected(selecting.state, selecting.state.ticket, true, 2);
+    expect(selected.state).toMatchObject({ mode: "OwnKey", revision: 2, work: "Resting", holding: false });
+    expect(selected.out).toEqual([{ tag: "ReleaseAgent" }]);
 
     try {
       await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "offer", what: "UseCloud", origin: "ByOwner" })));
@@ -898,11 +1024,43 @@ describe("Account story specifications", () => {
       await wait(Resident.Machine, (s) => s.forKey && s.phase === "Stopping");
       const rollback = waiting.state.since - 1;
       expect(Provider.canGiveUp(waiting.state, rollback)).toBe(true);
+      const { ticket, since } = waiting.state;
+      expect(Provider.canDeadlineElapsed(waiting.state, ticket, since, Provider.holdLimit - 1)).toBe(false);
+      expect(Provider.canDeadlineElapsed(waiting.state, ticket + 1, since, Provider.holdLimit)).toBe(false);
+      expect(Provider.canDeadlineElapsed(waiting.state, ticket, since - 1, -1)).toBe(false);
+      for (const elapsed of [-1, Provider.holdLimit]) {
+        expect(Provider.canDeadlineElapsed(waiting.state, ticket, since, elapsed)).toBe(true);
+        expect(Provider.deadlineElapsed(waiting.state, ticket, since, elapsed)).toEqual(Provider.giveUp(waiting.state, since + elapsed));
+      }
       expect(Provider.giveUp(waiting.state, rollback).out.map((effect) => effect.tag)).toEqual(["ReleaseAgent", "ReadProvider"]);
       await stepClock(Provider.holdLimit);
       const ended = await wait(Provider.Machine, (s) => s.trouble === "Unconfirmed" && s.report.status === "Loaded");
       expect(Provider.canAgentHeld(ended)).toBe(false);
       await wait(Resident.Machine, (s) => !s.forKey);
+    } finally {
+      stopGate.release();
+    }
+  });
+
+  // spec/app/account/provider.md, "A change the agent or the phone never answers is given up after two minutes: the agent is let go and the status read again"
+  it.each([0, 120_000])("releases a waiting key hold on return after a clock rollback and %i elapsed milliseconds", async (elapsed) => {
+    const stopGate = deferred();
+    const started = await startAccountRuntime({ holdAgentStop: stopGate.promise });
+    const { runtime, scene, wait, stepClock } = started;
+    try {
+      await chooseTextKey(started, false);
+      await wait(Resident.Machine, (s) => s.forKey && s.phase === "Stopping");
+      await stepClock(1);
+      scene.now -= 60_000;
+      await runtime.runPromise(TestClock.setTime(scene.now));
+      if (elapsed > 0) await stepClock(elapsed);
+      await seen(false, true);
+      await vi.waitFor(async () => {
+        expect(await runtime.runPromise(Provider.Machine.use((m) => m.get()))).toMatchObject({
+          work: "Resting", trouble: "Unconfirmed", holding: false, report: { status: "Loaded" },
+        });
+        expect(await runtime.runPromise(Resident.Machine.use((m) => m.get()))).toMatchObject({ forKey: false });
+      });
     } finally {
       stopGate.release();
     }

@@ -481,9 +481,13 @@ public final class AlphaAgentService extends AgentService {
 
   // spec/app/account/index.md, "Story: Reopen Alpha"
   private static boolean classicHeld(Context context) {
+    return classicHeld(context, null);
+  }
+
+  private static boolean classicHeld(Context context, ClassicLifecycle releasing) {
     synchronized (AI_MODE_LOCK) {
       try {
-        return ClassicLifecycle.pending(context) != null || classicChange != null;
+        return ClassicLifecycle.pending(context) != null || (classicChange != null && classicChange != releasing);
       } catch (RuntimeException unavailable) {
         return true;
       }
@@ -750,6 +754,7 @@ public final class AlphaAgentService extends AgentService {
     private boolean closed;
     private AlphaAgentCredentials.PreferenceVisit reviewedStart;
     private long reviewedRevision;
+    private boolean awaitingJoinStart;
 
     private void reviewStart(Context context) {
       reviewedStart = AlphaAgentCredentials.preferenceVisit(context);
@@ -767,8 +772,10 @@ public final class AlphaAgentService extends AgentService {
     public boolean start(Context context, Start request) {
       synchronized (AI_MODE_LOCK) {
         if (closed) return false;
-        if (classicChange == this && request == Start.AUTOMATIC) classicChange = null;
-        if (classicHeld(context) || settingsSignOutHeld(context) || !isUnlockedForegroundUser(context)
+        boolean releasing = classicChange == this && request == (awaitingJoinStart ? Start.OWNER : Start.AUTOMATIC);
+        if (classicHeld(context, releasing ? this : null)) return false;
+        if (releasing && request == Start.AUTOMATIC) classicChange = null;
+        if (settingsSignOutHeld(context) || !isUnlockedForegroundUser(context)
             || !AlphaApplication.credentialsReady(context) || pausedForUpdate()) return false;
         // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
         if (request == Start.OWNER) {
@@ -777,6 +784,10 @@ public final class AlphaAgentService extends AgentService {
           long revision = reviewedRevision;
           reviewStart(context);
           if (prior == null || !prior.equals(reviewedStart) || revision != ownerStopRevision) return false;
+          if (releasing) {
+            awaitingJoinStart = false;
+            classicChange = null;
+          }
           boolean started = startReviewed(context);
           reviewStart(context);
           return started;
@@ -791,6 +802,7 @@ public final class AlphaAgentService extends AgentService {
 
     // spec/app/account/index.md, "Story: Reopen Alpha"
     private static final String PENDING = "classic_pending_stop";
+    private static final String JOINED_CHANGE = "JoinedChange";
     private String reviewed;
     private String dispatched;
     private java.util.concurrent.Future<Boolean> settled;
@@ -837,6 +849,7 @@ public final class AlphaAgentService extends AgentService {
           if (current == null || !current.equals(dispatched) || settled == null) return "unavailable";
           if (!settled.isDone() || !settingsSupervisorsStopped(context)) return "settling";
           if (!settled.get() || !journal(context).edit().remove(PENDING).commit()) return "unavailable";
+          awaitingJoinStart = current.endsWith(":" + JOINED_CHANGE);
           settled = null;
           dispatched = null;
           reviewStart(context);
@@ -855,7 +868,10 @@ public final class AlphaAgentService extends AgentService {
       if (!Boolean.TRUE.equals(options.opt("resident"))) return stop(context, temporary);
       synchronized (AI_MODE_LOCK) {
         if (closed || settingsSignOutHeld(context) || (classicChange != null && classicChange != this)) return false;
-        String purpose = temporary ? "ForChange" : Boolean.TRUE.equals(options.opt("erasing")) ? "Erased" : "Cancelled";
+        boolean joined = Boolean.TRUE.equals(options.opt("cancelledJoin"));
+        boolean erasing = Boolean.TRUE.equals(options.opt("erasing"));
+        if ((joined && !temporary) || (temporary && erasing)) return false;
+        String purpose = temporary ? (joined ? JOINED_CHANGE : "ForChange") : erasing ? "Erased" : "Cancelled";
         String current = pending(context);
         if (!Objects.equals(current, reviewed)
             || (current != null && !current.endsWith(":" + purpose) && !"Erased".equals(purpose))) return false;
@@ -880,6 +896,7 @@ public final class AlphaAgentService extends AgentService {
         }
         if (settingsSignOutHeld(context) || (classicChange != null && classicChange != this)) return false;
         classicChange = this;
+        awaitingJoinStart = false;
         cancelPendingStartModeSyncLocked();
         stopRuntime(context);
         return true;

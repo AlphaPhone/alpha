@@ -1010,6 +1010,49 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     // spec/app/account/index.md, "Story: Reopen Alpha"
     @Test
+    public void interruptedJoinChangeRequiresItsOwnConfirmedRetryAndReviewedOwnerStart() throws Exception {
+        var context = new CloudStarts(app);
+        android.provider.Settings.Global.putInt(app.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, 11);
+        var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
+        signIn(store, "alice", "first");
+        var ordinary = new JSONObject().put("resident", true).put("temporary", true);
+        var joined = new JSONObject(ordinary.toString()).put("cancelledJoin", true);
+        var automatic = AlphaAgentService.ClassicLifecycle.Start.AUTOMATIC;
+        var owner = AlphaAgentService.ClassicLifecycle.Start.OWNER;
+        try (var restored = new AlphaAgentService.ClassicLifecycle();
+             var other = new AlphaAgentService.ClassicLifecycle()) {
+            try (var original = new AlphaAgentService.ClassicLifecycle()) {
+                assertFalse(original.stop(context, new JSONObject().put("resident", true).put("cancelledJoin", true)));
+                assertTrue(original.stop(context, joined));
+            }
+            AlphaAgentService.resetAutoStartStateForTest();
+            assertEquals("JoinedChange", restored.checkStop(context, false));
+            assertEquals("JoinedChange", other.checkStop(context, false));
+            assertFalse(restored.stop(context, ordinary));
+            assertTrue(restored.stop(context, joined));
+            assertFalse(restored.start(context, automatic));
+            assertFalse(restored.start(context, owner));
+            assertTrue(AlphaLocalAgentRunner.shared(context).settledForSignOut().get(5, TimeUnit.SECONDS));
+            assertEquals("", restored.checkStop(context, true));
+            assertEquals("retired", other.checkStop(context, false, true));
+            assertFalse(other.start(context, owner));
+            assertFalse(other.start(context, automatic));
+            assertFalse(restored.start(context, automatic));
+            assertFalse(AlphaAgentService.isOwnerStopped(context));
+            AlphaAgentService.stopForOwner(context);
+            assertFalse(restored.start(context, owner));
+            assertTrue(AlphaAgentService.isOwnerStopped(context));
+            assertFalse(restored.start(context, automatic));
+            assertEquals(0, context.starts);
+            assertTrue(restored.start(context, owner));
+            assertEquals(1, context.starts);
+        } finally {
+            store.signOut();
+        }
+    }
+
+    // spec/app/account/index.md, "Story: Reopen Alpha"
+    @Test
     public void pendingClassicStopBlocksRecoveryUntilTheReviewingPageConfirmsItsOwnRetry() throws Exception {
         var context = new CloudStarts(app);
         android.provider.Settings.Global.putInt(app.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, 11);
