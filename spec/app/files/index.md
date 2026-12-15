@@ -564,7 +564,7 @@ pure def alwaysBackClosesTheLayerOnTop(s: Files): bool =
     | SheetLayer => canCloseMoveTo(s, Owner)
     | ShareLayer => canCloseShare(s, Owner)
     | ClashLayer => canGoBack(s, Owner)
-    | ConfirmLayer => canKeepFiles(s, Owner)
+    | ConfirmLayer => canKeepFiles(s, 0, Owner)
     | DetailsLayer => canCloseDetails(s, Owner)
     | TrashLayer => canCloseTrash(s, Owner)
     | SelectionLayer => canCancelSelection(s, Owner)
@@ -1171,6 +1171,15 @@ pure def stepAChangedSelectionClosesTheSheets(before: Files, via: str, after: Fi
 
 ### Deleting shows what goes to the Trash, and only a confirmation of the selection as shown hands it over
 
+In standalone Files, Ask Alpha sees **Move to Trash** and **Cancel** when
+the question covers a settled folder selection or its readable preview.
+The names and the Delete button stay with the owner. Cancel succeeds
+once that question leaves and the same listing and selection return.
+In a preview, Cancel or Back releases the temporary selection made for
+that viewer alone. The same viewer, file revision and grant return and
+the file's actions are available again.
+A changed selection or a private preview cannot supply this control.
+
 ```quint
 pure def canAskToDelete(s: Files, by: Actor): bool = by == Owner and browse(s) == Showing and s.picked.length() > 0
 
@@ -1181,9 +1190,17 @@ pure def canConfirmDelete(s: Files, by: Actor): bool = by == Owner and browse(s)
 pure def confirmDelete(s: Files, by: Actor): Moved =
   { state: { ...selected(List(), s), deleting: V::confirm(s.deleting) }, out: List(ToTrash({ items: s.picked, approval: 0 })) }
 
-pure def canKeepFiles(s: Files, by: Actor): bool = by == Owner and s.deleting.showing
+pure def canKeepFiles(s: Files, preview: int, by: Actor): bool = by == Owner and s.deleting.showing and preview >= 0
 
-pure def keepFiles(s: Files, by: Actor): Files = { ...s, deleting: V::dismiss(s.deleting) }
+pure def keepFiles(s: Files, preview: int, by: Actor): Files = {
+  val kept = { ...s, deleting: V::dismiss(s.deleting) }
+  if (preview > 0 and s.picked == List(preview) and V::canConfirm(s.deleting)) selected(List(), kept)
+  else kept
+}
+
+pure def stepCancelKeepsTheListingAndOnlyReleasesTheReviewedPreview(before: Files, via: str, after: Files): bool =
+  via == "keepFiles" implies (not(after.deleting.showing) and after.items == before.items
+    and (after.picked == before.picked or (V::canConfirm(before.deleting) and before.picked.length() == 1 and after.picked.length() == 0)))
 
 pure def alwaysTheDeleteConfirmationIsNotAhead(s: Files): bool = s.deleting.shown <= s.deleting.revision
 ```

@@ -3878,7 +3878,16 @@ describe("Browser hit-test", () => {
     };
   };
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/trash.md, "Story: See what is in the Trash"
+  const moveToTrashCancel = () => {
+    const read = thinBridge()?.read();
+    expect(read?.offer?.layer).toBe("files-trash-move-review");
+    expect(read?.offer?.controls).toEqual([{ role: "button", label: "Cancel", id: expect.any(String) as unknown }]);
+    expect(read?.reviewOffer).toBeUndefined();
+    expect(JSON.stringify(read)).not.toMatch(/notes\.txt|Weekend document|Unindexed download|Private download folder|lease\.pdf|Delete/u);
+    return read?.offer?.controls[0]?.id ?? "";
+  };
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/trash.md, "Story: See what is in the Trash"; spec/app/files/trash.md, "Story: Delete into the Trash"
   it('Works thin Files controls (spec/app/files/index.md, "Story: Arrange and filter what I see")', async () => {
     const {
       library, paths, original, filesApp, unindexedName, folderName, sections, browseRows, pressBeforeRead, ownerSortFolderRows,
@@ -4274,8 +4283,19 @@ describe("Browser hit-test", () => {
     const deletion = page.getByRole("dialog", { name: "Move 2 items to the Trash?", exact: true });
     await expect.element(deletion).toBeVisible();
     expect(thinBridge()?.perform(reviewedSelection)).toBe("refused");
-    expect(thinOffer()?.layer).not.toBe("files-selection");
+    const staleTrashCancel = moveToTrashCancel();
     await deletion.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(deletion).not.toBeInTheDocument();
+    await privateFolder.click();
+    await otherRow.click();
+    await selectionBar.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect.element(deletion).toBeVisible();
+    expect(thinBridge()?.perform(staleTrashCancel)).toBe("refused");
+    await actThin("Cancel");
+    await expect.element(deletion).not.toBeInTheDocument();
+    await expect.element(downloadRow).toHaveAttribute("aria-pressed", "true");
+    await expect.element(otherRow).toHaveAttribute("aria-pressed", "true");
+    expect([thinOffer()?.layer, library.files.trash]).toEqual(["files-selection", discarded]);
     await ownerCancel.click();
     await selectTwo();
     const retiredSelection = thinOffer()?.controls[0]?.id ?? "";
@@ -4574,11 +4594,11 @@ describe("Browser hit-test", () => {
     await filesApp.close();
   }, 60_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
   it('Works thin Files controls for categories, filters and previews (spec/app/files/index.md, "Story: Arrange and filter what I see")', async () => {
     const {
       library, paths, original, filesApp, unindexedName, folderName, sections, browseRows, pressBeforeRead, ownerSortFolderRows,
-      ownerCancel, ownerSelect, ownerSelectAll, checkDraft,
+      ownerCancel, ownerSelect, ownerSelectAll, checkDraft, discarded,
     } = await openThinFiles();
     for (const category of ["Downloads", "Images", "Videos", "Audio", "Documents"]) {
       if (category === "Videos") library.files.stored.push({ volume: "primary", path: "Documents/Old/Private clip.mp4", directory: false, mimeType: "video/mp4", size: 6, modified: 9 });
@@ -4995,6 +5015,23 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
     expect([thinOffer()?.layer, page.getByText("Weekend document", { exact: true }).element() === heldPreview, library.files.calls.slice(providerCalls)])
       .toEqual(["files-preview", true, []]);
+    const deletion = page.getByRole("dialog", { name: "Move “notes.txt” to the Trash?", exact: true });
+    const openDeletion = async () => {
+      await page.getByRole("button", { name: "File actions", exact: true }).click();
+      await fileActions.getByRole("menuitem", { name: "Delete", exact: true }).click();
+      await expect.element(deletion).toBeVisible();
+    };
+    await openDeletion();
+    const staleTrashCancel = moveToTrashCancel();
+    await deletion.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(deletion).not.toBeInTheDocument();
+    await openDeletion();
+    expect(thinBridge()?.perform(staleTrashCancel)).toBe("refused");
+    await actThin("Cancel");
+    await expect.element(deletion).not.toBeInTheDocument();
+    await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
+    expect([thinOffer()?.layer, paths(), library.files.trash]).toEqual(["files-preview", original, discarded]);
+    expect(library.files.calls.slice(providerCalls)).not.toContain("trash");
     await actThin("Rename notes.txt");
     await checkDraft("Rename", "files-rename", "Rename", "revised-notes.txt");
     expect(paths()).toEqual(original);

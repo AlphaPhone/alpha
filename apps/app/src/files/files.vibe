@@ -1019,7 +1019,8 @@ export const back: boolean!!(Browser.Machine | Shown.Machine | Recent.Machine | 
   const machine = try Browser.Machine
   const s = try machine.get()
   const preview = try Shown.Machine
-  if (Shown.showing(try preview.get()) && !s.sheet.open && !s.deleting.showing && !s.change.clash.showing) {
+  const viewer = try preview.get()
+  if (Shown.showing(viewer) && !s.sheet.open && !s.deleting.showing && !s.change.clash.showing) {
     return effect { try preview.send({ type: "close" }, From.owner); return true } catch () => false
   }
   if (s.trash) {
@@ -1036,7 +1037,7 @@ export const back: boolean!!(Browser.Machine | Shown.Machine | Recent.Machine | 
     when "SheetLayer": { type: "closeMoveTo" };
     when "ShareLayer": { type: "closeShare" };
     when "ClashLayer": { type: "goBack" };
-    when "ConfirmLayer": { type: "keepFiles" };
+    when "ConfirmLayer": { type: "keepFiles", preview: Shown.showing(viewer) ? viewer.item : 0 };
     when "DetailsLayer": { type: "closeDetails" };
     when "TrashLayer": { type: "closeTrash" };
     when "SelectionLayer": { type: "cancelSelection" };

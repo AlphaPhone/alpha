@@ -20,14 +20,14 @@ import { Handles } from "./handles.vibe";
 import { changedOn, folderLocation, itemCount, parentPath, sized, validFileName } from "./entries.vibe";
 import { type CategoryGroup, CategoryGroups } from "./category.vibe";
 import { Machine as PreviewMachine } from "../../gen/app__files__preview.effect.vibe";
-import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
+import { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useRecent } from "../../gen/app__files__recent.react.ts";
 import { Machine as ScannerMachine } from "../../gen/app__files__scan.effect.vibe";
 import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { canStart as canStartScanner, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { useMachine as usePreview } from "../../gen/app__files__preview.react.ts";
-import { showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
+import { loaded, showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
 import { listedPreviewKind, Opened, viewListedPreview, type ListedPreviewKind } from "./preview.vibe";
 import { listedPreviewDrawn, Preview, RecentFiles } from "./Preview.tsx";
 import { Trash, Undo } from "./Trash.tsx";
@@ -115,7 +115,7 @@ function summaryOf(runtime: FilesProps["runtime"], item: Item, showFolder: boole
   return [sized(item.bytes), changedOn(item.revision, today), Option.getOrUndefined(folder)].filter(Boolean).join(" · ");
 }
 
-const previewCovers = (preview: PreviewState | undefined) => preview !== undefined && showingPreview(preview);
+const previewItem = (preview: PreviewState | undefined) => preview !== undefined && showingPreview(preview) ? preview.item : 0;
 
 /** The start of the day `at` falls on: what the list's dates count from, which moves once a day. */
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
@@ -185,6 +185,7 @@ const openTopEvent = { type: "openTop" } as const;
 const emptySelectionLayer = "files-selection-empty";
 const singleSelectionLayer = "files-selection-single";
 const selectedDetailsLayer = "files-selection-details";
+const trashMoveLayer = "files-trash-move-review";
 const selectedDetailsDialog = `[role='dialog'][data-alpha-thin-layer='${selectedDetailsLayer}']`;
 const destinationLayers = { copy: "files-copy-to", move: "files-move-to" } as const;
 const shareLayer = "files-share";
@@ -1038,7 +1039,8 @@ export function Files({ runtime, alpha }: FilesProps) {
   const standalone = useStandaloneAppSurface();
   const { state, cause, can, send } = useMachine(runtime);
   const scan = useScan(runtime);
-  const previewing = usePreview(runtime, previewCovers).state;
+  const preview = usePreview(runtime, previewItem).state ?? 0;
+  const previewing = preview > 0;
   const [filtering, setFiltering] = useState(false);
   const scanReturnRef = useRef<ScanLibraryReturn | undefined>(undefined);
   const firstBack = <AppBack alpha={alpha} firstPage />;
@@ -1068,7 +1070,7 @@ export function Files({ runtime, alpha }: FilesProps) {
     return <><Trash runtime={runtime} onBack={owner(closeTrashEvent) ? () => tell(closeTrashEvent) : undefined}
       bindBack={backVisit === undefined ? undefined : (ticket) => bindTrash(backVisit, { kind: "return", ticket })} />{scanner}</>;
   }
-  return <FilesBrowser runtime={runtime} alpha={alpha} state={state} shown={shown} scan={scan} previewing={previewing}
+  return <FilesBrowser runtime={runtime} alpha={alpha} state={state} shown={shown} scan={scan} preview={preview}
     filtering={filtering} setFiltering={setFiltering} firstBack={firstBack} scanner={scanner} scanReturn={scanReturnRef} frame={frame}
     can={can} send={send} owner={owner} tell={tell} bindTrash={bindTrash} />;
 }
@@ -1128,7 +1130,7 @@ type FilesBrowserProps = {
   readonly state: FilesState;
   readonly shown: ReturnType<typeof browse>;
   readonly scan: ReturnType<typeof useScan>;
-  readonly previewing: boolean | undefined;
+  readonly preview: number;
   readonly filtering: boolean;
   readonly setFiltering: (value: boolean) => void;
   readonly firstBack: ReactNode;
@@ -1316,7 +1318,9 @@ function createFilesDestinationControls(input: {
   return { closeDestination, destinationChooser, shareClose };
 }
 
-function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filtering, setFiltering, firstBack, scanner, scanReturn, frame, can, send, owner, tell, bindTrash }: FilesBrowserProps) {
+function FilesBrowser({ runtime, alpha, state, shown, scan, preview, filtering, setFiltering, firstBack, scanner, scanReturn, frame, can, send, owner, tell, bindTrash }: FilesBrowserProps) {
+  const previewing = preview > 0;
+  const keep = { type: "keepFiles", preview } as const;
   const standalone = useStandaloneAppSurface();
   const recent = useRecent(runtime);
   const [naming, setNaming] = useState<Naming | undefined>(undefined);
@@ -1435,6 +1439,8 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const emptySelectionVisit = choosing ? emptyFolderVisit : undefined;
   const cancelSelectionVisit = selectionVisit ?? emptySelectionVisit;
   const markedLayer = state.picked.length === 1 ? singleSelectionLayer : "files-selection";
+  const keepSelection = standalone && state.deleting.showing && owner({ type: "confirmDelete" }) && !filtering && !activeNaming
+    ? trashCancellation({ runtime, state, libraryRef, markedLayer, picked, keep }) : undefined;
   const selectionLayer = emptySelectionVisit !== undefined ? emptySelectionLayer : selectionVisit !== undefined ? markedLayer : "files-library";
   const selectAllVisit = !state.partial && !state.handed && state.trail.length > 1 && state.items.length > state.picked.length
     ? cancelSelectionVisit : undefined;
@@ -1543,6 +1549,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
         )}
       </div>
       <FileLayers runtime={runtime} state={state} destination={destination} destinationChooser={destinationChooser} closeDestination={closeDestination}
+        keepSelection={keepSelection} keep={keep}
         onMoved={() => setDestination("move")} picked={picked} naming={activeNaming}
         namingBack={activeNaming?.work === "Rename" && markedVisit !== undefined ? markedLayer : "files-library"}
         selectedDetailsClose={closeDetailsVisit === undefined ? undefined : { dialog: selectedDetailsRef, button: bindCloseDetails }}
@@ -1637,7 +1644,62 @@ function FilesHome({ state, label, owner, tell, refresh, navigationRef, openTras
   </>;
 }
 
+function trashCancellation({ runtime, state, libraryRef, markedLayer, picked, keep }: Pick<FilesBrowserProps, "runtime" | "state"> & Pick<FileLayersProps, "keep"> & {
+  readonly libraryRef: RefObject<HTMLDivElement | null>;
+  readonly markedLayer: string;
+  readonly picked: readonly Item[];
+}): ComponentProps<typeof FilesCard>["thinReadOnlyCancel"] {
+  const library = libraryRef.current;
+  const readViewer = () => runtime.runSync(Effect.flatMap(PreviewMachine, (machine) => machine.get()));
+  const viewer = readViewer();
+  const preview = showingPreview(viewer);
+  if (!library || previewItem(viewer) !== keep.preview || !preview && selectedFolderVisit(step(state, keep, "Owner").state) === undefined) return undefined;
+  const readShown = () => runtime.runSync(Effect.flatMap(RecentMachine, (machine) => machine.get())).shown;
+  const shown = readShown();
+  const readGrant = () => Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(shown.grant))));
+  const file = preview ? readGrant() : undefined;
+  if (preview && (!loaded(viewer) || viewer.secret || picked.length !== 1 || picked[0]?.id !== viewer.item
+    || picked[0].revision !== viewer.revision || shown.origin !== "InFolder" || shown.key !== viewer.item
+    || file?.key !== viewer.item || file.revision !== viewer.revision)) return undefined;
+  const destination = !preview ? markedLayer : viewer.kind !== "Media" ? "files-preview"
+    : file?.mimeType.startsWith("audio/") ? "files-preview-audio" : "files-preview-video";
+  const unchanged = (latest: FilesState) => libraryRef.current === library && library.isConnected
+    && latest.listing === state.listing && latest.items === state.items
+    && readViewer() === viewer && (!preview || readShown() === shown && readGrant() === file);
+  const capture = (button: HTMLButtonElement) => {
+    const question = button.closest(`[role="dialog"][data-alpha-thin-layer="${trashMoveLayer}"]`);
+    const current = (latest: FilesState) => latest.deleting === state.deleting && latest.picked === state.picked && unchanged(latest)
+      && seeScreen(button.ownerDocument)?.root === question;
+    if (!question || !current(readFilesState(runtime))) return undefined;
+    const arrived = (anchor: Element) => {
+      const after = readFilesState(runtime);
+      return !question.isConnected && !after.deleting.showing && unchanged(after)
+        && (preview ? after.picked.length === 0 && anchor.matches('[data-alpha-subview="files-preview"]') && library.parentElement?.contains(anchor) === true
+          : after.picked === state.picked && anchor === library);
+    };
+    return { current, arrived };
+  };
+  return {
+    destination,
+    ref: (button) => button ? thinScreenDestination(button, () => capture(button)?.arrived, state.deleting, "local-draft") : undefined,
+    press: (button) => {
+      const press = capture(button);
+      if (!press) {
+        reportScreenPress(button, Promise.resolve(false));
+        return;
+      }
+      const answer = runtime.runPromiseExit(Effect.flatMap(Machine, (machine) => machine.send(keep, From.owner, press.current)));
+      reportScreenPress(button, answer.then((exit) => Exit.isSuccess(exit) ? () => {
+        const root = seeScreen(button.ownerDocument)?.root;
+        return root !== undefined && press.arrived(root);
+      } : false));
+    },
+  };
+}
+
 type FileLayersProps = {
+  readonly keep: Extract<FilesEvent, { type: "keepFiles" }>;
+  readonly keepSelection: ComponentProps<typeof FilesCard>["thinReadOnlyCancel"];
   readonly state: FilesState;
   /** Whether the destination sheet moves or copies, as the selection bar's Move or Copy opened it. */
   readonly destination: "move" | "copy";
@@ -1669,7 +1731,8 @@ function seesDetails(dialog: Element): boolean {
   return dialog.querySelector('dl[aria-label="Details"]') !== null;
 }
 
-function FileLayers({ runtime, state, destination, destinationChooser, closeDestination, onMoved, picked, naming, namingBack, selectedDetailsClose, closeDetails, shareClose, setNaming, owner, tell, label, location }: FileLayersProps & Pick<FilesProps, "runtime">) {
+function FileLayers({ runtime, state, destination, destinationChooser, closeDestination, onMoved, picked, naming, namingBack, selectedDetailsClose, closeDetails, shareClose, setNaming, owner, tell, label, location, keepSelection, keep }: FileLayersProps & Pick<FilesProps, "runtime">) {
+  const standalone = useStandaloneAppSurface();
   const [details] = detailed(state);
   const { change } = state;
   const parent = naming?.destination;
@@ -1749,12 +1812,15 @@ function FileLayers({ runtime, state, destination, destinationChooser, closeDest
     <>
       <FilesCard
         open={state.deleting.showing}
-        screen="asks"
+        screen={keepSelection ? "reviewed" : standalone ? "withheld" : "asks"}
+        readOnlyScreen={keepSelection ? { label: "Move to Trash" } : undefined}
+        thinReadOnlyLayer={keepSelection ? trashMoveLayer : undefined}
+        thinReadOnlyCancel={keepSelection}
         consequence="destructive"
-        onOpenChange={(open) => { if (!open && owner({ type: "keepFiles" })) tell({ type: "keepFiles" }); }}
+        onOpenChange={(open) => { if (!open && owner(keep)) tell(keep); }}
         title={`Move ${picked.length === 1 ? `“${picked[0]?.name}”` : `${picked.length} items`} to the Trash?`}
         message={owner({ type: "confirmDelete" }) ? undefined : "What is selected changed"}
-        cancelLabel={owner({ type: "keepFiles" }) ? "Cancel" : undefined}
+        cancelLabel={owner(keep) ? "Cancel" : undefined}
         confirmLabel={owner({ type: "confirmDelete" }) ? "Delete" : undefined}
         onConfirm={() => tell({ type: "confirmDelete" })}
       />
