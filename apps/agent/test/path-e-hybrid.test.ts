@@ -125,12 +125,14 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
   });
 
   it("freezes the ASCII-sorted Layer-0 core tool set, 36 direct device ops, and macOS core parity", () => {
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(32);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(34);
     const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("CLOCK_WORLD");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("MAPS_PLACE");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("NOTES_DELETE");
+    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("NOTES_MOVE");
+    expect(ALPHA_LAYER0_DOMAIN_TOOLS).toContain("NOTES_RESTORE");
     expect(ALPHA_LAYER0_DOMAIN_TOOLS).toEqual(expect.arrayContaining([
       "OWNER_GOALS",
       "OWNER_ROUTINES",
@@ -149,6 +151,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_DELETE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_GET");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_LIST");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_MOVE");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("NOTES_RESTORE");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("OWNER_GOALS");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("OWNER_ROUTINES");
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain("MAPS_PLACE");

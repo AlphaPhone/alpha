@@ -479,12 +479,32 @@ class BrowserStore(
             val port = if (parsed.port in setOf(-1, 443)) "" else ":${parsed.port}"
             return parsed.host.lowercase(java.util.Locale.ROOT) + port
         }
+        fun sameCanonicalSite(requestedOrigin: String, actualOrigin: String): Boolean {
+            if (requestedOrigin == actualOrigin) return true
+            fun splitOrigin(origin: String): Pair<String, String>? {
+                if (origin.startsWith("[")) return null
+                val colon = origin.lastIndexOf(':')
+                val host = if (colon >= 0) origin.substring(0, colon) else origin
+                val port = if (colon >= 0) origin.substring(colon) else ""
+                if ('.' !in host || host.all { it.isDigit() || it == '.' }) return null
+                return host to port
+            }
+            val (reqHost, reqPort) = splitOrigin(requestedOrigin) ?: return false
+            val (actHost, actPort) = splitOrigin(actualOrigin) ?: return false
+            if (reqPort != actPort) return false
+            val apex = when {
+                actHost == "www.$reqHost" -> reqHost
+                reqHost == "www.$actHost" -> actHost
+                else -> return false
+            }
+            return '.' in apex.trimEnd('.') && !apex.startsWith("www.")
+        }
         val requested = origin(action.url) ?: return
         val shown = origin(tab.url) ?: return
         if (!tab.isSecure || !tab.committed || tab.isLoading || tab.pageTextSensitive || tab.errorMessage != null) return
 
         val engine = _uiState.value.searchEngine
-        val fallback = form == null && field == null && requested == shown
+        val fallback = form == null && field == null && sameCanonicalSite(requested, shown)
         val words = if (fallback) "$query $requested" else query
         val destination = when {
             fallback -> engine.buildSearchUrl(words)
@@ -509,7 +529,7 @@ class BrowserStore(
                 !current.isLoading && !current.pageTextSensitive && current.errorMessage == null
             ) navigateActiveTab(destination, BrowserNavAction.AgentSearch(request.owner))
         }
-        if (requested == recipient) search()
+        if (sameCanonicalSite(requested, recipient)) search()
         else if (isCurrentSearch(tabId, seq)) reviewRedirect(requested, recipient, words, ::search)
     }
 

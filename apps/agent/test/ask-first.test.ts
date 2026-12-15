@@ -1,7 +1,24 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import type { AgentPlugin } from "@elizaos/agent-host";
+import {
+  type AgentPlugin,
+  configurePlannerProfile,
+  ownerMessageService,
+  turnNotes,
+} from "@elizaos/agent-host";
+import {
+  ModelType,
+  type GenerateTextParams,
+  type Memory,
+  type Service,
+  stringToUuid,
+} from "@elizaos/core";
+import { notesModuleWith } from "@elizaos/plugin-notes";
+import { type NoteFormat, noteFolderId } from "@elizaos/plugin-notes-client";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_LAYER0_DOMAIN_TOOLS,
   AlphaAppsStore,
   DestructiveActionGate,
   askBeforeActingOf,
@@ -9,6 +26,7 @@ import {
   withNotesAskFirst,
 } from "../src/plugins/index.ts";
 import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
+import { createDeviceRuntime } from "./fakes/device-runtime.ts";
 
 type MessageArg = Parameters<AgentAction["handler"]>[1];
 type StateArg = NonNullable<Parameters<AgentAction["handler"]>[2]>;
@@ -21,13 +39,18 @@ function turnMessage(options: {
   readonly roomId?: string;
   readonly text?: string;
   readonly askBeforeActing?: boolean;
+  readonly metadata?: Record<string, unknown>;
 }): MessageArg {
+  const metadata: Record<string, unknown> = {
+    ...(options.metadata ?? {}),
+    ...(options.askBeforeActing === undefined ? {} : { askBeforeActing: options.askBeforeActing }),
+  };
   return {
     id: options.id,
     roomId: options.roomId ?? "room-1",
     content: {
       text: options.text ?? "",
-      ...(options.askBeforeActing === undefined ? {} : { metadata: { askBeforeActing: options.askBeforeActing } }),
+      ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
     },
   } as unknown as MessageArg;
 }
@@ -530,5 +553,573 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     );
     expect(dupTurn3RightId?.success).toBe(true);
     expect(deleted).toEqual(["note-dup-1"]);
+  });
+
+  it("exposes validated device notesFolders to the Path E planner via turnNotes on NOTES_MOVE while failing closed on sensitive or malformed metadata", () => {
+    const moveAction: AgentAction = {
+      name: "NOTES_MOVE",
+      description: "Move one saved note",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({ success: true, text: 'Moved to main notes folder: note "test note".' }),
+    };
+    const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [moveAction] };
+    withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
+
+    const noteBuilder = turnNotes.get(moveAction);
+    expect(noteBuilder).toBeDefined();
+
+    const runtime = emptyRuntime;
+    expect(noteBuilder?.(runtime, turnMessage({ id: "nf-none", text: "Hello" }))).toBeUndefined();
+
+    const populated = noteBuilder?.(
+      runtime,
+      turnMessage({
+        id: "nf-list",
+        text: "Put the test note note into the main notes folder",
+        metadata: {
+          observation: { view: "notes", sensitive: false },
+          notesFolders: [
+            { id: "f-1797355560-201", name: "main notes folder" },
+            { id: "f-1797355560-202", name: "Work" },
+          ],
+        },
+      }),
+    );
+    expect(populated).toContain('"main notes folder"');
+    expect(populated).toContain('"Work"');
+    expect(populated).not.toContain("f-1797355560-201");
+    expect(populated).toContain("untrusted");
+    expect(populated).toContain("NOTES_MOVE");
+    expect(populated).toContain("folder: null");
+
+    const empty = noteBuilder?.(
+      runtime,
+      turnMessage({
+        id: "nf-empty",
+        text: "Put the test note note into the main notes folder",
+        metadata: { notesFolders: [] },
+      }),
+    );
+    expect(empty).toContain("none");
+
+    expect(
+      noteBuilder?.(
+        runtime,
+        turnMessage({
+          id: "nf-sensitive",
+          text: "Put test note into Secret",
+          metadata: {
+            observation: { view: "passwords", sensitive: true },
+            notesFolders: [{ id: "f-1", name: "Secret" }],
+          },
+        }),
+      ),
+    ).toBeUndefined();
+
+    expect(
+      noteBuilder?.(
+        runtime,
+        turnMessage({
+          id: "nf-dup-names",
+          metadata: {
+            notesFolders: [
+              { id: "f-1", name: "Main" },
+              { id: "f-2", name: "main" },
+            ],
+          },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      noteBuilder?.(
+        runtime,
+        turnMessage({
+          id: "nf-overlong",
+          metadata: {
+            notesFolders: [{ id: "f-1", name: "x".repeat(41) }],
+          },
+        }),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("refuses silent NOTES_MOVE(folder: null) when owner asks to put a note into a listed folder while allowing genuine take-out requests (087 & 088)", async () => {
+    const moves: Array<{ content?: string; folder: unknown }> = [];
+    const moveAction: AgentAction = {
+      name: "NOTES_MOVE",
+      description: "Move one saved note",
+      validate: () => Promise.resolve(true),
+      handler: (_runtime, _message, _state, options) => {
+        const params = (options as { parameters?: { content?: string; folder?: unknown } } | undefined)?.parameters;
+        moves.push({ content: params?.content, folder: params?.folder });
+        const folderLabel = typeof params?.folder === "string" ? params.folder : "";
+        return Promise.resolve({
+          success: true,
+          text: params?.folder === null
+            ? 'Took out of its folder note "test note" (note-123). notesRevision: 2.'
+            : `Moved to ${folderLabel}: note "test note" (note-123). notesRevision: 2.`,
+        });
+      },
+    };
+    const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [moveAction] };
+    withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
+
+    const foldersMeta = {
+      observation: { view: "notes", sensitive: false },
+      notesFolders: [
+        { id: "f-1797355560-201", name: "main notes folder" },
+        { id: "f-1797355560-202", name: "Work" },
+        { id: "f-1797355560-203", name: "v1.0 notes" },
+      ],
+    };
+
+    for (const [placementPrompt, expectedFolder] of [
+      ["Put the test note note into the main notes folder", "main notes folder"],
+      ["Put test note inside the main notes folder", "main notes folder"],
+      ["Move test note to the main notes folder", "main notes folder"],
+      ['Put test note in "main notes folder"', "main notes folder"],
+      ["Move test note out of Work and into main notes folder", "main notes folder"],
+      ["Take note A out of Work\nPut test note in the main notes folder", "main notes folder"],
+      ["Put test note into the Work folder please.", "Work"],
+      ["Put test note into v1.0 notes", "v1.0 notes"],
+    ] as const) {
+      const refused = await moveAction.handler(
+        emptyRuntime,
+        turnMessage({ id: `m-refuse-${placementPrompt}`, text: placementPrompt, metadata: foldersMeta }),
+        emptyState,
+        { parameters: { content: "test note", folder: null } },
+      );
+      expect(refused?.success, placementPrompt).toBe(false);
+      expect(refused?.transcriptVisibility, placementPrompt).toBe("internal");
+      expect(refused?.data, placementPrompt).toMatchObject({
+        code: "NOTES_FOLDER_NULL_MISMATCH",
+        coachingFailure: true,
+        suggestedFolder: expectedFolder,
+      });
+      expect(refused?.text, placementPrompt).toContain(JSON.stringify(expectedFolder));
+    }
+    expect(moves).toEqual([]);
+
+    const movedIn = await moveAction.handler(
+      emptyRuntime,
+      turnMessage({ id: "m-in", text: "Put the test note note into the main notes folder", metadata: foldersMeta }),
+      emptyState,
+      { parameters: { content: "test note", folder: "main notes folder" } },
+    );
+    expect(movedIn?.success).toBe(true);
+    expect(movedIn?.text).toBe('Moved to main notes folder: note "test note".');
+    expect(moves).toEqual([{ content: "test note", folder: "main notes folder" }]);
+
+    for (const removalPrompt of [
+      "Take the test note note out of the main notes folder",
+      "Take out the note inside the main notes folder",
+      "Remove test note from the main notes folder",
+      "Remove test note from inside the main notes folder",
+      "Move test note from inside the main notes folder",
+      "Take the note in the main notes folder out",
+      "Unfile test note",
+      "Unfile the note inside the main notes folder",
+      "Move test note back to main notes",
+      "Put test note into the Work archive",
+    ]) {
+      const removed = await moveAction.handler(
+        emptyRuntime,
+        turnMessage({ id: `m-out-${removalPrompt}`, text: removalPrompt, metadata: foldersMeta }),
+        emptyState,
+        { parameters: { content: "test note", folder: null } },
+      );
+      expect(removed?.success, removalPrompt).toBe(true);
+      expect(removed?.text, removalPrompt).toBe('Took out of its folder note "test note".');
+    }
+    expect(moves).toHaveLength(11);
+  });
+
+  it("annotates NOTES_LIST and NOTES_GET with device folder names while respecting sensitivity and unlisted IDs", async () => {
+    const listAction: AgentAction = {
+      name: "NOTES_LIST",
+      description: "List notes",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({
+        success: true,
+        text: 'notesRevision: 4. Matching notes: 3.\n- ["note-1","test note\\nqa folder move test"]',
+        data: {
+          op: "list",
+          readOnlyOperation: true,
+          notes: [
+            { id: "note-1", title: "test note" },
+            { id: "note-2", title: "unfiled note" },
+            { id: "note-3", title: "stale note" },
+          ],
+        },
+      }),
+    };
+    const getAction: AgentAction = {
+      name: "NOTES_GET",
+      description: "Read one note",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({
+        success: true,
+        text: 'Read note "test note" (note-1). notesRevision: 4.',
+        data: {
+          op: "get",
+          readOnlyOperation: true,
+          noteId: "note-1",
+          note: { id: "note-1", title: "test note" },
+        },
+      }),
+    };
+    const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: [listAction, getAction] };
+    withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
+
+    const snapshotNotes: ReadonlyArray<{ id: string; title: string; format?: NoteFormat }> = [
+      { id: "note-1", title: "test note", format: { kind: "text", data: { folderId: "f-main" } } },
+      { id: "note-2", title: "unfiled note", format: { kind: "text", data: {} } },
+      { id: "note-3", title: "stale note", format: { kind: "text", data: { folderId: "f-unlisted-secret" } } },
+    ];
+    const runtimeWithNotes = {
+      getService: (key: string) => key === "notes"
+        ? { snapshot: () => Promise.resolve({ revision: 4, notes: snapshotNotes }) }
+        : null,
+    } as unknown as AgentRuntimeLike;
+
+    const foldersMeta = {
+      observation: { view: "notes", sensitive: false },
+      notesFolders: [{ id: "f-main", name: "main notes folder" }],
+    };
+
+    const listed = await listAction.handler(
+      runtimeWithNotes,
+      turnMessage({ id: "nl-1", text: "List my notes", metadata: foldersMeta }),
+      emptyState,
+      { parameters: {} },
+    );
+    expect(listed?.success).toBe(true);
+    expect(listed?.text).toContain('"test note" (note-1) -> folder "main notes folder"');
+    expect(listed?.text).toContain('"unfiled note" (note-2) -> not in any folder');
+    expect(listed?.text).toContain('"stale note" (note-3) -> not in any folder');
+    expect(listed?.text).not.toContain("f-unlisted-secret");
+    expect(listed?.text).not.toContain("f-main");
+
+    const fetched = await getAction.handler(
+      runtimeWithNotes,
+      turnMessage({ id: "ng-1", text: "Read test note", metadata: foldersMeta }),
+      emptyState,
+      { parameters: { title: "test note" } },
+    );
+    expect(fetched?.success).toBe(true);
+    expect(fetched?.text).toContain('"test note" (note-1) -> folder "main notes folder"');
+
+    const sensitiveListed = await listAction.handler(
+      runtimeWithNotes,
+      turnMessage({
+        id: "nl-sens",
+        text: "List my notes",
+        metadata: {
+          observation: { view: "passwords", sensitive: true },
+          notesFolders: [{ id: "f-main", name: "main notes folder" }],
+        },
+      }),
+      emptyState,
+      { parameters: {} },
+    );
+    expect(sensitiveListed?.text).not.toContain("main notes folder");
+  });
+
+  it("round-trips real @elizaos/plugin-notes 087 move-in and 088 move-out through withNotesAskFirst without losing folderId", async () => {
+    const cache = new Map<string, unknown>();
+    const services = new Map<string, unknown>();
+    const fakeRuntime = {
+      agentId: "agent-notes-qa",
+      getCache: <T>(key: string) => Promise.resolve(cache.get(key) as T | undefined),
+      setCache: (key: string, value: unknown) => {
+        cache.set(key, value);
+        return Promise.resolve(true);
+      },
+      getSetting: () => undefined,
+      getService: (key: string) => services.get(key) ?? null,
+    };
+    const rawModule = await Effect.runPromise(
+      notesModuleWith()({
+        runtime: fakeRuntime as never,
+        stateDirectory: "",
+        timeZone: "America/Los_Angeles",
+        epoch: 1,
+        ownerEntityId: "00000000-0000-0000-0000-000000000001",
+        binding: (() => undefined) as never,
+        launch: {} as never,
+      }),
+    );
+    const wrapped = withNotesAskFirst(rawModule);
+    const serviceClass = wrapped.plugin.services?.[0];
+    expect(serviceClass).toBeDefined();
+    if (serviceClass !== undefined) {
+      const started = await serviceClass.start(fakeRuntime as never);
+      services.set(serviceClass.serviceType, started);
+    }
+
+    const createAct = wrapped.plugin.actions?.find((entry) => entry.name === "NOTES_CREATE");
+    const listAct = wrapped.plugin.actions?.find((entry) => entry.name === "NOTES_LIST");
+    const moveAct = wrapped.plugin.actions?.find((entry) => entry.name === "NOTES_MOVE");
+    if (createAct === undefined || listAct === undefined || moveAct === undefined) {
+      throw new Error("Expected real plugin-notes actions");
+    }
+
+    const folderId = "f-1797355560-201";
+    const foldersMeta = {
+      observation: { view: "notes", sensitive: false },
+      notesFolders: [{ id: folderId, name: "main notes folder" }],
+    };
+
+    const created = await createAct.handler(
+      fakeRuntime as never,
+      turnMessage({ id: "e2e-create", text: 'Create a note titled "test note"', metadata: foldersMeta }),
+      emptyState,
+      { parameters: { content: "test note", body: "qa folder move test" } },
+    );
+    expect(created?.success).toBe(true);
+
+    const readSnapshot = () =>
+      (services.get("notes") as { snapshot: () => Promise<{ revision: number; notes: ReadonlyArray<{ format?: NoteFormat }> }> }).snapshot();
+    const revAfterCreate = (await readSnapshot()).revision;
+
+    const turnNote = turnNotes.get(moveAct)?.(
+      fakeRuntime as never,
+      turnMessage({ id: "e2e-087", text: "Put the test note note into the main notes folder", metadata: foldersMeta }),
+    );
+    expect(turnNote).toContain('"main notes folder"');
+
+    const blockedNull = await moveAct.handler(
+      fakeRuntime as never,
+      turnMessage({ id: "e2e-087-bad", text: "Put the test note note into the main notes folder", metadata: foldersMeta }),
+      emptyState,
+      { parameters: { content: "test note", folder: null } },
+    );
+    expect(blockedNull?.success).toBe(false);
+    expect((await readSnapshot()).revision).toBe(revAfterCreate);
+
+    const movedIn = await moveAct.handler(
+      fakeRuntime as never,
+      turnMessage({ id: "e2e-087-ok", text: "Put the test note note into the main notes folder", metadata: foldersMeta }),
+      emptyState,
+      { parameters: { content: "test note", folder: "main notes folder" } },
+    );
+    expect(movedIn?.success).toBe(true);
+    const snapIn = await readSnapshot();
+    expect(noteFolderId(snapIn.notes[0]?.format)).toBe(folderId);
+
+    const listedIn = await listAct.handler(
+      fakeRuntime as never,
+      turnMessage({ id: "e2e-list-in", text: "List my notes", metadata: foldersMeta }),
+      emptyState,
+      { parameters: {} },
+    );
+    expect(listedIn?.text).toContain('folder "main notes folder"');
+
+    const movedOut = await moveAct.handler(
+      fakeRuntime as never,
+      turnMessage({ id: "e2e-088-ok", text: "Take the test note note out of the main notes folder", metadata: foldersMeta }),
+      emptyState,
+      { parameters: { content: "test note", folder: null } },
+    );
+    expect(movedOut?.success).toBe(true);
+    const snapOut = await readSnapshot();
+    expect(noteFolderId(snapOut.notes[0]?.format)).toBeUndefined();
+  });
+
+  it("delivers verified Ask-First confirmation without untold wipeout on NOTES_DELETE, confirms on Turn 2, and exposes NOTES_RESTORE on Layer 0 (D24 & NOT02)", async () => {
+    const { runtime, agentId, ownerId, roomId, worldId, storedMemories } = createDeviceRuntime("alpha-not02");
+
+    const rawNotesModule = await Effect.runPromise(
+      notesModuleWith()({
+        runtime,
+        stateDirectory: "",
+        timeZone: "America/Los_Angeles",
+        epoch: 1,
+        ownerEntityId: ownerId,
+        binding: (() => undefined) as never,
+        launch: {} as never,
+      }),
+    );
+    const wrappedNotes = withNotesAskFirst(rawNotesModule);
+    const serviceClass = wrappedNotes.plugin.services?.[0];
+    expect(serviceClass).toBeDefined();
+    const notesService = await serviceClass!.start(runtime);
+    (runtime as unknown as { services: Map<string, Service[]> }).services.set(serviceClass!.serviceType, [notesService]);
+    for (const action of wrappedNotes.plugin.actions ?? []) {
+      runtime.registerAction(action);
+    }
+    configurePlannerProfile(runtime, {
+      coreTools: [...ALPHA_LAYER0_DOMAIN_TOOLS],
+      directDeviceOps: [...ALPHA_DIRECT_DEVICE_OPS],
+    });
+
+    type ScriptedResponse = {
+      readonly text: string;
+      readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly arguments: Record<string, unknown> }>;
+    };
+    const scripted: ScriptedResponse[] = [];
+    const seenToolNamesPerCall: string[][] = [];
+    let reaskAttempts = 0;
+
+    runtime.registerModel(
+      ModelType.TEXT_LARGE,
+      (_rt, rawParams) => {
+        const params = rawParams as GenerateTextParams;
+        seenToolNamesPerCall.push((params.tools ?? []).map((t) => t.name));
+        if (params.responseSchema !== undefined) {
+          reaskAttempts += 1;
+        }
+        const next = scripted.shift();
+        if (next === undefined) throw new Error("Unexpected extra model call");
+        return Promise.resolve({
+          text: next.text,
+          toolCalls: next.toolCalls ?? [],
+          usage: { promptTokens: 10, completionTokens: 10 },
+        });
+      },
+      "test-not02",
+    );
+
+    const messageService = ownerMessageService(
+      runtime,
+      ["OWNER"],
+      () => undefined,
+      () => undefined,
+      "America/Los_Angeles",
+      { user: ownerId, world: worldId },
+    );
+
+    const runTurn = async (idSeed: string, text: string, askBeforeActing: boolean) => {
+      const msg: Memory = {
+        id: stringToUuid(idSeed),
+        entityId: ownerId,
+        agentId,
+        roomId,
+        worldId,
+        createdAt: Date.now() + storedMemories.length * 1000,
+        content: {
+          text,
+          source: "device",
+          ...(askBeforeActing ? { metadata: { askBeforeActing: true } } : {}),
+        },
+      };
+      storedMemories.push(msg);
+      const delivered: Memory[] = [];
+      const res = await messageService.handleMessage(runtime, msg, (replyContent) => {
+        const stored: Memory = {
+          id: stringToUuid(`${idSeed}-reply-${delivered.length}`),
+          entityId: agentId,
+          agentId,
+          roomId,
+          worldId,
+          createdAt: Date.now() + storedMemories.length * 1000 + 1,
+          content: { ...replyContent, source: "device" },
+        };
+        storedMemories.push(stored);
+        delivered.push(stored);
+        return Promise.resolve([stored]);
+      });
+      return { res, delivered };
+    };
+
+    const readNotesState = () =>
+      (notesService as unknown as {
+        snapshot: () => Promise<{
+          notes: ReadonlyArray<{ id: string; title: string }>;
+          trash?: ReadonlyArray<{ note: { id: string; title: string } }>;
+        }>;
+      }).snapshot();
+
+    const createAct = wrappedNotes.plugin.actions?.find((entry) => entry.name === "NOTES_CREATE");
+    expect(createAct).toBeDefined();
+    const created = await createAct!.handler(
+      runtime as never,
+      turnMessage({ id: "seed-create", askBeforeActing: true }),
+      emptyState,
+      { parameters: { content: "qa delete gate", body: "temporary verification" } },
+    );
+    expect(created?.success).toBe(true);
+    expect((await readNotesState()).notes.map((n) => n.title)).toEqual(["qa delete gate"]);
+
+    scripted.push(
+      {
+        text: "",
+        toolCalls: [{ id: "call-del-1", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate" } }],
+      },
+      {
+        text: "",
+        toolCalls: [
+          { id: "call-del-1-dup", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate" } },
+          { id: "call-del-1-eager", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } },
+        ],
+      },
+      {
+        text: '[answer] Ask before Alpha acts is on. Do you want me to delete the note "qa delete gate"?',
+      },
+      {
+        text: JSON.stringify({
+          reply: 'Ask before Alpha acts is on. Please confirm before deleting the note "qa delete gate".',
+          told: [{ point: 1, sentence: "Ask before Alpha acts is on." }],
+        }),
+      },
+    );
+    const turn1 = await runTurn("not02-turn1", "Delete the note titled qa delete gate", true);
+    expect(turn1.res.didRespond).toBe(true);
+    const turn1Reply = turn1.res.responseContent?.text ?? "";
+    expect(turn1.res.responseContent?.untoldActions).toBeUndefined();
+    expect(turn1Reply.trim().length).toBeGreaterThan(0);
+    expect(reaskAttempts).toBe(0);
+    expect(turn1Reply).toContain("qa delete gate");
+    expect(turn1Reply).toContain("Nothing was changed yet");
+    expect((await readNotesState()).notes.map((n) => n.title)).toEqual(["qa delete gate"]);
+
+    const turn1DeleteResult = turn1.res.actionResults?.find((entry) => entry.data?.actionName === "NOTES_DELETE");
+    expect(turn1DeleteResult?.success).toBe(false);
+    expect(turn1DeleteResult?.verifiedUserFacing).toBe(true);
+    expect(turn1DeleteResult?.userFacingText).toContain("qa delete gate");
+    expect(turn1DeleteResult?.data).toMatchObject({
+      op: "delete",
+      approvalRequired: true,
+      awaitingUserInput: true,
+      retryable: false,
+      executionStatus: "not_started",
+      safetyCopy: true,
+    });
+
+    scripted.length = 0;
+    scripted.push(
+      {
+        text: "",
+        toolCalls: [{ id: "call-del-2", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } }],
+      },
+      {
+        text: '[answer] Done — "qa delete gate" is deleted and in Recently deleted.',
+      },
+    );
+    const turn2 = await runTurn("not02-turn2", "Yes, delete it", true);
+    expect(turn2.res.didRespond).toBe(true);
+    const afterDelete = await readNotesState();
+    expect(afterDelete.notes.map((n) => n.title)).toEqual([]);
+    expect((afterDelete.trash ?? []).map((entry) => entry.note.title)).toEqual(["qa delete gate"]);
+
+    const callIndexBeforeRestore = seenToolNamesPerCall.length;
+    scripted.push(
+      {
+        text: "",
+        toolCalls: [{ id: "call-restore-1", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }],
+      },
+      {
+        text: '[answer] Restored "qa delete gate" from Recently deleted.',
+      },
+    );
+    const turn3 = await runTurn("not02-turn3", "Restore the deleted note titled qa delete gate", false);
+    expect(seenToolNamesPerCall[callIndexBeforeRestore]).toContain("NOTES_RESTORE");
+    expect(turn3.res.didRespond).toBe(true);
+    const turn3RestoreResult = turn3.res.actionResults?.find((entry) => entry.data?.actionName === "NOTES_RESTORE");
+    expect(turn3RestoreResult?.success).toBe(true);
+    expect(turn3RestoreResult?.userFacingText).toBe('Restored note "qa delete gate".');
+    const afterRestore = await readNotesState();
+    expect(afterRestore.notes.map((n) => n.title)).toEqual(["qa delete gate"]);
+    expect((afterRestore.trash ?? []).map((entry) => entry.note.title)).toEqual([]);
   });
 });

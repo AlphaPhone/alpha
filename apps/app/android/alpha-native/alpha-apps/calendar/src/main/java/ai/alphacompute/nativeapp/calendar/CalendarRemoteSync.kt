@@ -22,6 +22,11 @@ import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -314,6 +319,21 @@ class BinderCalendarRemoteSyncClient(
         }
     }
 
+    private data class CloudSnapshotPart(
+        val ready: Boolean,
+        val connected: Boolean = false,
+        val email: String? = null,
+        val incomplete: Boolean = false,
+        val feeds: List<Pair<CloudGoogleAccountSummary, CalendarSyncJsonParser.Feed>> = emptyList(),
+    )
+
+    private data class RemoteFetchBatch(
+        val reminders: List<CalendarReminder>?,
+        val feedResp: ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame?,
+        val calResp: ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame?,
+        val cloud: CloudSnapshotPart,
+    )
+
     override suspend fun fetchRemoteSnapshot(
         windowStartMs: Long,
         windowEndMs: Long,
@@ -321,37 +341,149 @@ class BinderCalendarRemoteSyncClient(
     ): CalendarRemoteSnapshot {
         val timeMin = Instant.ofEpochMilli(windowStartMs).toString()
         val timeMax = Instant.ofEpochMilli(windowEndMs).toString()
+        val agentActive = agentLive || agentProbe.isConnected
+        val from = Instant.ofEpochMilli(windowStartMs).atZone(zone).toLocalDate()
+        val until = Instant.ofEpochMilli(windowEndMs).atZone(zone).toLocalDate()
+        val days = if (agentActive) CalendarReminderDays.path(from, until) else null
+        val encodedMin = urlEncode(timeMin)
+        val encodedMax = urlEncode(timeMax)
+        val encodedTz = urlEncode(zone.id)
+
+        val batch = coroutineScope {
+            fun <T> launchCall(block: suspend () -> T): Deferred<T> {
+                val job = async(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        block()
+                    } catch (cancelled: CancellationException) {
+                        this@coroutineScope.cancel(cancelled)
+                        throw cancelled
+                    }
+                }
+                if (job.isCancelled) coroutineContext.ensureActive()
+                return job
+            }
+
+            val remindersJob = if (days != null) {
+                launchCall {
+                    brokerCall {
+                        agentProbe.request(BrokerRequestFrame(nextCallId("cal-days"), "GET", days))
+                    }?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
+                        ?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
+                }
+            } else null
+
+            val feedJob = if (agentActive) {
+                launchCall {
+                    brokerCall {
+                        agentProbe.request(
+                            BrokerRequestFrame(
+                                callId = nextCallId("cal-feed"),
+                                method = "GET",
+                                path = "${CalendarRemoteRoutes.AGENT_CALENDAR_FEED}?timeMin=$encodedMin&timeMax=$encodedMax&timeZone=$encodedTz",
+                            ),
+                        )
+                    }
+                }
+            } else null
+
+            val calJob = if (agentActive) {
+                launchCall {
+                    brokerCall {
+                        agentProbe.request(
+                            BrokerRequestFrame(
+                                callId = nextCallId("cal-list"),
+                                method = "GET",
+                                path = CalendarRemoteRoutes.AGENT_CALENDAR_LIST,
+                            ),
+                        )
+                    }
+                }
+            } else null
+
+            val cloudJob = launchCall {
+                val cloudReady = cloudProbe.isConnected || cloudProbe.awaitReady()
+                if (!cloudReady) return@launchCall CloudSnapshotPart(ready = false)
+                val accountsResp = brokerCall {
+                    cloudProbe.request(
+                        CloudRequestFrame(
+                            callId = nextCallId("gcloud-accts"),
+                            method = "GET",
+                            path = CalendarRemoteRoutes.CLOUD_GOOGLE_ACCOUNTS,
+                        ),
+                    )
+                }
+                val accountResponse = if (accountsResp?.status == 404) {
+                    brokerCall {
+                        cloudProbe.request(
+                            CloudRequestFrame(
+                                callId = nextCallId("gcloud-status"),
+                                method = "GET",
+                                path = CalendarRemoteRoutes.CLOUD_GOOGLE_STATUS,
+                            ),
+                        )
+                    }
+                } else accountsResp
+                val cloudAccounts = accountResponse?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
+                    ?.let { CalendarSyncJsonParser.readAccountList(it.bodyJson) }
+                var cloudIncomplete = cloudAccounts == null
+                var cloudConnected = false
+                var cloudEmail: String? = null
+                val feeds = mutableListOf<Pair<CloudGoogleAccountSummary, CalendarSyncJsonParser.Feed>>()
+                val queryTargets = cloudAccounts.orEmpty().filter { it.canReadCalendar }.distinctBy { it.grantId }
+                for (account in queryTargets) {
+                    val queryParts = buildList {
+                        if (account.grantId.isNotBlank()) {
+                            add(""""grantId":"${BinderJsonCodec.escape(account.grantId)}"""")
+                        }
+                        add(""""calendarId":"primary"""")
+                        add(""""timeMin":"${BinderJsonCodec.escape(timeMin)}"""")
+                        add(""""timeMax":"${BinderJsonCodec.escape(timeMax)}"""")
+                        add(""""timeZone":"${BinderJsonCodec.escape(zone.id)}"""")
+                    }
+                    val cloudQuery = queryParts.joinToString(prefix = "{", postfix = "}")
+                    val cloudEventsResp = brokerCall {
+                        cloudProbe.request(
+                            CloudRequestFrame(
+                                callId = nextCallId("gcloud-feed"),
+                                method = "GET",
+                                path = CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED,
+                                queryJson = cloudQuery,
+                            ),
+                        )
+                    }
+                    val feed = cloudEventsResp?.takeIf { it.isSuccess && it.errorMessage == null }
+                        ?.let { CalendarSyncJsonParser.readFeed(it.bodyJson, account, it.status) }
+                    if (feed == null || !feed.complete) cloudIncomplete = true
+                    if (feed == null) continue
+                    cloudConnected = true
+                    if (cloudEmail == null) cloudEmail = account.email
+                    feeds += account to feed
+                }
+                CloudSnapshotPart(
+                    ready = true,
+                    connected = cloudConnected,
+                    email = cloudEmail,
+                    incomplete = cloudIncomplete,
+                    feeds = feeds,
+                )
+            }
+
+            RemoteFetchBatch(
+                reminders = remindersJob?.await(),
+                feedResp = feedJob?.await(),
+                calResp = calJob?.await(),
+                cloud = cloudJob.await(),
+            )
+        }
+
         val calendars = mutableListOf<CalendarAccount>()
         val events = mutableListOf<CalendarEvent>()
         var agentConnected = false
-        var cloudConnected = false
-        var cloudEmail: String? = null
         var incomplete = false
-        var reminders: List<CalendarReminder>? = null
+        val reminders = batch.reminders
 
-        if (agentLive || agentProbe.isConnected) {
-            val from = Instant.ofEpochMilli(windowStartMs).atZone(zone).toLocalDate()
-            val until = Instant.ofEpochMilli(windowEndMs).atZone(zone).toLocalDate()
-            val days = CalendarReminderDays.path(from, until)
-            if (days != null) {
-                reminders = brokerCall {
-                    agentProbe.request(BrokerRequestFrame(nextCallId("cal-days"), "GET", days))
-                }?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
-                    ?.let { CalendarReminderDays.read(it.bodyJson, from, until) }
-            }
-            val encodedMin = urlEncode(timeMin)
-            val encodedMax = urlEncode(timeMax)
-            val encodedTz = urlEncode(zone.id)
-            val feedResp = brokerCall {
-                agentProbe.request(
-                    BrokerRequestFrame(
-                        callId = nextCallId("cal-feed"),
-                        method = "GET",
-                        path = "${CalendarRemoteRoutes.AGENT_CALENDAR_FEED}?timeMin=$encodedMin&timeMax=$encodedMax&timeZone=$encodedTz",
-                    ),
-                )
-            }
-            val feed = feedResp?.takeIf { it.isSuccess && it.errorMessage == null }
+        if (agentActive) {
+            val feed = batch.feedResp?.takeIf { it.isSuccess && it.errorMessage == null }
                 ?.let { CalendarSyncJsonParser.readFeed(it.bodyJson, status = it.status) }
             if (feed == null || !feed.complete) incomplete = true
             if (feed != null) {
@@ -359,16 +491,7 @@ class BinderCalendarRemoteSyncClient(
                 events += feed.events
             }
 
-            val calResp = brokerCall {
-                agentProbe.request(
-                    BrokerRequestFrame(
-                        callId = nextCallId("cal-list"),
-                        method = "GET",
-                        path = CalendarRemoteRoutes.AGENT_CALENDAR_LIST,
-                    ),
-                )
-            }
-            val parsedCals = calResp?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
+            val parsedCals = batch.calResp?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
                 ?.let { CalendarSyncJsonParser.readCalendarList(it.bodyJson) }
             if (parsedCals == null) incomplete = true
             else calendars += dedupeCalendars(parsedCals)
@@ -382,59 +505,10 @@ class BinderCalendarRemoteSyncClient(
             }
         }
 
-        val cloudReady = cloudProbe.isConnected || cloudProbe.awaitReady()
+        val cloudReady = batch.cloud.ready
         if (cloudReady) {
-            val accountsResp = brokerCall {
-                cloudProbe.request(
-                    CloudRequestFrame(
-                        callId = nextCallId("gcloud-accts"),
-                        method = "GET",
-                        path = CalendarRemoteRoutes.CLOUD_GOOGLE_ACCOUNTS,
-                    ),
-                )
-            }
-            val accountResponse = if (accountsResp?.status == 404) {
-                brokerCall {
-                    cloudProbe.request(
-                        CloudRequestFrame(
-                            callId = nextCallId("gcloud-status"),
-                            method = "GET",
-                            path = CalendarRemoteRoutes.CLOUD_GOOGLE_STATUS,
-                        ),
-                    )
-                }
-            } else accountsResp
-            val cloudAccounts = accountResponse?.takeIf { it.status == 200 && it.isSuccess && it.errorMessage == null }
-                ?.let { CalendarSyncJsonParser.readAccountList(it.bodyJson) }
-            if (cloudAccounts == null) incomplete = true
-            val queryTargets = cloudAccounts.orEmpty().filter { it.canReadCalendar }.distinctBy { it.grantId }
-            for (account in queryTargets) {
-                val queryParts = buildList {
-                    if (account.grantId.isNotBlank()) {
-                        add(""""grantId":"${BinderJsonCodec.escape(account.grantId)}"""")
-                    }
-                    add(""""calendarId":"primary"""")
-                    add(""""timeMin":"${BinderJsonCodec.escape(timeMin)}"""")
-                    add(""""timeMax":"${BinderJsonCodec.escape(timeMax)}"""")
-                    add(""""timeZone":"${BinderJsonCodec.escape(zone.id)}"""")
-                }
-                val cloudQuery = queryParts.joinToString(prefix = "{", postfix = "}")
-                val cloudEventsResp = brokerCall {
-                    cloudProbe.request(
-                        CloudRequestFrame(
-                            callId = nextCallId("gcloud-feed"),
-                            method = "GET",
-                            path = CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED,
-                            queryJson = cloudQuery,
-                        ),
-                    )
-                }
-                val feed = cloudEventsResp?.takeIf { it.isSuccess && it.errorMessage == null }
-                    ?.let { CalendarSyncJsonParser.readFeed(it.bodyJson, account, it.status) }
-                if (feed == null || !feed.complete) incomplete = true
-                if (feed == null) continue
-                cloudConnected = true
-                if (cloudEmail == null) cloudEmail = account.email
+            if (batch.cloud.incomplete) incomplete = true
+            for ((account, feed) in batch.cloud.feeds) {
                 val calAccountId = if (account.grantId.isNotBlank()) "google-${account.grantId}" else "google-primary"
                 val represented = calendars.any {
                     it.source == CalendarSource.GOOGLE_CLOUD && if (account.grantId.isNotBlank()) {
@@ -463,8 +537,8 @@ class BinderCalendarRemoteSyncClient(
             calendars = calendars,
             events = events,
             agentConnected = agentConnected,
-            cloudConnected = cloudConnected,
-            cloudAccountEmail = cloudEmail,
+            cloudConnected = batch.cloud.connected,
+            cloudAccountEmail = batch.cloud.email,
             incomplete = incomplete,
             sourcesChecked = agentConnected && cloudReady,
             reminders = reminders.orEmpty(),
