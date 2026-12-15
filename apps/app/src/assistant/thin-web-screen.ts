@@ -200,6 +200,12 @@ export interface ThinWebScreenBridge {
   performCameraReturn(id: string, nonce: string): "pending" | "refused";
 }
 
+// spec/app/maps/index.md, "Story: Look at a place"
+export function sheetAtRest(root: HTMLElement, pane: HTMLElement) {
+  const sheet = pane.getBoundingClientRect();
+  return pane.offsetParent === root && sheet.height > 0 && Math.abs(sheet.bottom - root.getBoundingClientRect().bottom) <= 1;
+}
+
 function shown(node: HTMLElement, view: string): Displayed | undefined {
   const seen = seeScreen(node.ownerDocument);
   const root = seen?.root;
@@ -211,6 +217,8 @@ function shown(node: HTMLElement, view: string): Displayed | undefined {
       && (entry.checkVisibility?.() ?? entry.getClientRects().length > 0)).at(-1) : undefined;
   const layer = anchor?.getAttribute(layerMarker);
   if (!anchor || !layer || !layer.startsWith(`${view}-`) || !/^[a-z][a-z0-9-]{0,79}$/u.test(layer)) return undefined;
+  if (layer === "maps-place" && (!(anchor instanceof HTMLElement) || !anchor.parentElement?.matches("section[aria-label='Maps']")
+    || !sheetAtRest(anchor.parentElement, anchor))) return undefined;
   if (view === "reminders" && anchor.getAttribute("aria-busy") === "true") return undefined;
   if (anchor.getAttribute(descriptionMarker) === "notice" && !screenFullyVisible(anchor)) return undefined;
   const visit = seen.layer === undefined ? undefined : layerVisit(root);
