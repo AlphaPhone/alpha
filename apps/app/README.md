@@ -76,3 +76,5 @@ node "$TWINS/qa/android.mjs" alpha "$SESSION" apps/app/artifacts/website-twins/b
 ```
 
 The first command builds a debug-only Browser APK with package suffix `.twins`. Its temporary public certificate applies only to `127.0.0.1`. The second command creates a disposable virtual phone, opens the directory in Alpha and visits the 17 local websites. Omit `--hold` to close it after the checks. Sessions use separate certificates, so rebuild when starting a new device server.
+
+For a hosted run, choose **Android emulator evidence** in GitHub Actions and select **Run the local website tour only**. The default manual run and the nightly schedule still exercise the launcher.
