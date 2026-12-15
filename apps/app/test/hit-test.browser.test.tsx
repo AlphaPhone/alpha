@@ -8710,7 +8710,7 @@ describe("Browser hit-test", () => {
     }
   }, 30_000);
 
-  it('Navigates thin Photos and Settings (spec/app/photos/index.md, "Story: Browse the library")', async () => {
+  it('Navigates thin Photos and retries a failed preview (spec/app/photos/index.md, "Story: Browse the library")', async () => {
     await page.viewport(390, 844);
     const photos = { ...scene(), phone: true };
     const photosView = await openOver(fakeWorld(photos), only("view:Photos", "notice"), { world: photos, surface: { mode: "app", view: "Photos" } });
@@ -8754,7 +8754,10 @@ describe("Browser hit-test", () => {
     await actThin("Back from photo");
     await expect.element(page.getByRole("button", { name: "Park.jpg", exact: true })).toBeVisible();
     await photosView.close();
+  }, 30_000);
 
+  const openThinSettings = async (display: "default" | "enlarged" = "default") => {
+    await page.viewport(390, 844);
     const settings = { ...scene(), phone: true, image: true };
     settings.launcher.standalone = true;
     settings.settings.channels = [{ id: "opaque-standalone-channel", name: "Fixture private channel", importance: 3, blocked: false, groupBlocked: false }];
@@ -8765,8 +8768,7 @@ describe("Browser hit-test", () => {
       capabilities: ["google.basic_identity", "google.calendar.read", "google.calendar.write"],
     }];
     const { cloud } = services(settings);
-    let settingsConnection: Promise<void> | undefined;
-    let settingsConnectionReads = 0;
+    const connection: { reads: number; pending?: Promise<void> } = { reads: 0 };
     let settingsCloudWrites = 0;
     let settingsPreferenceWrites = 0;
     const androidOpened = Promise.withResolvers<void>();
@@ -8782,8 +8784,11 @@ describe("Browser hit-test", () => {
     const preferences = new Map<string, string>([
       ["alpha.preferences", JSON.stringify({ askFirst: true, images: true, shares: [] })],
     ]);
-    const refusal = Promise.withResolvers<boolean>();
-    let refuseAppearance = false;
+    if (display === "enlarged") {
+      preferences.set("alpha.appearance", JSON.stringify({ theme: "Dark", legible: false }));
+      preferences.set("alpha.textScale", "115");
+    }
+    const appearance = { refuse: false, refusal: Promise.withResolvers<boolean>() };
     const AlphaPreferences = () => ({
       get: ({ key, launcherValue }: { key: string; launcherValue?: string }) => {
         if (!preferences.has(key) && launcherValue !== undefined) preferences.set(key, launcherValue);
@@ -8791,7 +8796,7 @@ describe("Browser hit-test", () => {
       },
       set: async ({ key, value }: { key: string; value: string }) => {
         settingsPreferenceWrites += 1;
-        const ok = key === "alpha.appearance" && refuseAppearance ? await refusal.promise : true;
+        const ok = key === "alpha.appearance" && appearance.refuse ? await appearance.refusal.promise : true;
         if (ok) preferences.set(key, value);
         return { ok };
       },
@@ -8799,19 +8804,29 @@ describe("Browser hit-test", () => {
     const settingsView = await openOver(fakeWorld(settings, { nativePlugins: { AlphaPreferences, ElizaSystem }, cloud: async (request) => {
       if (request.method !== "GET") settingsCloudWrites += 1;
       if (request.method === "GET" && new URL(request.url).pathname === "/api/v1/eliza/google/accounts") {
-        settingsConnectionReads += 1;
-        await settingsConnection;
+        connection.reads += 1;
+        await connection.pending;
       }
       return cloud(request);
     } }), only("view:Settings", "settings/phone", "notice"), {
       world: settings, requireNativeSignIn: true, surface: { mode: "app", view: "Settings" },
     });
-    // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
     const general = page.getByRole("heading", { name: "General", exact: true });
     const generalRow = page.getByRole("button", { name: "General", exact: true });
     await expect.element(generalRow).toBeVisible();
+    if (display === "enlarged") await expect.poll(() => document.documentElement.style.fontSize).toBe("115%");
+    const privacyWrites = () => [settingsCloudWrites, settingsPreferenceWrites, settings.settings.opened.length, settings.settings.consents.length];
+    return {
+      settings, settingsView, general, generalRow, networkName, preferences, appearance, androidOpened, permissionsOpened, connection, privacyWrites,
+    };
+  };
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Keeps thin Settings carrier and phone details private (spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM")', async () => {
+    const { settings, generalRow } = await openThinSettings();
+    // spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
     await generalRow.click();
-    // spec/app/settings/index.md, "Story: Find a setting and come back"; spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"
+    // spec/app/settings/index.md, "Story: Find a setting and come back"
     const setupRow = page.getByRole("button", { name: /^Carrier & SIM setup/ });
     const setupRead = Promise.withResolvers<void>();
     let identifierReads = 0;
@@ -8871,6 +8886,11 @@ describe("Browser hit-test", () => {
     expect([settings.settings.opened, settings.telephony.roleRequests]).toEqual([[], []]);
     await hardware("back");
     await expect.element(generalRow).toHaveFocus();
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Navigates thin Settings sound, notifications and battery (spec/app/settings/index.md, "Story: Find a setting and come back")', async () => {
+    const { settings, general, androidOpened } = await openThinSettings();
     await actThin("General");
     await expect.element(general).toBeVisible();
     await actThin("Sound");
@@ -8940,6 +8960,14 @@ describe("Browser hit-test", () => {
     }
     await actThin("Back to General");
     await expect.element(general).toBeVisible();
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/settings/index.md, "Story: Find a setting and come back"
+  // spec/app/settings/preferences.md, "Story: Make the text larger or smaller"
+  it('Handles a refused theme change in thin Settings (spec/app/settings/preferences.md, "Story: Choose how Alpha looks")', async () => {
+    const { general, preferences, appearance } = await openThinSettings();
+    await actThin("General");
+    await expect.element(general).toBeVisible();
     const displayRow = page.getByRole("button", { name: /^Display\b/ });
     const displayHeading = page.getByRole("heading", { name: "Display", exact: true });
     const displayBack = page.getByRole("button", { name: "Back to General", exact: true });
@@ -8966,7 +8994,7 @@ describe("Browser hit-test", () => {
     const status = thinBridge();
     const system = page.getByRole("radio", { name: "System", exact: true });
     const systemId = thinOffer()?.controls.find(({ label }) => label === "System")?.id ?? "";
-    refuseAppearance = true;
+    appearance.refuse = true;
     let delayedDisplayId = "";
     try {
       expect(status?.perform(systemId)).toBe("pending");
@@ -8981,7 +9009,7 @@ describe("Browser hit-test", () => {
       await expect.element(displayHeading).toBeVisible();
       expect(status?.status(delayedDisplayId)).toBe("pending");
     } finally {
-      refusal.resolve(false);
+      appearance.refusal.resolve(false);
     }
     await expect.poll(() => status?.status(delayedDisplayId)).toBe("applied");
     await expect.poll(() => status?.status(systemId)).toBe("uncertain");
@@ -9003,6 +9031,11 @@ describe("Browser hit-test", () => {
     await expect.element(displayRow).toHaveFocus();
     await actThin("Back to Settings");
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/settings/index.md, "Story: Find a setting and come back"
+  it('Keeps the component search in thin Settings (spec/app/settings/licences.md, "Story: Read the licences")', async () => {
+    await openThinSettings("enlarged");
     await actThin("About");
     await actThin("Licenses");
     const component = "@antithesishq/bombadil";
@@ -9017,7 +9050,12 @@ describe("Browser hit-test", () => {
     await expect.element(licenceSearch).toHaveValue(component);
     await actThin("Back to About");
     await actThin("Back to Settings");
+    await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+  }, 30_000);
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Navigates thin Settings permissions and app privacy pages (spec/app/settings/index.md, "Story: Find a setting and come back")', async () => {
+    const { settings, connection, permissionsOpened, privacyWrites } = await openThinSettings("enlarged");
     const privacyRow = page.getByRole("button", { name: "Privacy", exact: true });
     await expect.element(privacyRow).toBeEnabled();
     page.getByRole("button", { name: "About", exact: true }).element().focus({ preventScroll: true });
@@ -9096,7 +9134,6 @@ describe("Browser hit-test", () => {
     expect([settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions]).toEqual([["privacy"], grantsBefore]);
 
     await actThin("Privacy");
-    const privacyWrites = () => [settingsCloudWrites, settingsPreferenceWrites, settings.settings.opened.length, settings.settings.consents.length];
     const beforeAppPages = privacyWrites();
     const calendarRow = page.getByRole("button", { name: "Calendar", exact: true });
     const staleCalendar = thinOffer()?.controls.find(({ label }) => label === "Calendar")?.id;
@@ -9113,13 +9150,13 @@ describe("Browser hit-test", () => {
       controls: [{ role: "button", label: "Back to Privacy", id: expect.any(String) as unknown }],
     };
     const readingCalendar = Promise.withResolvers<void>();
-    const previousReads = settingsConnectionReads;
-    settingsConnection = readingCalendar.promise;
+    const previousReads = connection.reads;
+    connection.pending = readingCalendar.promise;
     let calendarBackId: string;
     try {
       await actThin("Calendar");
       await expect.element(calendarHeading).toBeVisible();
-      await expect.poll(() => settingsConnectionReads).toBe(previousReads + 1);
+      await expect.poll(() => connection.reads).toBe(previousReads + 1);
       await expect.element(page.getByRole("button", { name: /^Google Calendar\b/ })).toBeEnabled();
       await expect.element(page.getByRole("button", { name: "Permissions Opens in Android settings", exact: true })).toBeEnabled();
       await expect.element(calendarBack).toBeEnabled();
@@ -9127,9 +9164,9 @@ describe("Browser hit-test", () => {
       calendarBackId = await actThin("Back to Privacy");
       await expect.element(privacyScreen).toBeVisible();
       await expect.element(calendarRow).toHaveFocus();
-      expect(settingsConnectionReads).toBe(previousReads + 1);
+      expect(connection.reads).toBe(previousReads + 1);
     } finally {
-      settingsConnection = undefined;
+      delete connection.pending;
       readingCalendar.resolve();
     }
     await calendarRow.click();
@@ -9146,7 +9183,7 @@ describe("Browser hit-test", () => {
     });
     permissionsRow.element().scrollIntoView({ block: "start" });
     await expect.poll(thinOffer).toEqual(controlsInPrivacy);
-    expect([settingsConnectionReads, settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions])
+    expect([connection.reads, settings.settings.opened.slice(beforePermissions), settings.settings.hostFacts.permissions])
       .toEqual([previousReads + 2, ["privacy"], grantsBefore]);
 
     const inboxBack = page.getByRole("button", { name: "Back to Privacy", exact: true });
@@ -9176,6 +9213,12 @@ describe("Browser hit-test", () => {
     expect(privacyWrites()).toEqual(beforeAppPages);
 
     await actThin("Back to Settings");
+    await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/settings/index.md, "Story: Find a setting and come back"
+  it('Protects thin Settings network details and returns to the task root (spec/app/shell/index.md, "Story: Open each app in its own task")', async () => {
+    const { settings, settingsView, generalRow, networkName } = await openThinSettings("enlarged");
     await actThin("General");
     const networkRow = page.getByRole("button", { name: "Network", exact: true });
     const networkHeading = page.getByRole("heading", { name: "Network", exact: true });
@@ -9276,10 +9319,8 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
-  // spec/app/slack/index.md, "Story: Search my Slack workspace"
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-  // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
-  it('Uses thin messaging tabs and drafts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
+  it('Uses thin messaging tabs and drafts only after sign-in (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
     await page.viewport(390, 844);
     for (const { view, signIn } of [{ view: "Telegram", signIn: "Sign in to Telegram" }, { view: "Slack", signIn: "Connect workspace" }] as const) {
       const disconnected = { ...scene(), phone: true };
@@ -9288,7 +9329,9 @@ describe("Browser hit-test", () => {
       expect(thinOffer()).toBeUndefined();
       await app.close();
     }
+  }, 30_000);
 
+  const thinTelegramFixture = () => {
     const telegram = { ...scene(), phone: true };
     const tg = telegram.telegram;
     tg.status = { ...tg.status, user: tg.me, auth: { ...tg.status.auth, stage: "Authenticated", account: 701067, credentialRev: 701073 } };
@@ -9301,32 +9344,36 @@ describe("Browser hit-test", () => {
     const fileName = "private-telegram-file.txt", fileText = "Fixture private Telegram file content";
     const fileMedia = { kind: "document", id: "705010", mime: "text/plain", size: fileText.length, name: fileName } as const;
     const filePayload = { mime: fileMedia.mime, base64: btoa(fileText), name: fileName };
-    const heldFile = Promise.withResolvers<typeof filePayload>();
     tg.messages.set(chat, [
       { id: 4, chat, date: 1_700_000_004, text: "", out: true, mentioned: false, reactions: [], media: fileMedia },
       { id: 3, chat, date: 1_700_000_003, text: "", out: false, mentioned: false, reactions: [], fromName: title, media: fileMedia },
       { id: 1, chat, date: 1_700_000_001, text: "Telegram history stays private", out: false, mentioned: false, reactions: [], fromName: title },
     ]);
-    tg.media.set(`${chat}:3@${fileMedia.id}`, filePayload);
-    tg.media.set(`${chat}:4@${fileMedia.id}`, heldFile.promise);
     tg.messages.set(telegramChannel, [{ id: 2, chat: telegramChannel, date: 1_700_000_002, text: "Broadcast history stays private", out: false, mentioned: false, reactions: [], fromName: channelTitle }]);
-    const profileTitle = "Fixture private Telegram profile", profileAbout = "Fixture private Telegram biography";
-    tg.profiles.set(chat, { chat, kind: "DirectMessage", title: profileTitle, about: profileAbout, username: "private_fixture_handle", phone: "+1 415 555 0102" });
-    const searches: Array<readonly [string, string]> = [];
-    const clearSearchRead = Promise.withResolvers<void>();
-    const clearSearchReply = Promise.withResolvers<void>();
-    const lateSearch = Promise.withResolvers<void>();
-    const lateReply = Promise.withResolvers<void>();
-    tg.chatSearch = async (peer, query) => {
-      searches.push([peer, query]);
-      if (query === "telegram history stays") {
-        await clearSearchRead.promise;
-        clearSearchReply.resolve();
-      }
-      if (query !== "stays private") return;
-      await lateSearch.promise;
-      lateReply.resolve();
+    const mount = async (agent: ReturnType<typeof services>["agent"]) => {
+      const telegramApp = await openOver(fakeWorld(telegram, { agent }), only("view:Telegram", "notice"),
+        { world: telegram, surface: { mode: "app", view: "Telegram" } });
+      const contact = page.getByRole("button", { name: new RegExp(title) });
+      await expect.element(contact).toBeVisible();
+      return { telegramApp, contact };
     };
+    return { mount, telegram, tg, chat, title, telegramChannel, channelTitle, fileName, fileText, fileMedia, filePayload };
+  };
+
+  const openTelegramContact = async (contact: ReturnType<typeof page.getByRole>) => {
+    await contact.click();
+    const telegramField = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect.element(telegramField).toBeVisible();
+    await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Back to chats", exact: true })).toBeEnabled();
+    return telegramField;
+  };
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
+  it('Uses thin messaging tabs and drafts across Telegram accounts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
+    await page.viewport(390, 844);
+    const { mount, telegram, tg, title, channelTitle } = thinTelegramFixture();
     const { agent: telegramAgent } = services(telegram);
     const filteredSearch = Promise.withResolvers<void>();
     const filteredAnswer = Promise.withResolvers<void>();
@@ -9337,12 +9384,8 @@ describe("Browser hit-test", () => {
     const heldListPage = Promise.withResolvers<void>();
     let holdListPage = false;
     const contactLookups: string[] = [];
-    const profileRequests: string[] = [];
-    const heldProfileRead = Promise.withResolvers<void>();
-    const releasedProfileReply = Promise.withResolvers<void>();
-    let holdProfile = false;
     let holdClearList = false;
-    const telegramApp = await openOver(fakeWorld(telegram, { agent: async (request) => {
+    const { telegramApp, contact } = await mount(async (request) => {
       const url = new URL(request.url);
       const query = url.searchParams.get("query") ?? "";
       if (url.pathname === "/api/telegram/account/resolve") contactLookups.push(url.searchParams.get("name") ?? "");
@@ -9351,15 +9394,6 @@ describe("Browser hit-test", () => {
         if (cursor) {
           pages.push([url.searchParams.get("filter") ?? "all", cursor]);
           if (holdListPage) await heldListPage.promise;
-        }
-      }
-      if (url.pathname === "/api/telegram/account/profile" && url.searchParams.get("chat") === chat) {
-        profileRequests.push(chat);
-        if (holdProfile) {
-          await heldProfileRead.promise;
-          const result = await telegramAgent(request);
-          releasedProfileReply.resolve();
-          return result;
         }
       }
       if (url.pathname === "/api/telegram/account/search" && !url.searchParams.get("chat")) {
@@ -9376,9 +9410,7 @@ describe("Browser hit-test", () => {
         await clearedList.promise;
       }
       return telegramAgent(request);
-    } }), only("view:Telegram", "notice"), { world: telegram, surface: { mode: "app", view: "Telegram" } });
-    const contact = page.getByRole("button", { name: new RegExp(title) });
-    await expect.element(contact).toBeVisible();
+    });
     const listSearch = page.getByRole("searchbox", { name: "Search Telegram", exact: true });
     const clearListSearch = page.getByRole("button", { name: "Clear search", exact: true });
     await expect.element(listSearch).toBeEnabled();
@@ -9568,49 +9600,118 @@ describe("Browser hit-test", () => {
       heldListPage.resolve();
       delete tg.chatsPageSize;
     }
-    await contact.click();
-    const telegramField = page.getByRole("textbox", { name: "Message", exact: true });
-    await expect.element(telegramField).toBeVisible();
-    await expect.element(page.getByText("Telegram history stays private", { exact: true })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Back to chats", exact: true })).toBeEnabled();
-    const inspectAttachments = async (view: "telegram" | "slack", field: typeof telegramField) => {
-      const original = field.element();
-      const open = page.getByRole("button", { name: "Attach media", exact: true });
-      const close = page.getByRole("button", { name: "Close attachments", exact: true });
-      await actThin("Attach media");
-      await expect.element(close).toBeEnabled();
-      const picker = thinBridge()?.read();
-      expect(picker?.offer).toMatchObject({ view, layer: view + "-attachments", controls: [
-        { role: "button", label: "Close attachments", id: expect.any(String) as unknown },
-      ] });
-      expect(JSON.stringify(picker)).not.toMatch(/Fixture confidential|fixture-confidential|Send to|Photo|File|Voice note|Caption|history stays private/u);
-      const stale = picker?.offer?.controls[0]?.id ?? "";
-      await close.click();
-      await expect.element(close).not.toBeInTheDocument();
-      await open.click();
-      await expect.element(close).toBeEnabled();
-      expect(thinBridge()?.perform(stale)).toBe("refused");
-      await actThin("Close attachments");
-      await expect.element(close).not.toBeInTheDocument();
-      expect(field.element()).toBe(original);
-      await expect.element(field).toHaveValue("");
-      await actThin("Attach media");
-      const beforeChoice = thinOffer()?.controls[0]?.id;
-      expect(beforeChoice).toBeDefined();
-      const input = document.querySelector<HTMLInputElement>('[data-alpha-attach-sheet] input[aria-label="Choose file"]');
-      if (!input) throw new Error("Missing file chooser");
-      chooseFile(input, new File(["Owner file"], "private-picker-file.txt", { type: "text/plain" }));
-      await expect.element(page.getByText("private-picker-file.txt", { exact: true })).toBeVisible();
-      expect(thinBridge()?.perform(beforeChoice ?? "")).toBe("refused");
-      const caption = page.getByRole("textbox", { name: "Caption", exact: true });
-      await caption.fill("Owner caption");
-      expect(thinBridge()?.read()).toBeNull();
-      await expect.element(caption).toHaveValue("Owner caption");
-      await close.click();
-      await expect.element(close).not.toBeInTheDocument();
-      await expect.element(field).toHaveValue("");
-      expect(field.element()).toBe(original);
+    await openTelegramContact(contact);
+    await telegramApp.close();
+  }, 30_000);
+
+  const inspectAttachments = async (view: "telegram" | "slack", field: ReturnType<typeof page.getByRole>) => {
+    const original = field.element();
+    const open = page.getByRole("button", { name: "Attach media", exact: true });
+    const close = page.getByRole("button", { name: "Close attachments", exact: true });
+    await actThin("Attach media");
+    await expect.element(close).toBeEnabled();
+    const picker = thinBridge()?.read();
+    expect(picker?.offer).toMatchObject({ view, layer: view + "-attachments", controls: [
+      { role: "button", label: "Close attachments", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(picker)).not.toMatch(/Fixture confidential|fixture-confidential|Send to|Photo|File|Voice note|Caption|history stays private/u);
+    const stale = picker?.offer?.controls[0]?.id ?? "";
+    await close.click();
+    await expect.element(close).not.toBeInTheDocument();
+    await open.click();
+    await expect.element(close).toBeEnabled();
+    expect(thinBridge()?.perform(stale)).toBe("refused");
+    await actThin("Close attachments");
+    await expect.element(close).not.toBeInTheDocument();
+    expect(field.element()).toBe(original);
+    await expect.element(field).toHaveValue("");
+    await actThin("Attach media");
+    const beforeChoice = thinOffer()?.controls[0]?.id;
+    expect(beforeChoice).toBeDefined();
+    const input = document.querySelector<HTMLInputElement>('[data-alpha-attach-sheet] input[aria-label="Choose file"]');
+    if (!input) throw new Error("Missing file chooser");
+    chooseFile(input, new File(["Owner file"], "private-picker-file.txt", { type: "text/plain" }));
+    await expect.element(page.getByText("private-picker-file.txt", { exact: true })).toBeVisible();
+    expect(thinBridge()?.perform(beforeChoice ?? "")).toBe("refused");
+    const caption = page.getByRole("textbox", { name: "Caption", exact: true });
+    await caption.fill("Owner caption");
+    expect(thinBridge()?.read()).toBeNull();
+    await expect.element(caption).toHaveValue("Owner caption");
+    await close.click();
+    await expect.element(close).not.toBeInTheDocument();
+    await expect.element(field).toHaveValue("");
+    expect(field.element()).toBe(original);
+  };
+
+  const draftId = async (field: ReturnType<typeof page.getByRole>, layer: string, privateText: string) => {
+    const previous = "Unsent original";
+    const replacement = "Reviewed local draft";
+    await field.fill(previous);
+    const offer = thinOffer();
+    expect(offer).toMatchObject({ layer, controls: [{ role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown }] });
+    const id = offer?.controls[0]?.id ?? "";
+    expect(JSON.stringify(offer)).not.toContain(privateText);
+    expect(JSON.stringify(offer)).not.toContain(previous);
+    expect(thinBridge()?.perform(id, replacement)).toBe("refused");
+    await expect.element(field).toHaveValue(previous);
+    expect(thinBridge()?.perform(id, replacement, true)).toBe("applied");
+    await expect.element(field).toHaveValue(replacement);
+    expect(thinBridge()?.perform(id, "Replay", true)).toBe("refused");
+    expect(JSON.stringify(thinOffer())).not.toContain(replacement);
+    const changed = thinOffer()?.controls[0]?.id;
+    expect(changed).toBeDefined();
+    await field.fill("Owner revised the draft");
+    expect(thinBridge()?.perform(changed ?? "", replacement, true)).toBe("refused");
+    await expect.element(field).toHaveValue("Owner revised the draft");
+    const current = thinOffer()?.controls[0]?.id;
+    expect(current).toBeDefined();
+    return current ?? "";
+  };
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
+  it('Uses thin messaging tabs and drafts (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
+    await page.viewport(390, 844);
+    const { mount, telegram, tg, chat, title, telegramChannel, channelTitle, fileName, fileText, fileMedia, filePayload } = thinTelegramFixture();
+    const heldFile = Promise.withResolvers<typeof filePayload>();
+    tg.media.set(`${chat}:3@${fileMedia.id}`, filePayload);
+    tg.media.set(`${chat}:4@${fileMedia.id}`, heldFile.promise);
+    const profileTitle = "Fixture private Telegram profile", profileAbout = "Fixture private Telegram biography";
+    tg.profiles.set(chat, { chat, kind: "DirectMessage", title: profileTitle, about: profileAbout, username: "private_fixture_handle", phone: "+1 415 555 0102" });
+    const searches: Array<readonly [string, string]> = [];
+    const clearSearchRead = Promise.withResolvers<void>();
+    const clearSearchReply = Promise.withResolvers<void>();
+    const lateSearch = Promise.withResolvers<void>();
+    const lateReply = Promise.withResolvers<void>();
+    tg.chatSearch = async (peer, query) => {
+      searches.push([peer, query]);
+      if (query === "telegram history stays") {
+        await clearSearchRead.promise;
+        clearSearchReply.resolve();
+      }
+      if (query !== "stays private") return;
+      await lateSearch.promise;
+      lateReply.resolve();
     };
+    const { agent: telegramAgent } = services(telegram);
+    const profileRequests: string[] = [];
+    const heldProfileRead = Promise.withResolvers<void>();
+    const releasedProfileReply = Promise.withResolvers<void>();
+    let holdProfile = false;
+    const { telegramApp, contact } = await mount(async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/telegram/account/profile" && url.searchParams.get("chat") === chat) {
+        profileRequests.push(chat);
+        if (holdProfile) {
+          await heldProfileRead.promise;
+          const result = await telegramAgent(request);
+          releasedProfileReply.resolve();
+          return result;
+        }
+      }
+      return telegramAgent(request);
+    });
+    const telegramField = await openTelegramContact(contact);
     await inspectAttachments("telegram", telegramField);
     const conversation = thinBridge()?.read();
     expect(conversation?.offer).toMatchObject({ view: "telegram", layer: "telegram-composer", controls: [
@@ -9784,30 +9885,6 @@ describe("Browser hit-test", () => {
     expect(document.querySelector('[aria-label="Chat search results"]')).toBeNull();
     await expect.element(closeSearch).toBeEnabled();
     await actThin("Close chat search");
-    const previous = "Unsent original";
-    const replacement = "Reviewed local draft";
-    const draftId = async (field: typeof telegramField, layer: string, privateText: string) => {
-      await field.fill(previous);
-      const offer = thinOffer();
-      expect(offer).toMatchObject({ layer, controls: [{ role: "field", label: "Message", consequence: "destructive", id: expect.any(String) as unknown }] });
-      const id = offer?.controls[0]?.id ?? "";
-      expect(JSON.stringify(offer)).not.toContain(privateText);
-      expect(JSON.stringify(offer)).not.toContain(previous);
-      expect(thinBridge()?.perform(id, replacement)).toBe("refused");
-      await expect.element(field).toHaveValue(previous);
-      expect(thinBridge()?.perform(id, replacement, true)).toBe("applied");
-      await expect.element(field).toHaveValue(replacement);
-      expect(thinBridge()?.perform(id, "Replay", true)).toBe("refused");
-      expect(JSON.stringify(thinOffer())).not.toContain(replacement);
-      const changed = thinOffer()?.controls[0]?.id;
-      expect(changed).toBeDefined();
-      await field.fill("Owner revised the draft");
-      expect(thinBridge()?.perform(changed ?? "", replacement, true)).toBe("refused");
-      await expect.element(field).toHaveValue("Owner revised the draft");
-      const current = thinOffer()?.controls[0]?.id;
-      expect(current).toBeDefined();
-      return current ?? "";
-    };
     const telegramDraft = await draftId(telegramField, "telegram-composer", title);
     await page.getByText("Telegram history stays private", { exact: true }).click();
     await page.getByRole("menuitem", { name: "Reply", exact: true }).click();
@@ -9875,7 +9952,10 @@ describe("Browser hit-test", () => {
     expect(tg.sent).toEqual([]);
     expect(tg.messages.get(chat)?.map(({ text }) => text)).toEqual(["", "", "Telegram history stays private"]);
     await telegramApp.close();
+  }, 30_000);
 
+  const openThinSlack = async () => {
+    await page.viewport(390, 844);
     const slack = { ...scene(), phone: true };
     const workspace = "Fixture confidential workspace";
     const slackAccount = "T724311", slackOwner = "U724392";
@@ -9894,17 +9974,25 @@ describe("Browser hit-test", () => {
     await expect.element(channel).toBeVisible();
     const slackSearch = page.getByRole("searchbox", { name: "Search Slack", exact: true });
     await expect.element(slackSearch).toBeEnabled();
-    const inspectSlackMenu = async (label: string, layer: string, item: string) => {
-      const opener = await actThin(label);
-      const ownerAction = page.getByRole("menuitem", { name: item, exact: true });
-      await expect.element(ownerAction).toBeVisible();
-      const menu = thinBridge()?.read();
-      expect(menu?.offer).toMatchObject({ view: "slack", layer, controls: [] });
-      expect(JSON.stringify(menu)).not.toMatch(/Sign out|Mute conversation|Fixture confidential|fixture-confidential-channel|Slack history|T724311|U724392/u);
-      await userEvent.keyboard("{Escape}");
-      await expect.element(ownerAction).not.toBeInTheDocument();
-      expect(thinBridge()?.perform(opener)).toBe("refused");
-    };
+    return { slack, slackApp, slackAccount, workspace, channel, slackSearch };
+  };
+
+  const inspectSlackMenu = async (label: string, layer: string, item: string) => {
+    const opener = await actThin(label);
+    const ownerAction = page.getByRole("menuitem", { name: item, exact: true });
+    await expect.element(ownerAction).toBeVisible();
+    const menu = thinBridge()?.read();
+    expect(menu?.offer).toMatchObject({ view: "slack", layer, controls: [] });
+    expect(JSON.stringify(menu)).not.toMatch(/Sign out|Mute conversation|Fixture confidential|fixture-confidential-channel|Slack history|T724311|U724392/u);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(ownerAction).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(opener)).toBe("refused");
+  };
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Uses thin messaging tabs and drafts while finding people and searching Slack (spec/app/slack/index.md, "Story: Search my Slack workspace")', async () => {
+    const { slack, slackApp, slackAccount, workspace, channel, slackSearch } = await openThinSlack();
     await inspectSlackMenu("Slack options", "slack-options", `Sign out ${workspace}`);
     const newMessage = page.getByRole("dialog", { name: "New message", exact: true });
     const person = newMessage.getByRole("searchbox", { name: "Find a person", exact: true });
@@ -10016,6 +10104,11 @@ describe("Browser hit-test", () => {
     await expect.element(match).not.toBeInTheDocument();
     expect([slack.slack.searched, slack.slack.posted]).toEqual([[query.toLowerCase(), "no matching confidential results"], []]);
     expect(JSON.stringify(thinOffer())).not.toContain(workspace);
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Uses thin messaging tabs and drafts in Slack channels and threads (spec/app/slack/index.md, "Story: See what changed in Slack while it is open")', async () => {
+    const { slack, channel } = await openThinSlack();
     await actThin("DMs");
     await expect.element(page.getByRole("tab", { name: "DMs", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect.element(channel).not.toBeInTheDocument();

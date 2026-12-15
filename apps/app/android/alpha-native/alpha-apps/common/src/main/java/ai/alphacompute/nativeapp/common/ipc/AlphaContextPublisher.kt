@@ -588,6 +588,18 @@ class AlphaContextPublisher(
         }
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    internal fun protectCurrentVisit(topSinceNanos: Long) {
+        synchronized(lock) {
+            val current = pending ?: return
+            if (!foreground || current.topSinceNanos != topSinceNanos || current.sensitive) return
+            pending = current.copy(route = "/", snapshotJson = "{}", sensitive = true)
+            lastDelivered = null
+            clearPending = clearPending ?: Clear.WITHDRAW
+        }
+        dispatch { flushPendingLocked() }
+    }
+
     fun clear(release: Boolean = false) {
         synchronized(lock) {
             if (!foreground && !release) return
