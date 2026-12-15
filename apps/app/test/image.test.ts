@@ -2568,13 +2568,27 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   expect(restore(factoryRecovery).historical?.objects.map(o => o.object)).toContain("pixel-builds/48471311755/1/sign/fastboot-image.zip");
   expect(() => restore({...factoryRecovery,before:{...post,boot:pre.boot}})).toThrow("requires the verified public target boot");
   expect(() => restore({...factoryRecovery,flash:{...factoryRecovery.flash,signedTarget:{...floors,0:1791158399}}})).toThrow("lower an installed rollback floor");
-  const omitted = evidenceFile("partial-bridge-proof",{...verified,partitions:partitions.slice(1)});
-  const incompleteSigner = evidenceFile("partial-signer",{...signed,privateBridges:signed.privateBridges.map(entry =>
-    ({...entry,verification:{...entry.verification,sha256:omitted.sha256}}))});
-  const incomplete = evidenceFile("historical-incomplete",{...packet,verification:omitted,signer:{...packet.signer,receipt:{
-    review:incompleteSigner,stored:{...packet.signer.receipt.stored,sha256:incompleteSigner.sha256}}}});
-  write(directory, "aosp/pixel10a-qualification.json",{...config,historicalApply:incomplete});
-  expect(privateGate).toThrow("partition identities differ");
+  const checkBridgeProof = (
+    label: string,
+    nextPartitions: readonly (Omit<(typeof partitions)[number], "extents"> & { readonly extents: Record<string, { start: number; blocks: number }> })[],
+  ) => {
+    const nextProof = evidenceFile(label + "-proof", { ...verified, partitions: nextPartitions });
+    const nextSigner = evidenceFile(label + "-signer", { ...signed, privateBridges: signed.privateBridges.map(entry =>
+      ({ ...entry, verification: { ...entry.verification, sha256: nextProof.sha256 } })) });
+    const nextPacket = evidenceFile(label + "-packet", { ...packet, verification: nextProof, signer: { ...packet.signer, receipt: {
+      review: nextSigner, stored: { ...packet.signer.receipt.stored, sha256: nextSigner.sha256 } } } });
+    write(directory, "aosp/pixel10a-qualification.json", { ...config, historicalApply: nextPacket });
+    return privateGate();
+  };
+  expect(() => checkBridgeProof("partial-bridge", partitions.slice(1))).toThrow("partition identities differ");
+  const withExtents = (extents: Record<string, { start: number; blocks: number }>) => partitions.map(p => ({ ...p, extents }));
+  const vabcExtents = { hash_tree_data_extent: { start: 0, blocks: 1 }, hash_tree_extent: { start: 1, blocks: 1 } };
+  expect(checkBridgeProof("vabc-bridge", withExtents(vabcExtents)).historical?.objects).toHaveLength(4);
+  expect(() => checkBridgeProof("half-fec-data", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 } }))).toThrow("bounded canonical verity");
+  expect(() => checkBridgeProof("half-fec-only", withExtents({ ...vabcExtents, fec_extent: { start: 2, blocks: 1 } }))).toThrow("bounded canonical verity");
+  expect(() => checkBridgeProof("oob-fec", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 }, fec_extent: { start: 2, blocks: 1_000_000 } }))).toThrow("bounded canonical verity");
+  expect(() => checkBridgeProof("missing-hash-tree", withExtents({ hash_tree_data_extent: { start: 0, blocks: 1 } }))).toThrow("bounded canonical verity");
+  write(directory, "aosp/pixel10a-qualification.json", config);
   const substituted = journalFile("wrong-full-in-journal", { ...journal, binding: { ...journal.binding, ota: target.otaSha256 } });
   write(directory, "aosp/pixel10a-qualification.json", { ...config, evidence: { ...physical, "signed-update": dig("signed-update", { journal: substituted, device: {before:pre,after:post} }) } });
   expect(privateGate).toThrow("not bound to the verified archive");
