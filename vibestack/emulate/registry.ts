@@ -20,7 +20,7 @@ import {
 /** Default manifest location relative to project root. */
 export const DEFAULT_MANIFEST_PATH = "emulators/manifest.json";
 
-export type EmulatorKind = "http" | "ws" | "grpc" | "llm" | "voice" | "image" | "maps" | "custom";
+export type EmulatorKind = "http" | "website" | "ws" | "grpc" | "llm" | "voice" | "image" | "maps" | "custom";
 export type EmulatorProvider = "emulate-builtin" | "vibestack-custom" | "local-model" | "canned-fixture";
 export type EmulatorVerificationStatus = "verified" | "unverified" | "stale";
 
@@ -74,7 +74,7 @@ export interface ResolvedManifestStatus {
   };
 }
 
-const VALID_KINDS = new Set<string>(["http", "ws", "grpc", "llm", "voice", "image", "maps", "custom"]);
+const VALID_KINDS = new Set<string>(["http", "website", "ws", "grpc", "llm", "voice", "image", "maps", "custom"]);
 const VALID_PROVIDERS = new Set<string>(["emulate-builtin", "vibestack-custom", "local-model", "canned-fixture"]);
 const VALID_STATUSES = new Set<string>(["verified", "unverified", "stale"]);
 

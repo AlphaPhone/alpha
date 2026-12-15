@@ -11,6 +11,7 @@ import {
   upsertManifestEntry,
 } from "./registry.ts";
 import { tryParseJsonHeuristic } from "./server.ts";
+import { discoverWebsiteTwins } from "./twins.ts";
 import {
   listEmulatorProcesses,
   startEmulators,
@@ -46,6 +47,10 @@ Commands:
       Show emulator verification status (verified, unverified, stale).
       Exits 0 by default (warnings on unverified/stale); exits 1 with --strict-verified.
 
+  twins [site] [--run <name>] [--url <origin> | --service <name>] [--manifest <path>] [--json]
+      Discover local website twins and their browser and API URLs for the same isolated run.
+      Defaults to VIBESTACK_TWINS_URL or http://127.0.0.1:4319 when no website is registered.
+
   capture --service <name> --url <url> [--method GET] [--header K:V]... [--body JSON] [--out <file>] [--json]
       Perform an opt-in live HTTP request, strictly redact all secrets, and write a contract capture.
 
@@ -76,6 +81,7 @@ interface ParsedFlags {
 
 const VALUE_FLAGS = new Set([
   "service",
+  "run",
   "url",
   "method",
   "header",
@@ -150,6 +156,31 @@ function parseFlags(args: readonly string[]): ParsedFlags {
 function getFlag(parsed: ParsedFlags, name: string): string | undefined {
   const list = parsed.values.get(name);
   return list && list.length > 0 ? list[list.length - 1] : undefined;
+}
+
+function twinBaseUrl(root: string, parsed: ParsedFlags, manifestPath: string): string | undefined {
+  const service = getFlag(parsed, "service");
+  const url = getFlag(parsed, "url");
+  if (url !== undefined) {
+    if (service !== undefined) throw new CliUsageError("twins takes either --url or --service");
+    return url;
+  }
+  const entries = loadManifest(root, manifestPath).entries.filter((entry) =>
+    service === undefined ? entry.kind === "website"
+      : entry.service === service && (entry.kind === "website" || entry.kind === "http"),
+  );
+  if (entries.length > 1) throw new CliUsageError("Select one website emulator with --service <name>");
+  const entry = entries[0];
+  if (!entry) {
+    if (service !== undefined || parsed.values.has("manifest")) {
+      throw new Error(`No matching website emulator in ${manifestPath}`);
+    }
+    return undefined;
+  }
+  const configured = process.env[entry.baseUrlEnv];
+  if (configured !== undefined) return configured;
+  if (!entry.port) throw new Error(`Set ${entry.baseUrlEnv} or configure a port for "${entry.service}"`);
+  return `http://127.0.0.1:${entry.port}`;
 }
 
 function getAllFlags(parsed: ParsedFlags, name: string): readonly string[] {
@@ -434,7 +465,6 @@ async function runVerifySubcommand(
   return allOk ? 0 : 1;
 }
 
-/** Run `vibestack emulate <audit|status|capture|verify>` and return a process exit code. */
 export async function runEmulateCommand(
   args: readonly string[],
   root: string,
@@ -541,6 +571,29 @@ export async function runEmulateCommand(
         }
       }
       return ok ? 0 : 1;
+    }
+
+    if (subcommand === "twins") {
+      if (parsed.positionals.length > 1) throw new CliUsageError("twins takes at most one site name");
+      const result = await discoverWebsiteTwins({
+        baseUrl: twinBaseUrl(resolvedRoot, parsed, manifestPath),
+        run: getFlag(parsed, "run"),
+        site: parsed.positionals[0],
+        fetchImpl: io?.fetchImpl,
+      });
+      if (json) {
+        out(JSON.stringify({ ok: true, ...result }, null, 2));
+      } else {
+        out(`Website twins for run "${result.run}"`);
+        for (const site of result.sites) {
+          out(`  ${site.id} (${site.title})${site.readOnly ? " [read-only]" : ""}  ${site.url}`);
+          if (site.search) out(`    ${site.search.label} (name=${site.search.field})`);
+          out(`    GET ${site.stateUrl}`);
+          out(`    POST ${site.actionsUrl}  ${site.actions.join(", ")}`);
+          out(`    POST ${site.resetUrl}`);
+        }
+      }
+      return 0;
     }
 
     if (subcommand === "capture") {

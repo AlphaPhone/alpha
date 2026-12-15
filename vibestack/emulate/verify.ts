@@ -14,6 +14,7 @@ import {
   SecretLeakError,
   type SecretMatch,
 } from "../redact.ts";
+import { readBoundedBytes } from "./response.ts";
 import { saveJsonAtomic, tryParseJsonHeuristic } from "./server.ts";
 
 // ---------------------------------------------------------------------------
@@ -593,50 +594,13 @@ function serializeRequestBody(body: unknown, headers: Record<string, string>): s
   return JSON.stringify(body);
 }
 
-async function readBoundedBytes(res: Response, maxBodyBytes: number): Promise<Buffer> {
-  const declaredHeader = res.headers.get("content-length");
-  if (declaredHeader !== null && declaredHeader.trim() !== "") {
-    const declared = Number(declaredHeader);
-    if (Number.isFinite(declared) && declared > maxBodyBytes) {
-      void res.body?.cancel().catch(() => undefined);
-      throw new Error(`Response body exceeds maximum size (${maxBodyBytes} bytes)`);
-    }
-  }
-  if (!res.body) {
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.byteLength > maxBodyBytes) {
-      throw new Error(`Response body exceeds maximum size (${maxBodyBytes} bytes)`);
-    }
-    return bytes;
-  }
-  const reader = res.body.getReader();
-  const chunks: Buffer[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > maxBodyBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(`Response body exceeds maximum size (${maxBodyBytes} bytes)`);
-      }
-      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total);
-}
-
 async function parseFetchBody(
   res: Response,
   maxBodyBytes = DEFAULT_MAX_RESPONSE_BYTES,
 ): Promise<{ readonly contentType: string; readonly body: unknown }> {
   const contentType = res.headers.get("content-type") ?? "";
   const media = normalizeContentType(contentType);
-  const bytes = await readBoundedBytes(res, maxBodyBytes);
+  const bytes = Buffer.from((await readBoundedBytes(res, maxBodyBytes)).buffer);
   if (isBinaryMediaType(media)) {
     const summary: BinaryBodyCapture = {
       kind: "binary",
