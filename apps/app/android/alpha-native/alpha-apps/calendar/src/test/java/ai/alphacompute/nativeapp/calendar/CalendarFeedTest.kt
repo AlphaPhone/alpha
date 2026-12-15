@@ -111,12 +111,14 @@ class CalendarFeedTest {
         var accounts: String,
         val reply: (String) -> Pair<Int, String>,
     ) : CloudBrokerProbe {
+        var accountStatus = 200
         override val isConnected = true
         override fun connect() = Unit
         override fun disconnect() = Unit
         override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame {
             val (code, body) = when (frame.path) {
-                CalendarRemoteRoutes.CLOUD_GOOGLE_ACCOUNTS -> 200 to accounts
+                CalendarRemoteRoutes.CLOUD_GOOGLE_ACCOUNTS -> accountStatus to accounts
+                CalendarRemoteRoutes.CLOUD_GOOGLE_STATUS -> 200 to """{"connected":true,"grantId":"legacy"}"""
                 CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED -> reply(JSONObject(frame.queryJson).getString("grantId"))
                 else -> error("unexpected route")
             }
@@ -147,6 +149,8 @@ class CalendarFeedTest {
         assertEquals("Synced", store.uiState.value.syncStatus.lastSyncedLabel)
         for (bad in listOf(
             503 to "{}",
+            202 to """{"events":[]}""",
+            200 to """{"error":"unavailable","events":[]}""",
             200 to "{}",
             200 to """{"state":"unavailable","events":[]}""",
             200 to """{"events":[{"id":"broken"}]}""",
@@ -167,6 +171,83 @@ class CalendarFeedTest {
         assertEquals("Synced", store.uiState.value.syncStatus.lastSyncedLabel)
         assertNull(store.uiState.value.syncStatus.readNotice)
         assertEquals("Review", store.uiState.value.events.single().title)
+    }
+
+    // spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete"
+    @Test
+    fun partialTransportPreservesRowsButCannotProveAnEmptyWindowOrAuthorizeAnEdit() = runTest {
+        var feedCode = 206
+        var listCode = 200
+        val calendars = """{"calendars":[${CalendarReceipts.calendar()}]}"""
+        var listBody = calendars
+        val agent = Agent(reply = { frame ->
+            val (code, body) = when {
+                frame.path.startsWith(CalendarRemoteRoutes.REMINDER_DAYS) -> 200 to emptyReminderDays(frame)
+                frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) ->
+                    feedCode to """{"state":"complete","events":[${CalendarReceipts.original()}]}"""
+                frame.path == CalendarRemoteRoutes.AGENT_CALENDAR_LIST -> listCode to listBody
+                else -> error("Unexpected read")
+            }
+            BrokerResponseFrame(frame.callId, code, body)
+        }, isConnected = true)
+        var cloudReply = 200 to sameEvent
+        val client = BinderCalendarRemoteSyncClient(agent, Cloud(one) { cloudReply })
+        suspend fun read() = client.fetchRemoteSnapshot(0L, 1L, ZoneOffset.UTC)
+        val limited = read()
+        assertTrue(limited.incomplete)
+        assertEquals(setOf("same", "g-ev-1"), limited.events.map { it.eventId }.toSet())
+        assertFalse(limited.events.any { it.canWriteRemote })
+        feedCode = 200
+        cloudReply = 206 to """{"events":[]}"""
+        assertTrue(read().incomplete)
+        cloudReply = 206 to sameEvent
+        val partialCloud = read()
+        assertTrue(partialCloud.incomplete)
+        assertTrue(partialCloud.events.any { it.eventId == "same" })
+        cloudReply = 200 to sameEvent
+        listCode = 206
+        assertFalse(read().events.any { it.canWriteRemote })
+        listCode = 200
+        listBody = JSONObject(calendars).put("error", "unavailable").toString()
+        val stale = read()
+        assertTrue(stale.incomplete)
+        assertFalse(stale.calendars.any { it.writable })
+        assertFalse(stale.events.any { it.canWriteRemote })
+        listBody = calendars
+        val complete = read()
+        assertFalse(complete.incomplete)
+        assertTrue(complete.events.single { it.eventId == "g-ev-1" }.canWriteRemote)
+    }
+
+    // spec/app/calendar/index.md, "Only the newest answer for each source is shown, and only while it may still be read"
+    @Test
+    fun contradictoryAccountEvidenceNeverStartsAFeedRead() = runTest {
+        val queried = mutableListOf<String>()
+        val cloud = Cloud(one) {
+            queried += it
+            200 to sameEvent
+        }
+        val client = BinderCalendarRemoteSyncClient(Agent(), cloud)
+        for (body in listOf(
+            JSONObject(one).put("error", "expired").toString(),
+            JSONObject(one).put("truncated", true).toString(),
+            """[{"grantId":"one","error":"revoked"}]""",
+        )) {
+            cloud.accounts = body
+            val result = client.fetchRemoteSnapshot(0L, 1L, ZoneOffset.UTC)
+            assertTrue(result.incomplete)
+            assertTrue(result.events.isEmpty())
+            assertTrue(queried.isEmpty())
+        }
+        cloud.accounts = """{"data":[{"grantId":"one"}],"error":null}"""
+        cloud.accountStatus = 206
+        assertTrue(client.fetchRemoteSnapshot(0L, 1L, ZoneOffset.UTC).incomplete)
+        assertTrue(queried.isEmpty())
+        cloud.accountStatus = 200
+        assertTrue(client.fetchRemoteSnapshot(0L, 1L, ZoneOffset.UTC).cloudConnected)
+        cloud.accountStatus = 404
+        assertTrue(client.fetchRemoteSnapshot(0L, 1L, ZoneOffset.UTC).cloudConnected)
+        assertEquals(listOf("one", "legacy"), queried)
     }
 
     @Test

@@ -41,6 +41,8 @@ function initialCalendarState() {
     eventMenuOpen: false,
     reminderReview: null, // null | { kind: "Reopen" | "Reschedule", id }
     form: null, // null | draft object
+    quickDrafts: new WeakMap(),
+    quick: null,
     drafts: new WeakMap(),
     localOwner: {},
     pausedDeletion: null, // null | { id, title }
@@ -654,6 +656,154 @@ function renderEventDetail(cal, ev) {
   </div>`;
 }
 
+// spec/app/calendar/editor.md, "A private quick reminder is sent once, then checked by its own identity"
+const quickAlerts = ["At due time", "10 minutes before", "30 minutes before", "1 hour before"];
+const quickRepeats = ["None", "Daily", "Weekly", "Monthly"];
+const quickZone = "America/Los_Angeles";
+function quickOwner(S) {
+  return P.nativeSuite && P.datedReminders.confirmedReminders(S) && draftOwner(S) === S.account.records
+    ? S.account.records : null;
+}
+
+function validAlert(S, due, alert) {
+  const time = Date.parse(due + "Z");
+  const lead = alert === "1 hour before" ? 60 : parseInt(alert, 10) || 0;
+  if (!Number.isFinite(time) || P.datedReminders.stamp(time) !== due ||
+      time - lead * 60000 <= P.datedReminders.reminderNow(S)) return false;
+  // The prototype phone is set to Pacific time. Reject both missing and repeated wall minutes.
+  const clock = new Intl.DateTimeFormat("en-US", { timeZone: quickZone, hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return [7, 8].filter(offset => {
+    const fields = Object.fromEntries(clock.formatToParts(time + offset * 3600000).map(p => [p.type, p.value]));
+    return `${fields.year}-${fields.month}-${fields.day}T${fields.hour}:${fields.minute}` === due;
+  }).length === 1;
+}
+
+function currentQuick(S, el) {
+  const q = S.cal.quick;
+  if (!q || S.view !== "Calendar" || document.hidden || S.cal.form || S.cal.availability ||
+      !q.current() || q.owner !== quickOwner(S) || q.visit !== Number(el.dataset.visit) ||
+      S.cal.quickDrafts.get(q.owner) !== q.kept) return;
+  return q;
+}
+
+function quickBack(cal) {
+  const q = cal.quick;
+  if (q?.discard) q.discard = false;
+  else if (q?.review) q.review = false;
+  else cal.quick = null;
+  if (cal.quick) q.visit = ++reminderAttempt;
+}
+
+function quickEdit(S, el, patch) {
+  const q = currentQuick(S, el);
+  if (!q || q.discard || q.review || q.fields.pending) return;
+  q.error = "";
+  q.fields = q.kept = { ...q.fields, ...patch };
+  S.cal.quickDrafts.set(q.owner, q.kept);
+}
+
+function quickAction(S, el, ctx) {
+  const q = currentQuick(S, el);
+  if (!q) return;
+  const cal = S.cal;
+  const f = q.fields;
+  const op = el.dataset.op;
+  if (op === "back") return quickBack(cal);
+  if (op === "discard" && q.kept && !q.review && !q.discard) {
+    q.discard = true;
+    q.visit = ++reminderAttempt;
+    return;
+  }
+  if (q.discard) {
+    if (op === "remove") {
+      cal.quickDrafts.delete(q.owner);
+      cal.quick = null;
+    }
+    return;
+  }
+  if (!q.review && !f.pending) {
+    if (op === "repeat") return quickEdit(S, el, { repeat: quickRepeats[(quickRepeats.indexOf(f.repeat) + 1) % quickRepeats.length] });
+    if (op === "lead") return quickEdit(S, el, { alert: quickAlerts[(quickAlerts.indexOf(f.alert) + 1) % quickAlerts.length] });
+  }
+  if (!q.kept || op !== (f.pending ? "check" : q.review ? "create" : "review")) return;
+  if (!f.pending && (!f.title.trim() || f.title.trim() !== f.title || f.title.length > 240 ||
+      !validAlert(S, f.dueDate + "T" + f.dueTime, f.alert))) {
+    q.error = "Check the title, date and future alert.";
+    q.review = false;
+    return;
+  }
+  q.visit = ++reminderAttempt;
+  if (op === "review") {
+    q.review = true;
+    return;
+  }
+  if (op === "create") {
+    q.review = false;
+    q.fields = q.kept = { ...f, pending: true };
+    cal.quickDrafts.set(q.owner, q.kept);
+    if (!S.rem.items.some(row => row.id === f.id) && S.scenario !== "calendar-reminder-missing") {
+      S.rem.items.unshift({ ...f, notes: "", listId: "default", priority: "None", flagged: false, done: false,
+        overdue: false, snoozed: false, createdOrder: S.rem.items.length + 1, revision: 1 });
+    }
+    if (["calendar-reminder-lost", "calendar-reminder-missing"].includes(S.scenario)) {
+      q.error = "Couldn’t verify this reminder. Check again or open Reminders.";
+      return;
+    }
+  }
+  const rows = S.rem.items.filter(row => row.id === f.id);
+  const saved = rows[0];
+  if (rows.length !== 1 || saved.revision !== 1 || saved.done || saved.notes || saved.listId !== "default" ||
+      ["title", "dueDate", "dueTime", "repeat", "alert"].some(key => saved[key] !== f[key])) {
+    q.error = "Couldn’t verify this reminder. Check again or open Reminders.";
+    return;
+  }
+  cal.quickDrafts.delete(q.owner);
+  cal.quick = null;
+  ctx.showToast("Reminder saved.");
+}
+
+function renderQuick(q) {
+  const f = q.fields;
+  const title = q.discard ? "Discard reminder draft?" : f.pending ? "Check pending reminder"
+    : q.review ? "Review reminder" : "New reminder";
+  const button = (op, label, variant = "secondary", attrs = {}) => ui.button({
+    label, variant, full: true, act: "cal-quick", id: "cal-quick-" + op, disabled: op === "review" && !q.kept,
+    attrs: { "data-visit": q.visit, "data-op": op, ...attrs },
+  });
+  const field = (key, label, type) => `<div class="prod-field-group">
+    <label class="prod-field-label" for="quick-${key}">${label}</label>
+    <input id="quick-${key}" class="field" type="${type}" maxlength="240" data-input="cal-quick-field"
+      data-field="${key}" data-visit="${q.visit}" data-proto-id="cal-quick-${key}" value="${esc(f[key])}">
+  </div>`;
+  const repeat = f.repeat === "None" ? "Once" : f.repeat;
+  return `<div class="view-layer" data-alpha-view="Calendar" data-screen-withheld data-proto-id="cal-quick-page">
+    ${ui.header({ title, detail: true, id: "cal-quick-header" })}
+    <div class="screen-scroll"><div class="prod-stack">
+      ${q.discard ? `
+        <p>${f.pending ? "The reminder may already be saved. Discard removes only this phone draft." : "This removes the draft kept on this phone."}</p>
+        ${button("remove", "Discard draft", "destructive", actionAttrs(reminderEditor, "discard"))}` : `
+        <p class="prod-field-label">Default Reminders list · ${quickZone}</p>
+        ${f.pending || q.review ? ui.listGroup({ id: "cal-quick-summary", rows: [
+          ui.listRow({ title: esc(f.title), detail: esc(f.dueDate + " · " + f.dueTime) }),
+          ui.listRow({ title: repeat, detail: f.alert }),
+        ] }) : `
+          ${field("title", "Title", "text")}
+          ${field("dueDate", "Date", "date")}
+          ${field("dueTime", "Time", "time")}
+          ${button("repeat", "Repeat · " + repeat)}
+          ${button("lead", "Alert · " + f.alert)}
+          <p class="prod-field-label">Add notes later in Reminders.</p>`}
+        ${f.pending ? `<p>Check looks for this reminder without sending again.</p>${button("check", "Check in Reminders", "primary")}`
+          : q.review ? button("create", "Create reminder", "primary", actionAttrs(reminderEditor, "saveReminder"))
+          : button("review", "Review reminder", "primary")}
+        ${q.kept && !q.review ? button("discard", "Discard draft", "ghost", actionAttrs(reminderEditor, "askDiscard")) : ""}`}
+      ${q.error ? ui.alert({ text: q.error, variant: "warn", id: "cal-quick-error" }) : ""}
+      ${button("back", q.review || q.discard ? "Cancel" : "Back to calendar")}
+    </div></div>
+  </div>`;
+}
+
 function clearReminder(cal) {
   cal.selectedReminderId = null;
   cal.selectedReminderRevision = null;
@@ -676,21 +826,43 @@ function reviewReminder(S, id, kind) {
     return;
   }
   const item = selectedReminder(S, id);
-  if (!item || S.cal.reminderReview || (kind === "Reopen" && (!item.done || item.repeat !== "None"))) return;
+  if (!item || S.cal.reminderReview || S.cal.quick || (kind === "Complete" ? item.done : !item.done || item.repeat !== "None")) return;
   const { reminderNow, dueStamp, stamp } = P.datedReminders;
   const now = reminderNow(S);
   const original = dueStamp(item);
-  const due = kind === "Reschedule" ? calendarDay(TODAY, 1) + "T09:00"
+  const due = kind !== "Reopen" ? original
     : Date.parse(original + "Z") > now ? original : stamp(Math.ceil(now / 60000 + 1) * 60000);
   S.cal.reminderReview = { kind, id, revision: item.revision, original, due, editing: kind === "Reschedule", attempt: ++reminderAttempt };
 }
 
 // spec/app/calendar/editor.md, "Moving a completed reminder keeps its edited draft on screen until the owner approves rescheduling"
 function cancelReminderReview(cal) {
+  if (P.nativeSuite && cal.reminderReview?.kind === "Undo") return clearReminder(cal);
   if (P.nativeSuite && cal.reminderReview?.kind === "Reschedule" && !cal.reminderReview.editing) {
     cal.reminderReview.editing = true;
     cal.reminderReview.attempt = ++reminderAttempt;
   } else cal.reminderReview = null;
+}
+
+// spec/app/calendar/index.md, "Only the owner can complete or reschedule a selected reminder"
+function completionPage(review, rem) {
+  const undo = review.kind === "Undo";
+  const story = 'spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"';
+  const attrs = { "data-id": rem.id, "data-attempt": review.attempt };
+  return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-reminder" data-screen-withheld>
+    ${ui.header({ title: undo ? "Reminder completed" : "Complete this reminder?", detail: true, id: "cal-complete-header" })}
+    <div class="screen-scroll"><div class="prod-stack" data-proto-id="cal-completion-review">
+      ${ui.listGroup({ rows: [
+        ui.listRow({ title: esc(rem.title), detail: "Original due time · " + reminderDate(review.original) }),
+        ui.listRow({ title: "Phone time", detail: quickZone }),
+      ] })}
+      ${rem.repeat !== "None" ? "<p>Only this occurrence is completed. The next reminder stays active.</p>" : ""}
+      ${ui.button({ label: undo ? "Undo completion" : "Mark complete", act: "cal-rem-confirm", full: true,
+        attrs: { ...attrs, ...(!undo ? actionAttrs(story, "toggleComplete") : {}) }, id: "cal-complete-confirm" })}
+      ${ui.button({ label: undo ? "Done" : "Cancel", act: "cal-rem-review-cancel",
+        variant: "secondary", full: true, id: "cal-complete-close" })}
+    </div></div>
+  </div>`;
 }
 
 function confirmReminder(S, el, ctx) {
@@ -698,10 +870,32 @@ function confirmReminder(S, el, ctx) {
   if (!P.nativeSuite || !review || review.id !== el.dataset.id || review.attempt !== Number(el.dataset.attempt)) return;
   const { reminderNow, dueStamp, updateReminder } = P.datedReminders;
   const item = selectedReminder(S, review.id);
+  if (review.kind === "Complete" || review.kind === "Undo") {
+    if (!item || item.revision !== review.revision || document.hidden) return;
+    if (review.kind === "Undo") {
+      const elapsed = Date.now() - review.started;
+      if (elapsed >= 0 && elapsed < 5000) review.undo();
+      clearReminder(S.cal);
+      return;
+    }
+    if (item.done || review.original !== dueStamp(item)) return;
+    let undo;
+    P.datedReminders.toggleReminder(S, item, { showToast: (_text, _label, restore) => { undo = restore; } });
+    const held = { ...review, kind: "Undo", revision: item.revision, undo, started: Date.now(), attempt: ++reminderAttempt };
+    S.cal.reminderReview = held;
+    setTimeout(() => {
+      if (S.cal.reminderReview === held) {
+        clearReminder(S.cal);
+        ctx.render();
+      }
+    }, 5000);
+    return;
+  }
   const reopen = review.kind === "Reopen";
   const due = Date.parse(review.due + "Z");
   if (!item || review.revision !== item.revision || review.original !== dueStamp(item) ||
-    (reopen && (!item.done || item.repeat !== "None")) || !Number.isFinite(due) ||
+    !item.done || item.repeat !== "None" || !Number.isFinite(due) ||
+    (!reopen && (review.original === review.due || !validAlert(S, review.due, item.alert))) ||
     P.datedReminders.stamp(due) !== review.due || due <= reminderNow(S)) {
     if (!review.editing) cancelReminderReview(S.cal);
     ctx.showToast("Review this reminder again");
@@ -717,11 +911,13 @@ function confirmReminder(S, el, ctx) {
     dueDate: review.due.slice(0, 10), dueTime: review.due.slice(11),
     done: false, overdue: false, alert: reopen ? "No alert" : item.alert, snoozed: false, snoozedUntil: null,
   });
+  if (!reopen) clearReminder(S.cal);
   ctx.showToast(reopen ? "Reminder reopened" : "Rescheduled");
 }
 
 function renderReminderDetail(cal, rem) {
   const review = cal.reminderReview;
+  if (P.nativeSuite && (review?.kind === "Complete" || review?.kind === "Undo")) return completionPage(review, rem);
   const alertCaption = P.nativeSuite ? rem.alert : rem.alert === "None" ? "No alert" : rem.alert === "At start" ? "Alert at start" : `Alert ${rem.alert} before`;
   return `<div class="view-layer" data-alpha-view="Calendar" data-proto-id="view-calendar-reminder"${P.nativeSuite ? ' data-native-title="Reminder"' : ""}>
     ${ui.header({
@@ -732,7 +928,7 @@ function renderReminderDetail(cal, rem) {
       backLabel: P.nativeSuite ? "Back to calendar" : "Back",
       backAttrs: !review && { ...ui.native("Back to calendar"), ...actionAttrs(reminderStory, "closeReminder") },
       id: "cal-rem-header",
-      actions: ui.iconBtn({ icon: "trash", ariaLabel: "Delete reminder", act: "cal-rem-delete", attrs: { "data-id": rem.id }, id: "cal-rem-delete-btn" }),
+      actions: P.nativeSuite ? "" : ui.iconBtn({ icon: "trash", ariaLabel: "Delete reminder", act: "cal-rem-delete", attrs: { "data-id": rem.id }, id: "cal-rem-delete-btn" }),
     })}
     <div class="screen-scroll">
       <div class="prod-stack">
@@ -749,9 +945,9 @@ function renderReminderDetail(cal, rem) {
         <div class="prod-row" data-proto-id="cal-rem-actions">
           ${P.nativeSuite && rem.done && rem.repeat !== "None" ? "" : rem.done
             ? ui.button({ label: "Reopen", variant: "primary", act: "cal-rem-ask-reopen", attrs: { "data-id": rem.id, ...actionAttrs(reopenStory, "offer") }, id: "cal-rem-reopen", full: true })
-            : ui.button({ label: "Done", variant: "primary", icon: "check", act: "cal-rem-done", attrs: { "data-id": rem.id, ...actionAttrs('spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"', "toggleComplete") }, id: "cal-rem-done", full: true })}
+            : ui.button({ label: P.nativeSuite ? "Complete reminder" : "Done", variant: "primary", icon: "check", act: "cal-rem-done", attrs: { "data-id": rem.id }, id: "cal-rem-done", full: true })}
           ${!rem.done && rem.alert !== "No alert" ? ui.button({ label: "10 min", variant: "secondary", icon: "clock", act: "cal-rem-snooze", attrs: { "data-id": rem.id, ...actionAttrs('spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"', "snoozeFromCalendar") }, id: "cal-rem-snooze" }) : ""}
-          ${ui.button({ label: "Reschedule", variant: "secondary", act: "cal-rem-ask-reschedule", attrs: { "data-id": rem.id }, id: "cal-rem-reschedule" })}
+          ${P.nativeSuite && (!rem.done || rem.repeat !== "None") ? "" : ui.button({ label: "Reschedule", variant: "secondary", act: "cal-rem-ask-reschedule", attrs: { "data-id": rem.id }, id: "cal-rem-reschedule" })}
         </div>
 
         ${rem.notes ? ui.card({ title: "Notes", body: `<p style="margin:0;font-size:var(--text-sm)">${esc(rem.notes)}</p>`, id: "cal-rem-notes" }) : ""}
@@ -767,7 +963,7 @@ function renderReminderDetail(cal, rem) {
         }) : ""}
       </div>
     </div>
-    ${cal.reminderReview ? ui.sheet({
+    ${cal.reminderReview ? (P.nativeSuite ? "<div data-screen-withheld>" : "") + ui.sheet({
       id: "cal-rem-review-sheet",
       title: review.editing ? "Reschedule" : review.kind === "Reopen" ? "Reopen?" : "Reschedule?",
       body: review.editing ? `<label class="prod-field-label">Due
@@ -798,7 +994,7 @@ function renderReminderDetail(cal, rem) {
           ui.button({ label: "Cancel", variant: "secondary", act: "cal-rem-review-cancel", id: "cal-rem-resched-cancel" }),
           ui.button({ label: "Reschedule", variant: "primary", act: "cal-rem-confirm-reschedule", attrs: { "data-id": rem.id }, id: "cal-rem-resched-confirm" }),
         ].join(""),
-    }) : ""}
+    }) + (P.nativeSuite ? "</div>" : "") : ""}
   </div>`;
 }
 
@@ -816,7 +1012,7 @@ function closeSearch(cal) {
 function startForm(S, fields, edits = 0) {
   const cal = S.cal;
   const owner = draftOwner(S);
-  if (!owner || cal.form || cal.drafts.has(owner) || S.confirmDialog) return false;
+  if (!owner || cal.form || cal.quick || cal.drafts.has(owner) || S.confirmDialog) return false;
   closeSearch(cal);
   cal.form = { ...fields, owner, draftId: ++nextDraft, edits };
   return true;
@@ -1005,7 +1201,7 @@ function renderFormPage(cal) {
           <span class="prod-field-label">Calendar</span>
           <div class="prod-wrap" data-proto-id="cal-form-dest">
             ${[
-              ...(P.nativeSuite && f.editingId ? [] : [["reminders", "Reminders"]]),
+              ...(P.nativeSuite ? [] : [["reminders", "Reminders"]]),
               ["agent:alpha", "Alpha"],
               ["google:work", "Work (Google)"],
               ["phone:local", "This phone's calendar"],
@@ -1014,7 +1210,7 @@ function renderFormPage(cal) {
               active: f.destination === id,
               act: "cal-form-set",
               attrs: { "data-field": "destination", "data-val": id,
-                ...ui.native(!f.editingId && id !== "reminders" && id !== f.destination && "Select calendar in position " + index, true) },
+                ...ui.native(!f.editingId && id !== "reminders" && id !== f.destination && "Select calendar in position " + (index + 1), true) },
               id: `cal-dest-${id.replace(":", "-")}`,
             })).join("")}
           </div>
@@ -1257,6 +1453,10 @@ function canOpenInvitation(S, inv) {
 
 function renderCalendarView(S) {
   const owner = draftOwner(S);
+  const quick = quickOwner(S);
+  if (S.cal.quick && (!S.cal.quick.current() || S.cal.quick.owner !== quick)) S.cal.quick = null;
+  if (S.cal.quick) return renderQuick(S.cal.quick);
+  const keptQuick = S.cal.quickDrafts.get(quick);
   const savedDraft = S.cal.drafts.get(owner);
   const cal = { ...calendarRead(S), savedDraft, canStart: Boolean(owner && !savedDraft && !S.cal.form) };
   if (owner && cal.form?.owner === owner) return renderFormPage(cal);
@@ -1299,6 +1499,11 @@ function renderCalendarView(S) {
     </div>` : ""}
 
     ${draftBanner(cal)}
+    ${quick ? ui.button({
+      label: S.scenario === "calendar-reminder-unreadable" ? "Reminder draft unavailable"
+        : keptQuick?.pending ? "Check pending reminder" : keptQuick ? "Resume reminder draft" : "Add reminder",
+      variant: "ghost", full: true, act: "cal-quick-open", id: "cal-quick-open", attrs: { "data-screen-withheld": "" },
+    }) : ""}
     <div class="screen-scroll" data-proto-id="cal-scroll">
       <div class="prod-stack" style="padding-top:0.5rem">
         ${cal.accessDenied ? ui.banner({
@@ -1831,7 +2036,7 @@ P.registerDomain("calendar", {
     "cal-rem-done": (S, el, ctx) => {
       if (P.nativeSuite) {
         const item = selectedReminder(S, el.dataset.id);
-        if (item && !item.done && !S.cal.reminderReview) P.datedReminders.toggleReminder(S, item, ctx);
+        if (item && !item.done && !S.cal.reminderReview) reviewReminder(S, item.id, "Complete");
         return;
       }
       const r = S.cal.calReminders.find((x) => x.id === el.dataset.id);
@@ -1882,6 +2087,7 @@ P.registerDomain("calendar", {
       ctx.showToast("Rescheduled to Tomorrow 9:00 AM");
     },
     "cal-rem-delete": (S, el, ctx) => {
+      if (P.nativeSuite) return;
       const r = P.nativeSuite ? selectedReminder(S, el.dataset.id) : S.cal.calReminders.find(x => x.id === el.dataset.id);
       if (!r || S.cal.reminderReview) return;
       const revision = r.revision;
@@ -1902,6 +2108,19 @@ P.registerDomain("calendar", {
       });
       return false;
     },
+    "cal-quick-open": (S, el, ctx) => {
+      const cal = S.cal;
+      const owner = quickOwner(S);
+      if (!owner || S.view !== "Calendar" || cal.form || cal.quick || cal.searchOpen || cal.selectedEventId ||
+          cal.selectedReminderId || cal.availability || cal.monthDialogOpen || cal.calendarsSheetOpen) return;
+      if (S.scenario === "calendar-reminder-unreadable") return ctx.showToast("This draft couldn’t be read. Nothing was replaced.");
+      const kept = cal.quickDrafts.get(owner);
+      const visit = ++reminderAttempt;
+      const fields = kept || { id: "r-cal-" + visit, title: "", dueDate: cal.anchorDay, dueTime: "09:00",
+        alert: quickAlerts[0], repeat: quickRepeats[0] };
+      cal.quick = { owner, current: P.reviewOwner(S), visit, fields, kept, review: false, discard: false, error: "" };
+    },
+    "cal-quick": quickAction,
     "cal-new-form": (S, el) => {
       const startMin = Number(el.dataset.hour ?? 11) * 60;
       startForm(S, {
@@ -1982,23 +2201,7 @@ P.registerDomain("calendar", {
         return;
       }
       if (f.destination === "reminders") {
-        if (P.nativeSuite) {
-          if (f.editingId || !P.datedReminders.confirmedReminders(S) || f.owner !== S.account.records) {
-            f.error = "Couldn’t save this reminder";
-            return;
-          }
-          const alert = { None: "No alert", "At start": "At due time", "10 min": "10 minutes before", "1 hour": "1 hour before" };
-          S.rem.items.unshift({
-            id: `r-cal-${++reminderAttempt}`, title: f.title.trim(), notes: f.notes.trim(), listId: "default",
-            dueDate: f.day, dueTime: f.allDay ? "" : P.datedReminders.stamp(f.startMin * 60000).slice(11),
-            repeat: f.repeat === "Once" ? "None" : f.repeat, alert: alert[f.alert],
-            priority: "None", flagged: false, done: false, overdue: false, snoozed: false,
-            createdOrder: S.rem.items.length + 1, revision: 1,
-          });
-          S.cal.form = null;
-          ctx.showToast("Reminder added");
-          return;
-        }
+        if (P.nativeSuite) return;
         S.cal.calReminders = [
           ...S.cal.calReminders,
           { id: `cal-rem-${Date.now()}`, title: f.title.trim(), day: f.day, dueMin: f.startMin, overdue: false, done: false, snoozed: false, alert: f.alert, notes: f.notes, history: [] },
@@ -2101,6 +2304,10 @@ P.registerDomain("calendar", {
   },
 
   inputs: {
+    "cal-quick-field": (S, el) => {
+      const key = el.dataset.field;
+      if (["title", "dueDate", "dueTime"].includes(key)) quickEdit(S, el, { [key]: el.value });
+    },
     "cal-rem-time": (S, el) => {
       const review = S.cal.reminderReview;
       if (review?.kind === "Reschedule" && review.editing && review.attempt === Number(el.dataset.attempt)) {
@@ -2148,7 +2355,10 @@ P.registerDomain("calendar", {
       keepForm(S.cal);
       closeSearch(S.cal);
       closeAvailability(S);
-      if (P.nativeSuite) clearReminder(S.cal);
+      if (P.nativeSuite) {
+        S.cal.quick = null;
+        clearReminder(S.cal);
+      }
       S.cal.loadFailed = false;
       S.cal.accessDenied = false;
       S.cal.partialPhone = false;
@@ -2156,6 +2366,7 @@ P.registerDomain("calendar", {
   },
 
   reply: (S, text, ctx) => {
+    if (P.nativeSuite && S.view === "Calendar" && (S.cal.quick || S.cal.reminderReview)) return;
     const t = text.toLowerCase();
     const chat = S.assistant.conversations.find((c) => c.id === S.assistant.conversationId);
     const request = chat?.messages.at(-1);
@@ -2198,13 +2409,17 @@ P.registerDomain("calendar", {
       S.cal.calendarsSheetOpen = false;
     }
     closeAvailability(S);
-    if (P.nativeSuite && view !== "Calendar") clearReminder(S.cal);
+    if (P.nativeSuite && view !== "Calendar") {
+      S.cal.quick = null;
+      clearReminder(S.cal);
+    }
   },
 
   onBack: (S) => {
     const cal = S.cal;
     if (cal.availability) { closeAvailability(S); return true; }
     if (S.view !== "Calendar") return false;
+    if (cal.quick) { quickBack(cal); return true; }
     if (cal.reminderReview) { cancelReminderReview(cal); return true; }
     if (cal.monthDialogOpen) { cal.monthDialogOpen = false; return true; }
     if (cal.calendarsSheetOpen) { cal.calendarsSheetOpen = false; return true; }

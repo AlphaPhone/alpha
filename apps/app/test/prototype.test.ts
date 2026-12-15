@@ -1,6 +1,8 @@
 import { pathToFileURL } from "node:url";
 import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
+import { undoWindow } from "../gen/app__calendar.ts";
+import { quickDispatch, quickResult } from "../gen/app__calendar__editor.ts";
 import { touch } from "./capture/flows/shell.ts";
 
 let browser: Browser;
@@ -964,7 +966,7 @@ it('Phone asks once, keeps denied history hidden, retries failed reads and respe
   await history.waitFor();
 });
 
-it('Preserves the original due time through snooze, completion and a reviewed no-alert reopen (spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo")', async () => {
+async function openTimedCalendarReminder() {
   const { page, phone } = await preview("index");
   await page.clock.install({ time: new Date("2026-12-09T17:00:00Z") });
   await page.clock.pauseAt(new Date("2026-12-09T17:01:00Z"));
@@ -972,12 +974,20 @@ it('Preserves the original due time through snooze, completion and a reviewed no
   await page.getByRole("combobox", { name: "Jump to app" }).selectOption("Calendar");
   const control = (id: string) => phone.locator(`[data-proto-id="${id}"]`);
   await control("cal-block-r-1").click();
+  return { page, control };
+}
+
+it('Preserves the original due time through snooze, completion and a reviewed no-alert reopen (spec/app/calendar/reminderReopen.md, "Story: Review reopening the selected reminder without an alert"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo")', async () => {
+  const { page, control } = await openTimedCalendarReminder();
   const detail = control("view-calendar-reminder");
   const act = (name: string) => detail.locator(`[data-story][data-quint="${name}"]`);
   await act("snoozeFromCalendar").click();
   expect(await control("cal-rem-until").innerText()).toContain("9:58 AM");
   expect(await control("cal-rem-due").innerText()).toContain("9:00 AM");
+  await control("cal-rem-done").click();
   await act("toggleComplete").click();
+  await control("cal-complete-close").click();
+  await control("cal-block-r-1").click();
   const history = await control("cal-rem-hist-0").innerText();
   expect(history).toMatch(/9:48 AM[\s\S]*9:00 AM/);
   const review = control("cal-rem-review-sheet");
@@ -990,15 +1000,111 @@ it('Preserves the original due time through snooze, completion and a reviewed no
   await act("offer").click();
   await page.clock.runFor(120_000);
   await act("confirm").click();
-  expect(await act("toggleComplete").count()).toBe(0);
+  expect(await control("cal-rem-done").count()).toBe(0);
   await act("offer").click();
   expect(await review.innerText()).toContain("9:52 AM");
   await act("confirm").click();
   expect(await control("cal-rem-due").innerText()).toContain("9:52 AM");
   expect(await control("cal-rem-source").innerText()).toContain("No alert");
   expect(await act("snoozeFromCalendar").count()).toBe(0);
-  expect(await act("toggleComplete").isEnabled()).toBe(true);
+  expect(await control("cal-rem-done").isEnabled()).toBe(true);
   expect(await control("cal-rem-history").locator('[data-proto-id^="cal-rem-hist-"]').allInnerTexts()).toEqual([history]);
+});
+
+it('Keeps quick reminders private, verifies lost receipts and never recreates a missing row (spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Keep my draft through a restart")', async () => {
+  const { page, phone, scenario } = await preview("index");
+  await selectNativeBuild(page);
+  const jump = page.getByRole("combobox", { name: "Jump to app" });
+  const quick = (part: string) => phone.locator(`[data-proto-id="cal-quick-${part}"]`);
+  await scenario("calendar-reminder-lost");
+  await jump.selectOption("Calendar");
+  await quick("open").click();
+  expect(await quick("page").getAttribute("data-screen-withheld")).not.toBeNull();
+  expect(await quick("page").locator("[data-native-control]").count()).toBe(0);
+  const title = "Call the design team";
+  await quick("title").fill(title);
+  await quick("dueTime").fill("14:30");
+  await quick("lead").click();
+  await quick("repeat").click();
+  await quick("review").click();
+  expect(await quick("summary").innerText()).toContain("10 minutes before");
+  await quick("back").click();
+  await quick("back").click();
+  expect(await quick("open").innerText()).toContain("Resume reminder draft");
+  await quick("open").click();
+  expect(await quick("title").inputValue()).toBe(title);
+  const due = Date.parse(`${await quick("dueDate").inputValue()}T${await quick("dueTime").inputValue()}Z`);
+  await quick("review").click();
+  const review = {
+    ownerHere: true, reviewed: await quick("summary").isVisible(), kept: true, available: true,
+    uniqueTime: true, due, alert: due - 600_000, now: Date.UTC(2026, 11, 9, 9, 48, 12),
+  };
+  const create = quickDispatch(review, false, true, true);
+  expect(await quick("create").isEnabled()).toBe(create.command === "SendOnce");
+  await quick("create").click();
+  expect(await quick("error").innerText()).toContain("verify");
+  await jump.selectOption("Clock");
+  await jump.selectOption("Calendar");
+  expect(await quick("open").innerText()).toContain("Check pending reminder");
+  await quick("open").click();
+  expect(await quick("create").count()).toBe(0);
+  const lost = quickResult(create, true, false, false, true, false);
+  const retry = quickDispatch({ ...review, reviewed: false }, lost.pending, false, true);
+  expect(await quick("check").isEnabled()).toBe(retry.command === "LookupOnly");
+  await quick("check").click();
+  await phone.locator('[data-proto-id="cal-search-btn"]').click();
+  await phone.locator('[data-proto-id="cal-search-input"]').fill(title);
+  const rows = phone.locator('[data-proto-id^="cal-sr-rem-r-cal-"]');
+  expect(await rows.count()).toBe(1);
+  await rows.first().click();
+  expect(await phone.locator('[data-proto-id="cal-rem-source"]').innerText()).toContain("10 minutes before");
+  expect(await phone.locator('[data-proto-id="cal-rem-notes"]').count()).toBe(0);
+  await scenario("calendar-reminder-missing");
+  await jump.selectOption("Calendar");
+  await quick("open").click();
+  await quick("title").fill("Unconfirmed visit");
+  await quick("dueTime").fill("16:00");
+  await quick("review").click();
+  await quick("create").click();
+  await quick("check").click();
+  expect(await quick("error").innerText()).toContain("verify");
+  expect(await quick("create").count()).toBe(0);
+  await quick("discard").click();
+  await quick("back").click();
+  expect(await quick("check").isEnabled()).toBe(true);
+  await quick("discard").click();
+  await quick("remove").click();
+  expect(await quick("open").innerText()).toContain("Add reminder");
+});
+
+it('Requires an owner review and limits Undo to five seconds on this visit (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
+  const { page, control } = await openTimedCalendarReminder();
+  expect(await control("cal-rem-reschedule").count()).toBe(0);
+  await control("cal-rem-done").click();
+  await control("cal-complete-close").click();
+  await control("cal-rem-done").click();
+  await control("cal-complete-confirm").click();
+  expect(await control("cal-complete-confirm").innerText()).toContain("Undo completion");
+  await control("cal-complete-confirm").click();
+  await control("cal-block-r-1").click();
+  await control("cal-rem-done").click();
+  await control("cal-complete-confirm").click();
+  await page.clock.runFor(4_999);
+  expect(await control("cal-completion-review").isVisible()).toBe(undoWindow(4_999, 4_999));
+  await page.clock.runFor(1);
+  expect(await control("cal-completion-review").isVisible()).toBe(undoWindow(5_000, 5_000));
+  expect(await control("cal-completion-review").count()).toBe(0);
+  await control("cal-block-r-1").click();
+  await control("cal-rem-reschedule").click();
+  await control("cal-rem-time").fill("2026-12-09T16:30");
+  await control("cal-rem-confirm").click();
+  await control("cal-rem-cancel").click();
+  expect(await control("cal-rem-time").inputValue()).toBe("2026-12-09T16:30");
+  await control("cal-rem-confirm").click();
+  await control("cal-rem-confirm").click();
+  await control("cal-block-r-1").click();
+  expect(await control("cal-rem-due").innerText()).toContain("4:30 PM");
+  expect(await control("cal-rem-done").isEnabled()).toBe(true);
 });
 
 it('Offers only Back from a native reminder and returns to the same Calendar day (spec/app/calendar/index.md, "Story: See reminders among my events")', async () => {
