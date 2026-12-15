@@ -335,6 +335,26 @@ export const stageCameraSource = (
   return yield* verifySecureCameraSource(options.sourceRoot, { ...(files.contract === undefined ? {} : { contract: files.contract }), reviewedOverrides });
 });
 
+function singlePixelOtaKey(root: string, files: Readonly<Record<string, string>>) {
+  const directory = "vendor/alphaphone/system-update-enrollment";
+  const name = directory + "/enrollment.mk";
+  const file = join(root, name);
+  const base = directory + "/releasekey";
+  const primary = `PRODUCT_OTA_PUBLIC_KEYS += ${base}.x509.pem\n`;
+  const extra = `PRODUCT_EXTRA_OTA_KEYS += ${base}\nPRODUCT_EXTRA_RECOVERY_KEYS += ${base}\n`;
+  const make = readFileSync(file, "utf8");
+  const enrolled = sha256File(file);
+  if (files[name] !== enrolled || !make.endsWith(primary + extra) ||
+      make.match(/^PRODUCT_(?:EXTRA_RECOVERY_KEYS|EXTRA_OTA_KEYS|OTA_PUBLIC_KEYS)\b/gm)?.length !== 3) {
+    throw new UsageError({ message: "The Pixel OTA certificate declarations differ from the enrolled product" });
+  }
+  const single = make.slice(0, -extra.length);
+  writeFileSync(file, single);
+  const digest = createHash("sha256").update(single).digest("hex");
+  if (sha256File(file) !== digest) throw new UsageError({ message: "The staged Pixel OTA keys changed" });
+  return { files: { ...files, [name]: digest }, sdkEnrollmentMakefileSha256: enrolled };
+}
+
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
   const { found, stage, apk, source, output: requestedOutput, speech } = yield* attempt(() => stageRequest(argv));
   const aapt = found.values.aapt ?? "aapt";
@@ -412,9 +432,14 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
       return yield* new UsageError({ message: "The staged Alpha OS needs a system updater version bound to its build date" });
     }
     const launcherPolicy = yield* refuseUnheldLauncher(output, launcherApk, source, aapt, launcher.packageName);
-    const enrollment = yield* applyReviewedPixelEnrollment(scratch, place("aosp/signing/public/releasekey.x509.pem"),
-      reviewed, join(output, "enrollment.json"), true);
-    if (enrollment.outcome !== "EnrollmentWritten") return yield* new UsageError({ message: "The stage requires a written OS updater enrollment" });
+    const original = yield* applyReviewedPixelEnrollment(scratch, place("aosp/signing/public/releasekey.x509.pem"),
+      reviewed, join(scratch, "sdk-enrollment.json"), true);
+    if (original.outcome !== "EnrollmentWritten") return yield* new UsageError({ message: "The stage requires a written OS updater enrollment" });
+    const enrollment = yield* attempt(() => {
+      const receipt = { ...original, ...singlePixelOtaKey(scratch, original.files) };
+      writeFileSync(join(output, "enrollment.json"), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+      return receipt;
+    });
     yield* attempt(() => {
       if (existsSync(destination)) throw new UsageError({ message: `Stage output already exists: ${destination}` });
       renameSync(output, destination);
