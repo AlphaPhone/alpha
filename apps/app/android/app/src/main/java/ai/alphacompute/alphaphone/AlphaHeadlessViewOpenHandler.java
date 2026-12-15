@@ -613,7 +613,7 @@ public final class AlphaHeadlessViewOpenHandler {
         new AppFamily("phone", List.of("phone")),
         new AppFamily("messages", List.of("messages")),
         new AppFamily("inbox", List.of("inbox")),
-        new AppFamily("telegram", List.of("telegram")),
+        new AppFamily("telegram", List.of("telegram", "telegram-saved-messages")),
         new AppFamily("slack", List.of("slack")),
         new AppFamily("signal", List.of("signal")),
         new AppFamily("calendar", List.of("calendar")),
@@ -686,6 +686,8 @@ public final class AlphaHeadlessViewOpenHandler {
         register(map, new ViewTarget("contacts", "contacts", "/", null, false), "people");
         register(map, new ViewTarget("inbox", "inbox", "/", null, false), "mail", "email", "gmail");
         register(map, new ViewTarget("telegram", "telegram", "/", null, false));
+        register(map, new ViewTarget("telegram-saved-messages", "telegram", "/saved", null, false),
+            "saved messages", "saved-messages", "telegram saved messages", "saved messages chat");
         register(map, new ViewTarget("slack", "slack", "/", null, false));
         register(map, new ViewTarget("signal", "signal", "/", null, false));
         register(map, new ViewTarget("calendar", "calendar", "/", null, false), "schedule");
@@ -2248,13 +2250,14 @@ public final class AlphaHeadlessViewOpenHandler {
                     }
                 }
             }
-            if ("telegram".equals(matched.viewId())
-                && (matched.subview() == null || matched.subview().isEmpty())
-                && isTelegramSavedMessagesOpenPrompt(turnPrompt)) {
+            if ("telegram-saved-messages".equals(matched.viewId())
+                || ("telegram".equals(matched.viewId())
+                    && (matched.subview() == null || matched.subview().isEmpty())
+                    && isTelegramSavedMessagesOpenPrompt(turnPrompt))) {
                 return new PreparedView(
                     matched.requestId(),
                     matched.clientId(),
-                    matched.viewId(),
+                    "telegram",
                     matched.viewType(),
                     matched.installationId(),
                     TELEGRAM_SAVED_SUBVIEW
@@ -3490,6 +3493,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 case "documents" -> obj.put("filesPlace", "Documents");
                 case "files-trash" -> obj.put("filesPlace", "Trash");
                 case "chats" -> obj.put("chats", true);
+                case "telegram-saved-messages" -> obj.put("target", "saved-messages");
                 default -> { }
             }
             if (savedNote && savedTarget != null) {

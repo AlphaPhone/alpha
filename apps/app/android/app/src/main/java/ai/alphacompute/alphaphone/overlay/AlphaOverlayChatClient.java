@@ -29,6 +29,7 @@ import ai.eliza.voice.SpeechAudioFocusPolicy;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -1577,6 +1578,66 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             callback.accept(item);
         });
+    }
+
+    /** Scales and encodes an explicitly captured software screenshot {@link Bitmap} off the UI thread, recycling it when done. */
+    void encodeScreenshotBitmapAttachment(
+        Bitmap bitmap,
+        BooleanSupplier current,
+        Consumer<AlphaOverlayAttachments.AttachmentItem> callback
+    ) {
+        if (bitmap == null || callback == null) {
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            if (callback != null) callback.accept(null);
+            return;
+        }
+        if (closed.get() || !current.getAsBoolean()) {
+            if (!bitmap.isRecycled()) bitmap.recycle();
+            callback.accept(null);
+            return;
+        }
+        try {
+            worker.execute(() -> {
+                AlphaOverlayAttachments.AttachmentItem item = null;
+                Bitmap scaled = null;
+                try {
+                    if (!closed.get() && current.getAsBoolean() && !bitmap.isRecycled()) {
+                        int width = bitmap.getWidth();
+                        int height = bitmap.getHeight();
+                        if (width > 0 && height > 0) {
+                            Bitmap source = bitmap;
+                            int maxEdge = Math.max(width, height);
+                            if (maxEdge > 720) {
+                                float scale = 720f / (float) maxEdge;
+                                int targetW = Math.max(1, Math.round(width * scale));
+                                int targetH = Math.max(1, Math.round(height * scale));
+                                scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true);
+                                source = scaled;
+                            }
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            if (source.compress(Bitmap.CompressFormat.JPEG, 70, out)) {
+                                byte[] jpeg = out.toByteArray();
+                                if (jpeg.length > 0 && jpeg.length <= MAX_SCREEN_JPEG_BYTES && current.getAsBoolean()) {
+                                    item = AlphaOverlayAttachments.fromJpegBytes(jpeg, "screenshot.jpg");
+                                }
+                            }
+                        }
+                    }
+                } catch (RuntimeException | OutOfMemoryError ignored) {
+                } finally {
+                    if (scaled != null && scaled != bitmap && !scaled.isRecycled()) {
+                        scaled.recycle();
+                    }
+                    if (!bitmap.isRecycled()) {
+                        bitmap.recycle();
+                    }
+                }
+                callback.accept(item);
+            });
+        } catch (RuntimeException rejected) {
+            if (!bitmap.isRecycled()) bitmap.recycle();
+            callback.accept(null);
+        }
     }
 
     /** Reads an individual assistant message aloud via local TTS regardless of prior Talk mute state. */
@@ -3732,39 +3793,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                     listener::onProposalReview
                                 );
                             }
-                            AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
-                            if (devClient != null && !safeHeaders.isEmpty()) {
-                                var terminal = !ended || reply.viewOrigin == null ? AlphaFilesReply.EMPTY : reply.filesReply;
-                                var owner = reply.filesOwner;
-                                var readOwner = reply.readOwner;
-                                BooleanSupplier readCurrent = () -> current.getAsBoolean() && devClient == deviceActionClient
-                                    && epoch == conversationEpoch && convId.equals(activeConversationId())
-                                    && readOwner.getAsBoolean() && !isActiveContextSensitive()
-                                    && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, null);
-                                var reads = new AlphaHeadlessDeviceActionClient.ReadTurn(epoch,
-                                    new AlphaHeadlessDeviceActionClient.ReadOrigin(reply.readRequest, convId, terminal.messageId()),
-                                    readCurrent, text -> listener.onReadReply(text, readCurrent));
-                                var filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(terminal, reply.filesMode,
-                                    () -> current.getAsBoolean() && devClient == deviceActionClient &&
-                                        epoch == conversationEpoch && convId.equals(activeConversationId()) &&
-                                        owner.getAsBoolean() && !isActiveContextSensitive(),
-                                    reply.filesSource, reply.filesFrame, listener::dismissTrackedProposalReview,
-                                    reply.calendarDraftAllowed, reply.calendarRequest == null ? null
-                                        : reply.calendarRequest.confirmedBy(failedStatus, reply.calendarTerminal), reply.calendarSource, reads, reply.browserTabs,
-                                    convId, reply.userMessageId);
-                                devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview, filesTurn);
-                            }
-                            if (ended && reply.viewOrigin != null && current.getAsBoolean() && (reply.views == null || !reply.views.hasHandoff())
-                                && replyBody != null && replyBody.length > 0) {
-                                AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
-                                    appContext,
-                                    reply.viewOrigin,
-                                    replyBody,
-                                    headlessViewClientId,
-                                    listener::onProposalReview,
-                                    reply.prompt
-                                );
-                            }
                             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
                             if (coordinator != null) {
                                 extractUnaryReviewResultsIfMissing(replyBody, reply);
@@ -3779,6 +3807,46 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                                     coordinator.presentEmailDraftAsync(pendingEmail, presenter);
                                 }
                                 coordinator.pollAndReviewPendingAsync(channel, presenter, decidedIds);
+                            }
+                            AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
+                            if (devClient != null && !safeHeaders.isEmpty()) {
+                                var terminal = !ended || reply.viewOrigin == null ? AlphaFilesReply.EMPTY : reply.filesReply;
+                                var owner = reply.filesOwner;
+                                var readOwner = reply.readOwner;
+                                BooleanSupplier readCurrent = () -> current.getAsBoolean() && devClient == deviceActionClient
+                                    && epoch == conversationEpoch && convId.equals(activeConversationId())
+                                    && readOwner.getAsBoolean() && !isActiveContextSensitive()
+                                    && !AlphaHeadlessViewOpenHandler.isTurnSensitive(appContext, null);
+                                var reads = new AlphaHeadlessDeviceActionClient.ReadTurn(epoch,
+                                    new AlphaHeadlessDeviceActionClient.ReadOrigin(reply.readRequest, convId, terminal.messageId()),
+                                    readCurrent, text -> listener.onReadReply(text, readCurrent));
+                                Consumer<String> dismissReview = reviewId -> {
+                                    if (coordinator != null) coordinator.unregisterTrackedReview(reviewId);
+                                    listener.dismissTrackedProposalReview(reviewId);
+                                };
+                                var filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(terminal, reply.filesMode,
+                                    () -> current.getAsBoolean() && devClient == deviceActionClient &&
+                                        epoch == conversationEpoch && convId.equals(activeConversationId()) &&
+                                        owner.getAsBoolean() && !isActiveContextSensitive(),
+                                    reply.filesSource, reply.filesFrame, dismissReview,
+                                    reply.calendarDraftAllowed, reply.calendarRequest == null ? null
+                                        : reply.calendarRequest.confirmedBy(failedStatus, reply.calendarTerminal), reply.calendarSource, reads, reply.browserTabs,
+                                    convId, reply.userMessageId);
+                                AlphaHeadlessDeviceActionClient.TrackedProposalReviewer trackedReviewer = coordinator != null
+                                    ? coordinator.trackedProposalReviewer(presenter)
+                                    : listener::onTrackedProposalReview;
+                                devClient.pollAndReviewPendingProposalsAsync(channel, trackedReviewer, filesTurn);
+                            }
+                            if (ended && reply.viewOrigin != null && current.getAsBoolean() && (reply.views == null || !reply.views.hasHandoff())
+                                && replyBody != null && replyBody.length > 0) {
+                                AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                                    appContext,
+                                    reply.viewOrigin,
+                                    replyBody,
+                                    headlessViewClientId,
+                                    listener::onProposalReview,
+                                    reply.prompt
+                                );
                             }
                         }
                     }
