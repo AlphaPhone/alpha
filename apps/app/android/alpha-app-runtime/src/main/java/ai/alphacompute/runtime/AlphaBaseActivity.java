@@ -99,8 +99,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
     private volatile boolean windowFocused;
+    private volatile long foregroundVisit;
     private volatile BorrowedCameraCapture borrowedCapture;
-    private volatile boolean capturePageLocal;
+    private volatile boolean localPage;
     private volatile boolean captureSourceRead;
     private CameraReturn cameraReturn;
 
@@ -159,7 +160,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerPlugin(RemotePasswordsPlugin.class);
         registerPlugin(RemoteActionJournalPlugin.class);
         registerPlugin(RemoteConnectionPlugin.class);
-        registerPlugin(RemoteHostedDigestPlugin.class);
+        if ("workflows".equals(alphaAppId())) registerPlugin(RemoteHostedDigestPlugin.class);
         registerPlugin(RemoteInboxNoticesPlugin.class);
         registerPlugin(RemoteResetPlugin.class);
         registerPlugin(RemoteLocalLlmPlugin.class);
@@ -205,6 +206,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         topResumed = top;
         if (foregroundAppBar != null) foregroundAppBar.setTopResumed(top);
         leaveScreenVisit();
+        workflowFocused();
         deliverPendingCaptureIntent();
     }
 
@@ -215,12 +217,22 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private void leaveScreenVisit() {
         documentVisit += 1;
+        foregroundVisit += 1;
         thinScreenOffer = null;
         thinScreenReview = null;
         finishScreenFocus(false);
     }
 
+    private enum ScreenRead { NOT_CURRENT, SUPERSEDED, EMPTY, INVALID, NO_OFFER, REJECTED, LAYER_CHANGED, CURRENT }
+
+    private void traceScreenRead(ScreenRead reason, long started) {
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            Log.d(TAG, "event=screen_read reason=" + reason + " elapsedMs=" + (SystemClock.elapsedRealtime() - started));
+        }
+    }
+
     @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
+        long started = SystemClock.elapsedRealtime();
         var profile = ThinNotesObservation.profileFor(getComponentName());
         var bridge = getBridge();
         VoiceInteractor assistant = getVoiceInteractor();
@@ -231,12 +243,18 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         thinScreenOffer = null;
         thinScreenReview = null;
         if (!observationCurrent(profile, assistant, page, visit, capture, signal)) {
+            traceScreenRead(ScreenRead.NOT_CURRENT, started);
             complete.accept(List.of());
             return;
         }
         page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
-            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, capture, signal)
-                || result == null || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 768) {
+            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, capture, signal)) {
+                traceScreenRead(ScreenRead.SUPERSEDED, started);
+                complete.accept(List.of());
+                return;
+            }
+            if (result == null || "null".equals(result) || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 768) {
+                traceScreenRead(result == null || "null".equals(result) ? ScreenRead.EMPTY : ScreenRead.INVALID, started);
                 complete.accept(List.of());
                 return;
             }
@@ -244,6 +262,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             try {
                 description = new JSONObject(result);
             } catch (JSONException invalid) {
+                traceScreenRead(ScreenRead.INVALID, started);
                 complete.accept(List.of());
                 return;
             }
@@ -263,6 +282,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
                     SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews, capture);
             }
+            traceScreenRead(payload == null ? ScreenRead.NO_OFFER : offered == null ? ScreenRead.REJECTED
+                : extras.containsKey(ThinNotesObservation.OFFER) ? ScreenRead.CURRENT : ScreenRead.LAYER_CHANGED, started);
             if (extras.isEmpty()) {
                 complete.accept(List.of());
                 return;
@@ -468,6 +489,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         boolean longerReadback = needsFocus || "camera".equals(profile.app().id())
             || ThinNotesObservation.fillsWalletPassField(profile, layer, role, label)
             || ThinNotesObservation.handlesFilesScan(profile, layer, role, label)
+            || ThinNotesObservation.opensNotePosition(profile, layer, role, label)
+            || ThinNotesObservation.opensVoicemail(profile, layer, role, label)
             || (reviewed && ThinNotesObservation.finishesNotesEditor(profile, layer, role, label))
             || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(profile, layer, role, label))
             || ThinNotesObservation.stopsNotesRecording(profile, layer, role, label)
@@ -479,10 +502,12 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.retriesMessagesThreads(profile, layer, role, label)
             || ThinNotesObservation.loadsMoreInbox(profile, layer, role, label)
             || ThinNotesObservation.readsInboxFolder(profile, layer, role, label)
+            || (reviewed && ThinNotesObservation.opensInboxEmail(profile, layer, role, label))
             || ThinNotesObservation.refreshesInbox(profile, layer, role, label)
             || ThinNotesObservation.retriesCalendarDay(profile, layer, role, label)
             || ThinNotesObservation.resumesCalendarEventDraft(profile, layer, role, label)
-            || ThinNotesObservation.resizesMapsSheet(profile, layer, role, label)
+            || ThinNotesObservation.opensClockCityPicker(profile, layer, role, label)
+            || ThinNotesObservation.waitsForMapsSheet(profile, layer, role, label)
             || ThinNotesObservation.opensReminderPosition(profile, layer, role, label)
             || ThinNotesObservation.returnsFromReminderEditor(profile, layer, role, label)
             || ThinNotesObservation.readsContactsList(profile, layer, role, label)
@@ -495,6 +520,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
                 && "photos-album-grid".equals(layer) && "button".equals(role) && "Back to albums".equals(label))
             || ThinNotesObservation.stepsBrowserFind(profile, layer, role, label)
+            || ThinNotesObservation.changesBrowserFindBar(profile, layer, role, label)
+            || ThinNotesObservation.changesPageAddressEditor(profile, layer, role, label)
             || ThinNotesObservation.opensBrowserTabPosition(profile, layer, role, label)
             || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
             || ThinNotesObservation.readsTelegramList(profile, layer, role, label)
@@ -601,7 +628,12 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         ThinScreenResult.waitFor(script, readback, expires, new ThinScreenResult.Schedule(
             SystemClock::uptimeMillis, mainHandler::postAtTime, mainHandler::removeCallbacks), current,
             (javascript, reply) -> offered.page().evaluateJavascript(javascript, reply::accept),
-            result -> complete.accept(screenResult(result)));
+            result -> {
+                if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                    Log.d(TAG, "event=screen_action status=" + result + " expired=" + (SystemClock.uptimeMillis() >= expires));
+                }
+                complete.accept(screenResult(result));
+            });
     }
 
     private static Bundle screenResult(String status) {
@@ -747,12 +779,32 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         leaveScreenVisit();
         captureAgentIntent(intent);
         captureViewIntent(intent);
+        workflowFocused();
         logLaunchDiagnostics(intent);
+    }
+
+    // spec/app/workflows/approvals.md, "A tap reads the approval it names again from the agent, whatever the phone believed"
+    long workflowVisit() {
+        return "workflows".equals(alphaAppId()) && topResumed && isForegroundFocused() ? foregroundVisit : -1;
+    }
+
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    long carrierVisit() {
+        return "settings".equals(alphaAppId()) && pageLoaded && localPage && topResumed && isForegroundFocused()
+            ? foregroundVisit : -1;
+    }
+
+    private void workflowFocused() {
+        if (workflowVisit() < 0 || getBridge() == null) return;
+        PluginHandle handle = getBridge().getPlugin("ElizaNotifications");
+        if (handle != null && handle.getInstance() instanceof RemoteNotificationsPlugin plugin) plugin.workflowFocused();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         windowFocused = hasFocus;
+        if (!hasFocus) foregroundVisit += 1;
+        else workflowFocused();
         if (hasFocus) finishScreenFocus(true);
         if (!hasFocus || !pageLoaded) return;
         deliverPendingCaptureIntent();
@@ -851,7 +903,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     private boolean cameraCaptureCurrent(BorrowedCameraCapture capture) {
-        if (capture == null || borrowedCapture != capture || !capturePageLocal || !topResumed || !resumed
+        if (capture == null || borrowedCapture != capture || !localPage || !topResumed || !resumed
             || isFinishing() || isDestroyed()) {
             return false;
         }
@@ -931,19 +983,19 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         bridge.addWebViewListener(new WebViewListener() {
             @Override public void onPageStarted(WebView page) {
                 pageLoaded = false;
-                if (isCameraCaptureTask() && capturePageLocal) {
-                    capturePageLocal = false;
+                if (isCameraCaptureTask() && localPage) {
+                    localPage = false;
                     finishCameraCapture();
                 }
                 leaveScreenVisit();
             }
 
             @Override public void onPageLoaded(WebView page) {
-                if (isCameraCaptureTask()) {
+                if (isCameraCaptureTask() || "settings".equals(alphaAppId())) {
                     String url = page.getUrl();
                     Uri origin = url == null ? Uri.EMPTY : Uri.parse(url);
-                    capturePageLocal = bridge.getServerUrl() == null && webIsLocal(origin);
-                    if (!capturePageLocal) {
+                    localPage = bridge.getServerUrl() == null && webIsLocal(origin);
+                    if (!localPage && isCameraCaptureTask()) {
                         finishCameraCapture();
                         return;
                     }

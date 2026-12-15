@@ -709,7 +709,7 @@ export interface UnifiedSttCallbacks {
 export interface BrowserUnifiedVoiceOptions extends UnifiedSttCallbacks {
   readonly sharedPlayer?: StreamingPcmPlayer;
   readonly onReady?: () => void;
-  readonly onSocketFallback?: () => void;
+  readonly onSocketFallback?: (interrupted: boolean) => void;
 }
 
 /** Browser-side unified voice transport managing persistent WS `/api/v1/alpha/voice/stream`, HTTP NDJSON fallback, and gapless playback. */
@@ -724,7 +724,7 @@ export interface BrowserUnifiedVoice {
   /** @throws {never} */
   sendContext(context: UnifiedContextRequest): boolean;
   /** @throws {never} */
-  pushUplinkFrame(pcm16Frame: Uint8Array<ArrayBuffer>): void;
+  pushUplinkFrame(pcm16Frame: Uint8Array<ArrayBuffer>): boolean;
   /** @throws {never} */
   flushBufferedAudio(ring: PcmRingBuffer): void;
   streamTurn(request: UnifiedVoiceRequest & { readonly bufferedAudio?: () => Uint8Array<ArrayBuffer> }): Promise<UnifiedVoiceOutcome>;
@@ -732,6 +732,8 @@ export interface BrowserUnifiedVoice {
   cancelActiveTurn(turnId?: string): void;
   /** @throws {never} */
   setOutputMuted(muted: boolean): void;
+  /** Retire this conversation without losing the page's unlocked audio context. @throws {never} */
+  retireSession(): void;
   close(): Promise<void>;
 }
 
@@ -999,7 +1001,7 @@ interface WsCommitHost {
   readonly streamHttp: (request: UnifiedVoiceRequest) => Promise<UnifiedVoiceOutcome>;
   readonly player: StreamingPcmPlayer;
   readonly sendJson: (payload: Record<string, unknown>) => boolean;
-  readonly pushUplinkFrame: (frame: Uint8Array<ArrayBuffer>) => void;
+  readonly pushUplinkFrame: (frame: Uint8Array<ArrayBuffer>) => boolean;
   readonly setActiveWsTurn: (turn: PendingWsTurn | undefined) => void;
   readonly cancelActiveTurn: (turnId?: string) => void;
 }
@@ -1011,7 +1013,9 @@ function startWsCommitTurn(
   const buffered = request.audioPcm16 ?? request.bufferedAudio?.();
   if (buffered !== undefined && buffered.byteLength > 0 && (request.text === undefined || request.text.trim() === "")) {
     for (let offset = 0; offset < buffered.byteLength; offset += VOICE_FRAME_BYTES) {
-      host.pushUplinkFrame(buffered.subarray(offset, Math.min(offset + VOICE_FRAME_BYTES, buffered.byteLength)));
+      if (!host.pushUplinkFrame(buffered.subarray(offset, Math.min(offset + VOICE_FRAME_BYTES, buffered.byteLength)))) {
+        return Promise.reject(makeUnifiedError(undefined, "transport", "Voice upload interrupted"));
+      }
     }
   }
   return new Promise<UnifiedVoiceOutcome>((resolve, reject) => {
@@ -1070,7 +1074,6 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
   const player = options.sharedPlayer ?? new StreamingPcmPlayer();
   let socket: WebSocket | undefined;
   let socketReady = false;
-  let everReady = false;
   let unavailable = false;
   let outputSampleRate = VOICE_SAMPLE_RATE;
   const http = httpVoiceTurns(base, player);
@@ -1113,7 +1116,6 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     getSampleRate: () => outputSampleRate,
     setReady: (rate) => {
       socketReady = true;
-      everReady = true;
       unavailable = false;
       if (rate !== undefined) outputSampleRate = rate;
       if (pendingContext !== undefined) sendContextPayload(pendingContext);
@@ -1140,6 +1142,19 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     failActiveTurn: failActiveWsTurn,
   };
 
+  const loseSocket = (ws: WebSocket, failedWrite = false): void => {
+    if (socket !== ws || closed) return;
+    const interrupted = failedWrite || activeWsTurn !== undefined || autoBuffer !== undefined;
+    socket = undefined;
+    socketReady = false;
+    unavailable = true;
+    pendingContext = undefined;
+    autoBuffer = undefined;
+    failActiveWsTurn(makeUnifiedError(undefined, "transport", "Unified voice connection lost"));
+    options.onSocketFallback?.(interrupted);
+    if (ws.readyState <= WebSocket.OPEN) ws.close();
+  };
+
   const attachSocket = (ws: WebSocket, voiceId?: string): void => {
     ws.binaryType = "arraybuffer";
     ws.onopen = () => {
@@ -1147,42 +1162,21 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
         ws.close();
         return;
       }
-      sendJson({
+      const sent = sendJson({
         t: "hello",
         sampleRate: VOICE_SAMPLE_RATE,
         inputSampleRate: VOICE_SAMPLE_RATE,
         tts: true,
         ...(voiceId === undefined ? {} : { voiceId }),
       });
+      if (!sent) loseSocket(ws);
     };
     ws.onmessage = (event) => {
       if (socket !== ws || closed) return;
       handleWsServerMessage(event.data, messageCtx);
     };
-    ws.onerror = () => {
-      if (socket === ws) {
-        const failedCold = !everReady;
-        socketReady = false;
-        if (failedCold) {
-          unavailable = true;
-          options.onSocketFallback?.();
-        }
-        failActiveWsTurn(makeUnifiedError(undefined, "transport", "Unified voice WebSocket error"));
-      }
-    };
-    ws.onclose = () => {
-      if (socket === ws) {
-        const failedCold = !everReady;
-        socket = undefined;
-        socketReady = false;
-        autoBuffer = undefined;
-        if (failedCold && !closed) {
-          unavailable = true;
-          options.onSocketFallback?.();
-        }
-        failActiveWsTurn(makeUnifiedError(undefined, "transport", "Unified voice WebSocket closed"));
-      }
-    };
+    ws.onerror = () => loseSocket(ws);
+    ws.onclose = () => loseSocket(ws);
   };
 
   const connectSocket = (voiceId?: string): void => {
@@ -1197,7 +1191,7 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
       socket = undefined;
       socketReady = false;
       unavailable = true;
-      options.onSocketFallback?.();
+      options.onSocketFallback?.(false);
     }
   };
 
@@ -1208,12 +1202,19 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     return sendContextPayload(context);
   };
 
-  const pushUplinkFrame = (pcm16Frame: Uint8Array<ArrayBuffer>): void => {
-    if (!socketReady || socket === undefined || socket.readyState !== WebSocket.OPEN) return;
+  const pushUplinkFrame = (pcm16Frame: Uint8Array<ArrayBuffer>): boolean => {
+    const ws = socket;
+    if (!socketReady || ws === undefined) return false;
+    if (ws.readyState !== WebSocket.OPEN) {
+      loseSocket(ws, true);
+      return false;
+    }
     try {
-      socket.send(pcm16Frame);
+      ws.send(pcm16Frame);
+      return true;
     } catch {
-      socketReady = false;
+      loseSocket(ws, true);
+      return false;
     }
   };
 
@@ -1278,6 +1279,23 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     return http.stream({ ...request, audioPcm16 });
   };
 
+  // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  const retireSession = (): void => {
+    cancelActiveTurn();
+    const ws = socket;
+    socket = undefined;
+    socketReady = false;
+    unavailable = false;
+    outputSampleRate = VOICE_SAMPLE_RATE;
+    if (ws !== undefined && ws.readyState <= WebSocket.OPEN) {
+      try {
+        ws.close(1000, "closed");
+      } catch {
+        return;
+      }
+    }
+  };
+
   return {
     player,
     isSocketReady: () => socketReady,
@@ -1289,19 +1307,10 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     streamTurn,
     cancelActiveTurn,
     setOutputMuted: (muted) => player.setMuted(muted),
+    retireSession,
     close: async () => {
       closed = true;
-      cancelActiveTurn();
-      const ws = socket;
-      socket = undefined;
-      socketReady = false;
-      if (ws !== undefined && ws.readyState <= WebSocket.OPEN) {
-        try {
-          ws.close(1000, "closed");
-        } catch {
-          socket = undefined;
-        }
-      }
+      retireSession();
       await player.close();
     },
   };

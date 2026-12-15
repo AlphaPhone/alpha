@@ -8,6 +8,12 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.eliza.os.agent.AgentChannel;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.provider.ContactsContract;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -28,6 +34,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowContentResolver;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -1086,5 +1093,134 @@ public final class AlphaHeadlessReviewCoordinatorTest {
         assertEquals("Slack message to Slackbot (Alpha)", parsed.get(0).title());
         assertEquals("Slack message to Slack (Alpha)", parsed.get(1).title());
         assertEquals("Slack message to #general (Alpha)", parsed.get(2).title());
+    }
+
+    @Test
+    public void resolveAndroidEmailContactUsesPrimaryDisplayNameWhenData4IsNull() {
+        List<String[]> seenProjections = new ArrayList<>();
+        ShadowContentResolver.registerProviderInternal(ContactsContract.AUTHORITY, new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public Cursor query(
+                Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder
+            ) {
+                seenProjections.add(projection);
+                // Standard Android Contacts rows store display_name on DISPLAY_NAME_PRIMARY and leave
+                // Email.DISPLAY_NAME (data4) null; verify we never depend on data4.
+                MatrixCursor cursor = new MatrixCursor(new String[] {
+                    ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
+                    ContactsContract.CommonDataKinds.Email.ADDRESS,
+                    ContactsContract.CommonDataKinds.Email.DISPLAY_NAME
+                });
+                cursor.addRow(new Object[] { "Test User", "testuser@example.invalid", null });
+                cursor.addRow(new Object[] { "Test User Assistant", "assistant@example.invalid", null });
+                cursor.addRow(new Object[] { "Alex Smith", "alex1@example.invalid", null });
+                cursor.addRow(new Object[] { "Alex Smith", "alex2@example.invalid", null });
+                return cursor;
+            }
+            @Override public String getType(Uri uri) { return null; }
+            @Override public Uri insert(Uri uri, ContentValues values) { return null; }
+            @Override public int delete(Uri uri, String selection, String[] selectionArgs) { return 0; }
+            @Override public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) { return 0; }
+        });
+
+        var resolver = RuntimeEnvironment.getApplication().getContentResolver();
+        var exact = AlphaHeadlessReviewCoordinator.resolveAndroidEmailContact(resolver, "Test User");
+        assertNotNull(exact);
+        assertEquals("Test User", exact.displayName());
+        assertEquals("testuser@example.invalid", exact.emailAddress());
+        assertFalse(exact.ambiguous());
+        assertFalse(seenProjections.isEmpty());
+        assertEquals(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY, seenProjections.get(0)[0]);
+
+        var ambiguous = AlphaHeadlessReviewCoordinator.resolveAndroidEmailContact(resolver, "Alex Smith");
+        assertNotNull(ambiguous);
+        assertTrue(ambiguous.ambiguous());
+
+        assertNull(AlphaHeadlessReviewCoordinator.resolveAndroidEmailContact(resolver, "Unknown Person"));
+    }
+
+    @Test
+    public void trackedProposalReviewerTracksDeviceProposalsForDecidePendingReview() {
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true, null, null, directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+        var reviewer = coordinator.trackedProposalReviewer(presenter);
+
+        List<Boolean> decisionsOne = new ArrayList<>();
+        String reviewIdOne = AlphaHeadlessDeviceActionClient.reviewIdForProposal("prop-contact-1");
+        reviewer.review(
+            reviewIdOne,
+            AlphaHeadlessDeviceActionClient.TRACKED_REVIEW_KIND,
+            "Save contact Test User",
+            "Phone: 555-0199",
+            "Save contact",
+            "Cancel",
+            decisionsOne::add
+        );
+
+        AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot snap1 = coordinator.captureSnapshot(false);
+        assertFalse(snap1.isEmpty());
+        assertEquals(1, snap1.summaries().size());
+        assertEquals(reviewIdOne, snap1.summaries().get(0).id());
+        assertEquals("device_action", snap1.summaries().get(0).kind());
+        assertEquals("Save contact Test User", snap1.summaries().get(0).title());
+
+        Set<String> applied = coordinator.applyDecisions(
+            snap1,
+            List.of(new AlphaHeadlessReviewCoordinator.PendingReviewDecision(reviewIdOne, "decline")),
+            presenter
+        );
+        assertEquals(Set.of(reviewIdOne), applied);
+        assertEquals(List.of(Boolean.FALSE), decisionsOne);
+        assertTrue(presenter.dismissed.contains(reviewIdOne));
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+
+        // Manual tap removes the card from subsequent snapshots and invokes choose exactly once.
+        List<Boolean> decisionsTwo = new ArrayList<>();
+        String reviewIdTwo = AlphaHeadlessDeviceActionClient.reviewIdForProposal("prop-contact-2");
+        reviewer.review(
+            reviewIdTwo,
+            AlphaHeadlessDeviceActionClient.TRACKED_REVIEW_KIND,
+            "Delete contact Temp",
+            "Removes Temp from Contacts",
+            "Delete",
+            "Cancel",
+            decisionsTwo::add
+        );
+        assertEquals(1, coordinator.captureSnapshot(false).summaries().size());
+        presenter.shown.get(1).choose().accept(Boolean.TRUE);
+        assertEquals(List.of(Boolean.TRUE), decisionsTwo);
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+
+        // Unregistering a tracked proposal dismisses without approving or declining (choose.accept(null)).
+        List<Boolean> decisionsThree = new ArrayList<>();
+        String reviewIdThree = AlphaHeadlessDeviceActionClient.reviewIdForProposal("prop-contact-3");
+        reviewer.review(
+            reviewIdThree,
+            AlphaHeadlessDeviceActionClient.TRACKED_REVIEW_KIND,
+            "Dial 555-0100",
+            "Opens dialer",
+            "Dial",
+            "Cancel",
+            decisionsThree::add
+        );
+        coordinator.unregisterTrackedReview(reviewIdThree);
+        assertEquals(1, decisionsThree.size());
+        assertNull(decisionsThree.get(0));
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+
+        // Non-decision notices (FILES_NOTICE) pass through to UI without entering pendingReviews.
+        reviewer.review(
+            AlphaHeadlessDeviceActionClient.reviewIdForProposal("prop-files-notice"),
+            AlphaHeadlessDeviceActionClient.FILES_NOTICE,
+            "Open Files to review this action.",
+            "Return to Files.",
+            "",
+            "Decline",
+            ignored -> {}
+        );
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+        coordinator.close();
     }
 }

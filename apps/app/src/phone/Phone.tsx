@@ -5,9 +5,10 @@ import { Effect, type ManagedRuntime } from "effect";
 import { History, Phone as Handset } from "lucide-react";
 import { memo, use, useCallback, useMemo, useRef } from "react";
 import { Machine as PhoneMachine, type Tab } from "../../gen/app__phone.effect.vibe";
-import { type Phone as PhoneState, dialable, historyFailed, logNeeded, noCalls, noMatchingCalls } from "../../gen/app__phone.ts";
+import { type Phone as PhoneState, canPickTab, dialable, historyFailed, logNeeded, noCalls, noMatchingCalls } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import type { Machine as VoicemailMachine } from "../../gen/app__phone__voicemail.effect.vibe";
+import { Machine as VoicemailMachine } from "../../gen/app__phone__voicemail.effect.vibe";
+import { type Voicemail as VoicemailState, canShow, show } from "../../gen/app__phone__voicemail.ts";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { type Shell, enabled } from "../../gen/app__shell.ts";
@@ -15,6 +16,7 @@ import { type Alpha, shallow, useStore, useTyped } from "../runtime/ui.tsx";
 import { useFirstPageBack } from "../shell/ui.tsx";
 import { StandaloneView } from "../surface.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { screenFullyVisible } from "../assistant/screen-dom.ts";
 import { Time } from "../runtime/index.vibe";
 import { Dialer, type Dialing, keypadDigits } from "./phone.vibe";
 import type { Player, Voicemails } from "./voicemail.vibe";
@@ -35,8 +37,43 @@ const missed = new Set(["missed", "rejected", "blocked"]);
 const contacts = { type: "openView", view: "Contacts" } as const;
 const stagedContacts = { type: "openCommsView", view: "Contacts" } as const;
 const shellOf = (shell: Shell | undefined) => shell && { sheet: shell.assistant === "Sheet", contacts: enabled(shell, contacts) };
-const preCallKeypad = (state: PhoneState) =>
-  state.front && state.tab === "Keypad" && state.telecom === "NoCall" && !state.dialled && state.dial.status !== "Loading";
+const idlePhone = (state: PhoneState) =>
+  state.front && state.telecom === "NoCall" && !state.dialled && state.dial.status !== "Loading";
+const preCallKeypad = (state: PhoneState) => idlePhone(state) && state.tab === "Keypad";
+
+// spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"
+function voicemailTab(runtime: PhoneProps["runtime"], phone: PhoneState, voice: VoicemailState, digits: string) {
+  const ready = (state: VoicemailState) => canShow(state) && !state.confirming && state.removal.outcome !== "Sent";
+  if (!idlePhone(phone) || !canPickTab(phone, "Voicemail") || !ready(voice) || phone.digits !== digits.length) return undefined;
+  const expected = show(voice).state.list.ticket;
+  const visit = JSON.stringify([phone.tab, phone.lookup.ticket, phone.recents.ticket, phone.dial.ticket, voice.list.ticket, voice.audio.ticket]);
+  return (button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return thinScreenDestination(button, () => {
+      const root = button.closest("[data-alpha-phone]");
+      const readPhone = () => runtime.runSync(Effect.flatMap(PhoneMachine, (machine) => machine.get()));
+      const readVoice = () => runtime.runSync(Effect.flatMap(VoicemailMachine, (machine) => machine.get()));
+      const samePhone = (state: PhoneState) => idlePhone(state) && state.voicemail && state.lookup.ticket === phone.lookup.ticket
+        && state.recents.ticket === phone.recents.ticket && state.dial.ticket === phone.dial.ticket
+        && state.digits === phone.digits && runtime.runSync(Effect.flatMap(Dialer, (held) => held.get())).digits === digits;
+      const before = readPhone();
+      const source = readVoice();
+      if (!root || !samePhone(before) || before.tab !== phone.tab || !ready(source) || source.list.ticket !== voice.list.ticket
+        || source.audio.ticket !== voice.audio.ticket || button.getAttribute("aria-selected") !== "false" || !screenFullyVisible(button)
+        || (before.tab === "Keypad" && root.querySelector<HTMLInputElement>("[data-alpha-phone-number]")?.value !== digits)) return undefined;
+      return (anchor) => {
+        const after = readPhone();
+        const shown = readVoice();
+        const pane = root.querySelector("[data-alpha-phone-voicemail][data-state='active']");
+        return root === anchor && root.contains(button) && button.getAttribute("aria-selected") === "true"
+          && samePhone(after) && after.tab === "Voicemail" && shown.front && !shown.open && shown.playback === "Stopped"
+          && shown.audio.ticket === voice.audio.ticket && shown.list.status === "Loaded" && shown.list.ticket === expected
+          && pane !== null && pane.id === button.getAttribute("aria-controls") && screenFullyVisible(pane)
+          && pane.querySelector("[data-alpha-voicemail-list]")?.getAttribute("data-alpha-voicemail-list") === String(expected);
+      };
+    }, visit, "read");
+  };
+}
 
 const RecentRow = memo(function RecentRow({ row, date, enabled, call, first }: {
   row: TelephonyCallLogEntry;
@@ -138,6 +175,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
       data-alpha-thin-ready={thinKeypad ? String(state.lookup.ticket) : undefined} className="flex min-h-0 flex-1 flex-col">
       <Tabs value={state.tab} onValueChange={select} className="min-h-0 flex-1 gap-0">
         <PhoneTabs title={state.tab} contacts={shell.state?.contacts ?? false} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0} thinNavigation={state.front}
+          thinVoicemail={standalone && voicemail && typedDigits === dialer.digits ? voicemailTab(runtime, state, voicemail, typedDigits) : undefined}
           onBack={firstPageBack ? () => void alpha.back() : undefined} />
         {state.failedDial && <Banner variant="destructive" className="mx-4 mb-2">Couldn’t open dialer</Banner>}
         {state.unsureDial && <Banner variant="warn" className="mx-4 mb-2">Call status unconfirmed</Banner>}

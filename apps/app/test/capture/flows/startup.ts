@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { type Answer, answer, answering, storageRefuses } from "./settings.ts";
 import { asLauncher, asksAlpha, textAsk, updateReady, updateSettled } from "./shell.ts";
@@ -43,7 +43,7 @@ async function skipStep(page: Page) {
   await place(page).or(page.locator("[data-alpha-home-layer]:not([inert])")).or(page.getByText("All set", { exact: true })).first().waitFor();
 }
 
-async function throughToHome(page: Page, shot: Capture["shot"]) {
+export async function throughToHome(page: Page, shot: Capture["shot"]) {
   const done = page.getByText("All set", { exact: true });
   const ready = page.locator("[data-alpha-home-layer]:not([inert])");
   await place(page).or(done).or(ready).first().waitFor({ timeout: 180_000 });
@@ -51,6 +51,23 @@ async function throughToHome(page: Page, shot: Capture["shot"]) {
   if (await done.isVisible()) await tap(page, "Done");
   await onHome(page);
   await shot("Home ready for its first request");
+}
+
+export const assistantLaunch = (world: PhoneWorld) => {
+  world.launcher.assistant = sessionStorage.getItem("alpha-capture-assistant-closed") === null;
+};
+
+export async function assistantVisit(page: Page, shot: Capture["shot"], inspect: (ask: Locator) => Promise<void>) {
+  const close = page.locator("[data-alpha-assistant-surface]").getByRole("button", { name: "Close" });
+  await close.waitFor({ timeout: 240_000 });
+  const ask = page.getByRole("textbox", { name: "Message Alpha" });
+  await ask.waitFor();
+  await inspect(ask);
+  await close.click();
+  await close.waitFor({ state: "hidden" });
+  await page.evaluate(() => sessionStorage.setItem("alpha-capture-assistant-closed", "1"));
+  await page.reload();
+  await throughToHome(page, shot);
 }
 
 async function continueAllowed(page: Page, access: string, word: string, last = false) {
@@ -378,22 +395,13 @@ export const startup: AreaFlows = {
       title: "Called up as the assistant",
       from: "launch",
       stories: [surface, called, listen],
-      phone: (world) => {
-        world.launcher.assistant = sessionStorage.getItem("alpha-capture-assistant-closed") === null;
-      },
+      phone: assistantLaunch,
       async run({ page, shot }) {
-        const close = page.locator("[data-alpha-assistant-surface]").getByRole("button", { name: "Close" });
-        await close.waitFor();
-        const ask = page.getByRole("textbox", { name: "Message Alpha" });
-        await ask.waitFor();
-        await shot("the assistant alone, ready for text");
-        await ask.fill("Plan tomorrow");
-        await shot("the assistant draft before closing");
-        await close.click();
-        await close.waitFor({ state: "hidden" });
-        await page.evaluate(() => sessionStorage.setItem("alpha-capture-assistant-closed", "1"));
-        await page.reload();
-        await throughToHome(page, shot);
+        await assistantVisit(page, shot, async (ask) => {
+          await shot("the assistant alone, ready for text");
+          await ask.fill("Plan tomorrow");
+          await shot("the assistant draft before closing");
+        });
       },
     },
     {

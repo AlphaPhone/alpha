@@ -12,7 +12,8 @@ import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vi
 import { MailContextRefused } from "@elizaos/plugin-inbox-client"
 import { Agent } from "../platform/index.vibe"
 import { InboxBrowserLinks } from "../platform/index.vibe"
-import { Device, native, registered } from "../platform/index.vibe"
+import { Device, native, openAlphaOverlay, registered } from "../platform/index.vibe"
+import { isStandaloneAppSurface } from "../surface.ts"
 import type { InboxAttachmentFiles } from "../platform/index.vibe"
 import { say, type Said } from "../notices/index.vibe"
 import { MailQuestions, reviewMail, sourceOf, type MailQuestion } from "./mail-context.vibe"
@@ -133,6 +134,18 @@ export const questionAbout = (account: number, message: number, revision: number
     return (try sameReader) && shown.account === account && shown.message === message && shown.revision === revision
       && shown.body.status === "Loaded" && shown.body.ticket === initial.body.ticket && ledger.generation(account) === generation
       && mailbox.selected.account === account && accessOf(mailbox, account).grant.read
+  }
+  if (isStandaloneAppSurface()) {
+    // spec/app/inbox/notices.md, "Ask Alpha from a notice checks the same email again before spending the tap"
+    if (notice) try notice.dismiss()
+    if (grant && (try live)) questions.show({ chat: {
+      account, message, ticket: initial.body.ticket,
+      open: effect () => {
+        if (!(try live)) return false
+        return timeout(openAlphaOverlay("inbox"), "5 seconds") catch () => false
+      },
+    } })
+    return
   }
   const destination = effect {
     const owner = try asked((signal) => cloud.client.account({ signal }))

@@ -2,7 +2,7 @@ import type { BillingSnapshot } from "@elizaos/cloud";
 import type { Locator, Page, Route } from "playwright";
 import { checkoutSession } from "../../fakes/cloud.ts";
 import type { Scene } from "../../fakes/scene.ts";
-import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import type { AreaFlows, Capture, PhoneWorld, Unshown } from "../flow.ts";
 import { awayAndBack } from "../steps.ts";
 import { control, openChat, send } from "./assistant.ts";
 import { type Answer, answering, patient, reopened } from "./settings.ts";
@@ -138,14 +138,6 @@ async function finishGoogle({ onPhone }: Capture, how: "" | "cancelled" | "expir
 /** Waits for the sign-in screen a signed-out phone opens on. */
 const signInShown = (page: Page) => page.getByRole("button", { name: "Continue with Google" }).waitFor({ timeout: 180_000 });
 
-/** A failed attempt returns to the chooser. The network notice has its own status. */
-async function signInRefused(page: Page) {
-  await page.getByRole("button", { name: "Send code" }).waitFor();
-  await page.getByRole("status").filter({ hasText: /couldn.t sign in/i }).waitFor();
-}
-
-const connectionNotice = (page: Page) => page.getByRole("complementary", { name: "Sign-in connection" });
-
 /** The phone's network as Android reports it, online unless told otherwise, and Alpha brought to the front again, so it reads it. */
 async function network({ page, onPhone }: Capture, change: { online?: boolean; validated?: boolean; wifiActive?: boolean }) {
   await onPhone((world, argument) => {
@@ -155,6 +147,13 @@ async function network({ page, onPhone }: Capture, change: { online?: boolean; v
   }, { online: true, validated: true, wifiActive: true, ...change });
   await awayAndBack(page, 500);
 }
+
+async function signInRefused(page: Page) {
+  await page.getByRole("button", { name: "Send code" }).waitFor();
+  await page.getByRole("status").filter({ hasText: "Couldn’t sign in" }).waitFor();
+}
+
+const connectionNotice = (page: Page) => page.getByRole("complementary", { name: "Sign-in connection" });
 
 /** Types `code` into the sign-in screen's code field and verifies it. */
 async function enterCode(page: Page, code: string) {
@@ -192,51 +191,50 @@ async function later(page: Page, ms: number) {
   await page.waitForTimeout(2500);
 }
 
-/** The sheet's Redeem code, and its Referral where asked, open again after the sheet read the account afresh and closed them. */
-async function codesOpen(page: Page, referral = false) {
-  await page.waitForTimeout(2000);
-  const sheet = page.getByRole("dialog");
-  if (!(await page.getByLabel("Redemption code").isVisible())) await sheet.getByText("Redeem code").click();
-  if (referral && !(await page.getByLabel("Friend’s code").isVisible())) await sheet.getByText("Referral", { exact: true }).click();
+const accountPanel = (page: Page) => page.getByRole("dialog", { name: "Account", exact: true });
+const billing = (page: Page) => accountPanel(page).getByRole("tabpanel", { name: "Billing", exact: true });
+const planName = (page: Page, name: "Plus" | "Pro") => billing(page).getByText(`Alpha ${name}`, { exact: true });
+const planStatus = (page: Page, text: string) => billing(page).getByText(text, { exact: true });
+const giftCode = (page: Page) => billing(page).getByLabel("Redeem code", { exact: true });
+const friendCode = (page: Page) => billing(page).getByLabel("Friend’s referral code", { exact: true });
+const retryPlan = (page: Page) => billing(page).getByRole("button", { name: "Retry plan check", exact: true });
+const closeAccount = (page: Page) => accountPanel(page).getByRole("button", { name: "Back to Settings", exact: true }).click();
+
+function subscription(page: Page, name: "Plus" | "Pro") {
+  return billing(page).getByRole("region", { name: "Plans", exact: true })
+    .locator(":scope > div > div").filter({ has: page.getByText(new RegExp(`^(?:Alpha )?${name} - `)) })
+    .getByRole("button", { name: "Subscribe", exact: true });
+}
+
+async function codesOpen(page: Page) {
+  await friendCode(page).waitFor();
   await sheetEnd(page);
 }
 
-/** Settings' first page and its Account row, opened into the Account sheet. */
+async function viewPlans(page: Page) {
+  const tab = accountPanel(page).getByRole("tab", { name: "Billing", exact: true });
+  if (await tab.getAttribute("aria-selected") !== "true") await tab.click();
+  await billing(page).waitFor();
+}
+
+async function openBilling(page: Page) {
+  await page.locator("button[data-settings-row='account']").click();
+  await viewPlans(page);
+}
+
 async function accountSheet({ page, open }: Capture) {
   await open("Settings");
-  await page.locator("button[data-settings-row='account']").click();
-  await page.getByRole("dialog").waitFor();
+  await openBilling(page);
 }
 
-/** Settings opens Account on Overview. A plan is visible in its Billing tab. */
-async function billingPanel(capture: Capture) {
+async function reopenSheet(page: Page) {
+  await closeAccount(page);
+  await openBilling(page);
+}
+
+async function restartBilling(capture: Capture) {
+  await reopened(capture);
   await accountSheet(capture);
-  const account = capture.page.getByRole("dialog", { name: "Account" });
-  await account.getByRole("tab", { name: "Billing" }).click();
-  const panel = account.getByRole("tabpanel", { name: "Billing" });
-  await panel.waitFor();
-  return panel;
-}
-
-/** Review the chosen offer and check its price before the owner can continue. */
-async function reviewOffer(panel: Locator, name: "Plus" | "Pro" = "Plus") {
-  const price = name === "Plus" ? "$30.00/month" : "$100.00/month";
-  const offer = panel.getByText(`${name} - ${price}`, { exact: true });
-  await offer.locator("xpath=ancestor::div[1]").getByRole("button", { name: "Subscribe", exact: true }).click();
-  await panel.getByText(`${name} · ${price}`, { exact: true }).waitFor();
-  return panel.getByRole("button", { name: "Continue to Stripe" });
-}
-
-/** The Account sheet closed, by its Done where its top with Close is off the screen, and opened again from Settings, so it reads the account afresh. */
-async function reopenSheet(page: Page, by: "Close Account" | "Done" = "Close Account") {
-  await page.getByRole("button", { name: by }).click();
-  await page.locator("button[data-settings-row='account']").click();
-  await page.getByRole("dialog").waitFor();
-}
-
-/** The sheet's plans, opened. */
-async function viewPlans(page: Page) {
-  await page.getByRole("dialog").getByText("View plans").click();
 }
 
 /** Whether `target` shows within five seconds. */
@@ -263,22 +261,6 @@ async function held(page: Page, path: string, answer: (route: Route) => Promise<
     await answer(route);
   });
   return () => release();
-}
-
-/** Cloud's billing snapshot as the fake world answers it, with the subscription's period fixed for the whole flow, as a real Cloud keeps it. */
-async function steadyPeriod(page: Page) {
-  const periodStart = Date.now() - 86_400_000;
-  const periodEnd = Date.now() + 30 * 86_400_000;
-  await page.route(cloud("billing/limits"), async (route) => {
-    const response = await route.fetch();
-    if (!response.ok()) return route.fulfill({ response });
-    const body = await response.json() as { data: BillingSnapshot };
-    const { data } = body;
-    const plan = data.plan.source === "subscription" ? { ...data.plan, effectiveUntil: periodEnd } : data.plan;
-    const subscription = data.subscription === null ? null : { ...data.subscription, periodStart, periodEnd };
-    return route.fulfill({ response, json: { ...body, data: { ...data, plan, subscription } } });
-  });
-  return periodEnd;
 }
 
 /** A billing snapshot as Cloud answers it at `at`: `key` the plan, with a balance, a month's allowance, and a subscription late on payment where `late`. */
@@ -308,12 +290,48 @@ function snapshot(key: "free" | "plus_monthly" | "pro_monthly", options: { balan
   };
 }
 
-/** The sheet's plans open again, where reading the account afresh folded them away, down to Manage plan. */
+const planAction = (page: Page, name: string) => billing(page).getByRole("button", { name, exact: true });
+const ownerPrompt = (page: Page) => billing(page).getByRole("region", { name: "Confirm your account", exact: true });
+const planReview = (page: Page, plan: "Plus" | "Pro" = "Pro") =>
+  page.getByRole("alertdialog", { name: "Switch to Alpha " + plan + "?", exact: true });
+const cancelReview = (page: Page) => page.getByRole("alertdialog", { name: "Cancel your plan?", exact: true });
+
 async function plansOpen(page: Page) {
-  await page.waitForTimeout(2000);
-  if (!(await page.getByRole("region", { name: "Manage plan" }).isVisible())) await viewPlans(page);
-  await page.getByRole("region", { name: "Manage plan" }).waitFor();
-  await sheetEnd(page);
+  await billing(page).waitFor();
+  await billing(page).getByRole("button", { name: /^(Cancel plan|Keep plan)$/ }).waitFor();
+}
+
+async function shotPlan({ page, shot }: Capture, label: string) {
+  if (!(await page.getByRole("alertdialog").isVisible())) {
+    const prompt = ownerPrompt(page);
+    const target = (await prompt.isVisible()) ? prompt : billing(page).getByRole("button", { name: /^(Cancel plan|Keep plan)$/ });
+    if (await target.isVisible()) await target.scrollIntoViewIfNeeded();
+  }
+  await shot(label);
+}
+
+async function heldPlan(page: Page) {
+  for (const name of ["Switch to Pro", "Cancel plan"]) {
+    const action = planAction(page, name);
+    await action.waitFor();
+    if (await action.isEnabled()) throw new Error(name + " must wait for the outstanding action");
+  }
+}
+
+async function reopenForNewOwner(page: Page, resumed = false) {
+  if (!resumed) await awayAndBack(page, 500);
+  await reopenSheet(page);
+  await accountPanel(page).locator("[data-screen-withheld]").getByText("second.owner@alpha.test", { exact: true }).waitFor();
+  const previous = billing(page).getByText(/^(Code redeemed|Rechecking plan…|Check your plan before using another code|Couldn’t confirm this code|Check plan status|Finish payment on Stripe|Continue to Stripe|Waiting for Stripe…)$/);
+  if (await previous.count() || await ownerPrompt(page).isVisible() || await page.getByRole("alertdialog").isVisible()) {
+    throw new Error("The previous owner’s billing action survived a sign-in change");
+  }
+}
+
+async function switchedPlanOwner(capture: Capture) {
+  await newSignIn(capture);
+  await reopenForNewOwner(capture.page);
+  await plansOpen(capture.page);
 }
 
 /** The id Cloud gives the plan command the owner's account sends under `key`, as the fake Cloud derives it. */
@@ -350,6 +368,10 @@ async function signIn(capture: Capture) {
   await codeSent(capture.page);
   await enterCode(capture.page, "123456");
   await capture.home();
+  await capture.onPhone((world) => {
+    if (!world.signedIn || !world.voice.signedInHere) throw new Error("The phone did not settle the emailed sign-in");
+    world.voice.signedInHere();
+  });
 }
 
 /** Something a flow holds back until it lets it go. */
@@ -404,11 +426,8 @@ async function stripe(page: Page, first: Partial<Stripe> = {}): Promise<Stripe> 
   return says;
 }
 
-/** Plus or Pro reviewed from the Account sheet's plans, and Continue to Stripe pressed. */
 async function toStripe(page: Page, name: "Plus" | "Pro" = "Plus") {
-  const review = page.getByRole("button", { name: `Review ${name} subscription` });
-  if (!(await review.isVisible())) await viewPlans(page);
-  await review.click();
+  await subscription(page, name).click();
   await page.getByRole("button", { name: "Continue to Stripe" }).click();
 }
 
@@ -441,7 +460,7 @@ interface PlanCloud {
   snapshot: BillingSnapshot;
   planDown: boolean;
   quote: "given" | "refused";
-  change: "applied" | "rejected" | "unpaid" | "lost";
+  change: "applied" | "rejected" | "unpaid" | "lost" | "reply-lost";
   invoiceDown: boolean;
   readonly commands: { commandId: string; subscriptionId: string; kind: string; status: string; expectedRevision: number; resultRevision: number | null; createdAt: number }[];
   quoteHeld?: Promise<void>;
@@ -500,6 +519,7 @@ async function planCloud(page: Page, first: BillingSnapshot): Promise<PlanCloud>
     if (says.change === "lost") return route.abort("connectionreset");
     if (status === "succeeded") apply(kind);
     says.commands.push(command);
+    if (says.change === "reply-lost") return route.abort("connectionreset");
     return route.fulfill({ json: command });
   });
   await page.route(cloud("subscriptions/commands"), async (route) => route.fulfill({ json: { observedAt: await now(), items: says.commands, nextCursor: null } }));
@@ -508,11 +528,11 @@ async function planCloud(page: Page, first: BillingSnapshot): Promise<PlanCloud>
   return says;
 }
 
-/** The owner confirmed with the code Cloud emails, at Manage plan's Confirm it's you. */
 async function confirmOwner(page: Page) {
-  await page.getByRole("button", { name: "Email me a code" }).click();
-  await page.getByLabel("Confirmation code").fill("123456");
-  await page.getByRole("button", { name: "Verify code" }).click();
+  const prompt = ownerPrompt(page);
+  await prompt.getByRole("button", { name: "Email me a code", exact: true }).click();
+  await prompt.getByLabel("Confirmation code", { exact: true }).fill("123456");
+  await prompt.getByRole("button", { name: "Verify code", exact: true }).click();
 }
 
 /** A code typed and Redeem pressed in the sheet, whatever it shows, which must send Cloud nothing. */
@@ -523,14 +543,37 @@ async function unsentCode(page: Page) {
     return route.abort("connectionreset");
   });
   return async () => {
-    await codesOpen(page);
-    await page.getByLabel("Redemption code").fill("ABCD-2345-EFGH-6789");
-    await page.getByRole("button", { name: "Redeem", exact: true }).click();
+    const field = giftCode(page);
+    await field.fill("ABCD-2345-EFGH-6789");
+    const redeem = planAction(page, "Redeem");
+    if (await redeem.isEnabled()) await redeem.click();
+    else await field.press("Enter");
     await page.waitForTimeout(4000);
     if (sent > 0) throw new Error("the code was sent");
   };
 }
 
+const unreachable: readonly Unshown[] = [
+  {
+    story: 'spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"',
+    why: "Account runs bindingMachine (src/account/account.vibe). An unanswered check produces BindUnknown (src/account/resident.vibe, bindCloudAi), but src/assistant/InferenceNotice.tsx selects only Bound and src/account/AccountPanel.tsx displays no unconfirmed binding.",
+  },
+];
+
+async function accountOverview({ open, page }: Capture) {
+  await open("Settings");
+  await page.locator("button[data-settings-row='account']").click();
+  const panel = accountPanel(page);
+  await panel.getByRole("tab", { name: "Overview", selected: true }).waitFor();
+  return panel;
+}
+
+async function accountSection(panel: Locator, name: "AI" | "Google") {
+  await panel.getByRole("tab", { name, exact: true }).click();
+  const section = panel.getByRole("tabpanel", { name, exact: true });
+  await section.waitFor();
+  return section;
+}
 
 /**
  * A paid phone whose Cloud owner confirms it is them with the emailed code `123456`, and then, where
@@ -567,14 +610,11 @@ async function shapeOwner({ onPhone }: Capture, change: { factors?: string[]; se
   await onPhone((world, argument) => { Object.assign((world.voice as unknown as { captureOwner: object }).captureOwner, argument); }, change);
 }
 
-/** The Account sheet's plans opened on a subscription, Plus unless told otherwise, to its Manage plan controls. */
 async function managePlan(capture: Capture, plan: "Plus" | "Pro" = "Plus") {
   const { page } = capture;
   await accountSheet(capture);
-  await page.getByLabel("Cloud plan").getByText(plan).waitFor();
-  await viewPlans(page);
-  await page.getByRole("region", { name: "Manage plan" }).waitFor({ timeout: 30_000 });
-  await sheetEnd(page);
+  await planName(page, plan).waitFor();
+  await plansOpen(page);
 }
 
 /** Settings at Agent activity, under About. */
@@ -598,8 +638,8 @@ const checkoutWorld = (world: Scene) => {
 async function unknownRedeem(capture: Capture, planDown: (route: Route) => Promise<void>) {
   const { page } = capture;
   await accountSheet(capture);
-  await page.getByRole("dialog").getByText("Redeem code").click();
-  await page.getByLabel("Redemption code").fill("ABCD-2345-EFGH-6789");
+  await giftCode(page).scrollIntoViewIfNeeded();
+  await giftCode(page).fill("ABCD-2345-EFGH-6789");
   await page.route(cloud("billing/limits"), planDown);
   await page.getByRole("button", { name: "Redeem", exact: true }).click();
   await codesOpen(page);
@@ -625,28 +665,30 @@ async function clockedPlan(capture: Capture) {
 
 async function planChangedCheck(capture: Capture, label: string) {
   const { page } = capture;
-  await page.getByRole("button", { name: "Switch to Pro" }).click();
+  await planAction(page, "Switch to Pro").click();
   await page.waitForTimeout(3000);
   await plansOpen(page);
-  await page.getByText("Your plan changed. Check it again.").waitFor();
-  await shotSheet(capture, label);
+  await planStatus(page, "Refreshing plan…").waitFor();
+  await shotPlan(capture, label);
 }
 
 async function openPlusReview(capture: Capture) {
   const { page } = capture;
   const says = await planCloud(page, snapshot("plus_monthly"));
-  const review = page.getByRole("region", { name: "Review plan change" });
+  const review = planReview(page);
   await managePlan(capture);
   return { says, review };
 }
 
 async function confirmUnpaidUpgrade(capture: Capture, start = true) {
   const { page } = capture;
-  if (start) await page.getByRole("button", { name: "Switch to Pro" }).click();
+  if (start) await planAction(page, "Switch to Pro").click();
   await confirmOwner(page);
-  await page.getByRole("region", { name: "Review plan change" }).getByRole("button", { name: "Confirm change" }).click();
+  await planReview(page).getByRole("button", { name: "Confirm change" }).click();
   await plansOpen(page);
-  await page.getByText("Finish payment, then come back").waitFor();
+  await planStatus(page, "Finish payment on Stripe").waitFor();
+  await planAction(page, "Check status").click();
+  await planStatus(page, "Waiting for Stripe…").waitFor({ state: "hidden" });
 }
 
 async function switchToProConfirm(capture: Capture) {
@@ -654,13 +696,14 @@ async function switchToProConfirm(capture: Capture) {
   const says = await planCloud(page, snapshot("plus_monthly"));
   const redeem = await unsentCode(page);
   await managePlan(capture);
-  await page.getByRole("button", { name: "Switch to Pro" }).click();
-  await page.getByText("Confirm it’s you").waitFor();
+  await planAction(page, "Switch to Pro").click();
+  await ownerPrompt(page).getByText("Confirm it’s you", { exact: true }).waitFor();
   return { says, redeem };
 }
 
 export const account: AreaFlows = {
   area: "account",
+  unreachable,
   flows: patient([
     {
       id: "sign-in-email",
@@ -744,18 +787,19 @@ export const account: AreaFlows = {
         }
         await shot("four wrong codes: still Wrong code");
         await enterCode(page, "000005");
-        await page.getByRole("alert").filter({ hasText: /code expired/i }).waitFor();
+        await page.getByRole("alert").filter({ hasText: "Code expired" }).waitFor();
         await shot("the fifth wrong code: the code is spent");
         await page.getByRole("button", { name: "Back" }).click();
         await page.getByRole("button", { name: "Send code" }).waitFor();
         await shot("back to choosing after the spent code");
         await page.getByRole("button", { name: "Send code" }).click();
         await page.waitForTimeout(2500);
-        await shot("the same address at once: nothing sent, nothing said");
+        await page.getByRole("button", { name: "Send code" }).waitFor();
+        await shot("the same address during the wait stays on the choice");
         await later(page, 61_000);
         await page.getByRole("button", { name: "Send code" }).click();
         await page.getByLabel("Code", { exact: true }).waitFor();
-        await shot("after the cooldown, the same address gets a new code");
+        await shot("after the minute the same address receives a new code");
       },
     },
     {
@@ -790,11 +834,11 @@ export const account: AreaFlows = {
         await shapeSignIn(capture, { ended: "too-many-attempts" });
         await codeSent(page, "owner+2@alpha.test");
         await enterCode(page, "123456");
-        await page.getByRole("alert").filter({ hasText: /code expired/i }).waitFor();
+        await page.getByRole("alert").filter({ hasText: "Code expired" }).waitFor();
         await shot("Cloud ended the code: it is spent");
         await page.getByRole("button", { name: "Back" }).click();
-        await signInShown(page);
-        await shot("Back from the ended code returns to sign-in");
+        await page.getByRole("button", { name: "Send code" }).waitFor();
+        await shot("Back after Cloud ended the code returns to the choice");
       },
     },
     {
@@ -812,8 +856,8 @@ export const account: AreaFlows = {
         await shapeSignIn(capture, { failVerify: true });
         await codeSent(page);
         await enterCode(page, "123456");
-        await page.getByRole("alert").filter({ hasText: /couldn.t check/i }).waitFor();
-        await shot("the check did not reach Cloud: Couldn't check your code");
+        await page.getByRole("alert").filter({ hasText: "Couldn’t check code" }).waitFor();
+        await shot("the check did not reach Cloud and the owner can try again");
         await shapeSignIn(capture, { failVerify: false, statusFails: true });
         await enterCode(page, "123456");
         await page.getByText("Sign-in unavailable").waitFor();
@@ -836,14 +880,14 @@ export const account: AreaFlows = {
         await shapeSignIn(capture, { storeFails: true });
         await codeSent(page);
         await enterCode(page, "123456");
-        await page.waitForTimeout(3000);
+        await page.getByRole("status").filter({ hasText: "Code expired" }).waitFor();
         await shot("the right code, but the phone could not store the sign-in");
         await page.getByRole("button", { name: "Back" }).click();
-        await page.waitForTimeout(2500);
-        await shot("Back after it does nothing");
+        await signInShown(page);
+        await shot("Back returns to choosing how to sign in");
         await page.reload();
         await signInShown(page);
-        await shot("only a restart leads back to signing in");
+        await shot("the phone still needs a sign-in after restart");
       },
     },
     {
@@ -857,26 +901,31 @@ export const account: AreaFlows = {
         await clocked(page);
         await signInShown(page);
         await codeSent(page);
-        await shot("code sent: Resend counts down");
-        await later(page, 61_000);
+        const verify = page.getByRole("button", { name: "Verify", exact: true });
         const resend = page.getByRole("button", { name: "Resend", exact: true });
+        await page.getByRole("button", { name: /^Resend · \d+s$/, disabled: true }).waitFor();
+        await shot("code sent and Resend counts down");
+        await later(page, 61_000);
         await resend.waitFor();
-        await shot("the cooldown has passed and Resend is available");
+        await shot("another code is offered after the minute");
         await shapeSignIn(capture, { failResend: true });
         await resend.click();
-        await page.getByRole("alert").filter({ hasText: /couldn.t resend/i }).waitFor();
-        await shot("a failed resend leaves the current code step in place");
-        await shapeSignIn(capture, { failResend: false });
+        await page.getByRole("alert").filter({ hasText: "Couldn’t resend code" }).waitFor();
+        if (!(await verify.isEnabled())) throw new Error("The original code should still be usable");
+        await shot("the resend failed and the original code is still usable");
         await later(page, 540_000);
+        await page.getByRole("alert").filter({ hasText: "Code expired" }).waitFor();
         await page.getByLabel("Code", { exact: true }).fill("123456");
-        await page.getByRole("button", { name: "Verify", disabled: true }).waitFor();
-        await shot("the expired code cannot be checked");
+        if (!(await verify.isDisabled())) throw new Error("An expired code cannot be verified");
+        await shot("the original code expired and Verify is off");
+        await shapeSignIn(capture, { failResend: false });
         await resend.click();
-        await page.getByRole("button", { name: /Resend.*s$/ }).waitFor();
+        await page.getByRole("button", { name: "Verify", disabled: false }).waitFor();
+        await page.getByRole("button", { name: /^Resend · \d+s$/, disabled: true }).waitFor();
         await shot("a fresh code after expiry");
         await enterCode(page, "123456");
         await capture.home();
-        await shot("signed in with the fresh code");
+        await shot("signed in using the fresh code");
       },
     },
     {
@@ -922,21 +971,21 @@ export const account: AreaFlows = {
         await signInShown(page);
         await shapeSignIn(capture, { factor: "sms" });
         await codeSent(page);
-        const secondCheck = page.getByRole("form", { name: "Enter your verification code" });
         await enterCode(page, "123456");
-        await secondCheck.waitFor();
-        await shot("a second check: a code texted to the phone");
+        await page.getByText("Phone code", { exact: true }).waitFor();
+        await shot("a second check with a code texted to the phone");
         await later(page, 601_000);
+        await page.getByRole("status").filter({ hasText: "Code expired" }).waitFor();
         await signInShown(page);
-        await page.getByRole("status").filter({ hasText: /code expired/i }).waitFor();
+        await page.getByLabel("Code", { exact: true }).waitFor({ state: "detached" });
         if (await page.getByLabel("Email", { exact: true }).inputValue() !== "owner@alpha.test") throw new Error("The expired second check lost the email address");
-        await shot("the second code expired and the address is ready to use again");
+        await shot("the second check expired and the owner must start again");
         await codeSent(page);
         await enterCode(page, "123456");
-        await secondCheck.waitFor();
+        await page.getByText("Phone code", { exact: true }).waitFor();
         await enterCode(page, "654321");
         await capture.home();
-        await shot("a fresh second code signs in");
+        await shot("signed in after a fresh code and second check");
       },
     },
     {
@@ -1170,19 +1219,17 @@ export const account: AreaFlows = {
         const { page, shot } = capture;
         await signInShown(page);
         await network(capture, { validated: false });
-        const notice = connectionNotice(page);
-        const status = notice.getByRole("status");
-        await status.filter({ hasText: /^no internet access/i }).waitFor();
+        await connectionNotice(page).getByRole("status").filter({ hasText: "No internet access" }).waitFor();
         await shot("connected, but Android could not verify internet access: its notice, the ways still offered");
         await network(capture, { wifiActive: false });
-        await status.filter({ hasText: /using mobile data/i }).waitFor();
+        await connectionNotice(page).getByRole("status").filter({ hasText: "Using mobile data" }).waitFor();
         await shot("on mobile data: its notice, the ways still offered");
         await network(capture, { validated: false, wifiActive: false });
-        await status.filter({ hasText: /mobile data.*no internet/i }).waitFor();
-        await shot("mobile data without verified internet access");
+        await connectionNotice(page).getByRole("status").filter({ hasText: "Mobile data · No internet" }).waitFor();
+        await shot("mobile data with no verified internet access");
         await answer(capture, { "ElizaSystem.openSettingsPage": { reject: "unavailable" } });
-        await page.getByRole("button", { name: "Open Wi-Fi settings" }).click();
-        await notice.getByRole("alert").filter({ hasText: /Wi-Fi settings/ }).waitFor();
+        await connectionNotice(page).getByRole("button", { name: "Open Wi-Fi settings" }).click();
+        await connectionNotice(page).getByRole("alert").filter({ hasText: "Couldn’t open Wi-Fi settings." }).waitFor();
         await shot("Android would not open its Wi-Fi settings: Couldn't open Wi-Fi settings");
       },
     },
@@ -1198,7 +1245,7 @@ export const account: AreaFlows = {
       ],
       async run(capture) {
         const { page, shot } = capture;
-        const offline = connectionNotice(page).getByRole("status").filter({ hasText: /offline/i });
+        const offline = connectionNotice(page).getByRole("status").filter({ hasText: "Offline · Connect Wi-Fi" });
         const lost = async () => {
           await network(capture, { online: false, validated: false });
           await offline.waitFor();
@@ -1293,12 +1340,12 @@ export const account: AreaFlows = {
         await page.waitForTimeout(2500);
         await shot("a number of formatting only: nothing sent, nothing said");
         await send("555-0100");
-        await page.getByRole("status").filter({ hasText: /couldn.t send/i }).waitFor();
-        await shot("a bare seven digits refused by the phone: Couldn't send a code");
+        await page.getByRole("status").filter({ hasText: "Couldn’t send code" }).waitFor();
+        await shot("a bare seven digits refused by the phone: Couldn’t send code");
         await send("call me maybe");
         await page.waitForTimeout(2500);
-        await page.getByRole("status").filter({ hasText: /couldn.t send/i }).waitFor();
-        await shot("letters refused by the phone: Couldn't send a code");
+        await page.getByRole("status").filter({ hasText: "Couldn’t send code" }).waitFor();
+        await shot("letters refused by the phone: Couldn’t send code");
       },
     },
     {
@@ -1400,43 +1447,16 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         const check = async () => {
-          const billing = await billingPanel(capture);
-          await page.getByRole("dialog", { name: "Account" }).getByText("owner@alpha.test", { exact: true }).waitFor();
-          await billing.getByText("$12.50", { exact: true }).waitFor();
+          await accountSheet(capture);
+          await accountPanel(page).getByText("owner@alpha.test", { exact: true }).waitFor();
+          await planStatus(page, "$12.50").waitFor();
         };
         await check();
-        await shot("the signed-in account and its credit balance");
+        await shot("signed in with a plan, before the restart");
         await reopened(capture);
-        await shot("reopened on Home without another sign-in");
+        await shot("reopened: Home, no sign-in asked");
         await check();
-        await shot("the same account and balance after the restart");
-      },
-    },
-    {
-      id: "sign-out-review",
-      title: "Review leaving the signed-in account, cancel, then confirm",
-      stories: ['spec/app/account/session.md, "Story: Sign out"'],
-      async run(capture) {
-        const { page, shot, onPhone } = capture;
-        await accountSheet(capture);
-        const account = page.getByRole("dialog", { name: "Account" });
-        const leave = account.getByRole("button", { name: "Sign out", exact: true });
-        await leave.click();
-        await page.getByRole("button", { name: "Keep signed in" }).waitFor();
-        await shot("signing out requires confirmation");
-        await page.getByRole("button", { name: "Keep signed in" }).click();
-        await leave.waitFor();
-        await onPhone((phone) => {
-          if (!phone.signedIn) throw new Error("Cancel removed the account");
-        });
-        await shot("cancel kept the account");
-        await leave.click();
-        await page.getByRole("button", { name: "Confirm sign out" }).click();
-        await account.getByRole("button", { name: "Sign in", exact: true }).waitFor();
-        await onPhone((phone) => {
-          if (phone.signedIn) throw new Error("Confirmation left the phone signed in");
-        });
-        await shot("confirmation removed the account");
+        await shot("the same account and plan after the restart");
       },
     },
     {
@@ -1450,20 +1470,18 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").waitFor();
+        await planStatus(page, "$12.50").waitFor();
         await shot("online: the plan as Cloud reads it");
         await page.route(cloud("billing/limits"), (route) => route.abort("internetdisconnected"));
         await reopenSheet(page);
-        await page.waitForTimeout(3000);
-        await shot("offline: the plan cannot be read");
-        await reopened(capture);
-        await accountSheet(capture);
-        await page.waitForTimeout(3000);
-        await shot("restarted while still offline");
+        await shot("the plan while the service is unreachable");
+        await restartBilling(capture);
+        await planStatus(page, "Unavailable").waitFor();
+        await shot("the plan could not be checked after restart");
         await page.unroute(cloud("billing/limits"));
-        await reopenSheet(page);
-        await page.getByLabel("Cloud plan").waitFor();
-        await shot("back online: the plan read again");
+        await retryPlan(page).click();
+        await planStatus(page, "$12.50").waitFor();
+        await shot("back online and the plan checked again");
       },
     },
     {
@@ -1481,30 +1499,29 @@ export const account: AreaFlows = {
         const { page, shot, onPhone } = capture;
         const offline = (route: Route) => route.abort("internetdisconnected");
         await page.route(cloud("billing/limits"), (route) => route.fulfill({ json: { success: true, data: snapshot("plus_monthly") } }));
-        await accountSheet(capture);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
+        await restartBilling(capture);
+        await planName(page, "Plus").waitFor();
         await shot("online: Plus");
         await page.route(/\/cloud\//, offline);
         await page.evaluate(() => sessionStorage.setItem("alpha-capture-offline", "1"));
         await onPhone((world) => { world.settings.connectivity = { online: false, validated: false, captivePortal: false, ssid: null }; });
         await reopenSheet(page);
         await page.waitForTimeout(4000);
-        await shot("the phone offline: the plan is not kept");
-        await reopened(capture);
-        await accountSheet(capture);
-        await page.waitForTimeout(4000);
-        await shot("restarted while the phone is offline: the plan is not kept");
+        await shot("the phone offline before restart");
+        await restartBilling(capture);
+        await planStatus(page, "Offline grace").waitFor();
+        await shot("the same sign-in keeps its plan offline after restart");
         await page.unroute(/\/cloud\//, offline);
         await onPhone((world) => { world.settings.connectivity = { online: true, validated: true, captivePortal: false, ssid: "home" }; });
         await page.evaluate(() => {
           sessionStorage.removeItem("alpha-capture-offline");
           window.dispatchEvent(new Event("online"));
         });
-        await page.waitForTimeout(4000);
-        await shot("the network back with the sheet open: the plan is not checked by itself");
+        await planName(page, "Plus").waitFor();
+        await shot("the plan is checked on reconnection with Billing still open");
         await awayAndBack(page, 500);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
-        await shot("back from another app: the plan read again");
+        await planName(page, "Plus").waitFor();
+        await shot("still on the same plan after returning from another app");
       },
     },
     {
@@ -1513,54 +1530,56 @@ export const account: AreaFlows = {
       stories: ['spec/app/account/plan.md, "Story: Know my plan"'],
       async run(capture) {
         const { page, shot } = capture;
+        await clocked(page);
         let answer: BillingSnapshot | undefined = snapshot("pro_monthly", { balance: 3_250_000, allowance: { granted: 90_000_000, available: 27_400_000 } });
         const release = await held(page, "billing/limits", (route) => answer === undefined
           ? route.fulfill(refusal(503, "service_unavailable"))
           : route.fulfill({ json: { success: true, data: answer } }));
-        const checkAgain = async (next: BillingSnapshot | undefined) => {
-          answer = next;
-          await reopened(capture);
-          return billingPanel(capture);
-        };
-        const billing = await checkAgain(answer);
-        await billing.getByText(/Checking…/).waitFor();
+        await restartBilling(capture);
+        await planStatus(page, "Checking…").waitFor();
         await shot("checking the plan");
         release();
-        await billing.getByText("Alpha Pro", { exact: true }).waitFor();
-        await billing.getByText("$3.25", { exact: true }).waitFor();
-        await billing.getByText("70%", { exact: true }).waitFor();
-        await shot("Pro with a metered allowance and credits");
-        await checkAgain(snapshot("plus_monthly", { late: true, allowance: { granted: 25_000_000, available: 1_200_000 } }));
-        await billing.getByText("Alpha Plus", { exact: true }).waitFor();
-        await billing.getByText("Payment due", { exact: true }).waitFor();
-        await shot("Plus with a payment due");
-        await checkAgain(snapshot("free", { balance: 8_750_000 }));
-        await billing.getByText("$8.75", { exact: true }).waitFor();
-        await shot("no subscription, paying from credits");
-        await checkAgain(snapshot("free", { balance: 8_750_000, allowance: { granted: 10_000_000, available: 6_100_000 } }));
-        await billing.getByText("39%", { exact: true }).waitFor();
-        await shot("the allowance reported by Cloud");
-        await checkAgain(snapshot("free"));
-        await billing.getByText("No plan", { exact: true }).waitFor();
-        await billing.getByText("$0.00", { exact: true }).waitFor();
+        await planName(page, "Pro").waitFor();
+        await planStatus(page, "$3.25").waitFor();
+        await planStatus(page, "70%").waitFor();
+        await shot("Pro, with the month's usage left");
+        answer = snapshot("plus_monthly", { late: true, allowance: { granted: 25_000_000, available: 1_200_000 } });
+        await page.clock.fastForward(61_000);
+        await planStatus(page, "Payment due").waitFor();
+        await planName(page, "Plus").waitFor();
+        if (await planStatus(page, "Payment due").count() !== 1 || await planStatus(page, "Active").count()) throw new Error("Conflicting payment status");
+        await shot("Plus with its payment due");
+        answer = snapshot("free", { balance: 8_750_000 });
+        await page.clock.fastForward(61_000);
+        await planStatus(page, "$8.75").waitFor();
+        await shot("no plan, paying from credits");
+        answer = { ...snapshot("free", { balance: 8_750_000, allowance: { granted: 10_000_000, available: 6_100_000 } }) };
+        await page.clock.fastForward(61_000);
+        await billing(page).getByLabel("Allowance used").waitFor();
+        await planStatus(page, "39%").waitFor();
+        await shot("paying from credits, with the usage Cloud reported");
+        answer = snapshot("free");
+        await page.clock.fastForward(61_000);
+        await planStatus(page, "No plan").waitFor();
+        await planStatus(page, "$0.00").waitFor();
         await shot("no plan and no credits");
-        await checkAgain(undefined);
-        await billing.getByText("Unavailable", { exact: true }).waitFor();
-        await shot("Cloud did not return a plan");
-        const refuse = (route: Route) => route.fulfill({ status: 401, json: { error: { code: "credential_invalid", reason: "token_revoked" } } });
-        await page.route(cloud("billing/limits"), refuse);
-        const refused = page.waitForResponse((response) => cloud("billing/limits").test(response.url()) && response.status() === 401);
-        await reopened(capture);
-        await refused;
-        await accountSheet(capture);
-        const account = page.getByRole("dialog", { name: "Account" });
-        await account.getByText("Sign-in ended", { exact: true }).waitFor();
-        await account.getByRole("button", { name: "Sign in", exact: true }).waitFor();
-        await capture.onPhone((phone) => {
-          if (phone.signedIn) throw new Error("The revoked credential remained on the phone");
+        answer = undefined;
+        await page.clock.fastForward(61_000);
+        await planStatus(page, "Unavailable").waitFor();
+        await shot("Cloud could not say: plan unavailable");
+        const denied = (route: Route) => route.fulfill({ status: 401, json: { error: { code: "credential_invalid", reason: "token_revoked" } } });
+        await page.route(cloud("billing/limits"), denied);
+        await retryPlan(page).click();
+        await accountPanel(page).getByText("Sign-in ended").waitFor();
+        await capture.onPhone((world) => {
+          if (world.signedIn) throw new Error("The rejected credential is still active");
         });
-        await shot("a revoked credential ends the sign-in");
-        await page.unroute(cloud("billing/limits"), refuse);
+        await shot("the plan check refused the sign-in");
+        await page.route(cloud("user"), denied);
+        await reopenSheet(page);
+        await accountPanel(page).getByRole("tab", { name: "Overview" }).click();
+        await accountPanel(page).getByRole("button", { name: "Sign in", exact: true }).waitFor();
+        await shot("Cloud refused the sign-in and the owner can sign in again");
       },
     },
     {
@@ -1582,42 +1601,297 @@ export const account: AreaFlows = {
         let says: BillingSnapshot | undefined = await ending(240_000);
         await page.route(cloud("billing/limits"), (route) => says === undefined
           ? route.abort("internetdisconnected") : route.fulfill({ json: { success: true, data: says } }));
-        await accountSheet(capture);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
+        await restartBilling(capture);
+        await planName(page, "Plus").waitFor();
         await shot("Plus, with its usage");
         says = { ...says, balance: { usdMicros: 5_000_000, revision: 2 } };
         await page.clock.fastForward(62_000);
-        await page.waitForTimeout(2500);
-        await shot("over a minute with the sheet open: not read again, the new balance not shown");
-        await page.clock.fastForward(60_000);
-        await page.waitForTimeout(2500);
-        await shot("the usage's period is over: no usage shown");
-        says = await ending(86_400_000);
-        await page.clock.fastForward(60_000);
-        await page.waitForTimeout(2500);
-        await shot("within a minute of running out: not renewed");
+        await planStatus(page, "$5.00").waitFor();
+        await shot("the new balance after one minute with Billing still open");
+        says = { ...says, allowance: null };
         await page.clock.fastForward(61_000);
-        await page.waitForTimeout(2500);
-        await shot("the plan ran out: unavailable, not checked again");
+        await billing(page).getByLabel("Allowance used").waitFor({ state: "detached" });
+        await shot("the plan no longer has a usage allowance");
+        says = await ending(180_000);
         await page.clock.fastForward(61_000);
-        await page.waitForTimeout(2500);
-        await shot("a minute later: still unavailable");
-        await awayAndBack(page, 500);
-        await page.waitForTimeout(3000);
-        await shot("back from another app: the plan");
+        await billing(page).getByLabel("Allowance used").waitFor();
+        await shot("the plan renewed before its original deadline");
+        await page.clock.fastForward(61_000);
+        await planName(page, "Plus").waitFor();
+        await shot("Plus is still active past the first deadline");
         says = undefined;
-        await reopenSheet(page);
-        await page.getByText("Cloud plan unavailable").waitFor();
+        await page.clock.fastForward(62_000);
+        await planStatus(page, "Unavailable").waitFor();
+        await shot("the renewed plan expired and Cloud cannot verify another");
         await page.context().setOffline(true);
-        await page.waitForTimeout(1500);
-        await shot("the network lost: the plan unavailable");
+        await shot("the phone went offline during a failed plan check");
         says = await ending(86_400_000);
         await page.context().setOffline(false);
-        await page.waitForTimeout(4000);
-        await shot("the network back: the plan is not checked by itself");
-        await reopenSheet(page);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
-        await shot("the sheet opened again: the plan checked");
+        await planName(page, "Plus").waitFor();
+        await shot("reconnecting checked the plan without closing Billing");
+      },
+    },
+    {
+      id: "panel-sign-out",
+      title: "Keep a sign-in, then confirm removal of the reviewed sign-in",
+      stories: ['spec/app/account/session.md, "Story: Sign out"'],
+      async run(capture) {
+        const { page, shot, onPhone } = capture;
+        const panel = await accountOverview(capture);
+        const signOut = panel.getByRole("button", { name: "Sign out", exact: true });
+        const review = page.getByRole("alertdialog", { name: "Sign out of Alpha Cloud?" });
+        await signOut.click();
+        await review.waitFor();
+        await shot("Check what signing out removes");
+        await review.getByRole("button", { name: "Keep signed in" }).click();
+        await signOut.waitFor();
+        await onPhone((world) => { if (!world.signedIn) throw new Error("Cancelling removed the sign-in"); });
+        await shot("The same account stays signed in");
+        await signOut.click();
+        await review.getByRole("button", { name: "Confirm sign out" }).click();
+        await page.waitForFunction(() => !(globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture.world.signedIn);
+        await signOut.waitFor({ state: "hidden" });
+        await panel.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+        await onPhone((world) => {
+          if (world.signedIn || world.mailLease.held) throw new Error("Sign-out left the prior account or its mail lease active");
+        });
+        await shot("The phone confirmed sign-out");
+      },
+    },
+    {
+      id: "panel-renew",
+      title: "Review an expiring sign-in and return without renewing",
+      stories: ['spec/app/account/session.md, "Story: Renew my sign-in"'],
+      phone(world) {
+        const keyExpiresAt = Date.now() + 3_600_000;
+        world.voice.startupSignIn = {
+          status: ({ environment }) => Promise.resolve({
+            environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
+            account: { signedIn: true, userId: world.voice.userId, organizationId: world.voice.organizationId,
+              credentialId: world.voice.credentialId, keyExpiresAt },
+          }),
+        };
+      },
+      async run(capture) {
+        const panel = await accountOverview(capture);
+        const renew = panel.getByRole("button", { name: "Renew sign-in" });
+        await panel.getByText("Sign-in expires soon", { exact: true }).waitFor();
+        await capture.shot("The current sign-in expires soon");
+        await renew.click();
+        await panel.getByText("Sign in to Alpha Cloud", { exact: true }).waitFor();
+        await capture.shot("Renewal asks the owner to sign in");
+        await panel.getByRole("button", { name: "Back", exact: true }).click();
+        await renew.waitFor();
+        await capture.onPhone((world) => { if (!world.signedIn) throw new Error("Cancelling renewal signed out"); });
+        await capture.shot("Backing out keeps the original sign-in");
+      },
+    },
+    {
+      id: "panel-provider",
+      title: "Inspect the language model and reject an unverified provider change",
+      stories: [
+        'spec/app/account/provider.md, "Story: See where my requests go"',
+        'spec/app/account/provider.md, "Story: Use my own key"',
+      ],
+      async run(capture) {
+        const ai = await accountSection(await accountOverview(capture), "AI");
+        const language = ai.locator("[data-alpha-llm-selector]");
+        const personal = language.getByRole("button", { name: "Own API Key" });
+        await personal.waitFor();
+        await capture.shot("The selected model and available providers");
+        await personal.click();
+        const key = ai.getByLabel("Cerebras API key", { exact: true });
+        await key.scrollIntoViewIfNeeded();
+        const check = ai.getByRole("button", { name: "Check key", exact: true });
+        if (await check.isEnabled()) throw new Error("An empty key can be checked");
+        await capture.shot("An empty key cannot be checked");
+        await key.fill("fixture-without-a-provider-key");
+        await check.click();
+        const problem = ai.getByText("Couldn’t verify key", { exact: true });
+        await problem.scrollIntoViewIfNeeded();
+        if (await personal.getAttribute("aria-pressed") === "true" || await key.inputValue()) throw new Error("An unchecked key was selected or kept in the form");
+        await capture.shot("The phone could not verify the key and the provider stayed unchanged");
+      },
+    },
+    {
+      id: "panel-google",
+      title: "Inspect and disconnect a Google account only after owner confirmation",
+      stories: [
+        'spec/app/account/google.md, "Story: See my Google accounts"',
+        'spec/app/account/google.md, "Story: Connect a Google account"',
+        'spec/app/account/google.md, "Story: Disconnect a Google account"',
+      ],
+      async run(capture) {
+        const { page, shot } = capture;
+        let removed = false;
+        let attempted = false;
+        await page.route(cloud("eliza/google/accounts"), (route) => route.fulfill({ json: removed ? [] : [{
+          connected: true, identity: { email: "work@northpoint.example" }, connectionId: "capture-work",
+          linkedAt: "2026-01-01T00:00:00Z", grantedCapabilities: ["google.gmail.triage", "google.gmail.send"],
+        }] }));
+        await page.route(cloud("eliza/google/connect/initiate"), (route) => {
+          attempted = true;
+          return route.fulfill({ json: { authUrl: "invalid-consent-target" } });
+        });
+        await page.route(cloud("eliza/google/disconnect"), (route) => {
+          removed = (route.request().postDataJSON() as { grantId?: string }).grantId === "capture-work";
+          return route.fulfill({ json: { ok: removed } });
+        });
+        await reopened(capture);
+        const google = await accountSection(await accountOverview(capture), "Google");
+        const account = google.getByText("work@northpoint.example", { exact: true });
+        const disconnect = google.getByRole("button", { name: "Disconnect", exact: true });
+        const review = page.getByRole("alertdialog", { name: "Disconnect Google account?" });
+        await account.waitFor();
+        await google.getByText("Read · Send", { exact: true }).waitFor();
+        await shot("Cloud reports the linked account and its permissions");
+        await google.getByRole("button", { name: "Connect Google", exact: true }).click();
+        await google.getByText("Couldn’t connect Google", { exact: true }).waitFor();
+        if (!attempted) throw new Error("The failed consent visit did not reach Cloud");
+        await shot("An invalid consent destination leaves the existing account in place");
+        await disconnect.click();
+        await review.getByText(/work@northpoint[.]example/).waitFor();
+        await shot("The review identifies the Google account");
+        await review.getByRole("button", { name: "Keep connected" }).click();
+        await account.waitFor();
+        if (removed) throw new Error("Cancelling removed the Google account");
+        await disconnect.click();
+        await review.getByRole("button", { name: "Confirm disconnect" }).click();
+        await google.getByText("Google disconnected", { exact: true }).waitFor();
+        await google.getByText("No Google accounts", { exact: true }).waitFor();
+        if (!removed || await account.count()) throw new Error("Google disconnect disagrees with Cloud");
+        await shot("A fresh Cloud list confirms disconnection");
+      },
+    },
+    {
+      id: "panel-cloud-review",
+      title: "Review the Cloud destination, wait for the agent and reopen the saved choice",
+      stories: [
+        'spec/app/account/provider.md, "Story: Choose Cloud or my key"',
+        'spec/app/account/provider.md, "Story: See where my requests go"',
+        'spec/app/account/provider.md, "Story: Restart or erase"',
+        'spec/app/account/index.md, "Story: Change what the agent runs on"',
+      ],
+      async run(capture) {
+        const { page, shot } = capture;
+        const ai = await accountSection(await accountOverview(capture), "AI");
+        const cloudButton = ai.locator("[data-alpha-llm-selector]").getByRole("button", { name: "Alpha Cloud", exact: true });
+        const review = page.getByRole("alertdialog", { name: "Switch to Alpha Cloud?" });
+        await cloudButton.click();
+        await review.getByText("Alpha Cloud receives your message, conversation and the context you allow.").waitFor();
+        await shot("The destination and shared context before confirmation");
+        await review.getByRole("button", { name: "Cancel", exact: true }).click();
+        await cloudButton.click();
+        await answer(capture, { "ElizaAgent.stop": "held" });
+        try {
+          await review.getByRole("button", { name: "Confirm", exact: true }).click();
+          await ai.getByText("Applying provider change…", { exact: true }).scrollIntoViewIfNeeded();
+          await shot("The change waits for the agent to stop");
+        } finally {
+          await answer(capture, { "ElizaAgent.stop": "usual" });
+        }
+        const selected = cloudButton.and(page.locator('button[aria-pressed="true"]:disabled'));
+        await selected.waitFor();
+        await shot("Alpha Cloud is selected");
+        await reopened(capture);
+        await accountSection(await accountOverview(capture), "AI");
+        await selected.waitFor();
+        await shot("The saved Cloud selection after Alpha reopens");
+      },
+    },
+    {
+      id: "panel-google-switch",
+      title: "Keep Google grants and write access with their owner across reopen and account change",
+      stories: [
+        'spec/app/account/google.md, "Story: Keep Google to its sign-in"',
+        'spec/app/account/access.md, "Story: Decide what the agent may change in Google"',
+        'spec/app/account/access.md, "Story: Keep the switches to their sign-in, across a restart and an erase"',
+      ],
+      async run(capture) {
+        const { page, shot, onPhone } = capture;
+        let first = true;
+        await page.route(cloud("eliza/google/accounts"), (route) => route.fulfill({ json: [{
+          connected: true, identity: { email: first ? "first@northpoint.example" : "next@northpoint.example" },
+          connectionId: first ? "first-grant" : "next-grant", linkedAt: "2026-01-01T00:00:00Z",
+          grantedCapabilities: ["google.gmail.triage", "google.gmail.manage"],
+        }] }));
+        await reopened(capture);
+        const google = await accountSection(await accountOverview(capture), "Google");
+        const mail = (checked: boolean) => google.locator('#account-google-access-mail:enabled[aria-checked="' + String(checked) + '"]');
+        const firstAccount = google.getByText("first@northpoint.example", { exact: true });
+        await firstAccount.waitFor();
+        await mail(false).click();
+        await mail(true).waitFor();
+        await onPhone((world) => {
+          const saved = world.settings.consents.at(-1);
+          if (!saved?.gmailChanges || saved.calendarEdits || saved.driveChanges) throw new Error("The phone did not enable only Gmail");
+        });
+        await shot("Only the reviewed Gmail switch is on");
+        await reopened(capture);
+        await accountSection(await accountOverview(capture), "Google");
+        await mail(true).scrollIntoViewIfNeeded();
+        await shot("The same owner sees the saved switch after Alpha reopens");
+        first = false;
+        await newSignIn(capture);
+        await reopenForNewOwner(page);
+        await accountSection(accountPanel(page), "Google");
+        await google.getByText("next@northpoint.example", { exact: true }).waitFor();
+        await mail(false).scrollIntoViewIfNeeded();
+        if (await firstAccount.count()) throw new Error("The former owner’s Google account was kept");
+        await onPhone((world) => {
+          const saved = world.settings.consents.at(-1);
+          if (!saved || saved.gmailChanges || saved.calendarEdits || saved.driveChanges) throw new Error("The new sign-in inherited a permission");
+        });
+        await shot("A different owner has different Google accounts and no write access");
+      },
+    },
+    {
+      id: "panel-start-agent",
+      title: "Start Alpha after the phone refused a launch without a credential",
+      stories: [
+        'spec/app/account/index.md, "Story: Have the agent running"',
+        'spec/app/account/index.md, "Story: Come back after a failure"',
+      ],
+      phone: (world) => { world.platform.agentCredentialMissing = true; },
+      async run(capture) {
+        const panel = await accountOverview(capture);
+        const start = panel.getByRole("button", { name: "Start agent", exact: true });
+        await start.scrollIntoViewIfNeeded();
+        if (await start.getAttribute("data-screen-observe-only") === null) throw new Error("Owner start is exposed to screen control");
+        await capture.shot("The failed start needs the owner");
+        await capture.onPhone((world) => { delete world.platform.agentCredentialMissing; });
+        await start.click();
+        await panel.getByText("Alpha assistant", { exact: true }).waitFor({ state: "hidden" });
+        await capture.shot("The owner restarted Alpha and the recovery card closed");
+      },
+    },
+    {
+      id: "panel-records",
+      title: "Approve only the reading on the Account recovery card",
+      stories: ['spec/app/account/records.md, "Story: Restart after a failure that kept records"'],
+      phone: (world) => { world.settings.recovery = { retained: 3, archived: 3, starts: 0, tokens: [] }; },
+      async run(capture) {
+        const { page, shot } = capture;
+        await capture.open("Settings");
+        await page.locator("button[data-settings-row='account']").click();
+        const review = page.getByRole("alertdialog", { name: "Archive kept records?" });
+        const count = review.getByText("3 records kept. Archive and restart.", { exact: true });
+        await count.waitFor();
+        await shot("Only the count from the current reading is offered");
+        await review.getByRole("button", { name: "Close review" }).click();
+        await accountPanel(page).getByRole("button", { name: "Review kept records" }).click();
+        await count.waitFor();
+        await capture.onPhone((world) => { if (world.settings.recovery?.tokens.length) throw new Error("Closing the review archived records"); });
+        await answer(capture, { "ElizaAgent.reviewRecovery": { reject: "stale" } });
+        await review.getByRole("button", { name: "Archive and restart" }).click();
+        await review.waitFor({ state: "hidden" });
+        await accountPanel(page).getByText("Alpha assistant", { exact: true }).waitFor({ state: "hidden" });
+        await page.waitForFunction(() => ((globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture.world.settings.recovery?.starts ?? 0) > 0);
+        await capture.onPhone((world) => {
+          const recovery = world.settings.recovery;
+          if (!recovery || recovery.tokens.length !== 1 || recovery.starts !== 1) throw new Error("Expected one archive and one restart");
+        });
+        await shot("The reviewed archive completed and Alpha restarted");
       },
     },
     {
@@ -1634,16 +1908,18 @@ export const account: AreaFlows = {
         await page.locator("button[data-settings-row='account']").getByText("owner@alpha.test").waitFor();
         await shot("Settings: the Account row names the account");
         await page.locator("button[data-settings-row='account']").click();
-        await page.getByLabel("Cloud plan").waitFor();
-        await shot("Account sheet: balance and plan");
+        await accountPanel(page).getByRole("tab", { name: "Overview", selected: true }).waitFor();
+        await shot("the account overview");
         await viewPlans(page);
-        await page.getByLabel("Plans").waitFor();
+        await planStatus(page, "$12.50").waitFor();
+        await shot("balance and plan");
+        await billing(page).getByRole("region", { name: "Plans" }).waitFor();
         await shot("the plans Cloud offers");
-        await page.getByRole("dialog").getByText("Redeem code").click();
-        await sheetEnd(page);
-        await shot("Redeem code opened");
-        await page.getByRole("button", { name: "Done" }).click();
-        await shot("Done: back on Settings");
+        await giftCode(page).scrollIntoViewIfNeeded();
+        await shot("gift and referral codes");
+        await closeAccount(page);
+        await page.locator("button[data-settings-row='account']").waitFor();
+        await shot("back in Settings");
       },
     },
     {
@@ -1655,13 +1931,12 @@ export const account: AreaFlows = {
         const { page, shot } = capture;
         const release = await held(page, "subscriptions/plans", (route) => route.abort("internetdisconnected"));
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").waitFor();
-        await viewPlans(page);
+        await planStatus(page, "No plan").waitFor();
         await page.getByLabel("Reading plans").waitFor();
         await sheetEnd(page);
         await shot("reading the plans");
         release();
-        await page.getByText("Plans unavailable").waitFor();
+        await billing(page).getByRole("button", { name: "Retry plans" }).waitFor();
         await sheetEnd(page);
         await shot("the plans could not be read");
       },
@@ -1681,22 +1956,20 @@ export const account: AreaFlows = {
         await page.route(cloud("referrals"), (route) => route.fulfill({ json: { code: "3FA91C07BE", total_referrals: 3, is_active: true } }));
         await page.route(cloud("referrals/apply"), (route) => route.fulfill(applies.shift() ?? refusal(503, "service_unavailable")));
         await accountSheet(capture);
-        await page.getByRole("dialog").getByText("Redeem code").click();
-        await page.getByRole("dialog").getByText("Referral", { exact: true }).click();
-        await sheetEnd(page);
-        await shot("Referral opened");
-        await page.getByRole("button", { name: "Show my referral code" }).click();
+        await codesOpen(page);
+        await shot("referrals on the Billing tab");
         await page.getByText("3FA91C07BE").waitFor();
         await sheetEnd(page);
         await shot("my own referral code");
-        for (const [code, label] of [
-          ["81D4E6A20F", "a friend's code applied"], ["5B07C9F31A", "a referral was already applied"],
-          ["00000FFFFF", "a code Cloud does not know"], ["C2E8407D96", "Cloud did not confirm the referral"],
+        for (const [code, expected] of [
+          ["81D4E6A20F", "Referral applied"], ["5B07C9F31A", "Referral already applied"],
+          ["00000FFFFF", "Invalid referral code"], ["C2E8407D96", "Couldn’t confirm this code"],
         ] as const) {
-          await page.getByLabel("Friend’s code").fill(code);
+          await friendCode(page).fill(code);
           await page.getByRole("button", { name: "Apply referral" }).click();
-          await codesOpen(page, true);
-          await shot(label);
+          const result = billing(page).getByText(expected, { exact: true });
+          await result.scrollIntoViewIfNeeded();
+          await shot(expected);
         }
       },
     },
@@ -1708,21 +1981,16 @@ export const account: AreaFlows = {
         const { page } = capture;
         const release = await held(page, "referrals", (route) => route.fulfill(refusal(503, "service_unavailable")));
         await accountSheet(capture);
-        await page.getByRole("dialog").getByText("Redeem code").click();
-        await page.getByRole("dialog").getByText("Referral", { exact: true }).click();
-        await page.getByRole("button", { name: "Show my referral code" }).click();
-        await page.getByRole("button", { name: "Reading referral…" }).waitFor();
+        await billing(page).getByLabel("Loading referral").waitFor();
         await shotSheet(capture, "my own referral being read");
         release();
         await page.getByText("Referral unavailable").waitFor();
         await shotSheet(capture, "my own referral unavailable");
-        let reads = -1;
-        await page.route(cloud("user"), (route) => (reads -= 1) === 0 ? route.abort("connectionreset") : route.fallback());
-        await page.getByLabel("Friend’s code").fill("81D4E6A20F");
-        reads = 2;
+        await page.route(cloud("referrals/apply"), (route) => route.fulfill(refusal(409, "billing_state_conflict")));
+        await friendCode(page).fill("81D4E6A20F");
         await page.getByRole("button", { name: "Apply referral" }).click();
-        await page.getByText("The referral couldn’t be applied.").waitFor();
-        await shotSheet(capture, "the account could not be read as the code was sent: The referral couldn't be applied");
+        await page.getByText("Couldn’t apply referral").waitFor();
+        await shotSheet(capture, "the referral could not be applied");
       },
     },
     {
@@ -1735,33 +2003,30 @@ export const account: AreaFlows = {
         'spec/app/account/plan.md, "Story: Keep my plan up to date"',
       ],
       async run(capture) {
-        const { page, shot, world } = capture;
-        const billing = await billingPanel(capture);
-        const code = billing.getByLabel("Redeem code", { exact: true });
-        const redeem = billing.getByRole("button", { name: "Redeem", exact: true });
-        await code.fill("ABCD-2345-EFGH-6788");
-        await redeem.click();
-        await billing.getByText("Couldn’t redeem code", { exact: true }).waitFor();
+        const { page, shot } = capture;
+        await accountSheet(capture);
+        await giftCode(page).scrollIntoViewIfNeeded();
+        await giftCode(page).fill("ABCD-2345-EFGH-6788");
+        await page.getByRole("button", { name: "Redeem", exact: true }).click();
+        await billing(page).getByText("Couldn’t redeem code").waitFor();
         await shot("a code Cloud refuses");
-        await code.fill("ABCD-2345-EFGH-6789");
-        await shot("a code ready to redeem");
-        await redeem.click();
-        await billing.getByText("Code redeemed", { exact: true }).waitFor();
+        await giftCode(page).fill("ABCD-2345-EFGH-6789");
+        await shot("a code typed");
+        await page.getByRole("button", { name: "Redeem", exact: true }).click();
+        await codesOpen(page);
+        await page.getByText("Code redeemed").waitFor();
         await shot("code redeemed");
-        await billing.getByText("Alpha Plus", { exact: true }).waitFor();
-        if (world.redemption?.calls.length !== 1) throw new Error("Expected exactly one accepted redemption");
+        await page.mouse.wheel(0, -1200);
+        await planName(page, "Plus").waitFor();
+        if (capture.world.redemption?.calls.length !== 1) throw new Error("Expected exactly one accepted redemption");
         await shot("the plan the code gave");
         await newSignIn(capture);
         await page.route(cloud("billing/limits"), (route) => route.fulfill({ json: { success: true, data: snapshot("free") } }));
-        await page.getByRole("button", { name: "Back to Settings" }).click();
-        await awayAndBack(page, 500);
-        await page.locator("button[data-settings-row='account']").click();
-        const account = page.getByRole("dialog", { name: "Account" });
-        await account.getByText("second.owner@alpha.test", { exact: true }).first().waitFor();
-        await account.getByRole("tab", { name: "Billing" }).click();
-        await billing.getByText("No plan", { exact: true }).waitFor();
-        if (await billing.getByText("Code redeemed").isVisible()) throw new Error("The previous account's redemption notice survived");
-        await shot("the other account sees its own plan with no redemption notice");
+        await reopenForNewOwner(page);
+        await planStatus(page, "No plan").waitFor();
+        await giftCode(page).scrollIntoViewIfNeeded();
+        await sheetEnd(page);
+        await shot("reopened under a new sign-in: the redemption's notice is gone");
       },
     },
     {
@@ -1780,28 +2045,23 @@ export const account: AreaFlows = {
           attempts += 1;
           return route.abort("connectionreset");
         });
-        const billing = await billingPanel(capture);
-        const code = billing.getByLabel("Redeem code", { exact: true });
-        const lost = "ABCD-2345-EFGH-6789";
-        await code.fill(lost);
-        await page.route(cloud("billing/limits"), planDown);
-        await billing.getByRole("button", { name: "Redeem", exact: true }).click();
-        await billing.getByText(/Check your plan before using another code/i).waitFor();
+        await unknownRedeem(capture, planDown);
+        await planStatus(page, "Check your plan before using another code").waitFor();
         await shot("the connection dropped after sending the code");
-        await reopened(capture);
-        await billingPanel(capture);
-        await billing.getByText("Unavailable", { exact: true }).waitFor();
-        if (await code.isVisible() && await billing.getByRole("button", { name: "Redeem", exact: true }).isEnabled()) throw new Error("Redemption resumed before verifying the plan");
+        await restartBilling(capture);
+        await planStatus(page, "Unavailable").waitFor();
+        const code = giftCode(page);
+        if (await code.isVisible() && await planAction(page, "Redeem").isEnabled()) throw new Error("Redemption resumed before verifying the plan");
         await shot("the plan check is still unavailable after restart");
         await page.unroute(cloud("billing/limits"), planDown);
-        await billing.getByRole("button", { name: "Retry plan check", exact: true }).click();
-        await code.fill(lost.toLowerCase().replaceAll("-", ""));
-        await billing.locator("input[aria-invalid=true]").and(code).waitFor();
-        await billing.getByRole("button", { name: "Redeem", exact: true, disabled: true }).waitFor();
+        await retryPlan(page).click();
+        await code.fill("abcd2345efgh6789");
+        await billing(page).locator("input[aria-invalid=true]").and(code).waitFor();
+        await billing(page).getByRole("button", { name: "Redeem", exact: true, disabled: true }).waitFor();
         await code.press("Enter");
         await shot("the original code cannot be submitted twice");
         await code.fill("ABCD-2345-EFGH-6790");
-        await billing.getByRole("button", { name: "Redeem", exact: true, disabled: false }).waitFor();
+        await billing(page).getByRole("button", { name: "Redeem", exact: true, disabled: false }).waitFor();
         if (attempts !== 1) throw new Error("An uncertain redemption was repeated");
         await shot("a different code can be submitted after verification");
       },
@@ -1820,10 +2080,10 @@ export const account: AreaFlows = {
         const never = latch();
         await page.route(cloud("subscription/redeem"), async () => { await never.held; });
         await accountSheet(capture);
-        await page.getByRole("dialog").getByText("Redeem code").click();
-        await page.getByLabel("Redemption code").fill("ABCD-2345-EFGH-6789");
+        await giftCode(page).scrollIntoViewIfNeeded();
+        await giftCode(page).fill("ABCD-2345-EFGH-6789");
         await page.getByRole("button", { name: "Redeem", exact: true }).click();
-        await page.getByRole("button", { name: "Redeeming…" }).waitFor();
+        await billing(page).locator('button[data-quint="redeem"][aria-busy="true"]').waitFor();
         await shotSheet(capture, "the code being redeemed");
         await page.route(cloud("billing/limits"), planDown);
         await reopened(capture);
@@ -1832,8 +2092,7 @@ export const account: AreaFlows = {
         await shotSheet(capture, "after the restart: its answer was lost, codes held until the plan is checked");
         await page.unroute(cloud("billing/limits"), planDown);
         await newSignIn(capture);
-        await reopenSheet(page);
-        await page.getByRole("dialog").getByText("second.owner@alpha.test").waitFor();
+        await reopenForNewOwner(page);
         await codesOpen(page);
         await shotSheet(capture, "under a new sign-in: nothing held, nothing told");
       },
@@ -1852,7 +2111,7 @@ export const account: AreaFlows = {
         await page.route(cloud("subscription/redeem"), lost);
         await signIn(capture);
         await unknownRedeem(capture, planDown);
-        await page.getByRole("button", { name: "Check plan" }).waitFor();
+        await billing(page).getByText("Check your plan before using another code").waitFor();
         await shotSheet(capture, "the outcome is unknown, before the erase");
         await erased(capture);
         await signInShown(page);
@@ -1863,10 +2122,11 @@ export const account: AreaFlows = {
         await accountSheet(capture);
         await codesOpen(page);
         await shotSheet(capture, "signed in again: nothing held, nothing told");
-        await page.getByLabel("Redemption code").fill("ABCD-2345-EFGH-6789");
+        await giftCode(page).fill("ABCD-2345-EFGH-6789");
         await page.getByRole("button", { name: "Redeem", exact: true }).click();
         await codesOpen(page);
         await page.getByText("Code redeemed").waitFor();
+        if (capture.world.redemption?.calls.length !== 1) throw new Error("Expected one redemption after erasure");
         await shotSheet(capture, "the code forgotten by the erase can be sent again");
       },
     },
@@ -1890,32 +2150,41 @@ export const account: AreaFlows = {
         await dismiss.click();
         await dismiss.waitFor({ state: "hidden" });
         await shot("Home after dismissing the plan notice");
-        const billing = await billingPanel(capture);
-        await billing.getByText("No plan", { exact: true }).waitFor();
-        await billing.getByText("$0.00", { exact: true }).waitFor();
-        await shot("no plan and no balance");
+        await accountSheet(capture);
+        await planStatus(page, "No plan").waitFor();
+        await planStatus(page, "$0.00").waitFor();
         const checkout = world.checkout;
         if (!checkout) throw new Error("No test checkout");
-        await reviewOffer(billing);
+        await shot("no plan and no balance");
+        await viewPlans(page);
+        await subscription(page, "Plus").click();
+        await planStatus(page, "Plus · $30.00/month").waitFor();
+        await sheetEnd(page);
         await shot("reviewing Plus before paying");
-        await billing.getByRole("button", { name: "Not now" }).click();
-        const proceed = await reviewOffer(billing);
+        await page.getByRole("button", { name: "Not now" }).click();
+        await subscription(page, "Plus").click();
+        await planStatus(page, "Plus · $30.00/month").waitFor();
         if (checkout.starts.at(0) !== undefined) throw new Error("Reviewing the offer started checkout");
-        await proceed.click();
-        await billing.getByText(/Waiting for Stripe/).waitFor();
-        await shot("waiting for Stripe after one checkout");
+        await page.getByRole("button", { name: "Continue to Stripe" }).click();
+        await billing(page).getByText(/Waiting for Stripe/).waitFor();
+        await sheetEnd(page);
+        await shot("Stripe opened in the browser: waiting");
         checkout.paid = true;
         await backFromStripe(capture, checkoutSession);
-        await billing.getByText("Plan active", { exact: true }).waitFor();
-        await shot("payment confirmed after the return");
-        await billing.getByText("Alpha Plus", { exact: true }).waitFor();
+        await billing(page).getByText("Plan active").waitFor();
+        await sheetEnd(page);
+        await shot("back from Stripe: payment confirmed");
+        await planName(page, "Plus").waitFor();
+        await page.mouse.wheel(0, -1200);
+        await page.waitForTimeout(500);
         await shot("the plan is now Plus");
         await backFromStripe(capture, checkoutSession);
         const [started] = checkout.starts;
         if (checkout.starts.length !== 1 || started?.planKey !== "plus_monthly" || started.presentation !== "mobile"
           || checkout.confirmations.length !== 1 || checkout.confirmations[0] !== checkoutSession) throw new Error("Expected one Plus checkout and one confirmation");
-        await billing.getByText("Alpha Plus", { exact: true }).waitFor();
-        await shot("the duplicate return leaves the confirmed plan alone");
+        await planName(page, "Plus").waitFor();
+        await sheetEnd(page);
+        await shot("the same return again: not taken twice, the plan as it was");
       },
     },
     {
@@ -1929,14 +2198,14 @@ export const account: AreaFlows = {
         const says = await stripe(page);
         await accountSheet(capture);
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Pro subscription" }).click();
+        await subscription(page, "Pro").click();
         await sheetEnd(page);
         await shot("reviewing Pro before paying");
         const start = latch();
         says.startHeld = start.held;
         await page.getByRole("button", { name: "Continue to Stripe" }).click();
         await page.getByText("Opening Stripe").waitFor();
-        if (await page.getByRole("button", { name: /^(Stop waiting|Check payment status)$/ }).count()) {
+        if (await page.getByRole("button", { name: /^(Check status|Check payment status)$/ }).count()) {
           throw new Error("Checkout controls appeared before Stripe supplied a session");
         }
         await shotSheet(capture, "Stripe's page being opened for Pro");
@@ -1945,28 +2214,25 @@ export const account: AreaFlows = {
         await shotSheet(capture, "Stripe opened for Pro: waiting");
         says.answer = "lost";
         says.planDown = true;
-        await page.getByRole("button", { name: "Check payment status" }).click();
-        await page.getByText("Payment status unconfirmed").waitFor();
-        await shotSheet(capture, "payment status unconfirmed, the plan not read: Refresh plan");
-        await page.getByRole("dialog").getByText("Redeem code").click();
-        await shotSheet(capture, "while it is unknown no code can be redeemed");
+        await billing(page).getByRole("button", { name: "Check status" }).click();
+        await billing(page).getByText("Rechecking plan…").waitFor();
+        await retryPlan(page).waitFor();
+        await shotSheet(capture, "payment status unconfirmed and the plan unavailable");
+        if (await giftCode(page).isVisible()) throw new Error("Redemption offered without a verified plan");
+        await shotSheet(capture, "redemption unavailable while payment is unknown");
         says.planDown = false;
-        await reopenSheet(page);
-        await viewPlans(page);
-        await page.getByLabel("Plans").waitFor();
-        await shotSheet(capture, "the plan read in the sheet, nothing new to buy while it is unknown");
-        await page.getByRole("button", { name: "Refresh plan" }).click();
-        await page.getByRole("button", { name: "Refresh plan" }).waitFor({ state: "detached" });
-        await shotSheet(capture, "the plan checked: the payment can be checked again");
+        await retryPlan(page).click();
+        await page.getByText("Payment status unconfirmed").waitFor();
+        await shotSheet(capture, "the plan checked and the original payment available to check again");
         says.answer = "expired";
         await page.getByRole("button", { name: "Check payment status" }).click();
         await page.getByText("Checkout expired").waitFor();
         await shotSheet(capture, "checked again: the checkout expired");
-        await page.getByRole("button", { name: "Stop waiting" }).waitFor({ state: "detached" });
+        await billing(page).getByRole("button", { name: "Check status", exact: true }).waitFor({ state: "detached" });
         await reopenSheet(page);
         await page.waitForTimeout(2500);
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Pro subscription" }).waitFor();
+        await subscription(page, "Pro").waitFor();
         await shotSheet(capture, "stopped waiting: Subscribe offered again");
       },
     },
@@ -1987,21 +2253,22 @@ export const account: AreaFlows = {
         says.starts = "lost";
         await reopenSheet(page);
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).click();
+        await subscription(page, "Plus").click();
         await page.getByRole("button", { name: "Continue to Stripe" }).click();
         await page.getByText("Payment status unconfirmed").waitFor();
         await shotSheet(capture, "Cloud may have opened it: Payment status unconfirmed");
         await page.waitForTimeout(1000);
         await viewPlans(page);
-        await page.getByLabel("Plans").waitFor();
-        await shotSheet(capture, "the payment fenced: no Subscribe");
+        await billing(page).getByRole("region", { name: "Plans" }).waitFor();
+        if (await subscription(page, "Plus").isEnabled()) throw new Error("The unconfirmed checkout still owns the purchase");
+        await shotSheet(capture, "the payment is still reserved");
         await page.clock.fastForward(24 * 3_600_000 + 60_000);
         await page.waitForTimeout(3000);
         await reopenSheet(page);
         await page.waitForTimeout(3000);
         await shotSheet(capture, "past its day: Checkout expired");
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).waitFor();
+        await subscription(page, "Plus").waitFor();
         await shotSheet(capture, "past its day: Subscribe offered again");
       },
     },
@@ -2015,14 +2282,9 @@ export const account: AreaFlows = {
         'spec/app/account/outside.md, "Story: Visit the browser and come back"',
       ],
       async run(capture) {
-        const { page, shot } = capture;
+        const { page } = capture;
         await clocked(page);
-        const says = await stripe(page);
-        const billing = await billingPanel(capture);
-        const proceed = await reviewOffer(billing);
-        await proceed.click();
-        await billing.getByText(/Waiting for Stripe/).waitFor();
-        await shot("checkout open in the browser");
+        const says = await openStripe(capture, "Plus");
         const asked = latch();
         says.answerHeld = asked.held;
         let confirmations = 0;
@@ -2030,27 +2292,30 @@ export const account: AreaFlows = {
           if (cloud("subscriptions/checkout/confirm").test(request.url())) confirmations += 1;
         });
         await awayAndBack(page, 500);
-        await page.waitForTimeout(1200);
-        await shot("returning to the app while payment is checked");
+        await page.waitForTimeout(2500);
+        await shotSheet(capture, "back with Stripe's page open: the payment being confirmed");
         asked.open();
-        await billing.getByText("Not yet paid", { exact: true }).waitFor();
-        await shot("still waiting for a payment");
+        await billing(page).getByText("Not yet paid").waitFor();
+        await shotSheet(capture, "not paid yet, Stripe's page still open: Stop waiting");
         await awayAndBack(page, 500);
+        await page.waitForTimeout(2500);
         if (confirmations !== 1) throw new Error("The same visit was checked again");
-        await shot("returning again leaves the same checkout open");
-        await later(page, 31 * 60_000);
-        const check = billing.getByRole("button", { name: "Check payment status" });
+        await shotSheet(capture, "back again: nothing asked twice for the same visit");
+        await page.clock.fastForward(31 * 60_000);
+        await page.waitForTimeout(3000);
+        const check = planAction(page, "Check payment status");
         await check.waitFor();
-        await shot("the visit ended and the owner may check the payment");
+        await shotSheet(capture, "over half an hour: no longer waiting, Check payment status");
         says.answer = "completed";
         says.plan = "plus_monthly";
         await backFromStripe(capture, says.session);
         await check.waitFor();
-        await shot("the late return does not automatically confirm the payment");
+        if (confirmations !== 1) throw new Error("A late return checked the expired visit");
+        await shotSheet(capture, "the return after Alpha stopped waiting is not taken");
         await check.click();
-        await billing.getByText("Plan active", { exact: true }).waitFor();
-        await billing.getByText("Alpha Plus", { exact: true }).waitFor();
-        await shot("the owner confirmed the existing payment");
+        await billing(page).getByText("Plan active").waitFor();
+        await planName(page, "Plus").waitFor();
+        await shotSheet(capture, "checked by the owner: Payment confirmed");
       },
     },
     {
@@ -2066,7 +2331,7 @@ export const account: AreaFlows = {
         await toStripe(page);
         await page.getByText("Waiting for Stripe").waitFor();
         await shotSheet(capture, "the first visit: waiting for Stripe");
-        await page.getByRole("button", { name: "Stop waiting" }).click();
+        await billing(page).getByRole("button", { name: "Check status", exact: true }).click();
         await page.getByText("Checkout expired").waitFor();
         await shotSheet(capture, "stopped waiting: the first checkout expired");
         says.session = "cs_test_alphasecond";
@@ -2080,7 +2345,7 @@ export const account: AreaFlows = {
         await shotSheet(capture, "the first visit's return is refused: still waiting");
         says.plan = "plus_monthly";
         await backFromStripe(capture, "cs_test_alphasecond");
-        await page.getByText("Payment confirmed").waitFor();
+        await billing(page).getByText("Plan active").waitFor();
         await shotSheet(capture, "the second visit's own return is taken: Payment confirmed");
       },
     },
@@ -2098,24 +2363,22 @@ export const account: AreaFlows = {
         await page.getByText("Waiting for Stripe").waitFor();
         const never = latch();
         says.answerHeld = never.held;
-        await page.getByRole("button", { name: "Stop waiting" }).click();
+        await billing(page).getByRole("button", { name: "Check status", exact: true }).click();
         await page.waitForTimeout(1500);
         await shotSheet(capture, "the confirmation is out, not answered");
         says.planDown = true;
         await reopened(capture);
-        says.planDown = false;
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").getByText("No plan").waitFor();
-        await viewPlans(page);
-        await page.getByLabel("Plans").waitFor();
-        await shotSheet(capture, "after the restart: no Subscribe until the plan is checked, and nothing told");
-        await page.getByRole("dialog").getByText("Redeem code").click();
-        await shotSheet(capture, "after the restart: no code can be redeemed either");
+        await retryPlan(page).waitFor();
+        if (await subscription(page, "Plus").isVisible() || await giftCode(page).isVisible()) {
+          throw new Error("An unchecked account offered another purchase or redemption");
+        }
+        await shotSheet(capture, "after the restart while the plan remains unconfirmed");
+        says.planDown = false;
         await awayAndBack(page, 500);
-        await page.waitForTimeout(3000);
-        if (!(await page.getByRole("button", { name: "Review Plus subscription" }).isVisible())) await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).waitFor();
-        await shotSheet(capture, "back in Alpha: the plan checked, Subscribe offered again");
+        await planStatus(page, "No plan").waitFor();
+        await subscription(page, "Plus").waitFor();
+        await shotSheet(capture, "the plan checked after returning to Alpha");
       },
     },
     {
@@ -2136,18 +2399,25 @@ export const account: AreaFlows = {
         await toStripe(page);
         await page.getByText("Waiting for Stripe").waitFor();
         await shotSheet(capture, "waiting for Stripe, before the erase");
+        let confirmations = 0;
+        const confirmation = cloud("subscriptions/checkout/confirm");
+        page.on("request", (request) => { if (confirmation.test(request.url())) confirmations += 1; });
         await erased(capture);
         await signInShown(page);
         await shot("Android erased the phone: sign-in");
         await signIn(capture);
         await onPhone((phone, session) => { phone.checkout = { starts: [], confirmations: [], opened: [], returned: typeof session === "string" ? session : null, paid: false }; }, "cs_test_alphafirst");
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").getByText("No plan").waitFor();
+        await planStatus(page, "No plan").waitFor();
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).waitFor();
+        await subscription(page, "Plus").waitFor();
         await shotSheet(capture, "signed in again: nothing waits, Subscribe offered");
         await awayAndBack(page, 500);
         await page.waitForTimeout(2500);
+        await subscription(page, "Plus").waitFor();
+        if (confirmations > 0 || await planAction(page, "Check payment status").isVisible()) {
+          throw new Error("An erased checkout was confirmed or offered again");
+        }
         await shotSheet(capture, "Stripe's return after the erase is refused");
       },
     },
@@ -2168,7 +2438,7 @@ export const account: AreaFlows = {
         await page.waitForTimeout(2500);
         await shotSheet(capture, "just under half an hour: still waiting");
         await page.clock.fastForward(2 * 60_000);
-        await page.getByText("Payment not yet confirmed").waitFor();
+        await billing(page).getByText("Not yet paid").waitFor();
         await shotSheet(capture, "over half an hour: the visit given up, the payment can still be checked");
         await page.clock.fastForward(24 * 3_600_000);
         await page.getByText("Checkout expired").waitFor();
@@ -2176,7 +2446,7 @@ export const account: AreaFlows = {
         await reopenSheet(page);
         await page.waitForTimeout(2500);
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).waitFor();
+        await subscription(page, "Plus").waitFor();
         await shotSheet(capture, "a day on: Subscribe offered again");
         says.life = 60_000;
         says.session = "cs_test_alphashort";
@@ -2200,12 +2470,12 @@ export const account: AreaFlows = {
         const { page, shot, onPhone } = capture;
         await accountSheet(capture);
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Pro subscription" }).click();
+        await subscription(page, "Pro").click();
         await page.getByRole("button", { name: "Continue to Stripe" }).click();
-        await page.getByRole("button", { name: "Stop waiting" }).waitFor();
+        await billing(page).getByRole("button", { name: "Check status", exact: true }).waitFor();
         await sheetEnd(page);
         await shot("waiting for Stripe, Stop waiting offered");
-        await page.getByRole("button", { name: "Stop waiting" }).click();
+        await billing(page).getByRole("button", { name: "Check status", exact: true }).click();
         await page.waitForTimeout(1500);
         await sheetEnd(page);
         await shot("stopped waiting: payment not yet confirmed");
@@ -2230,13 +2500,13 @@ export const account: AreaFlows = {
         const says = await openStripe(capture);
         await reopened(capture);
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").waitFor();
-        await page.getByRole("dialog").getByText("Redeem code").click();
+        await planStatus(page, "No plan").waitFor();
+        await giftCode(page).scrollIntoViewIfNeeded();
         await shotSheet(capture, "after the restart: the wait is gone, codes off until the visit's return");
         says.answer = "completed";
         says.plan = "plus_monthly";
         await backFromStripe(capture, says.session);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
+        await planName(page, "Plus").waitFor();
         await codesOpen(page);
         await shotSheet(capture, "the return after the restart: the plan checked, codes open again");
         await backFromStripe(capture, says.session);
@@ -2255,7 +2525,7 @@ export const account: AreaFlows = {
         const reread = latch();
         await accountSheet(capture);
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).click();
+        await subscription(page, "Plus").click();
         await shotSheet(capture, "reviewing Plus, before the plan changed");
         says.balance = 5_000_000;
         let reads = 0;
@@ -2268,7 +2538,7 @@ export const account: AreaFlows = {
         await page.getByLabel("Reading plans").waitFor();
         await shotSheet(capture, "the plan changed since the review: the review gone, the plans read again, nothing opened");
         reread.open();
-        await page.getByLabel("Plans").waitFor();
+        await billing(page).getByRole("region", { name: "Plans" }).waitFor();
         await shotSheet(capture, "the plans read again: no visit opened, nothing said");
       },
     },
@@ -2279,15 +2549,14 @@ export const account: AreaFlows = {
       phone: checkoutWorld,
       stories: ['spec/app/account/billing.md, "Story: Pay in the browser"'],
       async run(capture) {
-        const { page, shot } = capture;
+        const { page } = capture;
         await stripe(page);
-        const billing = await billingPanel(capture);
+        await accountSheet(capture);
         await answer(capture, { "ElizaCloud.openExternal": { reject: "no-browser" } });
-        const proceed = await reviewOffer(billing);
-        await proceed.click();
-        await billing.getByText(/could not open Stripe billing/i).waitFor();
-        await billing.getByRole("button", { name: "Check payment status" }).waitFor();
-        await shot("no browser opened, the owner can check the existing checkout");
+        await toStripe(page);
+        await billing(page).getByText("Could not open Stripe billing. Try again.").waitFor();
+        await billing(page).getByRole("button", { name: "Check payment status" }).waitFor();
+        await shotSheet(capture, "the browser failed and the existing checkout can be checked");
       },
     },
     {
@@ -2297,19 +2566,24 @@ export const account: AreaFlows = {
       phone: checkoutWorld,
       stories: ['spec/app/account/billing.md, "Story: Keep billing to its sign-in"'],
       async run(capture) {
-        const { page, shot, world } = capture;
-        const billing = await billingPanel(capture);
-        const proceed = await reviewOffer(billing);
+        const { page, shot } = capture;
+        await accountSheet(capture);
+        await viewPlans(page);
+        await subscription(page, "Plus").click();
+        await sheetEnd(page);
         await shot("reviewing Plus");
         await newSignIn(capture);
-        await proceed.click();
-        await proceed.waitFor({ state: "hidden" });
-        if (world.checkout?.starts.length !== 0) throw new Error("The prior owner's review opened a checkout");
-        await shot("the sign-in changed and the previous review was dropped");
-        await page.getByRole("button", { name: "Back to Settings" }).click();
-        await page.locator("button[data-settings-row='account']").click();
-        await page.getByRole("dialog", { name: "Account" }).getByText("second.owner@alpha.test", { exact: true }).first().waitFor();
-        await shot("the panel names the new sign-in");
+        await page.getByRole("button", { name: "Continue to Stripe" }).click();
+        await planAction(page, "Continue to Stripe").waitFor({ state: "hidden" });
+        if (capture.world.checkout?.starts.length !== 0) throw new Error("The prior owner's review opened a checkout");
+        await subscription(page, "Plus").waitFor();
+        await sheetEnd(page);
+        await capture.onPhone((phone) => {
+          if (phone.checkout?.opened.length !== 0) throw new Error("Started checkout for a stale review");
+        });
+        await shot("the sign-in changed: nothing opened, review again");
+        await reopenForNewOwner(page);
+        await shot("the sheet names the new sign-in");
       },
     },
     {
@@ -2327,139 +2601,100 @@ export const account: AreaFlows = {
         await newSignIn(capture);
         says.answer = "completed";
         await backFromStripe(capture, says.session);
-        await reopenSheet(page);
-        await page.getByRole("dialog").getByText("second.owner@alpha.test").waitFor();
-        await page.getByLabel("Cloud plan").getByText("No plan").waitFor();
+        await reopenForNewOwner(page, true);
+        await planStatus(page, "No plan").waitFor();
         await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).waitFor();
+        await subscription(page, "Plus").waitFor();
         await shotSheet(capture, "the new owner: the return refused, nothing waits, Subscribe offered");
       },
     },
     {
       id: "cancel-plan",
       title: "Cancel my plan, confirm it is me, and try to keep it after all",
-      world: (world) => {
-        world.checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: true, change: { revision: 2, ending: false, loseReply: true, commands: [] } };
-      },
       phone: confirmsByCode,
       stories: [
         'spec/app/account/change.md, "Story: Change or cancel my plan"',
         'spec/app/account/plan.md, "Story: Know my plan"',
       ],
       async run(capture) {
-        const { page, shot } = capture;
-        await steadyPeriod(page);
-        await page.route(cloud("subscriptions/cancel/undo"), (route) => route.fulfill(refusal(409, "billing_state_conflict")));
+        const { page } = capture;
+        const says = await planCloud(page, snapshot("plus_monthly"));
+        says.change = "reply-lost";
         await managePlan(capture);
-        await shot("Manage plan: renews, change or cancel");
-        await page.getByRole("button", { name: "Cancel plan" }).click();
-        await page.getByRole("region", { name: "Review plan cancellation" }).waitFor();
-        await sheetEnd(page);
-        await shot("reviewing the cancellation: the plan stays until its end");
-        await page.getByRole("region", { name: "Review plan cancellation" }).getByRole("button", { name: "Not now" }).click();
-        await sheetEnd(page);
-        await shot("Not now: nothing cancelled");
-        await page.getByRole("button", { name: "Cancel plan" }).click();
-        await page.getByRole("region", { name: "Review plan cancellation" }).getByRole("button", { name: "Cancel plan" }).click();
-        await page.getByText("Confirm it’s you").waitFor();
-        await sheetEnd(page);
-        await shot("Confirm it's you before Cloud cancels");
-        await page.getByRole("button", { name: "Email me a code" }).click();
-        await page.getByLabel("Confirmation code").waitFor();
-        await sheetEnd(page);
-        await shot("a confirmation code emailed");
-        await page.getByLabel("Confirmation code").fill("111111");
-        await page.getByRole("button", { name: "Verify code" }).click();
+        await shotPlan(capture, "Current plan with switch and cancel controls");
+        await planAction(page, "Cancel plan").click();
+        await cancelReview(page).waitFor();
+        await shotPlan(capture, "reviewing the cancellation: the plan stays until its end");
+        await cancelReview(page).getByRole("button", { name: "Keep plan", exact: true }).click();
+        await cancelReview(page).waitFor({ state: "hidden" });
+        await shotPlan(capture, "Keep plan leaves the subscription unchanged");
+        await planAction(page, "Cancel plan").click();
+        await cancelReview(page).getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+        await ownerPrompt(page).getByText("Confirm it’s you", { exact: true }).waitFor();
+        await shotPlan(capture, "Confirm it's you before Cloud cancels");
+        await ownerPrompt(page).getByRole("button", { name: "Email me a code", exact: true }).click();
+        await ownerPrompt(page).getByLabel("Confirmation code", { exact: true }).waitFor();
+        await shotPlan(capture, "a confirmation code emailed");
+        await ownerPrompt(page).getByLabel("Confirmation code", { exact: true }).fill("111111");
+        await ownerPrompt(page).getByRole("button", { name: "Verify code", exact: true }).click();
         await page.waitForTimeout(2000);
-        await sheetEnd(page);
-        await shot("a wrong confirmation code");
-        await page.getByLabel("Confirmation code").fill("123456");
-        await page.getByRole("button", { name: "Verify code" }).click();
-        const review = page.getByRole("region", { name: "Review plan cancellation" });
+        await shotPlan(capture, "a wrong confirmation code");
+        await ownerPrompt(page).getByLabel("Confirmation code", { exact: true }).fill("123456");
+        await ownerPrompt(page).getByRole("button", { name: "Verify code", exact: true }).click();
+        const review = cancelReview(page);
         await review.waitFor();
-        await sheetEnd(page);
-        await shot("it is me: the cancellation to confirm again");
-        await review.getByRole("button", { name: "Cancel plan" }).click();
-        await page.waitForTimeout(4000);
-        await sheetEnd(page);
-        await shot("cancel sent: the sheet reads the account again and folds the plans away");
-        await plansOpen(page);
-        await shot("the plans read again after the lost answer: Ends, Keep plan offered");
-        const status = page.getByRole("button", { name: "Check plan status" });
-        if (await shown(status)) {
-          await status.click();
-          await page.waitForTimeout(3000);
-          await plansOpen(page);
-          await shot("checked: the plan ends at the end of this period");
+        await shotPlan(capture, "it is me: the cancellation to confirm again");
+        await review.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
+        const keep = planAction(page, "Keep plan");
+        await keep.waitFor();
+        if (says.commands.length !== 1 || says.commands[0]?.kind !== "cancel" || !says.snapshot.subscription?.cancelAtPeriodEnd) {
+          throw new Error("The missing reply did not reconcile to a single cancellation");
         }
-        const keep = page.getByRole("button", { name: "Keep plan" });
-        if (await shown(keep)) {
-          await keep.click();
-          await page.waitForTimeout(3000);
-          await plansOpen(page);
-          await shot("Keep plan: the change was not made, the plan still ends");
-        }
+        await shotPlan(capture, "The cancellation applied even though the reply was lost");
+        await keep.click();
+        await planStatus(page, "Plan unchanged").waitFor();
+        await keep.waitFor();
+        if (says.commands.length !== 1 || !says.snapshot.subscription?.cancelAtPeriodEnd) throw new Error("The refused reversal changed the plan");
+        await shotPlan(capture, "The reversal was refused and the plan still ends this period");
       },
     },
     {
       id: "switch-plan",
       title: "Review a switch to Pro, and leave it",
-      world: (world) => {
-        world.checkout = { starts: [], confirmations: [], opened: [], returned: null, paid: true, change: { revision: 2, ending: false, commands: [] } };
-      },
       phone: confirmsByCode,
       stories: [
         'spec/app/account/change.md, "Story: Change or cancel my plan"',
         'spec/app/account/change.md, "Story: Keep plan changes to their sign-in"',
       ],
       async run(capture) {
-        const { page, shot } = capture;
-        const periodEnd = await steadyPeriod(page);
-        await page.route(cloud("subscriptions/upgrade/review"), (route) => route.fulfill({ json: {
-          quoteId: "quote_alpha_pro",
-          review: { kind: "upgrade_estimate", targetPlanKey: "pro_monthly", ...quoteOf(true, Date.now(), periodEnd - 31 * 86_400_000, periodEnd) },
-        } }));
+        const { page } = capture;
+        const says = await planCloud(page, snapshot("plus_monthly"));
+        says.change = "unpaid";
         await managePlan(capture);
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
-        await page.getByText("Confirm it’s you").waitFor();
-        await sheetEnd(page);
-        await shot("Switch to Pro asks to confirm it is me");
-        await page.getByRole("button", { name: "Email me a code" }).click();
-        await page.getByLabel("Confirmation code").fill("123456");
-        await page.getByRole("button", { name: "Verify code" }).click();
-        await page.getByRole("region", { name: "Review plan change" }).waitFor();
-        await sheetEnd(page);
-        await shot("reviewing the change: due now and then each month");
-        await page.getByRole("region", { name: "Review plan change" }).getByRole("button", { name: "Not now" }).click();
-        await sheetEnd(page);
-        await shot("Not now: the plan unchanged");
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
-        await page.getByRole("region", { name: "Review plan change" }).waitFor();
-        await sheetEnd(page);
-        await shot("reviewing the change again");
-        await page.route(cloud("subscriptions/upgrade/confirm"), async (route) => {
-          const { idempotencyKey, expectedSubscriptionRevision } = route.request().postDataJSON() as { idempotencyKey: string; expectedSubscriptionRevision: number };
-          await route.fulfill({ json: {
-            commandId: await commandOf(idempotencyKey), kind: "upgrade", subscriptionId: "sub_alpha_checkout", status: "awaiting_payment",
-            expectedRevision: expectedSubscriptionRevision, resultRevision: null, createdAt: Date.now(),
-          } });
-        });
-        await page.route(/\/cloud\/api\/v1\/subscriptions\/upgrade\/cmd_[0-9a-f]+\/payment/, (route) => route.fulfill({ json: { url: "https://invoice.stripe.com/i/alpha_test" } }));
-        await page.getByRole("region", { name: "Review plan change" }).getByRole("button", { name: "Confirm change" }).click();
+        await planAction(page, "Switch to Pro").click();
+        await ownerPrompt(page).getByText("Confirm it’s you", { exact: true }).waitFor();
+        await shotPlan(capture, "Switch to Pro asks to confirm it is me");
+        await confirmOwner(page);
+        await planReview(page).waitFor();
+        await shotPlan(capture, "reviewing the change: due now and then each month");
+        await planReview(page).getByRole("button", { name: "Not now" }).click();
+        await planReview(page).waitFor({ state: "hidden" });
+        await shotPlan(capture, "Not now leaves the subscription unchanged");
+        await planAction(page, "Switch to Pro").click();
+        await planReview(page).waitFor();
+        await shotPlan(capture, "reviewing the change again");
+        if (says.commands.length > 0) throw new Error("Dismissing the first quote sent a command");
+        await planReview(page).getByRole("button", { name: "Confirm change" }).click();
         await plansOpen(page);
-        await page.getByText("Finish payment, then come back").waitFor();
-        await shot("the change needs a payment: finish it in Stripe");
-        await page.getByRole("region", { name: "Manage plan" }).getByRole("button", { name: "Continue to Stripe" }).click();
-        await page.waitForTimeout(2500);
-        await sheetEnd(page);
-        await shot("Continue to Stripe: the invoice opens outside, the sheet unchanged");
-        await newSignIn(capture);
-        await reopenSheet(page);
-        await page.getByRole("dialog").getByText("second.owner@alpha.test").waitFor();
-        await viewPlans(page);
-        await page.getByRole("region", { name: "Manage plan" }).waitFor();
-        await sheetEnd(page);
-        await shot("under a new sign-in: the payment and the review are gone");
+        await planStatus(page, "Finish payment on Stripe").waitFor();
+        await capture.shot("the change needs a payment: finish it in Stripe");
+        await planAction(page, "Check status").click();
+        await planAction(page, "Continue to Stripe").click();
+        await planStatus(page, "Waiting for Stripe…").waitFor();
+        if (says.commands.length !== 1 || says.commands[0]?.status !== "awaiting_payment") throw new Error("The invoice did not belong to the original command");
+        await shotPlan(capture, "The original Stripe invoice opened again");
+        await switchedPlanOwner(capture);
+        await shotPlan(capture, "under a new sign-in: the payment and the review are gone");
       },
     },
     {
@@ -2471,45 +2706,48 @@ export const account: AreaFlows = {
         const { page } = capture;
         const says = await clockedPlan(capture);
         await shapeOwner(capture, { sends: false, factors: ["sms", "totp"] });
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
-        await page.getByText("Confirm it’s you").waitFor();
-        await page.getByRole("button", { name: "Email me a code" }).click();
-        await shotSheet(capture, "the confirmation code could not be sent");
-        await page.getByRole("region", { name: "Confirm your account" }).getByRole("button", { name: "Not now" }).click();
-        await shotSheet(capture, "Not now: nothing asked, the plan unchanged");
+        await planAction(page, "Switch to Pro").click();
+        await ownerPrompt(page).getByText("Confirm it’s you", { exact: true }).waitFor();
+        await ownerPrompt(page).getByRole("button", { name: "Email me a code", exact: true }).click();
+        await ownerPrompt(page).getByText("Couldn’t confirm this account.").waitFor();
+        await shotPlan(capture, "the confirmation code could not be sent");
+        await ownerPrompt(page).getByRole("button", { name: "Not now" }).click();
+        await shotPlan(capture, "Not now: nothing asked, the plan unchanged");
         await shapeOwner(capture, { sends: true });
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
+        await planAction(page, "Switch to Pro").click();
         await confirmOwner(page);
-        await page.getByRole("button", { name: "Text me a code" }).waitFor();
-        await shotSheet(capture, "a second code: by text or by authenticator");
+        await ownerPrompt(page).getByRole("button", { name: "Text me a code", exact: true }).waitFor();
+        await shotPlan(capture, "a second code: by text or by authenticator");
         await shapeOwner(capture, { texts: false });
-        await page.getByRole("button", { name: "Text me a code" }).click();
-        await shotSheet(capture, "the text could not be sent");
+        await ownerPrompt(page).getByRole("button", { name: "Text me a code", exact: true }).click();
+        await ownerPrompt(page).getByText("Couldn’t send a text message.").waitFor();
+        await shotPlan(capture, "the text could not be sent");
         await shapeOwner(capture, { texts: true });
-        await page.getByRole("button", { name: "Text me a code" }).click();
-        await page.getByRole("button", { name: "Verify text message code" }).waitFor();
-        await page.getByLabel("Confirmation code").fill("111111");
-        await page.getByRole("button", { name: "Verify text message code" }).click();
-        await shotSheet(capture, "a wrong second code");
+        await ownerPrompt(page).getByRole("button", { name: "Text me a code", exact: true }).click();
+        await ownerPrompt(page).getByRole("button", { name: "Verify text message code", exact: true }).waitFor();
+        await ownerPrompt(page).getByLabel("Confirmation code", { exact: true }).fill("111111");
+        await ownerPrompt(page).getByRole("button", { name: "Verify text message code", exact: true }).click();
+        await ownerPrompt(page).getByText("Check the code and try again.").waitFor();
+        await shotPlan(capture, "a wrong second code");
         const quote = latch();
         says.quoteHeld = quote.held;
-        await page.getByLabel("Confirmation code").fill("654321");
+        await ownerPrompt(page).getByLabel("Confirmation code", { exact: true }).fill("654321");
         const proven = await page.evaluate(() => Date.now());
-        await page.getByRole("button", { name: "Verify text message code" }).click();
-        await page.getByLabel("Reading plan quote").waitFor();
-        await shotSheet(capture, "it is me: Cloud asked what the change costs");
+        await ownerPrompt(page).getByRole("button", { name: "Verify text message code", exact: true }).click();
+        await billing(page).getByLabel("Reading plan quote").waitFor();
+        await shotPlan(capture, "it is me: Cloud asked what the change costs");
         quote.open();
-        const review = page.getByRole("region", { name: "Review plan change" });
+        const review = planReview(page);
         await review.waitFor();
-        await shotSheet(capture, "the change's cost to review");
+        await shotPlan(capture, "the change's cost to review");
         await review.getByRole("button", { name: "Not now" }).click();
-        await page.clock.fastForward(3_550_000 + proven - await page.evaluate(() => Date.now()));
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
+        await page.clock.fastForward(3_585_000 + proven - await page.evaluate(() => Date.now()));
+        await planAction(page, "Switch to Pro").click();
         await review.waitFor();
         await page.clock.fastForward(Math.max(1000, 3_605_000 + proven - await page.evaluate(() => Date.now())));
-        await page.getByRole("button", { name: "Confirm change" }).click();
-        await page.getByText("Confirm it’s you").waitFor();
-        await shotSheet(capture, "the hour's proof has lapsed: confirm it's you again, nothing changed");
+        await review.getByRole("button", { name: "Confirm change", exact: true }).click();
+        await ownerPrompt(page).getByText("Confirm it’s you", { exact: true }).waitFor();
+        await shotPlan(capture, "the hour's proof has lapsed: confirm it's you again, nothing changed");
       },
     },
     {
@@ -2520,14 +2758,14 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         const says = await clockedPlan(capture);
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
+        await planAction(page, "Switch to Pro").click();
         await confirmOwner(page);
-        const review = page.getByRole("region", { name: "Review plan change" });
+        const review = planReview(page);
         await review.waitFor();
-        await shotSheet(capture, "the change's cost to review");
+        await shotPlan(capture, "the change's cost to review");
         await page.clock.fastForward(61_000);
         await review.waitFor({ state: "detached" });
-        await shotSheet(capture, "the quote ran out: the review is gone, nothing changed");
+        await shotPlan(capture, "the quote ran out: the review is gone, nothing changed");
         says.quote = "refused";
         await planChangedCheck(capture, "the plan changed meanwhile: check it again");
       },
@@ -2543,11 +2781,11 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, onPhone } = capture;
         const says = await planCloud(page, snapshot("plus_monthly"));
-        const review = page.getByRole("region", { name: "Review plan change" });
+        const review = planReview(page);
         const quoted = async () => {
-          await page.getByRole("button", { name: "Switch to Pro" }).click();
-          await page.waitForTimeout(3000);
-          if (await page.getByRole("button", { name: "Email me a code" }).isVisible()) await confirmOwner(page);
+          await planAction(page, "Switch to Pro").click();
+          await ownerPrompt(page).or(review).waitFor();
+          if (await ownerPrompt(page).isVisible()) await confirmOwner(page);
           await review.waitFor();
         };
         const confirm = () => review.getByRole("button", { name: "Confirm change" }).click();
@@ -2557,22 +2795,22 @@ export const account: AreaFlows = {
         says.changeHeld = sent.held;
         await quoted();
         await confirm();
-        await page.getByLabel("Checking your plan").waitFor();
-        await shotSheet(capture, "the change sent: checking the plan");
+        await billing(page).getByLabel("Checking your plan").waitFor();
+        await shotPlan(capture, "the change sent: checking the plan");
         sent.open();
         says.changeHeld = undefined;
         await plansOpen(page);
-        await page.getByText("The change was not made").waitFor();
-        await shotSheet(capture, "Cloud refused it: The change was not made");
+        await planStatus(page, "Plan unchanged").waitFor();
+        await shotPlan(capture, "Cloud refused it: Plan unchanged");
         await quoted();
         await onPhone((world) => { world.voice.billingVerified = "cred-lapsed"; });
         await confirm();
         await plansOpen(page);
-        await page.getByText("Confirm it’s you").waitFor();
-        await shotSheet(capture, "the proof lapsed between the quote and the confirmation: Confirm it's you");
+        await ownerPrompt(page).getByText("Confirm it’s you", { exact: true }).waitFor();
+        await shotPlan(capture, "the proof lapsed between the quote and the confirmation: Confirm it's you");
         await confirmOwner(page);
         await review.waitFor();
-        await shotSheet(capture, "proven again: the cost to review again");
+        await shotPlan(capture, "proven again: the cost to review again");
         await review.getByRole("button", { name: "Not now" }).click();
         await onPhone((world) => { world.voice.billingVerified = "cred-lapsed"; });
         await planChangedCheck(capture, "the proof lapsed before the quote: told the plan changed, not asked to prove it");
@@ -2581,12 +2819,12 @@ export const account: AreaFlows = {
         await quoted();
         await confirm();
         await plansOpen(page);
-        await page.getByText("Cloud hasn’t confirmed what happened").waitFor();
-        await shotSheet(capture, "the outcome is unknown: every plan action held, Check plan status");
-        await page.getByRole("button", { name: "Check plan status" }).click();
+        await planStatus(page, "Rechecking plan…").waitFor();
+        await shotPlan(capture, "the outcome is unknown: every plan action held, Check plan status");
+        await planAction(page, "Check plan status").click();
         await page.waitForTimeout(3000);
         await plansOpen(page);
-        await shotSheet(capture, "checked, and Cloud still cannot say: still held");
+        await shotPlan(capture, "checked, and Cloud still cannot say: still held");
       },
     },
     {
@@ -2602,20 +2840,20 @@ export const account: AreaFlows = {
         const { says, review } = await openPlusReview(capture);
         says.change = "unpaid";
         await confirmUnpaidUpgrade(capture);
-        await shotSheet(capture, "the change needs a payment: Finish payment, then come back");
+        await shotPlan(capture, "the change needs a payment: Finish payment on Stripe");
         const command = says.commands[0];
         if (command) Object.assign(command, { status: "rejected" });
-        await page.getByRole("button", { name: "Check plan status" }).click();
+        await planAction(page, "Check plan status").click();
         await page.waitForTimeout(3000);
         await plansOpen(page);
-        await shotSheet(capture, "the payment never came: checked, the plan as it was");
+        await shotPlan(capture, "the payment never came: checked, the plan as it was");
         says.change = "applied";
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
+        await planAction(page, "Switch to Pro").click();
         await review.getByRole("button", { name: "Confirm change" }).click();
-        await page.getByLabel("Cloud plan").getByText("Pro").waitFor();
+        await planName(page, "Pro").waitFor();
         await plansOpen(page);
-        await page.getByText("Plan changed").waitFor();
-        await shotSheet(capture, "Plan changed");
+        await planStatus(page, "Plan updated").waitFor();
+        await shotPlan(capture, "Plan updated");
         await page.mouse.wheel(0, -1600);
         await page.waitForTimeout(500);
         await capture.shot("the plan is now Pro");
@@ -2630,15 +2868,15 @@ export const account: AreaFlows = {
         const { page } = capture;
         await planCloud(page, snapshot("pro_monthly"));
         await managePlan(capture, "Pro");
-        await page.getByRole("button", { name: "Switch to Plus" }).click();
+        await planAction(page, "Switch to Plus").click();
         await confirmOwner(page);
-        const review = page.getByRole("region", { name: "Review plan change" });
+        const review = planReview(page, "Plus");
         await review.waitFor();
-        await shotSheet(capture, "reviewing the move to Plus: nothing due now, and when it changes");
+        await shotPlan(capture, "reviewing the move to Plus: nothing due now, and when it changes");
         await review.getByRole("button", { name: "Confirm change" }).click();
         await plansOpen(page);
-        await page.getByText("Plan changes at renewal").waitFor();
-        await shotSheet(capture, "Plan changes at renewal");
+        await planStatus(page, "Changes at renewal").waitFor();
+        await shotPlan(capture, "Changes at renewal");
       },
     },
     {
@@ -2650,19 +2888,19 @@ export const account: AreaFlows = {
         const { page } = capture;
         await planCloud(page, snapshot("plus_monthly"));
         await managePlan(capture);
-        const review = page.getByRole("region", { name: "Review plan cancellation" });
-        await page.getByRole("button", { name: "Cancel plan" }).click();
-        await review.getByRole("button", { name: "Cancel plan" }).click();
+        const review = cancelReview(page);
+        await planAction(page, "Cancel plan").click();
+        await review.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
         await confirmOwner(page);
         await review.waitFor();
-        await review.getByRole("button", { name: "Cancel plan" }).click();
+        await review.getByRole("button", { name: "Confirm cancellation", exact: true }).click();
         await plansOpen(page);
-        await page.getByText("Plan ends at the end of this period").waitFor();
-        await shotSheet(capture, "Plan ends at the end of this period, Keep plan offered");
-        await page.getByRole("button", { name: "Keep plan" }).click();
+        await planStatus(page, "Ends this period").waitFor();
+        await shotPlan(capture, "Ends this period, Keep plan offered");
+        await planAction(page, "Keep plan").click();
         await plansOpen(page);
-        await page.getByText("The change was not made").waitFor();
-        await shotSheet(capture, "Keep plan: the change was not made, the plan still ends");
+        await planStatus(page, "Plan unchanged").waitFor();
+        await shotPlan(capture, "Keep plan: the change was not made, the plan still ends");
       },
     },
     {
@@ -2676,14 +2914,14 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         const says = await planCloud(page, snapshot("plus_monthly"));
-        const manage = page.getByRole("region", { name: "Manage plan" });
+        const manage = billing(page);
         await managePlan(capture);
         says.change = "unpaid";
         await confirmUnpaidUpgrade(capture);
         says.invoiceDown = true;
         await manage.getByRole("button", { name: "Continue to Stripe" }).click();
         await page.waitForTimeout(4000);
-        await shotSheet(capture, "Continue to Stripe while Cloud cannot give the invoice: nothing opens, nothing said");
+        await shotPlan(capture, "Retry after the invoice could not be read");
         says.invoiceDown = false;
         await manage.getByRole("button", { name: "Continue to Stripe" }).click();
         await page.waitForTimeout(2500);
@@ -2696,11 +2934,13 @@ export const account: AreaFlows = {
           ...says.snapshot, plan: { ...says.snapshot.plan, key: "pro_monthly" },
           subscription: { ...subscription, planKey: "pro_monthly", revision, control: { action: "cancel", eligible: true, expectedSubscriptionRevision: revision } },
         };
-        await shotSheet(capture, "the invoice paid in Stripe, before the plan is checked");
-        await page.getByRole("button", { name: "Check plan status" }).click();
-        await page.getByLabel("Cloud plan").getByText("Pro").waitFor();
+        await shotPlan(capture, "the invoice paid in Stripe, before the plan is checked");
+        await planAction(page, "Check status").click();
+        await planName(page, "Pro").waitFor();
+        await planAction(page, "Check plan status").waitFor({ state: "hidden" });
         await plansOpen(page);
-        await shotSheet(capture, "Check plan status after paying: the plan is Pro, and nothing says it changed");
+        if (says.commands.length !== 1) throw new Error("Checking the paid invoice repeated the upgrade");
+        await shotPlan(capture, "Stripe returned and the original upgrade settled on Pro");
         await page.mouse.wheel(0, -1600);
         await page.waitForTimeout(500);
         await capture.shot("the top of the sheet after paying: Pro");
@@ -2708,7 +2948,7 @@ export const account: AreaFlows = {
     },
     {
       id: "change-held",
-      title: "Switch and Cancel plan pressed while a payment visit is open",
+      title: "Switch and Cancel plan disabled while a payment visit is open",
       world: checkoutWorld,
       phone: checkoutWorld,
       stories: ['spec/app/account/change.md, "Story: Change or cancel my plan"'],
@@ -2717,23 +2957,18 @@ export const account: AreaFlows = {
         const says = await stripe(page);
         await accountSheet(capture);
         await toStripe(page);
-        await page.getByText("Waiting for Stripe").waitFor();
+        await planStatus(page, "Waiting for Stripe…").waitFor();
         says.plan = "plus_monthly";
         await reopenSheet(page);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
+        await planName(page, "Plus").waitFor();
         await plansOpen(page);
-        await shotSheet(capture, "Plus bought while the visit to Stripe is still open: Switch and Cancel plan offered");
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
-        await page.waitForTimeout(4000);
-        await shotSheet(capture, "Switch to Pro pressed while the visit is open: nothing happens, nothing said");
-        await page.getByRole("button", { name: "Cancel plan" }).click();
-        await page.waitForTimeout(4000);
-        await shotSheet(capture, "Cancel plan pressed while the visit is open: nothing happens, nothing said");
+        await heldPlan(page);
+        await shotPlan(capture, "Switch and Cancel plan disabled while the Stripe visit is open");
       },
     },
     {
       id: "change-held-by-code",
-      title: "Switch and Cancel plan pressed while a code's outcome is unknown",
+      title: "Switch and Cancel plan disabled while a code's outcome is unknown",
       phone: confirmsByCode,
       stories: ['spec/app/account/change.md, "Story: Change or cancel my plan"'],
       async run(capture) {
@@ -2741,24 +2976,18 @@ export const account: AreaFlows = {
         const says = await planCloud(page, snapshot("plus_monthly"));
         await page.route(cloud("subscription/redeem"), (route) => route.abort("connectionreset"));
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
-        await page.getByRole("dialog").getByText("Redeem code").click();
-        await page.getByLabel("Redemption code").fill("ABCD-2345-EFGH-6789");
-        says.planDown = true;
-        await page.getByRole("button", { name: "Redeem", exact: true }).click();
-        await codesOpen(page);
-        await page.getByText(/couldn’t confirm the outcome/).waitFor();
-        says.planDown = false;
-        await reopenSheet(page);
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
-        await plansOpen(page);
-        await shotSheet(capture, "a code's outcome unknown: Switch and Cancel plan offered");
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
-        await page.waitForTimeout(4000);
-        await shotSheet(capture, "Switch to Pro pressed while a code is unknown: nothing happens, nothing said");
-        await page.getByRole("button", { name: "Cancel plan" }).click();
-        await page.waitForTimeout(4000);
-        await shotSheet(capture, "Cancel plan pressed while a code is unknown: nothing happens, nothing said");
+        await planName(page, "Plus").waitFor();
+        await giftCode(page).scrollIntoViewIfNeeded();
+        await giftCode(page).fill("ABCD-2345-EFGH-6789");
+        const release = await held(page, "billing/limits", (route) => route.fulfill({ json: { success: true, data: says.snapshot } }));
+        try {
+          await planAction(page, "Redeem").click();
+          await planStatus(page, "Rechecking plan…").waitFor();
+          await heldPlan(page);
+          await shotPlan(capture, "Switch and Cancel plan disabled while the code outcome is unknown");
+        } finally {
+          release();
+        }
       },
     },
     {
@@ -2769,11 +2998,11 @@ export const account: AreaFlows = {
       async run(capture) {
         const { says, redeem } = await switchToProConfirm(capture);
         await redeem();
-        await shotSheet(capture, "a code redeemed while Confirm it's you is asked: nothing sent, nothing said");
+        await shotPlan(capture, "a code redeemed while Confirm it's you is asked: nothing sent, nothing said");
         says.change = "unpaid";
         await confirmUnpaidUpgrade(capture, false);
         await redeem();
-        await shotSheet(capture, "a code redeemed while the change needs a payment: nothing sent, nothing said");
+        await shotPlan(capture, "a code redeemed while the change needs a payment: nothing sent, nothing said");
       },
     },
     {
@@ -2786,16 +3015,16 @@ export const account: AreaFlows = {
         await clocked(page);
         await planCloud(page, snapshot("plus_monthly", { at: await page.evaluate(() => Date.now()) }));
         await managePlan(capture);
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
-        await page.getByRole("button", { name: "Email me a code" }).click();
-        await page.getByLabel("Confirmation code").waitFor();
+        await planAction(page, "Switch to Pro").click();
+        await ownerPrompt(page).getByRole("button", { name: "Email me a code", exact: true }).click();
+        await ownerPrompt(page).getByLabel("Confirmation code", { exact: true }).waitFor();
         await page.clock.fastForward(601_000);
         await page.waitForTimeout(2000);
-        await shotSheet(capture, "ten minutes on: the code's time ran out, and nothing says so");
-        await page.getByLabel("Confirmation code").fill("123456");
-        await page.getByRole("button", { name: "Verify code" }).click();
-        await page.getByText("Couldn’t confirm this account.").waitFor();
-        await shotSheet(capture, "the late code: back to Email me a code, Couldn't confirm this account");
+        await shotPlan(capture, "ten minutes on: the code's time ran out, and nothing says so");
+        await ownerPrompt(page).getByLabel("Confirmation code", { exact: true }).fill("123456");
+        await ownerPrompt(page).getByRole("button", { name: "Verify code", exact: true }).click();
+        await planStatus(page, "Couldn’t confirm this account.").waitFor();
+        await shotPlan(capture, "the late code: back to Email me a code, Couldn't confirm this account");
       },
     },
     {
@@ -2809,40 +3038,41 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         const { says, redeem } = await switchToProConfirm(capture);
-        await shotSheet(capture, "Confirm it's you asked, before the restart");
+        await shotPlan(capture, "Confirm it's you asked, before the restart");
+        await redeem();
         await reopened(capture);
         await managePlan(capture);
-        await page.waitForTimeout(2000);
-        await shotSheet(capture, "after the restart: the ask is gone, the plan's actions offered");
-        await redeem();
-        await shotSheet(capture, "after the restart a code redeemed: nothing sent, nothing said");
+        await ownerPrompt(page).waitFor({ state: "hidden" });
+        if (await planAction(page, "Switch to Pro").isDisabled()) throw new Error("The retired review still blocks plan changes");
+        await giftCode(page).fill("ABCD-2345-EFGH-6789");
+        await billing(page).getByRole("button", { name: "Redeem", exact: true, disabled: false }).waitFor();
+        await shotPlan(capture, "The interrupted prompt is gone and actions are available again");
         const member = says.snapshot;
         says.snapshot = snapshot("free");
-        await page.mouse.wheel(0, -2400);
-        await page.waitForTimeout(1500);
-        await capture.shot("the tall sheet wheeled back up: its title and Close are off the top of the screen");
-        await reopenSheet(page, "Done");
-        await page.getByLabel("Cloud plan").getByText("No plan").waitFor();
-        await viewPlans(page);
-        await page.getByRole("button", { name: "Review Plus subscription" }).click();
-        await page.getByRole("button", { name: "Continue to Stripe" }).click();
-        await page.waitForTimeout(5000);
-        await shotSheet(capture, "the plan over, Subscribe's Continue to Stripe pressed: nothing opened, nothing said");
+        await reopenSheet(page);
+        await planStatus(page, "No plan").waitFor();
+        await subscription(page, "Plus").click();
+        await planAction(page, "Continue to Stripe").waitFor();
+        if (await planAction(page, "Continue to Stripe").isDisabled()) throw new Error("The retired review still blocks checkout");
+        await shotPlan(capture, "The expired subscription can be reviewed for a new purchase");
+        await planAction(page, "Not now").click();
         says.snapshot = member;
         says.change = "unpaid";
-        await reopenSheet(page, "Done");
-        await page.getByLabel("Cloud plan").getByText("Plus").waitFor();
+        await reopenSheet(page);
+        await planName(page, "Plus").waitFor();
         await plansOpen(page);
         await confirmUnpaidUpgrade(capture);
-        await shotSheet(capture, "a payment needed, before the restart: Continue to Stripe");
+        await shotPlan(capture, "a payment needed, before the restart: Continue to Stripe");
         await reopened(capture);
         await managePlan(capture);
-        await page.getByText("Finish payment, then come back").waitFor();
-        await shotSheet(capture, "after the restart: Finish payment, then come back, and no Continue to Stripe");
-        await page.getByRole("button", { name: "Check plan status" }).click();
+        await planStatus(page, "Finish payment on Stripe").waitFor();
+        await shotPlan(capture, "After restart the unpaid change still needs the owner’s attention");
+        await planAction(page, "Check plan status").click();
         await page.waitForTimeout(3000);
         await plansOpen(page);
-        await shotSheet(capture, "Check plan status pressed: the payment still owed");
+        await planAction(page, "Continue to Stripe").waitFor();
+        if (says.commands.length !== 1) throw new Error("Restarting repeated the upgrade");
+        await shotPlan(capture, "The original invoice is available again after checking its status");
       },
     },
     {
@@ -2853,30 +3083,27 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         const { says, review } = await openPlusReview(capture);
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
+        await planAction(page, "Switch to Pro").click();
         await confirmOwner(page);
         await review.waitFor();
-        await shotSheet(capture, "the review open, before the restart");
+        await shotPlan(capture, "the review open, before the restart");
         await reopened(capture);
         await managePlan(capture);
-        await shotSheet(capture, "after the restart: the review ended, the plan's actions offered");
-        await page.getByRole("button", { name: "Switch to Pro" }).click();
+        await shotPlan(capture, "after the restart: the review ended, the plan's actions offered");
+        await planAction(page, "Switch to Pro").click();
         await confirmOwner(page);
         await review.waitFor();
         const never = latch();
         says.changeHeld = never.held;
         await review.getByRole("button", { name: "Confirm change" }).click();
-        await page.getByLabel("Checking your plan").waitFor();
-        await shotSheet(capture, "the change sent, not answered");
+        await billing(page).getByLabel("Checking your plan").waitFor();
+        await shotPlan(capture, "the change sent, not answered");
         await reopened(capture);
         await managePlan(capture);
-        await page.getByText("Cloud hasn’t confirmed what happened").waitFor();
-        await shotSheet(capture, "after the restart: its answer was lost, every plan action held");
-        await newSignIn(capture);
-        await reopenSheet(page);
-        await page.getByRole("dialog").getByText("second.owner@alpha.test").waitFor();
-        await plansOpen(page);
-        await shotSheet(capture, "under a new sign-in: nothing held, nothing told");
+        await planStatus(page, "Rechecking plan…").waitFor();
+        await shotPlan(capture, "after the restart: its answer was lost, every plan action held");
+        await switchedPlanOwner(capture);
+        await shotPlan(capture, "under a new sign-in: nothing held, nothing told");
       },
     },
     {
@@ -2886,24 +3113,24 @@ export const account: AreaFlows = {
       phone: signedOut,
       stories: ['spec/app/account/change.md, "Story: Keep plan changes to their sign-in"'],
       async run(capture) {
-        const { page, shot } = capture;
+        const { page } = capture;
         await planCloud(page, snapshot("plus_monthly"));
         await signIn(capture);
         await managePlan(capture);
-        await page.getByRole("button", { name: "Cancel plan" }).click();
-        await page.getByRole("region", { name: "Review plan cancellation" }).waitFor();
-        await shotSheet(capture, "reviewing the cancellation, before the erase");
+        await planAction(page, "Cancel plan").click();
+        await cancelReview(page).waitFor();
+        await shotPlan(capture, "reviewing the cancellation, before the erase");
         await erased(capture);
         await signInShown(page);
-        await shot("Android erased the phone: sign-in");
+        await capture.shot("Android erased the phone: sign-in");
         await signIn(capture);
         await managePlan(capture);
-        await shotSheet(capture, "signed in again: no review, the plan's actions offered");
+        await shotPlan(capture, "signed in again: no review, the plan's actions offered");
       },
     },
     {
       id: "agent-life",
-      title: "The agent ready, gone and not started again by itself, and the phone offline",
+      title: "The agent recovers after an interruption and the phone goes offline",
       stories: [
         'spec/app/account/index.md, "Story: Have the agent running"',
       ],
@@ -2913,18 +3140,15 @@ export const account: AreaFlows = {
         await shot("Agent activity: the agent is ready");
         await page.evaluate(() => (globalThis as unknown as { Capacitor: { nativePromise: (name: string, method: string, options: object) => Promise<unknown> } }).Capacitor.nativePromise("ElizaAgent", "stop", {}).catch(() => undefined));
         await page.getByRole("button", { name: "Try again" }).waitFor();
-        await shot("the agent went down: The agent could not start");
-        await page.waitForTimeout(5000);
-        await shot("five seconds later: not recovering, not started again by itself");
-        await page.getByRole("button", { name: "Try again" }).click();
+        await shot("the agent went down");
+        await page.getByRole("button", { name: "Refresh phone actions" }).waitFor();
         await page.getByRole("button", { name: "Try again" }).waitFor({ state: "detached" });
-        await page.waitForTimeout(1500);
-        await shot("started by the owner: ready again");
+        await shot("the agent recovered without a manual start");
         await onPhone((world) => { world.settings.connectivity = { online: false, validated: false, captivePortal: false, ssid: null }; });
         await page.context().setOffline(true);
         await awayAndBack(page, 500);
         await page.waitForTimeout(3000);
-        await shot("the phone offline: Agent activity does not say offline");
+        await shot("Agent activity with the phone offline");
         await page.context().setOffline(false);
       },
     },
@@ -2974,13 +3198,13 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         const restart = page.getByRole("button", { name: "Restart Alpha" });
-        const banner = page.getByText("Restart your phone before trying again");
+        const banner = page.getByText("Archive unconfirmed. Restart your phone.", { exact: true });
         const reboot = (boot: string) => page.evaluate((count) => sessionStorage.setItem("alpha-capture-boot", count), boot);
         await agentActivity(capture);
         await restart.waitFor();
         await answer(capture, { "ElizaAgent.reviewRecovery": "never" });
         await restart.click();
-        await page.getByText("Checking retained records").waitFor();
+        await page.getByText("Checking records…").waitFor();
         await shot("reading what the failure kept");
         await page.getByText("Alpha couldn’t confirm the recovery").waitFor({ timeout: 30_000 });
         await shot("the records could not be read");
@@ -3064,7 +3288,7 @@ export const account: AreaFlows = {
       stories: ['spec/app/account/records.md, "Story: Reopen Alpha during a review"'],
       async run(capture) {
         const { page, shot } = capture;
-        const banner = page.getByText("Restart your phone before trying again");
+        const banner = page.getByText("Archive unconfirmed. Restart your phone.", { exact: true });
         await agentActivity(capture);
         await page.getByRole("button", { name: "Restart Alpha" }).click();
         await page.getByRole("alertdialog").waitFor();
@@ -3082,22 +3306,29 @@ export const account: AreaFlows = {
     },
     {
       id: "over-inbox",
-      title: "The Account sheet over Inbox, from Connect Eliza Cloud",
+      title: "The Account sheet over Inbox, from Sign in",
       stories: ['spec/app/account/plan.md, "Story: Know my plan"'],
       async run(capture) {
         const { page, shot, world, onPhone } = capture;
         world.signedIn = false;
         await onPhone((phone) => { phone.signedIn = false; });
+        await awayAndBack(page, 500);
+        await capture.home();
         await capture.open("Inbox");
-        await page.getByRole("button", { name: "Connect Eliza Cloud" }).first().click();
-        await page.getByRole("dialog").getByText("Sign-in required").waitFor();
-        await shot("the Account sheet over Inbox: Sign-in required, no plan and no codes");
+        await page.getByRole("button", { name: "Sign in", exact: true }).click();
+        const sheet = accountPanel(page);
+        await sheet.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+        await sheet.getByText("Mail, Calendar and Slack need an account.", { exact: true }).waitFor();
+        await shot("the Account sheet over Inbox offers sign-in without a plan or codes");
         world.signedIn = true;
-        await onPhone((phone) => { phone.signedIn = true; });
-        await page.getByRole("button", { name: "Close Account" }).click();
-        await page.getByRole("button", { name: "Connect Eliza Cloud" }).first().click();
-        await page.getByRole("dialog").getByText("owner@alpha.test").waitFor();
-        await page.waitForTimeout(2500);
+        await onPhone((phone) => {
+          phone.signedIn = true;
+          phone.voice.signedInHere?.();
+        });
+        await sheet.getByText("owner@alpha.test", { exact: true }).waitFor();
+        if (await sheet.getByLabel("Cloud plan").count() || await sheet.getByLabel("Redeem code").count()) {
+          throw new Error("Inbox exposed account billing controls");
+        }
         await shot("signed in again, the Account sheet over Inbox: the account, with no plan, balance, plans or codes");
       },
     },
@@ -3110,7 +3341,7 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await capture.open("Inbox");
-        await page.getByRole("button", { name: "Connect Eliza Cloud" }).first().click();
+        await page.getByRole("button", { name: "Sign in", exact: true }).click();
         await page.getByRole("dialog").getByText("Unavailable").waitFor();
         await page.waitForTimeout(2500);
         await shot("in a browser, over Inbox: Unavailable and Try again");
@@ -3145,19 +3376,22 @@ export const account: AreaFlows = {
           world.ask.refusal = undefined;
           await control(page, card).click();
           if (card === "Manage plan") {
-            const offers = page.getByRole("dialog").getByRole("list", { name: "Plans" });
+            const offers = billing(page).getByRole("region", { name: "Plans" });
             await offers.waitFor();
             await offers.scrollIntoViewIfNeeded();
-            if (world.checkout?.starts.length || world.checkout?.opened.length) throw new Error("Manage plan started checkout");
+            if (world.checkout?.starts.length) throw new Error("Manage plan started checkout");
+            await capture.onPhone((phone) => {
+              if (phone.checkout?.opened.length) throw new Error("Manage plan opened Stripe");
+            });
             await shot("The current offers are open and no purchase has started");
-            await control(page, "Close Account").click();
+            await closeAccount(page);
+            await capture.press("home");
+            await capture.home();
+            await openChat(page);
           } else {
             await page.locator("button[data-settings-row='account']").waitFor();
             await shot("The sign-in card opens Settings for the owner");
           }
-          await capture.press("home");
-          await capture.home();
-          await openChat(page);
         }
       },
     },
@@ -3172,9 +3406,9 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, shot, world } = capture;
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").waitFor();
+        await planStatus(page, "$12.50").waitFor();
         await shot("signed in with a plan, before the erase");
-        await page.getByRole("button", { name: "Close Account" }).click();
+        await closeAccount(page);
         await page.getByRole("button", { name: "General", exact: true }).click();
         const erase = page.getByRole("button", { name: /Erase all data/ }).first();
         await erase.scrollIntoViewIfNeeded();
@@ -3199,9 +3433,9 @@ export const account: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone, world } = capture;
         await accountSheet(capture);
-        await page.getByLabel("Cloud plan").waitFor();
+        await planStatus(page, "$12.50").waitFor();
         await shot("signed in");
-        await page.getByRole("button", { name: "Close Account" }).click();
+        await closeAccount(page);
         world.signedIn = false;
         await onPhone((phone) => { phone.signedIn = false; });
         await awayAndBack(page, 500);

@@ -323,7 +323,7 @@ public final class AvfTerminalBridge {
                 Method get = props.getMethod("get", String.class, String.class);
                 Object val = get.invoke(null, key, "");
                 return val instanceof String ? (String) val : "";
-            } catch (Throwable unavailable) {
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
                 return "";
             }
         }

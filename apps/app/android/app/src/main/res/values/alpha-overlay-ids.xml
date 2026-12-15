@@ -12,6 +12,7 @@
     <item type="id" name="alpha_overlay_waveform" />
     <item type="id" name="alpha_overlay_pause" />
     <item type="id" name="alpha_overlay_keyboard" />
+    <item type="id" name="alpha_overlay_chat_actions" />
     <item type="id" name="alpha_overlay_mute" />
     <item type="id" name="alpha_overlay_screen_chip" />
     <item type="id" name="alpha_overlay_grabber" />

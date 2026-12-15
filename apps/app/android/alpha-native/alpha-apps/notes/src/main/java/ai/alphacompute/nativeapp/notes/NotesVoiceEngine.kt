@@ -1,11 +1,18 @@
 package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
-import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
-import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaPlatformBroker
+import ai.alphacompute.ipc.IAlphaSavedNoteVisit
+import ai.alphacompute.ipc.PfdStreams
+import ai.alphacompute.ipc.SavedNoteSpeech
+import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -13,26 +20,28 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.SystemClock
-import java.io.ByteArrayOutputStream
+import android.os.IBinder
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 object NotesVoiceContract {
-    const val PATH_TRANSCRIPTION = "/api/alpha/notes/transcription"
     const val TARGET_SAMPLE_RATE = 16_000
     const val MAX_WINDOW_SECONDS = 25
     const val MAX_WINDOW_PCM_BYTES = MAX_WINDOW_SECONDS * TARGET_SAMPLE_RATE * 2
     const val MAX_WAVEFORM_BARS = 44
-    const val TRANSCRIPTION_TIMEOUT_MS = 30_000L
 }
 
 sealed interface VoiceTranscriptionResult {
@@ -114,149 +123,148 @@ object NotesTranscriptionCodec {
         return bytes
     }
 
-    fun chunkPcm16(
-        pcmBytes: ByteArray,
-        maxChunkBytes: Int = NotesVoiceContract.MAX_WINDOW_PCM_BYTES,
-    ): List<ByteArray> {
-        val alignedLength = pcmBytes.size - (pcmBytes.size % 2)
-        if (alignedLength < 2) return emptyList()
-        val safeMax = (maxChunkBytes - (maxChunkBytes % 2)).coerceAtLeast(2)
-        val chunks = mutableListOf<ByteArray>()
-        var offset = 0
-        while (offset < alignedLength) {
-            val len = min(safeMax, alignedLength - offset)
-            val slice = ByteArray(len)
-            System.arraycopy(pcmBytes, offset, slice, 0, len)
-            chunks += slice
-            offset += len
+}
+
+// spec/app/notes/voice.md, "The phone transcribes all the audio not yet transcribed, one request at a time, shown or not, until the owner cancels or a transcription fails"
+internal class NoteSpeechWindows(
+    private val current: () -> Boolean,
+    private val recognize: (ByteArray) -> String?,
+) : AutoCloseable {
+    private val samples = ByteArray(NotesVoiceContract.MAX_WINDOW_PCM_BYTES)
+    private val transcript = StringBuilder()
+    private var used = 0
+
+    fun append(bytes: ByteArray) {
+        require(bytes.size % 2 == 0)
+        var start = 0
+        while (start < bytes.size) {
+            check(current())
+            val size = min(samples.size - used, bytes.size - start)
+            bytes.copyInto(samples, used, start, start + size)
+            start += size
+            used += size
+            if (used == samples.size) flush()
         }
-        return chunks
     }
 
-    fun buildTranscriptionRequestBody(pcmChunk: ByteArray): String {
-        val b64 = Base64.getEncoder().encodeToString(pcmChunk)
-        return """{"pcm":"$b64"}"""
-    }
-
-    fun parseTranscriptionResponse(status: Int, bodyJson: String?): VoiceTranscriptionResult {
-        if (status !in 200..299) {
-            val code = BinderJsonCodec.extractStringField(bodyJson, "error", "message")
-            val message = when (code) {
-                "LOCAL_TRANSCRIPTION_BUSY" -> "Local transcription is busy. Try again in a moment."
-                "LOCAL_TRANSCRIPTION_UNAVAILABLE" -> "Local speech model is unavailable on Alpha Core."
-                "INVALID_NOTE_AUDIO" -> "Recording audio format could not be decoded."
-                else -> code?.takeIf { it.isNotBlank() } ?: "Transcription unavailable (HTTP $status)."
+    private fun flush() {
+        if (used == 0) return
+        check(current())
+        val wav = ByteBuffer.allocate(44 + used).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x46464952).putInt(36 + used).putInt(0x45564157)
+            .putInt(0x20746d66).putInt(16).putShort(1).putShort(1)
+            .putInt(16_000).putInt(32_000).putShort(2).putShort(16)
+            .putInt(0x61746164).putInt(used).put(samples, 0, used).array()
+        try {
+            val next = checkNotNull(recognize(wav)).trim()
+            check(current())
+            if (next.isNotEmpty()) {
+                if (transcript.isNotEmpty()) transcript.append(' ')
+                transcript.append(next)
             }
-            return VoiceTranscriptionResult.Unavailable(message)
+        } finally {
+            wav.fill(0)
+            samples.fill(0, 0, used)
+            used = 0
         }
-        val text = BinderJsonCodec.extractStringField(bodyJson, "text").orEmpty().trim()
-        val local = bodyJson?.contains("\"local\":true") == true
-        return VoiceTranscriptionResult.Success(text = text, local = local)
     }
 
-    fun parseWavToMono16kPcm(rawBytes: ByteArray): ByteArray? {
-        if (rawBytes.size < 44) return null
-        val header = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (rawBytes[0].toInt().toChar() != 'R' ||
-            rawBytes[1].toInt().toChar() != 'I' ||
-            rawBytes[2].toInt().toChar() != 'F' ||
-            rawBytes[3].toInt().toChar() != 'F'
-        ) {
-            return null
-        }
-        val channels = header.getShort(22).toInt()
-        val sampleRate = header.getInt(24)
-        val bitsPerSample = header.getShort(34).toInt()
-        if (bitsPerSample != 16 || channels <= 0 || sampleRate <= 0) return null
-        var offset = 12
-        while (offset + 8 <= rawBytes.size) {
-            val chunkId = String(rawBytes, offset, 4, Charsets.US_ASCII)
-            val chunkSize = header.getInt(offset + 4)
-            val dataStart = offset + 8
-            if (chunkId == "data" && chunkSize > 0 && dataStart + chunkSize <= rawBytes.size) {
-                val sampleCount = chunkSize / 2
-                val samples = ShortArray(sampleCount)
-                val dataBuf = ByteBuffer.wrap(rawBytes, dataStart, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
-                for (i in 0 until sampleCount) {
-                    samples[i] = dataBuf.short
-                }
-                return downmixAndResampleToMono16k(samples, sampleCount, sampleRate, channels)
-            }
-            if (chunkSize < 0) return null
-            offset = dataStart + chunkSize + (chunkSize % 2)
-        }
-        return null
+    fun finish(): String {
+        flush()
+        check(current())
+        return transcript.toString()
+    }
+
+    override fun close() {
+        samples.fill(0)
+        transcript.clear()
     }
 }
 
-class BinderNotesVoiceTranscriber(
-    private val probe: BinderBrokerProbe,
-    private val pcmDecoder: (String) -> ByteArray? = ::decodeAndroidAudioFileToPcm16,
+internal fun savedNoteReply(reply: String?, request: String): String? = runCatching {
+    val response = JSONObject(reply ?: return null)
+    if (response.opt("ok") != true) return null
+    val data = response.optJSONObject("result") ?: return null
+    if (data.opt("local") != true || data.opt("execution") != "device") return null
+    if (data.has("requestId") && data.opt("requestId") != request) return null
+    (data.opt("text") as? String)?.takeIf { it.length <= 8_000 }
+}.getOrNull()
+
+internal class LocalNoteTranscriber(
+    private val context: Context,
+    private val owned: File,
+    private val current: () -> Boolean,
 ) : NotesVoiceTranscriber {
-
-    override suspend fun transcribeFile(filePath: String): VoiceTranscriptionResult {
-        if (!probe.isConnected) {
-            return VoiceTranscriptionResult.Unavailable("Connect Alpha Core to transcribe voice recordings.")
-        }
-        val pcmBytes = withContext(Dispatchers.IO) {
-            runCatching { pcmDecoder(filePath) }.getOrNull()
-        } ?: return VoiceTranscriptionResult.Unavailable("Could not decode audio recording for transcription.")
-
-        val chunks = NotesTranscriptionCodec.chunkPcm16(pcmBytes)
-        if (chunks.isEmpty()) {
-            return VoiceTranscriptionResult.Unavailable("Recording is too short to transcribe.")
-        }
-
-        val parts = mutableListOf<String>()
-        var allLocal = true
-        for (chunk in chunks) {
-            val frame = BrokerRequestFrame(
-                callId = "note-stt-${UUID.randomUUID().toString().take(8)}",
-                method = "POST",
-                path = NotesVoiceContract.PATH_TRANSCRIPTION,
-                bodyJson = NotesTranscriptionCodec.buildTranscriptionRequestBody(chunk),
-            )
-            val response = try {
-                probe.request(frame, NotesVoiceContract.TRANSCRIPTION_TIMEOUT_MS)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            } ?: return VoiceTranscriptionResult.Unavailable("Alpha Core transcription timed out.")
-
-            if (response.errorCode != null) {
-                return VoiceTranscriptionResult.Unavailable(
-                    response.errorMessage?.takeIf { it.isNotBlank() }
-                        ?: "Alpha Core could not transcribe (${response.errorCode}).",
-                )
+    override suspend fun transcribeFile(filePath: String): VoiceTranscriptionResult = withContext(Dispatchers.IO) {
+        val unavailable = VoiceTranscriptionResult.Unavailable("Local transcription is unavailable. Try again.")
+        val job = coroutineContext.job
+        val connected = CompletableDeferred<IBinder?>()
+        val live = AtomicBoolean(true)
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                connected.complete(service.takeIf {
+                    name.packageName == AlphaIpcContract.CORE_PACKAGE && AlphaCrossAppIntents.hasTrustedCore(context)
+                })
             }
-            when (val parsed = NotesTranscriptionCodec.parseTranscriptionResponse(response.status, response.bodyJson)) {
-                is VoiceTranscriptionResult.Unavailable -> return parsed
-                is VoiceTranscriptionResult.Success -> {
-                    if (parsed.text.isNotEmpty()) parts += parsed.text
-                    allLocal = allLocal && parsed.local
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                live.set(false)
+                connected.complete(null)
+            }
+
+            override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
+            override fun onNullBinding(name: ComponentName) = onServiceDisconnected(name)
+        }
+        var bound = false
+        try {
+            if (context.packageName != SavedNoteSpeech.NATIVE_PACKAGE || filePath != owned.absolutePath ||
+                owned.canonicalFile != owned || !owned.isFile || !current() || !AlphaCrossAppIntents.hasTrustedCore(context)
+            ) return@withContext unavailable
+            val intent = Intent(AlphaIpcContract.ACTION_PLATFORM_BROKER).setPackage(AlphaIpcContract.CORE_PACKAGE)
+            bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            if (!bound) return@withContext unavailable
+            val binder = withTimeoutOrNull(5_000L) { connected.await() } ?: return@withContext unavailable
+            val broker = IAlphaPlatformBroker.Stub.asInterface(binder) ?: return@withContext unavailable
+            fun active() = job.isActive && live.get() && binder.isBinderAlive && current()
+            val text = NoteSpeechWindows(::active) { wav ->
+                val id = "notes-" + UUID.randomUUID()
+                check(SavedNoteSpeech.admits(context.packageName, id, wav.size))
+                val open = AtomicBoolean(true)
+                val visit = object : IAlphaSavedNoteVisit.Stub() {
+                    override fun current() = open.get() && active() && AlphaIpcContract.isInteractiveAndUnlocked(context)
                 }
+                try {
+                    check(visit.current())
+                    PfdStreams.pipe(wav).use { payload ->
+                        val reply = broker.transcribeSavedNoteWindow(id, payload.bodyFd(), wav.size, visit)
+                        check(visit.current())
+                        savedNoteReply(reply, id)
+                    }
+                } finally {
+                    open.set(false)
+                }
+            }.use { windows ->
+                decodeRecording(owned, ::active, windows::append)
+                windows.finish()
             }
+            if (text.isBlank()) VoiceTranscriptionResult.Unavailable("No speech detected in this recording.")
+            else VoiceTranscriptionResult.Success(text, local = true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            unavailable
+        } finally {
+            live.set(false)
+            if (bound) runCatching { context.unbindService(connection) }
         }
-        val combined = parts.joinToString(" ").trim()
-        if (combined.isEmpty()) {
-            return VoiceTranscriptionResult.Unavailable("No speech detected in this recording.")
-        }
-        return VoiceTranscriptionResult.Success(text = combined, local = allLocal)
     }
 }
 
-fun decodeAndroidAudioFileToPcm16(filePath: String): ByteArray? {
-    val file = File(filePath)
-    if (!file.isFile || file.length() <= 0L) return null
-    if (filePath.endsWith(".wav", ignoreCase = true)) {
-        return NotesTranscriptionCodec.parseWavToMono16kPcm(file.readBytes())
-    }
-
+private fun decodeRecording(file: File, current: () -> Boolean, append: (ByteArray) -> Unit) {
     val extractor = MediaExtractor()
     var codec: MediaCodec? = null
-    return try {
-        extractor.setDataSource(filePath)
+    try {
+        extractor.setDataSource(file.absolutePath)
         var audioTrack = -1
         var format: MediaFormat? = null
         for (i in 0 until extractor.trackCount) {
@@ -268,9 +276,10 @@ fun decodeAndroidAudioFileToPcm16(filePath: String): ByteArray? {
                 break
             }
         }
-        if (audioTrack < 0 || format == null) return null
+        check(audioTrack >= 0 && format != null)
         extractor.selectTrack(audioTrack)
-        val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+        val mime = MediaFormat.MIMETYPE_AUDIO_AAC
+        check(format.getString(MediaFormat.KEY_MIME) == mime)
         var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
             format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         } else {
@@ -286,17 +295,18 @@ fun decodeAndroidAudioFileToPcm16(filePath: String): ByteArray? {
         codec.configure(format, null, null, 0)
         codec.start()
 
-        val rawOut = ByteArrayOutputStream()
         val info = MediaCodec.BufferInfo()
         var sawInputEos = false
         var sawOutputEos = false
 
+        var starved = 0
         while (!sawOutputEos) {
+            check(current() && starved < 500)
             if (!sawInputEos) {
                 val inputIndex = codec.dequeueInputBuffer(10_000L)
                 if (inputIndex >= 0) {
-                    val inputBuffer = codec.getInputBuffer(inputIndex)
-                    val sampleSize = if (inputBuffer != null) extractor.readSampleData(inputBuffer, 0) else -1
+                    val inputBuffer = checkNotNull(codec.getInputBuffer(inputIndex))
+                    val sampleSize = extractor.readSampleData(inputBuffer, 0)
                     if (sampleSize < 0) {
                         codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         sawInputEos = true
@@ -309,21 +319,36 @@ fun decodeAndroidAudioFileToPcm16(filePath: String): ByteArray? {
             val outIndex = codec.dequeueOutputBuffer(info, 10_000L)
             when {
                 outIndex >= 0 -> {
-                    val outBuf = codec.getOutputBuffer(outIndex)
-                    if (outBuf != null && info.size > 0) {
-                        val chunk = ByteArray(info.size)
-                        outBuf.position(info.offset)
-                        outBuf.limit(info.offset + info.size)
-                        outBuf.get(chunk)
-                        rawOut.write(chunk)
+                    starved = 0
+                    val samples = try {
+                        check(info.size in 0..131_072 && info.size % 2 == 0)
+                        check(channelCount in 1..8 && sampleRate in 8_000..192_000)
+                        if (info.size > 0) {
+                            val buffer = checkNotNull(codec.getOutputBuffer(outIndex))
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            ShortArray(info.size / 2).also { buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it) }
+                        } else null
+                    } finally {
+                        codec.releaseOutputBuffer(outIndex, false)
                     }
-                    codec.releaseOutputBuffer(outIndex, false)
+                    if (samples != null) {
+                        val pcm = NotesTranscriptionCodec.downmixAndResampleToMono16k(samples, samples.size, sampleRate, channelCount)
+                        samples.fill(0)
+                        try {
+                            append(pcm)
+                        } finally {
+                            pcm.fill(0)
+                        }
+                    }
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         sawOutputEos = true
                     }
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val updated = codec.outputFormat
+                    check(!updated.containsKey(MediaFormat.KEY_PCM_ENCODING) ||
+                        updated.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_16BIT)
                     if (updated.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                         sampleRate = updated.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     }
@@ -331,17 +356,9 @@ fun decodeAndroidAudioFileToPcm16(filePath: String): ByteArray? {
                         channelCount = updated.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     }
                 }
+                else -> starved++
             }
         }
-
-        val pcmBytes = rawOut.toByteArray()
-        val sampleCount = pcmBytes.size / 2
-        if (sampleCount <= 0) return null
-        val samples = ShortArray(sampleCount)
-        ByteBuffer.wrap(pcmBytes, 0, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
-        NotesTranscriptionCodec.downmixAndResampleToMono16k(samples, sampleCount, sampleRate, channelCount)
-    } catch (_: Throwable) {
-        null
     } finally {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
@@ -356,6 +373,7 @@ data class RecordedVoiceFile(
 
 internal interface VoiceCapture {
     fun start(output: File)
+    val failed: Boolean get() = false
     fun peak(): Int
     fun pause()
     fun resume()
@@ -367,9 +385,13 @@ private class AndroidVoiceCapture(context: Context) : VoiceCapture {
     @Suppress("DEPRECATION")
     private val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
 
+    override var failed = false
+        private set
+
     override fun start(output: File) {
+        recorder.setOnErrorListener { _, _, _ -> failed = true }
         recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
         recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
         recorder.setAudioSamplingRate(NotesVoiceContract.TARGET_SAMPLE_RATE)
         recorder.setAudioChannels(1)
@@ -390,12 +412,65 @@ internal class NotesVoiceRecorder(
     private val directory: File,
     private val capture: () -> VoiceCapture,
     private val clock: () -> Long,
+    private val journal: NoteJournal? = null,
 ) {
     constructor(context: Context, session: ResidentSession?) : this(
         File(context.filesDir, notesStorageName("voice_notes", session)),
         { AndroidVoiceCapture(context.applicationContext) },
         SystemClock::elapsedRealtime,
+        NoteJournal(File(context.filesDir, notesStorageName("voice_notes", session))),
     )
+
+    private var checkpointAt = 0L
+
+    private companion object {
+        val journalHolders = java.util.concurrent.ConcurrentHashMap<File, Any>()
+    }
+
+    private val window = Any()
+    private fun claimJournal() = journalHolders.putIfAbsent(directory, window) == null
+    private fun ownsJournal() = journalHolders[directory] === window
+    private fun releaseJournal() {
+        journalHolders.remove(directory, window)
+    }
+
+    // spec/app/notes/recording.md, "Story: Pick up a recording a crash cut off"
+    fun recover(known: List<VoiceNoteClip>): InterruptedTake? {
+        if (journal == null || isRecording || (!ownsJournal() && !claimJournal())) return null
+        val found = journal.recover(known)
+        if (found == null) releaseJournal()
+        return found
+    }
+
+    fun stored(clip: VoiceNoteClip) {
+        if (ownsJournal() && journal?.stored(clip) == true) releaseJournal()
+    }
+
+    fun discard(): Boolean {
+        if (journal == null) return true
+        if (!ownsJournal() || !journal.retire()) return false
+        releaseJournal()
+        return true
+    }
+
+    fun submitRecovered(): RecordedVoiceFile? {
+        if (isRecording || !ownsJournal()) return null
+        return runCatching { journal?.submit() }.getOrNull()
+    }
+
+    fun checkpoint(note: String): Boolean {
+        val active = recorder ?: return false
+        if (active.failed) return false
+        val book = journal ?: return true
+        return runCatching {
+            book.bind(note)
+            if (pausedAt == null && elapsedMs() >= checkpointAt) {
+                check(book.checkpoint(false))
+                checkpointAt = elapsedMs() + 25_000L
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     private var recorder: VoiceCapture? = null
     private var activeFile: File? = null
@@ -405,26 +480,40 @@ internal class NotesVoiceRecorder(
     val isRecording: Boolean
         get() = recorder != null
 
+    internal fun ownedAudio(clip: VoiceNoteClip): File? {
+        if (!clip.id.matches(Regex("[A-Za-z0-9_-]{1,128}"))) return null
+        return File(clip.filePath).takeIf {
+            it.parentFile == directory && (it.name == "voice_" + clip.id + ".aac" || it.name == "voice_" + clip.id + ".m4a")
+        }
+    }
+
     internal fun eraseDeleted(path: String): Boolean {
         val file = File(path)
-        if (file.parentFile != directory || !file.name.matches(Regex("""voice_[A-Za-z0-9_-]{1,128}\.m4a"""))) return false
+        if (file.parentFile != directory || !file.name.matches(Regex("""voice_[A-Za-z0-9_-]{1,128}\.(m4a|aac)"""))) return false
         return !file.exists() || file.delete()
     }
 
-    fun start(clipId: String): Boolean {
+    fun start(clipId: String, note: String = "", recoveredMs: Long = 0): Boolean {
         if (isRecording || !clipId.matches(Regex("[A-Za-z0-9_-]{1,128}"))) return false
         return try {
             if (!directory.isDirectory && !directory.mkdirs()) return false
-            val output = File(directory, "voice_$clipId.m4a")
-            if (!output.createNewFile()) return false
+            if (journal != null) {
+                val acquired = if (recoveredMs > 0L) ownsJournal() else claimJournal()
+                if (!acquired) return false
+            }
+            val output = journal?.begin(clipId, note, recoveredMs > 0L) ?: File(directory, "voice_$clipId.m4a").also {
+                if (!it.createNewFile()) return false
+            }
             activeFile = output
             val instance = capture()
             recorder = instance
             instance.start(output)
-            startedElapsedMs = clock()
+            startedElapsedMs = clock() - recoveredMs
+            checkpointAt = recoveredMs + 25_000L
             true
         } catch (_: Exception) {
-            cancelAndDelete()
+            finish(keep = false)
+            if (recoveredMs == 0L) releaseJournal()
             false
         }
     }
@@ -441,13 +530,15 @@ internal class NotesVoiceRecorder(
             if (since == null) {
                 current.pause()
                 pausedAt = clock()
+                journal?.checkpoint(false)
+                checkpointAt = elapsedMs() + 25_000L
             } else {
                 current.resume()
                 startedElapsedMs += (clock() - since).coerceAtLeast(0L)
                 pausedAt = null
             }
             true
-        } catch (_: RuntimeException) {
+        } catch (_: Exception) {
             false
         }
     }
@@ -459,6 +550,11 @@ internal class NotesVoiceRecorder(
     }
 
     fun stopAndSave(): RecordedVoiceFile? {
+        if (journal != null) {
+            if (!isRecording) return null
+            if (finish(keep = true) == null) return null
+            return submitRecovered()
+        }
         val elapsed = elapsedMs()
         val file = finish(keep = true) ?: return null
         return RecordedVoiceFile(file.absolutePath, elapsed.coerceAtLeast(500L))
@@ -473,6 +569,10 @@ internal class NotesVoiceRecorder(
         pausedAt = null
         val stopped = current != null && runCatching { current.stop() }.isSuccess
         if (current != null) runCatching { current.release() }
+        journal?.let { active ->
+            if (file != null && keep && runCatching { active.checkpoint(stopped) }.isSuccess && stopped) return file
+            return null
+        }
         if (file != null && keep && stopped && runCatching { file.isFile && file.length() > 0L }.getOrDefault(false)) return file
         if (file != null) runCatching { file.delete() }
         return null
@@ -482,7 +582,14 @@ internal class NotesVoiceRecorder(
         finish(keep = false)
     }
 
-    fun release() = cancelAndDelete()
+    fun interrupt() {
+        finish(keep = true)
+        releaseJournal()
+    }
+
+    fun release() {
+        if (journal == null) cancelAndDelete() else interrupt()
+    }
 }
 
 class NotesVoicePlayer {

@@ -110,6 +110,7 @@ public final class AlphaVoiceNoiseGateTest {
         List<String> calls = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if (AlphaOverlayChatClientVoiceTest.answerDeviceDecoder(method, resolve)) return true;
             calls.add(method);
             try {
                 if ("synthesizeLocal".equals(method)) {
@@ -248,6 +249,9 @@ public final class AlphaVoiceNoiseGateTest {
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("What's on screen?", enriched));
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("Whats on screen", enriched));
             assertTrue(AlphaOverlayChatClient.shouldAttachScreenVisual("Summarize this page", enriched));
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Find Eaton on this page", enriched));
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Please find felines on the page.", enriched));
+            assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Can you find cats on this webpage?", enriched));
             assertFalse(AlphaOverlayChatClient.shouldAttachScreenVisual("Set an alarm for 7am", enriched));
 
             JSONObject payload = client.existingTurnPayload("What's on screen?", enriched, true);

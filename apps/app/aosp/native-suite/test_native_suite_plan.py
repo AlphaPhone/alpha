@@ -398,6 +398,7 @@ KNOWN_NON_PRIVILEGED_PERMISSIONS = {
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_LOCATION",
     "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
     "android.permission.HIDE_OVERLAY_WINDOWS",
     "android.permission.INTERNET",
     "android.permission.LAUNCH_CAPTURE_CONTENT_ACTIVITY_FOR_NOTE",

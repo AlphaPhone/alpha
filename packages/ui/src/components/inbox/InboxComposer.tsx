@@ -16,7 +16,7 @@ const titles = { new: "New email", reply: "Reply", replyAll: "Reply all", forwar
 
 type Line = Omit<InboxRecipientFieldProps, "label">;
 
-export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail" | "sent"> &
+export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail" | "sent" | "describeCopy"> &
   Partial<Pick<InboxDraftClashProps, "onRestoreMine" | "onUseSaved">> & {
     /** How the draft began, which is the screen's one title. */
     kind: keyof typeof titles;
@@ -95,11 +95,12 @@ export type InboxComposerProps = Pick<InboxDraftStatusProps, "keeping" | "gmail"
  */
 export function InboxComposer({
   kind, thin, accounts, from, onFromChange, to, suggestions = [], onContacts, contactsOpen = false, contactsStatus, onMoreContacts, cc, bcc, subject, onSubjectChange, text, onTextChange, attachments, onRemoveAttachment, onAttach, clash = false,
-  onRestoreMine, onUseSaved, notice, onNoticeAction, onTurnOnSending, outcome, storage, onReloadStorage, keeping, gmail, sent, onKeepAgain, onSend, onSaveToGmail, onCheckCopy, onDeleteGmailCopy, onSetAside, onDiscard,
+  onRestoreMine, onUseSaved, notice, onNoticeAction, onTurnOnSending, outcome, storage, onReloadStorage, keeping, gmail, sent, describeCopy, onKeepAgain, onSend, onSaveToGmail, onCheckCopy, onDeleteGmailCopy, onSetAside, onDiscard,
 }: InboxComposerProps) {
   const [more, setMore] = useState(false);
   const showMore = more || cc.recipients.length > 0 || bcc.recipients.length > 0 || cc.value !== "" || bcc.value !== "";
   const menu = onSaveToGmail || onCheckCopy || onDeleteGmailCopy || onDiscard;
+  const unsure = describeCopy && notice === "gmailCopyUnknown";
   return (
     <div className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-base text-foreground motion-safe:animate-rise">
       <InboxHeader leading={<button type="button" aria-label="Back from draft" data-alpha-thin-control={thin?.backLayer} disabled={!onSetAside} onClick={onSetAside} className={inboxHeaderButton}><ChevronLeft aria-hidden className="size-5.5!" /></button>}>
@@ -132,7 +133,12 @@ export function InboxComposer({
           </div>
         ) : (
           <>
-            {notice ? <div className="py-2"><InboxNotice kind={notice} onAction={onNoticeAction} /></div> : null}
+            {notice ? (
+              <div className="py-2" data-alpha-thin-layer={unsure ? "inbox-copy-unknown" : undefined}
+                data-alpha-thin-describe={unsure ? "notice" : undefined}>
+                <InboxNotice kind={notice} onAction={onNoticeAction} />
+              </div>
+            ) : null}
             {onTurnOnSending ? <div className="py-2"><InboxNotice kind="sendingOff" onAction={onTurnOnSending} /></div> : null}
             {outcome ? <div className="py-2"><InboxSendOutcome {...outcome} /></div> : null}
             {clash && onRestoreMine ? <div className="py-2"><InboxDraftClash onRestoreMine={onRestoreMine} onUseSaved={onUseSaved} /></div> : null}
@@ -147,7 +153,7 @@ export function InboxComposer({
             />
             {contactsStatus ? <p role="status" className="py-2 text-sm text-muted-foreground">{contactsStatus}</p> : null}
             {suggestions.length > 0 ? (
-              <div role="group" data-recipient-choices="" aria-label={contactsOpen ? "Contact addresses" : "Suggested recipients"} className="flex max-h-82.5 flex-col overflow-y-auto border-b border-border py-1.5">
+              <div role="group" data-recipient-choices="" data-screen-withheld="" aria-label={contactsOpen ? "Contact addresses" : "Suggested recipients"} className="flex max-h-82.5 flex-col overflow-y-auto border-b border-border py-1.5">
                 {suggestions.map(({ name, email, onChoose }) => (
                   <button key={email} type="button" onClick={onChoose ?? (() => to.onAdd(email))} className={cn(focusRing, "flex items-center gap-3 rounded-md px-1 py-1.75 text-left active:bg-accent")}>
                     <span aria-hidden className="flex size-9.5 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-bold whitespace-nowrap text-secondary-foreground">{Array.from(name.trim())[0]?.toUpperCase()}</span>
@@ -166,7 +172,7 @@ export function InboxComposer({
                 <InboxRecipientField label="Bcc" {...bcc} />
               </>
             ) : null}
-            <InboxDraftStatus keeping={keeping} gmail={gmail} sent={sent} onRetry={onKeepAgain} />
+            <InboxDraftStatus keeping={keeping} gmail={gmail} sent={sent} onRetry={onKeepAgain} describeCopy={!!describeCopy && !unsure} />
             <input
               aria-label="Subject"
               data-alpha-thin-control={thin ? "" : undefined}

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.chatkit
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.ownerComposerPadding
+import ai.alphacompute.nativeapp.common.ui.ownerTextField
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import androidx.compose.foundation.BorderStroke
@@ -65,6 +66,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -444,6 +447,7 @@ fun ChatComposerBar(
     sendEnabled: Boolean = value.isNotBlank() && !isSending,
     aiDraftLabel: String = "Draft Reply",
     fieldModifier: Modifier = Modifier,
+    fieldLabel: String = placeholder,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -476,6 +480,7 @@ fun ChatComposerBar(
                         if (value.isEmpty()) {
                             Text(
                                 text = placeholder,
+                                modifier = Modifier.clearAndSetSemantics {},
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -496,7 +501,7 @@ fun ChatComposerBar(
                                     if (sendEnabled) onSend()
                                 },
                             ),
-                            modifier = fieldModifier.fillMaxWidth(),
+                            modifier = fieldModifier.fillMaxWidth().ownerTextField(fieldLabel),
                         )
                     }
                 }
@@ -513,7 +518,7 @@ fun ChatComposerBar(
                 ) {
                     if (isSending) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(18.dp).semantics { contentDescription = "Sending" },
                             strokeWidth = 2.dp,
                             color = Color.White,
                         )

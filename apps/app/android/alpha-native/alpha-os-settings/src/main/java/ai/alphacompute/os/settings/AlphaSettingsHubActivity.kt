@@ -8,6 +8,7 @@ import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeui.theme.AlphaNativeTheme
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.resolveIsDarkTheme
+import ai.alphacompute.os.settings.carrier.CarrierSetupActivity
 import ai.alphacompute.os.settings.device.AndroidDevicePrivacyAdapter
 import ai.alphacompute.os.settings.device.DevicePrivacyController
 import ai.alphacompute.os.settings.device.DevicePrivacyRoute
@@ -24,6 +25,7 @@ import ai.alphacompute.os.settings.screens.ProviderKeysScreen
 import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
+import ai.alphacompute.os.settings.screens.VaultWindowProtection
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import ai.alphacompute.os.settings.vault.VaultClipboard
@@ -64,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -72,6 +75,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.flow.map
 
@@ -261,6 +265,10 @@ private fun AlphaSettingsNavApp(
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val vaultProtection = remember { VaultWindowProtection() }
+    val records = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        viewModel.refreshAccountBilling()
+    }
     val confirmation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         viewModel.coreConfirmationReturned(result.resultCode == Activity.RESULT_OK)
     }
@@ -321,6 +329,7 @@ private fun AlphaSettingsNavApp(
                 if (navController.currentBackStackEntry === entry) onRouteRendered(entry, visit::frame)
             }
             val resident by viewModel.residentSession.collectAsStateWithLifecycle()
+            val hubView = androidx.compose.ui.platform.LocalView.current
             HubScreen(
                 state = state,
                 serving = resident != null,
@@ -338,6 +347,11 @@ private fun AlphaSettingsNavApp(
                     visit.removed(mounted)
                     reportHub()
                 },
+                onOpenCarrierSetup = {
+                    if (navController.presents(entry) && foregroundVisit() != null && hubView.hasWindowFocus()) {
+                        hubView.context.startActivity(Intent(hubView.context, CarrierSetupActivity::class.java))
+                    }
+                },
                 onOpenWelcomeSetup = viewModel::openWelcomeSetup,
                 onOpenAndroidSettings = { viewModel.openAndroidSettings() },
             )
@@ -350,6 +364,8 @@ private fun AlphaSettingsNavApp(
                 val resident by viewModel.residentSession.collectAsStateWithLifecycle()
                 val view = androidx.compose.ui.platform.LocalView.current
                 val visit = foregroundVisit()
+                val currentEntry by navController.currentBackStackEntryAsState()
+                val entryState by entry.lifecycle.currentStateFlow.collectAsState()
                 val accountCurrent = {
                     visit != null && foregroundVisit() === visit && view.hasWindowFocus() && navController.presents(entry)
                 }
@@ -361,6 +377,8 @@ private fun AlphaSettingsNavApp(
                 )
                 AccountBillingScreen(
                     state = reviewed,
+                    ownerReviewReady = visit != null && currentEntry === entry &&
+                        entryState == Lifecycle.State.RESUMED && LocalWindowInfo.current.isWindowFocused,
                     driveFocusRequest = driveFocusRequest,
                     onDriveFocusHandled = onDriveFocusHandled,
                     onBack = back,
@@ -384,10 +402,20 @@ private fun AlphaSettingsNavApp(
                     onShareReferralCode = { viewModel.shareReferralCode(reviewed, accountCurrent) },
                     onApplyReferralCode = { viewModel.applyReferralCode(it, reviewed, accountCurrent) },
                     onConnectGoogle = { drive, owner -> viewModel.connectGoogleAccount(drive, owner, accountCurrent) },
-                    onDisconnectGoogle = viewModel::disconnectGoogleAccount,
+                    onDisconnectGoogle = { grantId ->
+                        viewModel.disconnectGoogleAccount(grantId, reviewed) {
+                            visit != null && foregroundVisit() === visit && navController.presents(entry)
+                        }
+                    },
                     onUpdateGoogleConsent = viewModel::updateAgentGoogleConsent,
                     serving = resident != null,
                     onStartResidentAgent = { viewModel.startResidentAgent(reviewed, accountCurrent) },
+                    onReviewRecords = {
+                        viewModel.reviewRecords(reviewed, accountCurrent) { ticket ->
+                            records.launch(Intent().setClassName(AlphaIpcContract.CORE_PACKAGE, AlphaIpcContract.CORE_RECORDS_ACTIVITY)
+                                .putExtra(AlphaIpcContract.EXTRA_RECORDS_TICKET, ticket))
+                        }
+                    },
                     onReconnectResidentAgent = viewModel::reconnectResidentAgent,
                     onUpgradeGoogleMailLease = { viewModel.upgradeGoogleMailLease(reviewed.signIn, accountCurrent) },
                 )
@@ -461,6 +489,7 @@ private fun AlphaSettingsNavApp(
             }
             SettingsDetail(SettingsHubSection.PASSWORDS, entry, navController, onRouteRendered) { back ->
                 PasswordVaultScreen(
+                    protection = vaultProtection,
                     state = if (vaultState.unlocked && !viewModel.vaultVisible(vaultState.unlockVisit)) {
                         PasswordVaultUiState()
                     } else vaultState,
@@ -491,6 +520,9 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.PROVIDER_KEYS) { entry ->
+            LifecycleResumeEffect(entry, viewModel) {
+                onPauseOrDispose { viewModel.retireProviderInput() }
+            }
             SettingsDetail(SettingsHubSection.PROVIDER_KEYS, entry, navController, onRouteRendered) { back ->
                 ProviderKeysScreen(
                     state = providerKeysState,
@@ -584,19 +616,37 @@ private fun AlphaSettingsNavApp(
             val visit = foregroundVisit()
             val account = accountState.signIn
             val controls = remember(entry, owner, visit, account, routeRequestNonce) { PhoneControlReview() }
-            PhoneControlDialog(controls, owner?.epoch ?: 0L) {
+            val activity = remember(entry, owner, visit, account, routeRequestNonce) { PhoneControlActivityState() }
+            var controlRecheckNonce by remember(entry, owner, visit, account, routeRequestNonce) { mutableIntStateOf(0) }
+            val phoneUseOwnerPresent = {
                 owner != null && owner === viewModel.residentSession.value && visit != null && foregroundVisit() === visit &&
                     account.signedIn && !account.credentialId.isNullOrBlank() && account == viewModel.accountState.value.signIn &&
                     current() && !reset.active && viewModel.uiState.value.phoneUse.previewingProfile == null && previewVisit.heading == null
             }
+            PhoneControlDialog(
+                review = controls,
+                epoch = owner?.epoch ?: 0L,
+                recheckNonce = controlRecheckNonce,
+                onOpenActivity = { if (phoneUseOwnerPresent()) activity.open(phoneUseOwnerPresent) },
+                onDismissBusyNotice = { controlRecheckNonce += 1 },
+            ) {
+                phoneUseOwnerPresent() && !activity.active
+            }
+            PhoneControlActivityDialog(
+                activity = activity,
+                epoch = owner?.epoch ?: 0L,
+                current = { phoneUseOwnerPresent() && !controls.active && !controls.busyNotice },
+                onSettledClosed = { controlRecheckNonce += 1 },
+            )
             SettingsDetail(
                 SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered,
                 covered = {
-                    controls.active || reset.active || viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
+                    controls.active || controls.busyNotice || activity.active || reset.active ||
+                        viewModel.uiState.value.phoneUse.previewingProfile != null || previewVisit.heading != null
                 },
                 readChoices = choices::read,
                 readCovered = {
-                    if (controls.active || reset.active) null else previewVisit.frame(
+                    if (controls.active || controls.busyNotice || activity.active || reset.active) null else previewVisit.frame(
                         viewModel.uiState.value.phoneUse.previewingProfile, previewChoices.read().singleOrNull()?.button,
                     )
                 },
@@ -605,9 +655,11 @@ private fun AlphaSettingsNavApp(
                     state = state.phoneUse,
                     reset = reset,
                     controls = controls,
+                    activity = activity,
                     seeScreenEnabled = seeScreenEnabled,
                     askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,
+                    onOpenActivity = { if (phoneUseOwnerPresent()) activity.open(phoneUseOwnerPresent) },
                     onSeeScreenToggle = viewModel::setSeeScreenEnabled,
                     onAskBeforeActingToggle = viewModel::setAskBeforeActingEnabled,
                     onExecutionModeChange = viewModel::setExecutionMode,
@@ -615,7 +667,6 @@ private fun AlphaSettingsNavApp(
                     onPreviewProfile = viewModel::previewProfile,
                     onDismissPreview = viewModel::dismissProfilePreview,
                     onApplyProfile = viewModel::applyProfile,
-                    onSimulateManualEdit = viewModel::simulateManualProfileEdit,
                     onRestoreProfile = viewModel::restoreActiveProfile,
                     choices = choices,
                     previewChoices = previewChoices,

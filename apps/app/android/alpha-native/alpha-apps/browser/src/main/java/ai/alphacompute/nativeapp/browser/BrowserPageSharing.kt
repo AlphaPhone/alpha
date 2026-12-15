@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -63,6 +64,8 @@ internal class BrowserPageSharing(
     private val publish: (ForegroundContextSnapshot) -> Unit,
     private val clear: () -> Unit,
     private val revokeReview: () -> Unit = {},
+    private val leaseRenewalMs: Long = 0L,
+    private val renew: (ForegroundContextSnapshot) -> Unit = publish,
 ) {
     private var watching: Job? = null
     private var sharing: Job? = null
@@ -95,6 +98,11 @@ internal class BrowserPageSharing(
     fun permitsSelection(page: BrowserTab): Boolean =
         !page.isPrivate && pages.value.tabs.any { it === page } && approvedPage(page)
 
+    fun permitsTabTarget(page: BrowserTab): Boolean =
+        !page.isPrivate && !page.pageTextSensitive && !page.hasUnfinishedSearch &&
+            pages.value.tabs.any { it === page } && approvedNavigation(page) &&
+            (page.isBlank || BrowserUrlEngine.isEligibleForPageTextExtraction(page.url))
+
     // spec/app/browser/address.md, "Story: Go where I typed"
     fun permitsScreen(page: BrowserTab): Boolean = permits(page) ||
         (pages.value !== held && pages.value.activeTab === page && page.canEditFailedAddress && approvedNavigation(page))
@@ -104,8 +112,12 @@ internal class BrowserPageSharing(
     // spec/app/browser/reading.md, "Story: Ask Alpha about the page"
     private fun approvedNavigation(page: BrowserTab): Boolean {
         val owner = approved ?: return false
+        if (!page.isPrivate && page.ownerScope != null && page.ownerScope != owner.ownerScope) return false
         val previous = previousTabs[page.id]
-        return owner === sessions.value && page.requestGeneration > (previous ?: 0L) &&
+        val sameOwnerRestored = previous == null && !page.isPrivate &&
+            page.ownerScope != null && page.ownerScope == owner.ownerScope
+        return owner === sessions.value &&
+            (page.requestGeneration > (previous ?: 0L) || sameOwnerRestored) &&
             (previous == null || !page.isPrivate)
     }
 
@@ -157,11 +169,12 @@ internal class BrowserPageSharing(
         publishCurrent(pages.value)
     }
 
-    private fun publishCurrent(state: BrowserUiState) {
+    private fun publishCurrent(state: BrowserUiState, isRenewal: Boolean = false) {
         if (state === held || approved == null || approved !== sessions.value) return
         held = null
         val checked = state.activeTab?.let(::permits) == true
-        publish(BrowserContextBuilder.fromState(state, browserPageShared = checked))
+        val snapshot = BrowserContextBuilder.fromState(state, browserPageShared = checked)
+        if (isRenewal) renew(snapshot) else publish(snapshot)
     }
 
     private fun refresh(owner: ResidentSession?) {
@@ -181,6 +194,16 @@ internal class BrowserPageSharing(
         sharing = scope.launch {
             if (!readChoice() || !isActive || sessions.value !== owner) return@launch
             approved = owner
+            if (leaseRenewalMs > 0L) {
+                launch {
+                    while (isActive && sessions.value === owner && approved === owner) {
+                        delay(leaseRenewalMs)
+                        if (isActive && sessions.value === owner && approved === owner) {
+                            publishCurrent(pages.value, isRenewal = true)
+                        }
+                    }
+                }
+            }
             pages.collect { state -> if (isActive && sessions.value === owner) publishCurrent(state) }
         }
     }

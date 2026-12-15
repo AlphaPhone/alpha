@@ -158,6 +158,7 @@ const drafts = new Map<string, readonly [string, string]>([
   ["Inbox", ['form[role="search"][aria-label="Search Gmail"]', "Search mail"]],
   ["Maps", ['[data-alpha-thin-layer="maps-search"]', "Search Maps"]],
   ["Workflows", ['section[aria-label="Automation"] form', "Name"]],
+  ["Slack", ['[data-alpha-slack-new-message][data-state="open"]', "Find a person"]],
   ["Telegram", ['[data-alpha-telegram-new-chat][data-state="open"]', "Username or phone number"]],
 ]);
 
@@ -165,7 +166,7 @@ function draftOf(view: string, prompt: string, expected: unknown): QaCase["draft
   const target = drafts.get(view);
   if (!target || typeof expected !== "string" || (expected !== "" && !prompt.split(/\s+/u).includes(expected))) return undefined;
   const [form, label] = target;
-  const scope = view === "Telegram" ? form : `[data-alpha-view="${view}"] ${form}`;
+  const scope = view === "Telegram" || view === "Slack" ? form : `[data-alpha-view="${view}"] ${form}`;
   return { label, expected, selector: `${scope} input[aria-label="${label}"]` };
 }
 

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.ipc.MailRevocation
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import android.content.ContentValues
 import android.content.Context
@@ -60,6 +61,15 @@ object InboxCacheSchema {
     """.trimIndent()
 }
 
+// spec/app/inbox/index.md, "Story: See my last list when offline"
+private fun retiredGrants(before: List<GoogleMailAccount>, after: List<GoogleMailAccount>): List<String> {
+    val readable = after.filter { it.canRead }.associateBy { it.connectionId }
+    return before.mapNotNull { previous ->
+        val next = readable[previous.connectionId]
+        if (next == null || next.email != previous.email || next.linkedAt != previous.linkedAt) previous.connectionId else null
+    }
+}
+
 interface InboxCachePersistence {
     fun loadAccounts(): List<GoogleMailAccount>
     fun saveAccounts(accounts: List<GoogleMailAccount>)
@@ -78,6 +88,10 @@ class InMemoryInboxCachePersistence : InboxCachePersistence {
     override fun loadAccounts(): List<GoogleMailAccount> = accounts
 
     override fun saveAccounts(accounts: List<GoogleMailAccount>) {
+        for (grant in retiredGrants(this.accounts, accounts)) {
+            folderCache.keys.removeAll { it.startsWith("$grant/") }
+            bodyCache.keys.removeAll { it.startsWith("$grant/") }
+        }
         this.accounts = accounts
     }
 
@@ -107,12 +121,26 @@ class InMemoryInboxCachePersistence : InboxCachePersistence {
     }
 }
 
-class AlphaInboxCacheDatabase(context: Context, session: ResidentSession) : SQLiteOpenHelper(
-    context.applicationContext,
-    "${session.ownerScope}_${InboxCacheSchema.DB_NAME}",
-    null,
-    InboxCacheSchema.DB_VERSION,
+class AlphaInboxCacheDatabase private constructor(context: Context, name: String) : SQLiteOpenHelper(
+    context.applicationContext, name, null, InboxCacheSchema.DB_VERSION,
 ) {
+    constructor(context: Context, session: ResidentSession) : this(context, "${session.ownerScope}_${InboxCacheSchema.DB_NAME}")
+
+    companion object {
+        internal fun forget(context: Context, request: MailRevocation) {
+            val name = "${request.owner}_${InboxCacheSchema.DB_NAME}"
+            if (!context.getDatabasePath(name).exists()) return
+            AlphaInboxCacheDatabase(context, name).use { helper ->
+                val store = SqliteInboxCachePersistence(helper)
+                helper.writableDatabase.transaction {
+                    val before = store.loadAccounts()
+                    val kept = before.filterNot { request.matches(it.connectionId, it.linkedAt, it.email) }
+                    if (kept.size != before.size) store.saveAccounts(kept)
+                }
+            }
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(InboxCacheSchema.CREATE_ACCOUNTS_SQL)
         db.execSQL(InboxCacheSchema.CREATE_MESSAGES_SQL)
@@ -163,6 +191,10 @@ class SqliteInboxCachePersistence(
     override fun saveAccounts(accounts: List<GoogleMailAccount>) {
         val db = dbHelper.writableDatabase
         db.transaction {
+            for (grant in retiredGrants(loadAccounts(), accounts)) {
+                db.delete(InboxCacheSchema.TABLE_MESSAGES, "account_id=?", arrayOf(grant))
+                db.delete(InboxCacheSchema.TABLE_BODIES, "account_id=?", arrayOf(grant))
+            }
             db.delete(InboxCacheSchema.TABLE_ACCOUNTS, null, null)
             for (acc in accounts) {
                 val cv = ContentValues().apply {

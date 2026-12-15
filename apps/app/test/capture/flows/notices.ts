@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
+import { launch } from "../steps.ts";
 import { pull } from "./home.ts";
 import { away, homeOf, steady } from "./shell.ts";
 
@@ -146,6 +147,18 @@ async function settingsRow(page: Page, title: string) {
   await row.click();
 }
 
+const undoOf = (page: Page) => page.getByRole("button", { name: "Undo", exact: true }).filter({ visible: true }).first();
+
+/** A note keeps its Undo when the owner leaves the app. */
+async function deleteNote(page: Page, title: string) {
+  await page.getByRole("button", { name: "Notes options" }).filter({ visible: true }).first().click();
+  await page.getByRole("menuitem", { name: "Select" }).last().click();
+  await page.getByRole("button", { name: `Select ${title}` }).or(page.getByRole("checkbox", { name: `Select ${title}` })).first().click();
+  await page.getByRole("button", { name: "Delete selected notes" }).click();
+  await page.getByRole("alertdialog").or(page.getByRole("dialog")).getByRole("button", { name: "Delete", exact: true }).click();
+  await undoOf(page).waitFor();
+}
+
 async function copySharedNote(page: Page, afterMenu?: () => Promise<void>) {
   const enclave = page.getByRole("button", { name: /Enclave launch/ }).first();
   const row = await enclave.boundingBox();
@@ -165,15 +178,21 @@ export const notices: AreaFlows = {
       id: "toast",
       title: "A toast stays long enough to read, then goes",
       stories: ['spec/app/notices/toasts.md, "Story: Read a toast before it goes"'],
-      phone: () => {
-        localStorage.setItem("alpha.home.tiles", "{not a record");
-      },
       async run({ page, shot }) {
-        await toastOf(page).waitFor();
+        await page.clock.install();
+        await page.evaluate(() => localStorage.setItem("alpha.home.tiles", "{not a record"));
+        await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 5_000);
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 180_000 });
+        const warning = toastOf(page).filter({ hasText: "Couldn't read your saved Home" });
+        for (let step = 0; step < 120 && !(await warning.isVisible()); step += 1) await page.clock.runFor(50);
+        await warning.waitFor();
+        await homeOf(page).first().waitFor();
         await shot("a toast as Home starts");
-        await page.waitForTimeout(300);
+        await page.clock.runFor(300);
+        await warning.waitFor();
         await shot("a moment later");
-        await page.waitForTimeout(5700);
+        await page.clock.runFor(5700);
+        await warning.waitFor({ state: "hidden" });
         await shot("gone once its time is up");
       },
     },
@@ -223,18 +242,10 @@ export const notices: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, open, press } = capture;
-        const undo = page.getByRole("button", { name: "Undo" }).filter({ visible: true });
-        const deleteNote = async (title: string) => {
-          await page.getByRole("button", { name: "Notes options" }).filter({ visible: true }).first().click();
-          await page.getByRole("menuitem", { name: "Select" }).last().click();
-          await page.getByRole("button", { name: `Select ${title}` }).or(page.getByRole("checkbox", { name: `Select ${title}` })).first().click();
-          await page.getByRole("button", { name: "Delete selected notes" }).click();
-          await page.getByRole("alertdialog").or(page.getByRole("dialog")).getByRole("button", { name: "Delete", exact: true }).click();
-          await undo.first().waitFor();
-        };
+        const undo = undoOf(page);
         await open("Notes");
         await page.getByRole("button", { name: /Groceries/ }).first().waitFor();
-        await deleteNote("Groceries");
+        await deleteNote(page, "Groceries");
         await shot("Groceries deleted: its Undo shows");
         await press("home");
         await open("Calendar");
@@ -242,20 +253,20 @@ export const notices: AreaFlows = {
         await deleteEvent(page, /Design review/, true);
         await page.waitForTimeout(1000);
         await shot("Design review deleted too: its Undo waits behind the note's, which still shows");
-        await undo.first().click();
+        await undo.click();
         await toastOf(page).filter({ hasText: "Design review deleted" }).first().waitFor();
         await page.waitForTimeout(600);
         await shot("the note's Undo tapped: the event's Undo, which waited, shows");
-        await undo.first().click();
+        await undo.click();
         await page.waitForTimeout(1500);
         await shot("tapped in turn: Design review is back, nothing left to show");
         await press("home");
         await open("Notes");
         await page.waitForTimeout(1500);
-        await deleteNote("Enclave launch");
+        await deleteNote(page, "Enclave launch");
         await shot("Enclave launch deleted: Undo for a minute, as Android asks");
         const began = Date.now();
-        await undo.first().waitFor({ state: "hidden", timeout: 150_000 });
+        await undo.waitFor({ state: "hidden", timeout: 150_000 });
         await page.waitForTimeout(600);
         await shot(`${String(Math.round((Date.now() - began) / 1000))} seconds on: it can no longer be undone, its Undo withdrawn`);
       },
@@ -569,15 +580,15 @@ export const notices: AreaFlows = {
       title: "Add a reminder of my own in the Reminders app",
       stories: ['spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"'],
       async run({ page, shot }) {
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await page.getByRole("dialog", { name: "Apps" }).getByRole("button", { name: /Reminders/ }).first().click();
+        await launch(page, "Reminders");
         await page.getByRole("button", { name: "New reminder" }).first().waitFor();
         await shot("no reminders yet");
         await page.getByRole("button", { name: "New reminder" }).first().click();
-        await page.getByRole("textbox", { name: "Title" }).fill("Water the plants");
+        const form = page.getByRole("group", { name: "New reminder" });
+        await form.getByLabel("Title").fill("Water the plants");
         await shot("a new reminder");
-        await page.getByRole("button", { name: "Save" }).click();
-        await page.waitForTimeout(1500);
+        await form.getByRole("button", { name: "Save" }).click();
+        await page.getByRole("region", { name: "Smart lists" }).waitFor();
         await shot("Water the plants saved");
       },
     },
@@ -608,8 +619,7 @@ export const notices: AreaFlows = {
         await banner.getByRole("button", { name: "10m" }).click();
         await banner.waitFor({ state: "hidden" });
         await shot("snoozed ten minutes");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await page.getByRole("dialog", { name: "Apps" }).getByRole("button", { name: /Reminders/ }).first().click();
+        await launch(page, "Reminders");
         await page.getByRole("button", { name: "New reminder" }).first().waitFor();
         await page.waitForTimeout(1000);
         await shot("the agent's reminders listed");
@@ -622,9 +632,8 @@ export const notices: AreaFlows = {
         await restart(capture);
         await page.waitForTimeout(1500);
         await shot("after a restart Home again");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await page.getByRole("dialog", { name: "Apps" }).getByRole("button", { name: /Reminders/ }).first().click();
-        await page.waitForTimeout(2000);
+        await launch(page, "Reminders");
+        await page.getByRole("region", { name: "Smart lists" }).waitFor();
         await shot("after a restart: the one set in chat, the rest picked up");
       },
     },
@@ -658,7 +667,7 @@ export const notices: AreaFlows = {
     },
     {
       id: "toast-queue",
-      title: "A toast waits behind an Undo, then shows; a toast held while I read it",
+      title: "A toast waits behind Undo, then I hold the confirmation while I read it",
       stories: [
         'spec/app/notices/toasts.md, "Story: Keep an Undo in reach"',
         'spec/app/notices/toasts.md, "Story: Read a toast before it goes"',
@@ -666,30 +675,30 @@ export const notices: AreaFlows = {
       phone: (world) => {
         world.settings.timeoutScalePercent = 600;
       },
-      async run({ page, shot, open, press }) {
-        await open("Calendar");
-        await page.waitForTimeout(2000);
-        await deleteEvent(page, /Design review/, true);
-        await page.getByRole("button", { name: "Undo" }).waitFor();
-        await press("home");
-        await homeOf(page).first().waitFor();
+      async run({ page, shot, open }) {
         await open("Notes");
+        await deleteNote(page, "Groceries");
         const enclave = page.getByRole("button", { name: /Enclave launch/ }).first();
         await enclave.waitFor();
-        await shot("Calendar's Undo toast over the first row of Notes");
+        await shot("Groceries' Undo toast over the first row of Notes");
         await copySharedNote(page, () => shot("the Undo toast over the note's menu, on its Share"));
         await page.waitForTimeout(600);
-        await shot("Copied waits behind Calendar's Undo");
-        await page.getByRole("button", { name: "Undo" }).click();
-        await page.waitForTimeout(800);
-        await shot("Undo tapped: the waiting toast shows");
-        const card = toastOf(page);
+        await undoOf(page).waitFor();
+        await shot("Copied waits behind the note's Undo");
+        await undoOf(page).click();
+        const card = toastOf(page).getByText("Restored 1 note.", { exact: true });
         await card.waitFor();
+        await page.mouse.move(195, 500);
         await card.hover();
+        await page.mouse.down();
+        await shot("Undo restored the note and its confirmation replaced Copied");
         await page.waitForTimeout(16_000);
+        if (!(await card.isVisible())) throw new Error("The held toast expired");
         await shot("held under my finger sixteen seconds on, past its eleven");
+        await page.mouse.up();
         await page.mouse.move(195, 500);
         await page.waitForTimeout(3000);
+        if (!(await card.isVisible())) throw new Error("The released toast did not restart its timer");
         await shot("let go three seconds ago: its whole time has started again");
         await card.waitFor({ state: "hidden", timeout: 60_000 });
         await shot("its time up: gone");
@@ -769,27 +778,27 @@ export const notices: AreaFlows = {
       phone: (world) => {
         localStorage.setItem("alpha.home.tiles", JSON.stringify({ version: 1, tiles: [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Calendar" }, { tag: "Installed", app: "org.fixture.clock/org.fixture.clock.Main" }] }));
         world.launcher.refusing.set("org.fixture.clock", "disabled");
-        world.settings.timeoutScalePercent = 600;
+        world.settings.timeoutScalePercent = 300;
       },
       async run({ page, shot, open, press }) {
-        await open("Calendar");
-        await page.waitForTimeout(2000);
-        await deleteEvent(page, /Design review/, true);
-        const undo = page.getByRole("button", { name: "Undo" });
-        await undo.waitFor();
+        await open("Notes");
+        await deleteNote(page, "Groceries");
+        const undo = undoOf(page);
         await press("home");
         await homeOf(page).first().waitFor();
         await page.locator('[data-home-tile="app:org.fixture.clock/org.fixture.clock.Main"]').click();
         await page.waitForTimeout(1200);
-        await shot("Clock refused: its toast waits behind Calendar's Undo");
+        await undo.waitFor();
+        await shot("Clock refused: its toast waits behind the note's Undo");
         await open("Notes");
         await copySharedNote(page);
         await page.waitForTimeout(800);
+        await undo.waitFor();
         await shot("Copied waits too, in Clock's place");
-        await undo.click();
-        await toastOf(page).waitFor();
-        await page.waitForTimeout(500);
-        await shot("Undo tapped: only Copied shows");
+        await page.mouse.move(195, 500);
+        await undo.waitFor({ state: "hidden", timeout: 60_000 });
+        await toastOf(page).getByText("Note text copied.", { exact: true }).waitFor();
+        await shot("Undo expired and only Copied shows");
         await toastOf(page).waitFor({ state: "hidden", timeout: 60_000 });
         await page.waitForTimeout(1500);
         await shot("its time up: Clock's toast never shows");

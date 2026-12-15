@@ -1,4 +1,4 @@
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { InboxFolderBarProps } from "./InboxFolderBar.tsx";
 
@@ -26,6 +26,8 @@ export const meta: ComponentMeta<InboxFolderBarProps> = {
       await expect(page.getByRole("menuitemradio", { name: "Spam" })).toHaveAttribute("aria-disabled", "true");
       await expect(page.getByRole("menuitemradio", { name: "Trash" })).toHaveAttribute("aria-disabled", "true");
       await expect(onChoose.mock.calls.length).toBe(0);
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(canvasElement.ownerDocument.querySelector("[data-aria-hidden]")).toBeNull());
     },
   },
 };

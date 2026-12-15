@@ -11,6 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONException
+import org.json.JSONObject
 
 /** Request over an existing authenticated binding. The caller owns its lifecycle and session checks. */
 suspend fun BrokerRequestFrame.requestPlatformCloud(
@@ -57,7 +59,22 @@ internal suspend fun BrokerRequestFrame.exchangeCloudFrame(
                             return
                         }
                         if (bodyFd != null) result.invokeOnCompletion { PfdStreams.closeQuietly(bodyFd) }
-                        result.complete(decodeResponse(callId, status, inlineBody, bodyFd, maxBytes))
+                        val reply = decodeResponse(callId, status, inlineBody, bodyFd, maxBytes)
+                        val headers = if (reply != null && headersJson != null) {
+                            try {
+                                JSONObject(headersJson)
+                            } catch (_: JSONException) {
+                                null
+                            }
+                        } else null
+                        // Core supplies Retry-After as retryAfter on HTTP refusals, and contentType/cacheControl on binary replies.
+                        val wait = if (reply != null && !reply.isSuccess) headers?.opt("retryAfter") as? String else null
+                        val contentType = if (reply != null && reply.isSuccess && expectsBinary) headers?.opt("contentType") as? String else null
+                        val cacheControl = if (reply != null && reply.isSuccess && expectsBinary) headers?.opt("cacheControl") as? String else null
+                        result.complete(
+                            if (wait == null && contentType == null && cacheControl == null) reply
+                            else reply?.copy(retryAfter = wait, contentType = contentType, cacheControl = cacheControl),
+                        )
                     }
 
                     override fun onError(callId: String?, failureCode: String?, message: String?) {

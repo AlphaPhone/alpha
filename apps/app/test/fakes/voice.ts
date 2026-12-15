@@ -520,7 +520,7 @@ export function elizaSignIn(voice: VoiceScene, account: { signedIn: boolean }, l
         return Promise.resolve({ request: lease.asked, attempt: lease.asked, verdict: "signed-in-as", credentialId: voice.credentialId, google: "not-requested" });
       },
       signOut(options) {
-        if ("expectedCredentialId" in options && options.expectedCredentialId !== voice.credentialId) return Promise.reject(rejection("wrong-account"));
+        if (!account.signedIn || !("expectedCredentialId" in options) || options.expectedCredentialId !== voice.credentialId) return Promise.reject(rejection("wrong-account"));
         account.signedIn = false;
         lease.held = false;
         return Promise.resolve({ account: { signedIn: false } });

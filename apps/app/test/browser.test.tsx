@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Tabs } from "../gen/app__browser.effect.vibe";
+import { Machine as Autofill, offerOf } from "../gen/app__browser__autofill.effect.vibe";
 import { Machine as Page } from "../gen/app__browser__address.effect.vibe";
 import { verdict } from "../gen/app__browser__address.ts";
 import { Machine as Library } from "../gen/app__browser__library.effect.vibe";
@@ -31,7 +32,7 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, pick, press, pressOnTop, readInboxFirst, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
 import { publish } from "./fakes/platform.ts";
@@ -1706,5 +1707,60 @@ describe("The Browser on a phone", () => {
     await runtime.runPromise(reviewPage(selectedTab(runtime), "Ask"));
     await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
     expect(document.body.textContent).not.toContain("Page reading unavailable");
+  });
+
+  it(`Offers a boolean-only login autofill pill on committed HTTPS normal tabs and hides it on dismiss or private tabs (spec/app/browser/autofill.md, "Story: Offer saved login autofill on a committed HTTPS site")`, async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.settings.matchedLoginOrigins.push("https://news.example");
+    vi.stubGlobal("indexedDB", memoryIndexedDB());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const { alpha } = await open(world, only("home", "view:Browser", "view:Settings"));
+    await until(alpha, home.runtime(alpha), Home, (h) => h.tiles.load.status === "Loaded");
+    const runtime = browser.runtime(alpha);
+    await press("Browser");
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    world.settings.beforeLoginMatch = async () => {
+      waiting.resolve();
+      await release.promise;
+    };
+    try {
+      await goSecure(alpha, runtime, "https://news.example/on-device-agents", "normal");
+      await waiting.promise;
+      await seen(false);
+      await until(alpha, runtime, Autofill, (s) => !s.uncovered && !s.probing && s.origin === "");
+      world.settings.matchedLoginOrigins.length = 0;
+      world.settings.beforeLoginMatch = undefined;
+      await seen(true);
+      await until(alpha, runtime, Autofill, (s) => !!s.httpsDocument && !s.probing && !s.matched);
+    } finally { release.resolve(); }
+    expect(button(/Fill news\.example login/)).toBeUndefined();
+    world.settings.matchedLoginOrigins.push("https://news.example");
+    const tab = selectedTab(runtime);
+    await drawn(() => world.browser.navigateFromPage?.(`tab${tab}`, "https://news.example/another"));
+    await until(alpha, runtime, Autofill, (s) => offerOf(s).tag === "OfferLogin");
+    await vi.waitFor(() => expect(button(/Fill news\.example login/)).toBeDefined());
+    const fill = button(/Fill news\.example login/);
+    if (!fill) throw new Error("Missing login offer");
+    expect(isScreenTargetProtected(fill)).toBe(true);
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+    await until(alpha, runtime, Autofill, (s) => !s.uncovered && !s.matched && !s.probing);
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+    await until(alpha, runtime, Autofill, (s) => offerOf(s).tag === "OfferLogin");
+    await press(/Fill news\.example login/);
+    await until(alpha, alpha.runtime, Settings, (s) => s.page === "BrowserPasswordsPage");
+    await until(alpha, runtime, Autofill, (s) => !s.uncovered && !s.matched && !s.probing);
+    await press("Back to Settings");
+    await hardware("back");
+    await until(alpha, runtime, Autofill, (s) => offerOf(s).tag === "OfferLogin");
+
+    await press("Dismiss login autofill");
+    await until(alpha, runtime, Autofill, (s) => s.dismissed && offerOf(s).tag === "NoOffer");
+    expect(button(/Fill news\.example login/)).toBeUndefined();
+
+    await goSecure(alpha, runtime, "https://news.example/on-device-agents", "private");
+    await until(alpha, runtime, Autofill, (s) => s.privateTab && !s.probing && offerOf(s).tag === "NoOffer");
+    expect(button(/Fill news\.example login/)).toBeUndefined();
   });
 });

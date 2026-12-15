@@ -18,7 +18,7 @@ final class AlphaOverlayMotion {
     static final long DURATION_SHEET_DISMISS_MS = 220L;
     static final long DURATION_SHEET_SETTLE_MS = 260L;
     static final long DURATION_RISE_MS = 460L;
-    static final long SWEEP_DURATION_MS = 1_000L;
+    static final long SWEEP_DURATION_MS = 1_800L;
     static final long BLINK_DURATION_MS = 1_200L;
     static final long BREATHING_RING_DURATION_MS = 1_400L;
 

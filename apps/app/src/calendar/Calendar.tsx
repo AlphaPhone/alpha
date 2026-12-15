@@ -130,7 +130,7 @@ const alerts: ReadonlyArray<{ minutes: number | undefined; label: string }> = [
 
 const saveOff: Readonly<Record<SaveBlock, string>> = {
   SaveAllowed: "", WaitLoading: "Loading…", WaitSaving: "Saving…", OtherAccount: "Wrong account",
-  CheckEvent: "Event changed", AddTitle: "", NoCalendar: "Calendar unavailable", NoAccess: "",
+  CheckEvent: "", AddTitle: "", NoCalendar: "Calendar unavailable", NoAccess: "",
 };
 
 const scopeWriting: Readonly<Record<Exclude<Editor.Scope, "Unchosen">, WritingOccurrences>> = {
@@ -243,8 +243,14 @@ function listWindowOf(anchor: number): { begin: number; end: number } {
 
 const noRows: ReadonlyArray<Row> = [];
 
-function eventOpening(row: Row) {
-  return { type: "openEvent", id: row.id, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" } as const;
+function eventOpening(row: Row, type: "openEvent" | "openFoundEvent" = "openEvent") {
+  return { type, id: row.id, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" } as const;
+}
+
+// spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
+function invitationOpening(row: Row) {
+  const { id, place, video, web } = eventOpening(row);
+  return { type: "openInvitation", id, place, video, web } as const;
 }
 
 /** How a row of the days, the schedule or a search opens, as the view `s` allows it now. */
@@ -254,20 +260,18 @@ function openers(s: View.Calendar, send: (event: View.Event) => Promise<unknown>
       const event = { type: "openReminder", id: row.id } as const;
       return View.enabled(s, event) ? () => void send(event) : undefined;
     }
-    const event = eventOpening(row);
+    const event = eventOpening(row, s.overlay === "Search" || s.layout === "Agenda" ? "openFoundEvent" : "openEvent");
     const day = civilDay(row.begin);
     if (View.enabled(s, event)) return () => void send(event);
-    if (View.enabled(s, { type: "pickDay", day })) return () => void send({ type: "pickDay", day }).then(() => send(event));
+    if (event.type === "openEvent" && View.enabled(s, { type: "pickDay", day })) return () => void send({ type: "pickDay", day }).then(() => send(event));
     return undefined;
   };
-  const openFound = (row: CalendarRow) => ("record" in row ? openRow(row)
-    : (View.enabled(s, { type: "closeOverlay" }) ? () => void send({ type: "closeOverlay" }).then(() => send(eventOpening(row))) : undefined));
   const openColumnRow = (row: CalendarRow, day: number, columns: number) => {
     if ("record" in row || day === s.anchor) return openRow(row);
     const event = { ...eventOpening(row), type: "openColumnEvent", day, columns } as const;
     return View.enabled(s, event) ? () => void runtime.runPromise(openColumn(row.id, day, columns)) : undefined;
   };
-  return { openRow, openFound, openColumnRow };
+  return { openRow, openColumnRow };
 }
 
 /** A time as the timeline's blocks give it: "9:30", without the part of the day. */
@@ -449,44 +453,76 @@ function calendarsOpener(runtime: CalendarProps["runtime"], state: View.Calendar
   };
 }
 
-function phoneDayReadVisit(state: View.Calendar): string | undefined {
-  if (!state.front || state.covered || !View.uncovered(state) || state.open !== 0 || state.reminder !== 0
-    || state.overlay !== "NoOverlay" || state.layout !== "Timeline" || state.writing
-    || state.connected || !allows(state.access) || state.phoneDay !== state.anchor
-    || state.google.status === "Failed" || state.google.status === "Loading") return undefined;
-  return JSON.stringify([drawnCalendar(state), state.wide, state.access, state.hidden, state.phone.ticket, state.phone.status, state.google.ticket, state.google.status]);
+type EventList = "Timeline" | "Agenda" | "Invitations" | { readonly query: string };
+
+function partialPhoneRead(state: View.Calendar, shown: ShownStore): boolean {
+  return allows(state.access) && (state.phoneLimited || shown.partial("Phone"));
+}
+
+function dayReadVisit(state: View.Calendar, list: EventList = "Timeline"): string | undefined {
+  const invitation = list === "Invitations";
+  const displayed = typeof list === "string"
+    ? state.overlay === "NoOverlay" && (invitation ? state.connected && state.layout !== "Agenda" : state.layout === list)
+    : state.overlay === "Search";
+  if (!displayed || !state.front || state.covered || !View.uncovered(state) || state.open !== 0 || state.reminder !== 0 || state.writing) return undefined;
+  if (allows(state.access) ? state.phoneDay !== state.anchor : !invitation) return undefined;
+  if (state.connected && (list === "Timeline" || state.owner <= 0 || !View.eventWindowLoaded(state, false) || state.googleLimited)) return undefined;
+  if (state.google.status === "Failed" || state.google.status === "Loading") return undefined;
+  return JSON.stringify([drawnCalendar(state), state.overlay, state.wide, state.access, state.hidden, state.phone.ticket, state.phone.status,
+    state.connected, state.google.ticket, state.google.status]);
 }
 
 const calendarEventLayer = "calendar-event-detail";
-const calendarTimeline = "[data-alpha-calendar-phone-read][data-screen-scrollport]";
+const calendarEventList = "[data-alpha-calendar-phone-read][data-screen-scrollport]";
 const maxEventPosition = 999_999_999;
 
 function openedEventVisit(state: View.Calendar, row: Row): string {
   return JSON.stringify([state.owner, row.source, row.id, row.revision, state.inspection.ticket]);
 }
 
-interface TimelineEventSource {
+interface EventSource {
   readonly runtime: CalendarProps["runtime"];
   readonly shown: ShownStore;
   readonly visit: string;
   readonly revision: number;
   readonly standalone: boolean;
+  readonly list: EventList;
 }
 
-function captureTimelineEvent(source: TimelineEventSource, button: HTMLButtonElement, row: Row, position: number) {
-  const { runtime, shown, visit, revision } = source;
+function useEventSource(runtime: CalendarProps["runtime"], state: View.Calendar | undefined, list: EventList | undefined) {
+  const shown = useShown(runtime);
+  const revision = shown.snapshot();
+  const standalone = useStandaloneAppSurface();
+  const confirmed = useStore(useMemo(() => runtime.runSync(OwnerReady).confirmed, [runtime]));
+  const visit = state && list && (!allows(state.access) || state.phone.status === "Loaded") && !partialPhoneRead(state, shown)
+    && (!state.connected || (state.owner === confirmed && !shown.partial("Google"))) ? dayReadVisit(state, list) : undefined;
+  return useMemo(() => visit === undefined || list === undefined ? undefined
+    : { runtime, shown, visit, revision, standalone, list }, [runtime, shown, visit, revision, standalone, list]);
+}
+
+// spec/app/calendar/index.md, "Schedule and Search open an event in the loaded window without changing the selected day"; spec/app/calendar/index.md, "Opening an invitation over the days keeps the selected day and leaves the answer to the owner"
+function captureEvent(source: EventSource, button: HTMLButtonElement, row: Row, position: number) {
+  const { runtime, shown, visit, revision, list } = source;
   const root = button.closest(calendarRoot);
-  const timeline = button.closest(calendarTimeline);
-  if (!root || !timeline) return undefined;
-  const opening = eventOpening(row);
+  const invitation = list === "Invitations";
+  const rows = button.closest(invitation ? "[data-alpha-calendar-invites]" : calendarEventList);
+  const card = button.closest("[data-alpha-thin-row]");
+  if (!root || !rows || !card) return undefined;
+  const input = root.querySelector<HTMLInputElement>("[role='search'] input");
+  const confirmed = runtime.runSync(OwnerReady).confirmed;
+  const opening = invitation ? invitationOpening(row) : eventOpening(row, list === "Timeline" ? "openEvent" : "openFoundEvent");
   const read = () => runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
-  const guard = (live: View.Calendar) => phoneDayReadVisit(live) === visit && shown.snapshot() === revision
-    && shown.find(row.id) === row && timeline.getAttribute("data-alpha-calendar-phone-read") === visit
-    && root.contains(timeline) && !button.disabled && !isScreenTargetProtected(button)
-    && thinScreenRowAt(timeline, button, position) && View.enabled(live, opening);
+  const guard = (live: View.Calendar) => dayReadVisit(live, list) === visit && !partialPhoneRead(live, shown)
+    && (!live.connected || confirmed.get() === live.owner) && shown.snapshot() === revision && shown.find(row.id) === row
+    && shown.visible(live.hidden, allows(live.access), live.connected).includes(row) && screenControlVisit(button) === source
+    && root.getAttribute("data-alpha-thin-layer") === (typeof list === "string" ? "calendar-day" : "calendar-search")
+    && (typeof list === "string" || (input !== null && root.contains(input) && input.value === list.query && !isScreenTargetProtected(input)))
+    && rows.getAttribute(invitation ? "data-alpha-calendar-invites" : "data-alpha-calendar-phone-read") === visit && root.contains(rows) && !button.disabled
+    && !isScreenTargetProtected(button) && card.contains(button) && thinScreenRowAt(rows, card, position)
+    && (!invitation || screenFullyVisible(button)) && View.enabled(live, opening);
   const before = read();
   if (!guard(before)) return undefined;
-  const expected = View.openEvent(before, row.id, opening.place, opening.video, opening.local, opening.web).state;
+  const expected = View.step(before, opening).state;
   const ready = openedEventVisit(expected, row);
   let accepted = false;
   return {
@@ -500,42 +536,51 @@ function captureTimelineEvent(source: TimelineEventSource, button: HTMLButtonEle
       return accepted && root.contains(detail) && detail.getAttribute("data-alpha-thin-layer") === calendarEventLayer
         && detail.getAttribute("data-alpha-thin-ready") === ready && openedEventVisit(after, row) === ready
         && after.front && !after.covered && View.uncovered(after) && after.detail === "Showing"
-        && after.open === row.id && after.local && allows(after.access) && shown.find(row.id) === row
+        && after.overlay === "NoOverlay" && drawnCalendar(after) === drawnCalendar(expected)
+        && after.phone.ticket === before.phone.ticket && after.google.ticket === before.google.ticket
+        && after.connected === before.connected && (!after.connected || confirmed.get() === after.owner)
+        && after.open === row.id && shown.find(row.id) === row
+        && (invitation ? !after.local && shown.snapshot() === revision && after.access === before.access && after.hidden === before.hidden
+          : after.local && allows(after.access))
         && title !== null && title.textContent === (row.title || "Untitled event") && screenFullyVisible(title);
     },
     root,
   };
 }
 
-const timelineEventPresses = new WeakMap<HTMLButtonElement, () => Promise<boolean>>();
+const eventPresses = new WeakMap<HTMLButtonElement, () => Promise<boolean>>();
 
-function timelineEventControl(
-  source: TimelineEventSource, row: CalendarRow, position: number, ownerOpen: (() => void) | undefined,
+function eventControl(
+  source: EventSource, row: CalendarRow, position: number, ownerOpen: (() => void) | undefined,
 ): CalendarBlock["screen"] {
-  if (!ownerOpen || "record" in row || row.source !== "Phone" || row.recurring || row.answer !== "NotInvited"
-    || position >= maxEventPosition) return undefined;
+  if (!ownerOpen || "record" in row || position >= maxEventPosition) return undefined;
+  const invitation = source.list === "Invitations";
+  if (invitation ? row.source !== "Google" || row.answer !== "AnswerAwaited"
+    : row.source !== "Phone" || row.recurring || row.answer !== "NotInvited") return undefined;
   return {
-    label: `Open event in position ${position + 1}`,
+    label: `Open ${invitation ? "invitation" : "event"} in position ${position + 1}`,
     destination: calendarEventLayer,
     bind(button) {
       if (button === null) return undefined;
-      if (!source.standalone) return bindScreenControlVisit(button, row);
-      return thinScreenDestination(button, () => {
-        const capture = captureTimelineEvent(source, button, row, position);
+      const unbind = bindScreenControlVisit(button, source);
+      if (!source.standalone) return unbind;
+      const clear = thinScreenDestination(button, () => {
+        const capture = captureEvent(source, button, row, position);
         if (capture === undefined) return undefined;
-        timelineEventPresses.set(button, () => capture.open());
+        eventPresses.set(button, () => capture.open());
         return (anchor) => capture.arrived(anchor);
-      }, JSON.stringify([source.visit, source.revision, position, row.id, row.revision]));
+      }, source);
+      return () => { unbind(); clear(); eventPresses.delete(button); };
     },
     press({ currentTarget: button }) {
-      const thinOpen = timelineEventPresses.get(button);
+      const thinOpen = eventPresses.get(button);
       if (thinOpen !== undefined) {
-        timelineEventPresses.delete(button);
+        eventPresses.delete(button);
         void thinOpen();
         return;
       }
       if (claimScreenPress(button, async () => {
-        const capture = captureTimelineEvent(source, button, row, position);
+        const capture = captureEvent(source, button, row, position);
         if (capture === undefined || !await capture.open()) return false;
         return () => {
           const front = seeScreen(button.ownerDocument)?.root;
@@ -626,7 +671,8 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const send = (event: View.Event) => () => void view.send(event);
   const open = s.open === 0 ? undefined : shown.find(s.open);
   const cut = s.connected && (s.googleLimited || shown.partial("Google"));
-  const free = dayEmptiness(!cut, allows(s.access) && s.phoneLimited, View.empty(s)) === "DayFree";
+  const phoneCut = partialPhoneRead(s, shown);
+  const free = dayEmptiness(!cut, phoneCut, View.empty(s)) === "DayFree";
   // spec/app/calendar/presentation.md, "Story: Know what to do when Calendar cannot read"
   const disconnected = s.owner === 0 && !shown.present() && statusAction(s.connected, false) === "OfferSettings"
     && visible.length === 0 && dayReminders === 0;
@@ -645,7 +691,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   const { key: calendarsKey, ...calendarsControl } = calendarsOpener(runtime, s, undefined, () =>
     s.overlay === "CalendarsSheet" ? Promise.resolve() : view.send({ type: "openCalendars" }));
   const refresh = { type: "refresh" } as const;
-  const retryVisit = thinDays && !largeAgenda && s.phone.status === "Failed" ? phoneDayReadVisit(s) : undefined;
+  const retryVisit = thinDays && !largeAgenda && s.phone.status === "Failed" ? dayReadVisit(s) : undefined;
   const retryDay = () => {
     const current = retryGuardRef.current;
     retryGuardRef.current = undefined;
@@ -658,18 +704,18 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
       const notice = button.closest("[role='status']");
       const timeline = root?.querySelector("[data-alpha-calendar-phone-read]");
       if (!root || !notice || !timeline) return undefined;
-      const current = (latest: View.Calendar) => phoneDayReadVisit(latest) === retryVisit && root.contains(button)
+      const current = (latest: View.Calendar) => dayReadVisit(latest) === retryVisit && root.contains(button)
         && timeline.getAttribute("data-alpha-calendar-phone-read") === retryVisit;
       const read = () => runtime.runSync(Effect.flatMap(CalendarMachine, (machine) => machine.get()));
       const before = read();
       if (!current(before) || !View.canRefresh(before)) return undefined;
       const asked = View.refresh(before).state;
-      const expected = phoneDayReadVisit(View.phoneAnswered(asked, asked.phone.ticket, true, 0, false));
+      const expected = dayReadVisit(View.phoneAnswered(asked, asked.phone.ticket, true, 0, false));
       if (expected === undefined) return undefined;
       retryGuardRef.current = current;
       return (arrived) => arrived === root && !notice.isConnected
         && root.querySelector("[data-alpha-calendar-phone-read]") === timeline
-        && timeline.getAttribute("data-alpha-calendar-phone-read") === expected && phoneDayReadVisit(read()) === expected;
+        && timeline.getAttribute("data-alpha-calendar-phone-read") === expected && dayReadVisit(read()) === expected;
     }, retryVisit, "read");
   };
   const page = (
@@ -707,7 +753,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
             <Settings aria-hidden className="size-4.5" />Not connected
           </button>
         ) : null}
-        {s.phoneLimited ? <CalendarNotice tone="caution">Partial phone events</CalendarNotice> : null}
+        {phoneCut ? <CalendarNotice tone="caution">Partial phone events</CalendarNotice> : null}
         {cut ? <CalendarNotice tone="caution">Partial Google events</CalendarNotice> : null}
         {s.phone.status === "Failed" || s.google.status === "Failed" ? (
           <CalendarNotice tone="caution" actions={view.can(refresh) ? (
@@ -727,7 +773,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
       {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} dateButton={dateButtonRef} /> : null}
       <Calendars runtime={runtime} dateButton={dateButtonRef} />
       {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
-      {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder}
+      {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder} inert={editor?.shown === true}
         returnDay={s.front && s.overlay === "NoOverlay" && !s.review && !editor?.shown ? returnDay : undefined} /> : null}
       {editor?.shown ? <Form key={editor.formKey} runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
       {s.front ? <DeleteReview runtime={runtime} /> : null}
@@ -750,8 +796,8 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   thinDays: boolean;
 }) {
   const { state: s, send: sendView } = useView(runtime);
-  const shown = useMemo(() => runtime.runSync(Shown), [runtime]);
-  const standalone = useStandaloneAppSurface();
+  const eventSource = useEventSource(runtime, s, s?.layout === "Agenda" ? "Agenda" : "Timeline");
+  const invitations = useEventSource(runtime, s, thinDays && invites.length > 0 ? "Invitations" : undefined);
   const owner = s?.owner ?? 0;
   const anchor = s?.anchor ?? 0;
   const today = s?.today ?? 0;
@@ -779,9 +825,10 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     const listWindow = listWindowOf(s.anchor);
     return (
       <CalendarList aria-label="Schedule" data-alpha-calendar-layout={s.layout} data-alpha-thin-ready={drawnDay(s)}
+        data-alpha-calendar-phone-read={eventSource?.visit} data-screen-scrollport=""
         className={dockClearance} range={`Through ${monthDayYear.format(listWindow.end - 1)}`}>
         <Days rows={schedule.filter(({ row }) => row.end > agendaFrom && row.begin < listWindow.end)} today={s.today} from={agendaFrom} open={openRow}
-          empty={disconnected ? "Not connected" : "No upcoming events"} />
+          source={eventSource} empty={disconnected ? "Not connected" : "No upcoming events"} />
       </CalendarList>
     );
   }
@@ -817,9 +864,7 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
   const allDay = (columns.length > 0 ? columns : [{ day: s.anchor, rows }]).flatMap(({ day, rows: listed }) =>
     listed.filter((row) => row.allDay).map((row) => ({ day, row })));
   const empty = s.anchor === s.today ? "Nothing scheduled today" : "Free all day";
-  const visit = phoneDayReadVisit(s);
-  const eventSource: TimelineEventSource | undefined = thinDays && columns.length === 0 && visit !== undefined
-    && s.phone.status === "Loaded" && !s.phoneLimited ? { runtime, shown, visit, revision: shown.snapshot(), standalone } : undefined;
+  const visit = dayReadVisit(s);
   const timeline = () => {
     const spans = columns.length > 0 ? columns.map(({ day, rows: listed }) => span(listed, day)) : [span(rows, s.anchor)];
     const hours = axisHours(Math.min(...spans.map((one) => one.first)), Math.max(...spans.map((one) => one.last)));
@@ -829,8 +874,8 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
       className={cn("pt-2", dockClearance)}
       blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed, position) => {
         const drawn = block(placed.row, s.anchor, placed);
-        const screen = eventSource && timelineEventControl(eventSource, placed.row, position, drawn.onOpen);
-        return screen === undefined ? drawn : { ...drawn, screen };
+        const screen = thinDays && eventSource && eventControl(eventSource, placed.row, position, drawn.onOpen);
+        return screen ? { ...drawn, screen } : drawn;
       })}
       now={s.anchor === s.today && columns.length === 0 ? now : undefined}
       empty={disconnected ? dayEmpty("Not connected", true)
@@ -854,8 +899,13 @@ const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, l
     <>
       <CalendarWeekStrip days={week} data-alpha-calendar-layout={s.layout} data-alpha-thin-ready={drawnDay(s)} />
       {invites.length > 0 && !month ? (
-        <div data-alpha-calendar-invites="" className="flex shrink-0 flex-col gap-2 px-4 pb-2">
-          {invites.map((row) => <Invite key={row.id} runtime={runtime} row={row} today={s.today} onOpen={openRow(row)} />)}
+        <div data-alpha-calendar-invites={invitations?.visit ?? ""} className="flex shrink-0 flex-col gap-2 px-4 pb-2">
+          {invites.map((row, position) => {
+            const opening = invitationOpening(row);
+            const onOpen = row.source === "Google" && View.enabled(s, opening) ? send(opening) : openRow(row);
+            return <Invite key={row.id} runtime={runtime} row={row} today={s.today} onOpen={onOpen}
+              screen={invitations && eventControl(invitations, row, position, onOpen)} />;
+          })}
         </div>
       ) : null}
       {allDay.length > 0 && !largeAgenda ? (
@@ -901,14 +951,21 @@ function ColumnBlock({ block, first }: { block: CalendarBlock; first: number }) 
 }
 
 /** Each day's heading and its events, from `from` on; `empty` where there are none. */
-const Days = memo(function Days({ rows, today, from, open, empty }: { rows: ReadonlyArray<OnDays>; today: number; from: number; open: (row: CalendarRow) => (() => void) | undefined; empty: string }) {
+const Days = memo(function Days({ rows, today, from, open, empty, source }: {
+  rows: ReadonlyArray<OnDays>;
+  today: number;
+  from: number;
+  open: (row: CalendarRow) => (() => void) | undefined;
+  empty: string;
+  source: EventSource | undefined;
+}) {
   const fromDay = civilDay(from);
-  const days = new Map<number, CalendarRow[]>();
-  for (const { row, first } of [...rows].sort((a, b) => a.row.begin - b.row.begin)) {
+  const days = new Map<number, { row: CalendarRow; position: number }[]>();
+  for (const [position, { row, first }] of [...rows].sort((a, b) => a.row.begin - b.row.begin).entries()) {
     const day = Math.max(first, fromDay);
     const bucket = days.get(day);
-    if (bucket) bucket.push(row);
-    else days.set(day, [row]);
+    if (bucket) bucket.push({ row, position });
+    else days.set(day, [{ row, position }]);
   }
   if (days.size === 0) {
     return <p className="flex items-center gap-2 text-sm leading-normal text-muted-foreground"><CalendarIcon aria-hidden className="size-4.5 shrink-0" />{empty}</p>;
@@ -916,9 +973,14 @@ const Days = memo(function Days({ rows, today, from, open, empty }: { rows: Read
   return [...days].map(([day, listed]) => (
     <section key={day} className="[contain-intrinsic-size:auto_10rem] [content-visibility:auto] focus-within:[content-visibility:visible]">
       <CalendarListHeading>{day === today ? `Today · ${longDate.format(dateOf(day))}` : day === today + 1 ? `Tomorrow · ${longDate.format(dateOf(day))}` : longDate.format(dateOf(day))}</CalendarListHeading>
-      {listed.map((row) => {
+      {listed.map(({ row, position }) => {
         const onOpen = open(row);
-        return <CalendarAgendaRow key={calendarRowKey(row)} time={listTime(row)} title={row.title || "Untitled event"} where={"record" in row ? undefined : row.place} disabled={!onOpen} onClick={onOpen} />;
+        const screen = source && eventControl(source, row, position, onOpen);
+        return <CalendarAgendaRow key={calendarRowKey(row)} time={listTime(row)} title={row.title || "Untitled event"}
+          where={"record" in row ? undefined : row.place} disabled={!onOpen} onClick={screen?.press ?? onOpen} ref={screen?.bind}
+          data-alpha-thin-row="" data-alpha-thin-control={screen?.destination} data-screen-label={screen?.label}
+          data-screen-withheld={screen ? undefined : ""} data-screen-value-withheld="" data-screen-fully-visible={screen ? "" : undefined}
+          data-screen-press-receipt={screen ? "" : undefined} />;
       })}
     </section>
   ));
@@ -926,7 +988,7 @@ const Days = memo(function Days({ rows, today, from, open, empty }: { rows: Read
 
 // spec/app/calendar/writing.md, "An invitee answers Going or Maybe from the invitation; Decline stays the deletion's decline"
 /** An invitation waiting over the days: decline it, or answer Going. */
-function Invite({ runtime, row, today, onOpen }: CalendarProps & { row: Row; today: number; onOpen?: () => void }) {
+function Invite({ runtime, row, today, onOpen, screen }: CalendarProps & { row: Row; today: number; onOpen?: () => void; screen?: CalendarBlock["screen"] }) {
   const going = useMemo<Editor.Event>(() => ({ type: "respond", id: row.id, revision: row.revision, going: true, offered: goingOffered(row.answer, row.answerable) }), [row.id, row.revision, row.answer, row.answerable]);
   const deleteOne = useMemo<Editor.Event>(() => ({ type: "deleteEvent", id: row.id, revision: row.revision, scope: "ThisOne", repeating: row.recurring }), [row.id, row.revision, row.recurring]);
   const editor = useEditor(runtime, useMemo(() => enabledOf([going, deleteOne]), [going, deleteOne]), shallow);
@@ -938,7 +1000,7 @@ function Invite({ runtime, row, today, onOpen }: CalendarProps & { row: Row; tod
   const declinable = row.cancel === "DeclineInvitation" && row.editable && managedDeleteOffered(row.managed) && held.can(decline) && deletes;
   const onDecline = declinable && onOpen ? () => void held.send(decline).then(() => onOpen?.()) : undefined;
   return (
-    <CalendarInvite initials={initials(organizer?.name ?? row.title)} title={row.title || "Untitled event"}
+    <CalendarInvite screen={screen} initials={initials(organizer?.name ?? row.title)} title={row.title || "Untitled event"}
       when={`${dayName(civilDay(row.begin), today)} · ${row.allDay ? "All day" : hourMinute.format(row.begin)}`} onOpen={onOpen}
       onDecline={onDecline} onAccept={accepts ? () => void editor.send(going) : undefined} />
   );
@@ -1334,20 +1396,23 @@ function Searching({ runtime, rows, from, until, disconnected }: CalendarProps &
   disconnected: boolean;
 }) {
   const { state: s, send } = useView(runtime);
-  const [query, setQuery] = useState("");
-  const asked = useDeferredValue(query);
-  const typed = useMemo(() => searchWords(asked), [asked]);
+  const [search, setSearch] = useState({ query: "" });
+  const asked = useDeferredValue(search);
+  const source = useEventSource(runtime, s, asked === search ? asked : undefined);
+  const typed = useMemo(() => searchWords(asked.query), [asked]);
   const texts = useMemo(() => rows.filter(({ row }) => row.end > from && row.begin < until)
     .map((one) => ({ one, text: "record" in one.row ? `${one.row.title} ${one.row.record.notes}`.toLocaleLowerCase() : searchText(one.row) })), [rows, from, until]);
   const found = useMemo(() => texts.filter(({ text }) => typed.every((word) => text.includes(word))).map(({ one }) => one), [texts, typed]);
-  const open = useMemo(() => (s === undefined ? undefined : openers(s, send, runtime).openFound), [s, send, runtime]);
+  const open = useMemo(() => (s === undefined ? undefined : openers(s, send, runtime).openRow), [s, send, runtime]);
   if (s === undefined || open === undefined) return null;
   return (
     <>
-      <CalendarSearchBar aria-label="Search events" data-alpha-thin-control="" closeLayer="calendar-day" placeholder="Search events" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
+      <CalendarSearchBar aria-label="Search events" data-alpha-thin-control="" data-screen-value-withheld="" closeLayer="calendar-day"
+        placeholder="Search events" autoFocus value={search.query} onChange={(event) => setSearch({ query: event.target.value })}
         onClose={() => void send({ type: "closeOverlay" })} />
-      <CalendarList aria-label="Search results" className={dockClearance} range={`Searching ${monthDayYear.format(from)} – ${monthDayYear.format(until - 1)}`}>
-        <Days rows={found} today={s.today} from={from} open={open} empty={disconnected ? "Not connected" : typed.length > 0 ? "No matching events" : "No events"} />
+      <CalendarList aria-label="Search results" data-alpha-calendar-phone-read={source?.visit} data-screen-scrollport=""
+        className={dockClearance} range={`Searching ${monthDayYear.format(from)} – ${monthDayYear.format(until - 1)}`}>
+        <Days rows={found} today={s.today} from={from} open={open} source={source} empty={disconnected ? "Not connected" : typed.length > 0 ? "No matching events" : "No events"} />
       </CalendarList>
     </>
   );
@@ -1531,6 +1596,8 @@ function FormOptionsCard({
   fields, e, editor, reminder, canEdit, plain, choosesCalendar, choosesRepeat, choosesAlert, offeredRepeats, offeredAlerts,
   repeatDraft, phoneChoice, alertChoice, destinations, destination, change, withExtras, picked,
 }: FormOptionsProps) {
+  const reminderRepeat = fields.reminderRepeat ?? "none";
+  const reminderAlert = fields.reminderAlert === undefined ? 0 : fields.reminderAlert;
   return (
     <CalendarFormCard className="gap-1 py-2 pr-3 pl-4">
       {choosesCalendar ? (
@@ -1541,6 +1608,7 @@ function FormOptionsCard({
                 data-calendar-destination={value} data-alpha-thin-control={value === "Phone" && phoneChoice.ref ? newEventLayer : undefined}
                 ref={value === "Phone" ? phoneChoice.ref : undefined}
                 onClick={() => {
+                  if (reminder && value === "Reminders") return;
                   if (value === "Phone") return phoneChoice.select();
                   if (value !== "Agent") return withExtras({ ...fields, calendar: value });
                   const { alert: _alert, ...rest } = fields;
@@ -1557,8 +1625,8 @@ function FormOptionsCard({
         <CalendarFormRow icon={<Repeat />}>
           <div role="group" aria-label="Repeat" className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
             {reminder ? reminderRepeats.map(({ repeat, label }) => (
-              <CalendarChip key={repeat} label={label} chosen={(fields.reminderRepeat ?? "none") === repeat} disabled={!canEdit}
-                onClick={() => change({ ...fields, reminderRepeat: repeat }, plain)} />
+              <CalendarChip key={repeat} label={label} chosen={reminderRepeat === repeat} disabled={!canEdit}
+                onClick={reminderRepeat === repeat ? undefined : () => change({ ...fields, reminderRepeat: repeat }, plain)} />
             )) : offeredRepeats.map(({ repeat, label }) => {
               const repeating = repeat !== "NoRepeat";
               const chosen = (fields.repeat ?? "NoRepeat") === repeat;
@@ -1587,8 +1655,8 @@ function FormOptionsCard({
       {reminder ? <CalendarFormRow icon={<Bell />}>
         <div className="flex min-w-0 flex-[1_1_0] flex-wrap gap-1.5">
           {reminderAlerts.map(({ minutes, label }) => <CalendarChip key={label} label={label} disabled={!canEdit}
-            chosen={(fields.reminderAlert === undefined ? 0 : fields.reminderAlert) === minutes}
-            onClick={() => change({ ...fields, reminderAlert: minutes }, plain)} />)}
+            chosen={reminderAlert === minutes}
+            onClick={reminderAlert === minutes ? undefined : () => change({ ...fields, reminderAlert: minutes }, plain)} />)}
         </div>
       </CalendarFormRow> : null}
     </CalendarFormCard>
@@ -1671,6 +1739,7 @@ function dayChips(startDay: number, move: ReturnType<typeof moveToDay>, today: n
 const toDay = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? civilDay(new Date(`${value}T12:00`).getTime()) : NaN);
 
 const newEventLayer = "calendar-new-event";
+const editEventLayer = "calendar-edit-event";
 const editorReady = (state: Editor.Editor) => JSON.stringify([state.owner, state.draftId, state.form, state.target, state.revision, state.draft.edits, state.draft.base]);
 
 type RepeatChoice = NonNullable<Fields["repeat"]>;
@@ -1722,6 +1791,7 @@ function drawnTiming(form: Element) {
 type CalendarTimingStep = { readonly press: () => void; readonly thin?: CalendarTimeRowProps["thinEarlier"] };
 type TimingEdit = Extract<Editor.Event, { type: "setTiming" }>;
 type TimingDraft = {
+  readonly layer: typeof newEventLayer | typeof editEventLayer;
   readonly runtime: CalendarProps["runtime"];
   readonly day: number;
   readonly ready: string;
@@ -1729,15 +1799,21 @@ type TimingDraft = {
   readonly targetDay?: number;
 };
 
-function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready, fields, targetDay }: TimingDraft, edit: TimingEdit) {
+function editableEventTiming(e: Editor.Editor, fields: Fields, owner: Editor.Editor["owner"], locked: boolean) {
+  return fields.calendar !== "Reminders" && !fields.allDay && !locked && !e.extras && !e.unreadable
+    && e.owner === owner && e.banner === "NoBanner";
+}
+
+function bindTimingStep(button: HTMLButtonElement | null, { layer, runtime, day, ready, fields, targetDay }: TimingDraft, edit: TimingEdit) {
   if (!button) return undefined;
   const readEditor = () => runtime.runSync(Effect.flatMap(EditorMachine, (machine) => machine.get()));
   return thinScreenDestination(button, () => {
-    const form = button.closest(`[data-alpha-thin-layer='${newEventLayer}']`);
+    const form = button.closest(`[data-alpha-thin-layer='${layer}']`);
     const drawn = form && drawnTiming(form);
     const before = readEditor();
     if (!form || !drawn || form.getAttribute("data-alpha-thin-ready") !== ready || !drawn(fields)
       || editorReady(before) !== ready || before.day !== day || before.allDay || before.extras || before.unreadable
+      || (layer === editEventLayer ? before.form !== "EditEvent" || before.repeats : before.form !== "NewEvent")
       || before.banner !== "NoBanner" || !Editor.enabled(before, edit)) return undefined;
     if (targetDay !== undefined) {
       const moved = shiftDays(fields.begin, targetDay - civilDay(fields.begin));
@@ -1755,7 +1831,7 @@ function bindTimingStep(button: HTMLButtonElement | null, { runtime, day, ready,
 
 function timingStep(edit: TimingEdit, press: () => void, draft?: TimingDraft): CalendarTimingStep {
   if (draft === undefined) return { press };
-  return { press, thin: { layer: newEventLayer, ref: (button) => bindTimingStep(button, draft, edit) } };
+  return { press, thin: { layer: draft.layer, ref: (button) => bindTimingStep(button, draft, edit) } };
 }
 
 function FormTimingCard({
@@ -1777,12 +1853,12 @@ function FormTimingCard({
     <CalendarFormCard className="py-1 pr-2 pl-4">
       {!showsTime ? null : (
         <>
-          <CalendarTimeRow caption={reminder ? "Time" : "Start"} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)} thinField={thin}
+          <CalendarTimeRow caption={reminder ? "Time" : "Start"} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)} disabled={!canEdit} thinField={thin}
             onChange={(value) => setWall(startDay, value, (begin) => retime(begin, begin + length))}
             earlierLabel="Start earlier" laterLabel="Start later" onEarlier={earlier?.press} onLater={later?.press}
             thinEarlier={earlier?.thin} thinLater={later?.thin} />
           {reminder ? null : (
-            <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)} thinField={thin}
+            <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)} disabled={!canEdit} thinField={thin}
               onChange={(value) => setWall(endDay, value, (end) => retime(fields.begin, end))}
               earlierLabel="End earlier" laterLabel="End later" onEarlier={endEarlier?.press} onLater={endLater?.press}
               thinEarlier={endEarlier?.thin} thinLater={endLater?.thin} />
@@ -1884,8 +1960,15 @@ function buildCalendarLocalChoice({
 }
 
 // spec/app/calendar/editor.md, "When the phone cannot keep the draft, a banner says so and Retry keeps it again"; spec/app/calendar/editor.md, "When another copy replaced the kept draft, the owner keeps theirs or takes the other"
-function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: Editor.Editor | undefined, viewOwner: number) {
-  const [fields, setFields] = useState<Fields>(() => runtime.runSync(kept(day, state?.owner ?? 0, state?.draftId)));
+// spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"
+function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: Editor.Editor | undefined, viewOwner: number, shown: ShownStore) {
+  const [held, setHeld] = useState(() => ({
+    fields: runtime.runSync(kept(day, state?.owner ?? 0, state?.draftId)),
+    revision: state?.revision,
+  }));
+  const updated = state?.form === "EditEvent" && state.owner === viewOwner && state.draft.sync === "Kept"
+    && state.revision !== held.revision ? shown.find(state.target) ?? shown.lastSeen(state.target) : undefined;
+  const fields = updated && updated.revision === state?.revision ? rowFields(updated) : held.fields;
   const formRef = useRef<HTMLDivElement>(null);
   const revisionRef = useRef(0);
   const owner = state?.owner;
@@ -1903,7 +1986,7 @@ function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: E
   }, [runtime, owner, draftId]);
   const replace = (next: Fields) => {
     revisionRef.current += 1;
-    setFields(next);
+    setHeld({ fields: next, revision: state?.revision });
   };
   const onKeep = (choice: "retryKeeping" | "keepMyDraft") => {
     const form = formRef.current;
@@ -1914,13 +1997,21 @@ function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: E
   return { fields, setFields: replace, bindForm, formRef, onKeep };
 }
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function calendarEditLayer(e: Editor.Editor, reminder: boolean, ownDraft: boolean, reminderDraft: boolean) {
+  if (reminderDraft) return reminderDraftLayer;
+  if (!ownDraft || !e.shown || e.draft.sync === "Saving" || e.confirming !== "NoConfirm") return undefined;
+  if (reminder && e.form === "EditReminder") return reminderDraftLayer;
+  return !reminder && Editor.canKeepMyChanges(e) ? "calendar-event-changed" : undefined;
+}
+
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Hand Android Calendar what Alpha cannot write"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"; spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
 function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { day: number; today: number; connected: boolean; viewOwner: number }) {
   const editor = useEditor(runtime);
   const shown = useShown(runtime);
   const view = useView(runtime);
   const standalone = useStandaloneAppSurface();
-  const { fields, setFields, bindForm, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner);
+  const { fields, setFields, bindForm, formRef: reminderFormRef, onKeep } = useDraftFields(runtime, day, editor.state, viewOwner, shown);
   const [picking, setPicking] = useState<string | undefined>(undefined);
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
@@ -1933,7 +2024,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const saving = e.draft.sync === "Saving";
   const reviewingReschedule = e.confirming === "ConfirmReschedule";
   const discard = reminder && e.form === "NewEvent" && (e.confirming === "ConfirmDiscard" || editor.can({ type: "askDiscard" }));
-  const reminderDraft = standalone && discard && view.state?.front === true && e.owner === viewOwner && !e.unreadable;
+  const ownDraft = standalone && view.state?.front === true && e.owner === viewOwner && !e.unreadable;
+  const reminderDraft = ownDraft && discard;
+  const statusLayer = calendarEditLayer(e, reminder, ownDraft, reminderDraft);
   const save = reminder ? { type: "saveReminder" } as const : { type: "save" } as const;
   const blank = fields.title.trim() === "";
   const plain: Editor.Event = { type: "editTitle", blank };
@@ -1950,7 +2043,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const returnsToCalendar = view.state?.open === 0 && view.state.reminder === 0 && view.state.overlay === "NoOverlay";
   const thinEdit = (returnsToEvent || returnsToCalendar) && e.owner === viewOwner && currentRow?.revision === e.revision
     && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
-  const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? newEventLayer : undefined;
+  const editorLayer = thinEdit ? editEventLayer : thinNew ? newEventLayer : undefined;
   const peopleScope = editorLayer === undefined ? undefined : { layer: editorLayer, ready: editorReady(e) };
   const thinDraft = peopleScope !== undefined && picking === undefined;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
@@ -1961,8 +2054,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     const changedTime = fields.reminderDateOnly === true && timeValue(begin) !== timeValue(fields.begin);
     change({ ...fields, begin, end, ...(changedTime ? { reminderDateOnly: false } : {}) }, timing(begin, end));
   };
-  const timingDraft = thinNew && thinDraft && peopleScope !== undefined && !fields.allDay && !e.extras && !e.unreadable
-    && e.owner === viewOwner && e.banner === "NoBanner" ? { runtime, day: e.day, ready: peopleScope.ready, fields } : undefined;
+  const timingDraft: TimingDraft | undefined = thinDraft && editorLayer !== undefined && editableEventTiming(e, fields, viewOwner, locked)
+    ? { layer: editorLayer, runtime, day: e.day, ready: editorReady(e), fields } : undefined;
   const length = fields.end - fields.begin;
   const lengthMinutes = Math.max(1, Math.round(length / 60_000));
   const startDay = civilDay(fields.begin);
@@ -2003,8 +2096,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   // spec/app/calendar/writing.md, "The duration is at least one minute, and an end at or before the start is refused"
   const chips = chipDays.map(({ nextBegin, nextEnd, valid, ...chip }) => {
     const edit = timing(nextBegin, nextEnd);
-    if (locked || !canEdit || !editor.can(edit)) return chip;
-    const draft = valid && !chip.chosen && timingDraft ? { ...timingDraft, targetDay: chip.key } : undefined;
+    if (chip.chosen || locked || !canEdit || !editor.can(edit)) return chip;
+    const draft = valid && timingDraft ? { ...timingDraft, targetDay: chip.key } : undefined;
     const { press, thin } = timingStep(edit, () => moveStartTo(chip.key), draft);
     return { ...chip, onPick: press, thin };
   });
@@ -2092,8 +2185,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   };
   return (
     <CalendarFormPage ref={bindForm} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
-      data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : reminderDraft ? reminderDraftLayer : undefined}
-      data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={reminderDraft ? "" : undefined}
+      data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : statusLayer}
+      data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={statusLayer === undefined ? undefined : ""}
       backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>

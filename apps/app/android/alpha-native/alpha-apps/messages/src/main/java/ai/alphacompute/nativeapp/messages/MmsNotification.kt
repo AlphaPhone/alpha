@@ -90,6 +90,10 @@ internal data class MmsAddresses(val sender: String?, val others: List<String>) 
     }
 }
 
+// A nullable provider column cannot be read with getInt: null would alias a real subscription 0.
+internal fun mmsLineId(raw: Long?): Int? =
+    raw?.toInt()?.takeIf { it.toLong() == raw && it.isConcreteSmsLine() }
+
 internal object MmsInbox {
     private const val PREVIEW_CHARS = 8192
     val imageTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
@@ -162,13 +166,16 @@ internal object MmsInbox {
         MmsNotification(getString(9), getString(10), sender?.let(SmsSendGate::destination), getLong(4), getLong(8))
     }.getOrNull()
 
+    private fun android.database.Cursor.lineId(): Int? =
+        mmsLineId(if (isNull(7)) null else getLong(7))
+
     fun pending(context: Context, media: MessageMedia): MmsNotification? {
         val key = media.pendingKey ?: return null
         return context.contentResolver.query(
             Mms.Inbox.CONTENT_URI, mediaColumns, "${Mms._ID}=? AND ${Mms.MESSAGE_TYPE}=?",
             arrayOf(media.rowId.toString(), MmsNotification.TYPE.toString()), null,
         )?.use {
-            if (!it.moveToFirst() || it.getInt(7) != media.subscription) return null
+            if (!it.moveToFirst() || it.lineId() != media.subscription) return null
             val sender = addresses(context, media.rowId).sender
             it.notice(sender)?.takeIf { notice -> notice.key(media.rowId, media.subscription) == key }
         }
@@ -188,10 +195,12 @@ internal object MmsInbox {
                 val id = cursor.getLong(0)
                 val thread = cursor.getLong(1)
                 val box = cursor.getInt(6)
-                val subscription = cursor.getInt(7)
+                val subscription = cursor.lineId() ?: -1
                 val participants = addresses(context, id)
                 val group = participants.group && box == Mms.MESSAGE_BOX_INBOX
-                if (group && subscription !in ownNumbers) ownNumbers[subscription] = SmsSubscriptions.ownNumber(context, subscription)
+                if (group && subscription >= 0 && subscription !in ownNumbers) {
+                    ownNumbers[subscription] = SmsSubscriptions.ownNumber(context, subscription)
+                }
                 val address = when {
                     box != Mms.MESSAGE_BOX_INBOX -> participants.others.joinToString(", ")
                     group -> participants.conversation(ownNumbers[subscription]).joinToString(", ")

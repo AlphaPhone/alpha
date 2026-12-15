@@ -164,7 +164,7 @@ agent than the one asked is no answer: the read failed.
 pure def canPhoneAnswered(s: Calendar, ticket: int): bool = P::allows(s.access) and R::canAnswer(s.phone, ticket)
 
 pure def phoneAnswered(s: Calendar, ticket: int, ok: bool, rows: int, limited: bool): Calendar =
-  { ...s, phone: R::answer(s.phone, ok), phoneRows: if (ok and rows > 0) rows else 0, phoneLimited: ok and rows > 0 and limited }
+  { ...s, phone: R::answer(s.phone, ok), phoneRows: if (ok and rows > 0) rows else 0, phoneLimited: ok and limited }
 
 pure def canGoogleAnswered(s: Calendar, ticket: int): bool = s.connected and R::canAnswer(s.google, ticket)
 
@@ -176,15 +176,19 @@ pure def googleAnswered(s: Calendar, ticket: int, ok: bool, rows: int, limited: 
 
 Android gives at most two thousand events to one read and says when it
 stopped there; the agent says when Google gave only part of its window. The
-rows given are shown with that said; a day shown as limited is never shown
-as empty, even where Google's part held none of it.
+rows given are shown with that said. The window stays marked partial even
+when none of its rows fall on the selected day. Calendar never calls that
+day free. The owner can still open the rows shown. Ask Alpha gets no
+numbered event actions from an incomplete list.
 
 ```quint
 pure def alwaysOnlyRowsShownAreLimited(s: Calendar): bool =
-  (s.phoneLimited implies s.phoneRows > 0)
+  (s.phoneLimited implies (P::allows(s.access) and s.phoneDay == s.anchor and (s.phone.status == R::Loaded or s.phone.status == R::Loading)))
     and (s.googleLimited implies (s.connected and s.googleDay == s.anchor and (s.google.status == R::Loaded or s.google.status == R::Loading)))
 
 pure def sometimesLimited(s: Calendar): bool = s.phoneLimited and s.googleRows > 0
+
+pure def sometimesPhoneLimitedWithoutRows(s: Calendar): bool = s.phoneLimited and s.phoneRows == 0
 
 pure def sometimesGoogleLimitedWithoutRows(s: Calendar): bool = s.googleLimited and s.googleRows == 0
 ```
@@ -548,7 +552,7 @@ no empty day, only one to connect.
 ```quint
 pure def empty(s: Calendar): bool =
   canRefresh(s)
-    and (P::allows(s.access) implies (s.phone.status == R::Loaded and s.phoneRows == 0))
+    and (P::allows(s.access) implies (s.phone.status == R::Loaded and s.phoneRows == 0 and not(s.phoneLimited)))
     and (s.connected implies (s.google.status == R::Loaded and s.googleRows == 0 and not(s.googleLimited)))
     and s.hidden.size() == 0
     and s.reminders == 0
@@ -566,6 +570,127 @@ pure def sometimesEmptyWithoutThePhone(s: Calendar): bool = empty(s) and not(P::
 
 ```quint
 pure def sometimesRemindersAmongEvents(s: Calendar): bool = s.reminders > 0 and s.phoneRows > 0
+```
+
+### Only the owner can complete or reschedule a selected reminder
+
+In native Calendar I review the occurrence before marking it complete.
+Reminders advances a repeating item and records that completion. I can
+undo a confirmed completion for up to five seconds on the same visit.
+The one-use key stays in Reminders. Only this Calendar visit can use
+it. Opening Reminders never offers Calendar’s Undo. A different owner or
+session cannot claim it. Reminders consumes the key before asking for
+Undo, even when the reply is lost. If there is no key, Calendar says
+Undo is unavailable.
+
+For a completed one-time reminder I can choose a new date and time.
+The review shows the phone time zone and existing alert lead. Cancel
+returns to the time choice. Reschedule reopens the same item in one
+write, preserving its note, list, alert choice and history. Both the
+new time and any alert must still be in the future. An ambiguous or
+missing wall time is unavailable. This quick action is separate from
+editing a draft and from reopening without an alert.
+
+Only the signed Reminders app writes. The two apps check the same
+owner, launch, reminder, revision and occurrence. The private review
+offers no screen actions. Losing the foreground, locking, leaving or
+changing owner retires the review and Undo. A late reply cannot confirm
+a different visit. A missing or conflicting receipt requires a fresh
+read with no automatic retry. The alarm follows a confirmed saved row.
+The revision must leave room for a newer one. A confirmed reply names
+this attempt and a newer revision. Undo needs the key for that exact
+completion and launch. Both the wall clock and elapsed time must be at
+or after the original request and less than five seconds later.
+
+```quint
+type ReminderReview = {
+  visible: bool, reviewed: bool, sameOwner: bool, sameLaunch: bool, sameVisit: bool,
+  sameItem: bool, sameOccurrence: bool, shown: int, stored: int, busy: bool
+}
+
+pure val selectionValues = Set(
+  { visible: true, reviewed: true, sameOwner: true, sameLaunch: true, sameVisit: true,
+    sameItem: true, sameOccurrence: true, shown: 2, stored: 2, busy: false },
+  { visible: true, reviewed: false, sameOwner: true, sameLaunch: true, sameVisit: true,
+    sameItem: true, sameOccurrence: true, shown: 2, stored: 2, busy: false },
+  { visible: true, reviewed: true, sameOwner: true, sameLaunch: false, sameVisit: false,
+    sameItem: true, sameOccurrence: true, shown: 2, stored: 3, busy: false })
+
+pure def selectedReminderWrite(selection: ReminderReview): bool =
+  selection.visible and selection.reviewed and selection.sameOwner and selection.sameLaunch and
+    selection.sameVisit and selection.sameItem and selection.sameOccurrence and
+    selection.shown > 0 and selection.shown < 2147483647 and selection.shown == selection.stored and not(selection.busy)
+
+pure def lawOnlyTheVisibleReviewedReminderChanges(selection: ReminderReview): bool =
+  selectedReminderWrite(selection) implies
+    (selection.visible and selection.reviewed and selection.sameOwner and selection.sameLaunch and
+      selection.sameVisit and selection.sameItem and selection.sameOccurrence and
+      selection.stored > 0 and selection.stored == selection.shown and not(selection.busy))
+
+pure def reminderCompletionAllowed(selection: ReminderReview, completed: bool): bool =
+  selectedReminderWrite(selection) and not(completed)
+
+pure def reminderMoveAllowed(
+  selection: ReminderReview, completed: bool, repeating: bool, uniqueTime: bool,
+  original: int, target: int, alert: int, now: int
+): bool =
+  selectedReminderWrite(selection) and completed and not(repeating) and uniqueTime and target != original and
+    target >= alert and alert > now
+
+pure def lawRescheduleNeedsANewFutureTimeAndAlert(
+  selection: ReminderReview, completed: bool, repeating: bool, uniqueTime: bool,
+  original: int, target: int, alert: int, now: int
+): bool =
+  reminderMoveAllowed(selection, completed, repeating, uniqueTime, original, target, alert, now) implies
+    (completed and not(repeating) and uniqueTime and target != original and target > now and alert > now and
+      not(reminderCompletionAllowed(selection, completed)))
+
+type ReminderAnswer = IgnoreReply | RefreshReminder | ConfirmChange
+
+pure def reminderAnswer(
+  currentVisit: bool, sameAttempt: bool, committed: bool, exactRow: bool, failed: bool, previous: int, saved: int
+): ReminderAnswer =
+  if (not(currentVisit)) IgnoreReply
+  else if (sameAttempt and committed and exactRow and not(failed) and previous > 0 and saved > previous) ConfirmChange
+  else RefreshReminder
+
+pure def lawOnlyTheCurrentAttemptCanConfirm(
+  currentVisit: bool, sameAttempt: bool, committed: bool, exactRow: bool, failed: bool, previous: int, saved: int
+): bool =
+  val result = reminderAnswer(currentVisit, sameAttempt, committed, exactRow, failed, previous, saved)
+  (not(currentVisit) implies result == IgnoreReply) and
+    (currentVisit and (not(sameAttempt) or not(committed) or not(exactRow) or failed or previous <= 0 or saved <= previous)
+      implies result == RefreshReminder)
+
+type UndoOffer = { fromCalendar: bool, sameOwner: bool, sameCompletion: bool, epoch: int, available: bool }
+type UndoClaim = { offer: UndoOffer, dispatch: bool }
+
+pure val heldValues = Set(
+  { fromCalendar: true, sameOwner: true, sameCompletion: true, epoch: 1, available: true },
+  { fromCalendar: false, sameOwner: true, sameCompletion: true, epoch: 1, available: true },
+  { fromCalendar: true, sameOwner: true, sameCompletion: true, epoch: 1, available: false })
+pure val wallAgeValues = Set(-1, 0, 4999, 5000)
+pure val elapsedAgeValues = Set(-1, 0, 4999, 5000)
+
+pure def undoWindow(wallAge: int, elapsedAge: int): bool =
+  wallAge >= 0 and wallAge < 5000 and elapsedAge >= 0 and elapsedAge < 5000
+
+pure def claimCalendarUndo(
+  selection: ReminderReview, held: UndoOffer, epoch: int, wallAge: int, elapsedAge: int, consumed: bool, stillHere: bool
+): UndoClaim =
+  val takeKey = selectedReminderWrite(selection) and held.available and held.fromCalendar and held.sameOwner and
+    held.sameCompletion and epoch > 0 and held.epoch == epoch and undoWindow(wallAge, elapsedAge) and consumed
+  { offer: { ...held, available: held.available and not(takeKey) }, dispatch: takeKey and stillHere }
+
+pure def lawCalendarUndoCannotBeReplayed(
+  selection: ReminderReview, held: UndoOffer, epoch: int, wallAge: int, elapsedAge: int, consumed: bool, stillHere: bool
+): bool =
+  val first = claimCalendarUndo(selection, held, epoch, wallAge, elapsedAge, consumed, stillHere)
+  val again = claimCalendarUndo(selection, first.offer, epoch, wallAge, elapsedAge, true, true)
+  (first.dispatch implies (not(first.offer.available) and not(again.dispatch) and consumed and stillHere)) and
+    ((not(held.fromCalendar) or not(held.sameOwner) or not(held.sameCompletion) or epoch <= 0 or held.epoch != epoch or
+       not(selectedReminderWrite(selection)) or not(undoWindow(wallAge, elapsedAge))) implies
+      (first.offer == held and not(first.dispatch)))
 ```
 
 ### Opening a reminder shows that reminder by itself until I go back
@@ -606,11 +731,15 @@ event shows its people other than the owner, whose own answer it offers
 instead, the organizer named as such and each other's reply in Alpha's
 words.
 
-From a loaded single-day phone timeline, Ask Alpha can press **Open event
-in position N** on a fully visible ordinary saved event. The number is its
-position among the timeline's timed rows and stays the same when other
-rows scroll out of view. Calendar checks the same read, row and position
-before opening and confirms when that exact event's detail is drawn.
+From a loaded single-day phone timeline, Schedule or Search, Ask Alpha can
+press **Open event in position N** on a fully visible ordinary saved phone
+event. The number counts every timed row on the timeline or every result
+in the displayed list, including rows that scrolled out of view and rows
+only the owner can open. On Schedule and Search a connected calendar must
+have finished its read for the same owner and day. Its events stay private.
+Calendar checks the same reads, row and position before opening and
+confirms when that exact event's detail is drawn. Editing or resetting a
+search retires its earlier results, even if the words match again.
 Ask Alpha can use **Back to calendar** and open **Event actions** where
 the event offers an ordinary local edit. The screen description keeps
 the event's title, time and contents in Calendar.
@@ -623,6 +752,63 @@ pure def canOpenEvent(s: Calendar, id: int, local: bool, web: bool): bool =
 pure def openEvent(s: Calendar, id: int, place: bool, video: bool, local: bool, web: bool): Viewed =
   val opened = { ...s, open: id, place: place, video: video, local: local, web: web, detail: Showing }
   inspectFor(shownInspection(opened), opened)
+```
+
+### Schedule and Search open an event in the loaded window without changing the selected day
+
+The selected day can be empty even when the list shows an event on
+another day. Opening a row keeps the day, visible month and layout.
+Classic dismisses Search in the same step. Native Calendar keeps the
+query behind the detail so Back returns to the same results. Neither
+build shows Search over the detail. Changing owner clears the retained
+query. A direct link to an event can take the owner to its date.
+
+```quint
+pure def listReturnPanel(previous: Overlay, nativeBuild: bool, sameOwner: bool): Overlay =
+  if (nativeBuild and sameOwner and previous == Search) Search else NoOverlay
+
+pure def lawSearchReturnsOnlyForTheSameNativeOwner(previous: Overlay, nativeBuild: bool, sameOwner: bool): bool =
+  val panel = listReturnPanel(previous, nativeBuild, sameOwner)
+  (panel == Search) == (nativeBuild and sameOwner and previous == Search)
+
+pure def eventWindowLoaded(s: Calendar, local: bool): bool =
+  if (local) P::allows(s.access) and s.phoneDay == s.anchor and s.phone.status == R::Loaded
+  else s.connected and s.googleDay == s.anchor and s.google.status == R::Loaded
+
+pure def canOpenFoundEvent(s: Calendar, id: int, local: bool, web: bool): bool =
+  s.front and not(s.covered) and uncovered(s) and s.open == 0 and s.reminder == 0
+    and ((s.overlay == Search and canCloseOverlay(s)) or (s.overlay == NoOverlay and s.layout == Agenda))
+    and id > 0 and not(local and web) and eventWindowLoaded(s, local)
+
+pure def openFoundEvent(s: Calendar, id: int, place: bool, video: bool, local: bool, web: bool): Viewed =
+  openEvent(if (s.overlay == Search) closeOverlay(s) else s, id, place, video, local, web)
+
+pure def stepAListPickKeepsTheSelectedDay(before: Calendar, via: str, after: Calendar): bool =
+  (via == "openFoundEvent" or via == "openInvitation") implies (after.anchor == before.anchor and after.layout == before.layout
+    and after.overlay == NoOverlay and after.phone == before.phone and after.google == before.google)
+```
+
+### Opening an invitation over the days keeps the selected day and leaves the answer to the owner
+
+The invitation can fall on a different day, even when the selected day
+is empty. Opening its title shows the event without answering it or
+leaving Calendar. Back returns to the same day.
+
+Ask Alpha can press **Open invitation in position N** on a fully visible
+unanswered invitation from the connected calendar. Positions count the
+cards in order, including any Ask Alpha cannot open. Calendar checks
+the signed-in owner, complete reads, current card and position again
+before opening. It confirms only the same event drawn in detail. The
+title, people, time and contents stay in Calendar. Accept and Decline
+remain the owner's controls.
+
+```quint
+pure def canOpenInvitation(s: Calendar, id: int): bool =
+  s.front and not(s.covered) and uncovered(s) and s.open == 0 and s.reminder == 0
+    and s.overlay == NoOverlay and s.layout != Agenda and id > 0 and eventWindowLoaded(s, false)
+
+pure def openInvitation(s: Calendar, id: int, place: bool, video: bool, web: bool): Viewed =
+  openEvent(s, id, place, video, false, web)
 ```
 
 ### An event in a loaded neighboring column opens without changing the selected day
@@ -638,8 +824,7 @@ pure def canOpenColumnEvent(s: Calendar, id: int, local: bool, web: bool, day: i
   s.front and s.wide and s.layout != Agenda and s.open == 0 and s.reminder == 0 and s.overlay == NoOverlay and uncovered(s)
     and id > 0 and not(local and web) and columns >= 2 and columns <= 7 and day != s.anchor
     and day >= Panel::firstColumnDay(s.anchor, columns) and day < Panel::firstColumnDay(s.anchor, columns) + columns
-    and (if (local) P::allows(s.access) and s.phoneDay == s.anchor and s.phone.status == R::Loaded
-         else s.connected and s.googleDay == s.anchor and s.google.status == R::Loaded)
+    and eventWindowLoaded(s, local)
 
 pure def openColumnEvent(s: Calendar, id: int, place: bool, video: bool, local: bool, web: bool, day: int, columns: int): Viewed =
   openEvent(s, id, place, video, local, web)

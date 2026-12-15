@@ -133,6 +133,12 @@ public final class AlphaBrokerTurnBridge {
             retiredCalls.clear();
             activeSession = null;
         }
+        pruneInactiveReviews();
+    }
+
+    private void pruneInactiveReviews() {
+        if (reviewCoordinator != null) reviewCoordinator.pruneInactiveReviews();
+        if (reviewPresenter != null) reviewPresenter.pruneInactiveReviews();
     }
 
     /** Caches conversation-to-room mappings from {@code GET}/{@code POST /api/conversations} replies bound to owner and session. */
@@ -186,6 +192,10 @@ public final class AlphaBrokerTurnBridge {
         );
     }
 
+    public boolean hasCachedRoom(TurnScope scope, String conversationId) {
+        return !cachedRoomId(scope, conversationId).isEmpty();
+    }
+
     String cachedRoomId(TurnScope scope, String conversationId) {
         if (scope == null || !scope.isValid() || conversationId == null || conversationId.isBlank()) return "";
         synchronized (roomLock) {
@@ -201,14 +211,17 @@ public final class AlphaBrokerTurnBridge {
             || !AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) return ChatTurn.NONE;
         String id = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
         if (id == null || id.isBlank()) return ChatTurn.NONE;
+        ChatTurn turn;
+        boolean replaced;
         synchronized (roomLock) {
             if (retiredCalls.containsKey(new RetiredCall(scope.callerOwner(), callId))) return ChatTurn.NONE;
             syncSessionLocked(scope.session());
             var previous = activeConversations.get(scope);
+            replaced = previous != null;
             Object page = previous != null && id.equals(previous.id()) ? previous.page() : new Object();
             var visit = new ConversationVisit(id, callId, page);
             activeConversations.put(scope, visit);
-            return new ChatTurn(
+            turn = new ChatTurn(
                 () -> {
                     synchronized (roomLock) {
                         return activeConversations.get(scope) == visit;
@@ -221,20 +234,25 @@ public final class AlphaBrokerTurnBridge {
                     }
                 });
         }
+        if (replaced) pruneInactiveReviews();
+        return turn;
     }
 
     public void retireChatTurn(String owner, String callId, boolean leavePage) {
         if (owner == null || callId == null || callId.isBlank() || callId.length() > 128) return;
+        boolean retired = false;
         synchronized (roomLock) {
             retiredCalls.put(new RetiredCall(owner, callId), true);
             for (var iterator = activeConversations.entrySet().iterator(); iterator.hasNext();) {
                 var entry = iterator.next();
                 var visit = entry.getValue();
                 if (!owner.equals(entry.getKey().callerOwner()) || !callId.equals(visit.callId())) continue;
+                retired = true;
                 if (leavePage) iterator.remove();
                 else entry.setValue(new ConversationVisit(visit.id(), callId, visit.page()));
             }
         }
+        if (retired) pruneInactiveReviews();
     }
 
     /** Returns a reviewer delegating gated {@code BROWSER_OPEN} cards to the shared owner review presenter. */
@@ -247,6 +265,29 @@ public final class AlphaBrokerTurnBridge {
         if (presenter == null) return null;
         return (title, detail, approveLabel, cancelLabel, choose) ->
             presenter.showReview(null, "browser", title, detail, approveLabel, cancelLabel, choose);
+    }
+
+    /** Returns whether a conversation turn can host a live phone-only Drive review card. */
+    public boolean canOfferDriveReview(
+        TurnScope scope,
+        AgentChannel channel,
+        String method,
+        String path,
+        byte[] body
+    ) {
+        if (reviewCoordinator == null || channel == null || reviewPresenter == null || body == null || body.length == 0) {
+            return false;
+        }
+        if (!AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) return false;
+        String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
+        if (convId == null || convId.isBlank() || cachedRoomId(scope, convId).isEmpty()) return false;
+        try {
+            JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            JSONObject metadata = payload.optJSONObject("metadata");
+            return !isMetadataSensitive(metadata) && !sensitiveCheck.test(metadata);
+        } catch (JSONException ignored) {
+            return false;
+        }
     }
 
     /** Enriches a conversation turn with device-action enrollment headers, pre-turn pending reviews, and streaming Drive review. */
@@ -305,6 +346,7 @@ public final class AlphaBrokerTurnBridge {
             JSONObject metadata = payload.optJSONObject("metadata");
             sensitive = isMetadataSensitive(metadata) || sensitiveCheck.test(metadata);
             boolean modified = metadata != null && metadata.remove("pendingReviews") != null;
+            if (metadata != null && metadata.remove("driveReviewTurn") != null) modified = true;
             if (reviewCoordinator != null && !sensitive && live.getAsBoolean()) {
                 preTurnReviews = reviewCoordinator.captureSnapshot(false);
                 if (preTurnReviews != null && !preTurnReviews.isEmpty()) {
@@ -362,6 +404,7 @@ public final class AlphaBrokerTurnBridge {
         return new PreparedTurn(
             this,
             visit,
+            convId,
             outgoingBody,
             finalHeaders,
             turnPrompt,
@@ -469,18 +512,25 @@ public final class AlphaBrokerTurnBridge {
         };
     }
 
-    private AlphaHeadlessDeviceActionClient.TrackedProposalReviewer trackedProposalReviewer(BooleanSupplier stillCurrent) {
-        var presenter = scopedReviewPresenter(stillCurrent);
-        if (presenter != null) return presenter::showReview;
-        return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
-            if (choose != null) choose.accept(null);
-        };
+    private AlphaHeadlessDeviceActionClient.TrackedProposalReviewer trackedProposalReviewer(
+        AlphaHeadlessReviewCoordinator.ReviewPresenter presenter
+    ) {
+        if (presenter == null) {
+            return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) -> {
+                if (choose != null) choose.accept(null);
+            };
+        }
+        if (reviewCoordinator != null) {
+            return reviewCoordinator.trackedProposalReviewer(presenter);
+        }
+        return presenter::showReview;
     }
 
     /** Per-turn state bound to one Binder conversation request or stream. */
     public static final class PreparedTurn implements AutoCloseable {
         private final AlphaBrokerTurnBridge owner;
         private final ChatTurn visit;
+        private final String conversationId;
         private final byte[] body;
         private final Map<String, Object> headers;
         private final String turnPrompt;
@@ -502,12 +552,22 @@ public final class AlphaBrokerTurnBridge {
         private BoundRead read;
 
         public void bindReadReply(String request, String chat, long epoch, BooleanSupplier current, Consumer<String> publish) {
-            if (!streamed && !completed && read == null) read = new BoundRead(request, chat, epoch, current, publish);
+            if (!completed && read == null) read = new BoundRead(request, chat, epoch, current, publish);
+        }
+
+        public boolean hasDriveReview() {
+            return driveReview != null;
+        }
+
+        public JSONObject terminalEvent() {
+            flushSseLine();
+            return terminalEvent;
         }
 
         private PreparedTurn(
             AlphaBrokerTurnBridge owner,
             ChatTurn visit,
+            String conversationId,
             byte[] body,
             Map<String, Object> headers,
             String turnPrompt,
@@ -524,6 +584,7 @@ public final class AlphaBrokerTurnBridge {
         ) {
             this.owner = owner;
             this.visit = visit;
+            this.conversationId = conversationId == null ? "" : conversationId;
             this.body = body;
             this.headers = headers;
             this.turnPrompt = turnPrompt;
@@ -549,6 +610,7 @@ public final class AlphaBrokerTurnBridge {
             return new PreparedTurn(
                 null,
                 ChatTurn.NONE,
+                "",
                 body,
                 headers,
                 null,
@@ -646,8 +708,7 @@ public final class AlphaBrokerTurnBridge {
             BooleanSupplier stillCurrent = () -> (current == null || current.getAsBoolean()) && visit.current().getAsBoolean();
             if (channel == null || !stillCurrent.getAsBoolean()) return;
             JSONObject root = terminalEvent;
-            if (!streamed) {
-                if (unaryReplyBody == null || unaryReplyBody.length == 0) return;
+            if (root == null && unaryReplyBody != null && unaryReplyBody.length > 0) {
                 try {
                     root = new JSONObject(new String(unaryReplyBody, StandardCharsets.UTF_8));
                 } catch (JSONException ignored) {
@@ -664,33 +725,10 @@ public final class AlphaBrokerTurnBridge {
             BooleanSupplier liveDirectSource = () -> filesCurrent.getAsBoolean()
                 && capturedDirectSource.getAsBoolean();
 
-            if (hasDeviceHeaders && owner.deviceActionClient != null) {
-                AlphaFilesReply terminal = AlphaFilesReply.from(root);
-                var bound = read;
-                var reads = bound == null ? null : new AlphaHeadlessDeviceActionClient.ReadTurn(bound.epoch(),
-                    new AlphaHeadlessDeviceActionClient.ReadOrigin(bound.request(), bound.chat(), terminal.messageId()),
-                    () -> filesCurrent.getAsBoolean() && bound.current().getAsBoolean() && terminal.actions().size() == 1,
-                    bound.publish());
-                AlphaHeadlessDeviceActionClient.FilesTurn filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(
-                    terminal,
-                    sensitiveTurn ? AlphaFilesReply.Mode.NONE : AlphaFilesReply.Mode.TYPED,
-                    filesCurrent,
-                    liveDirectSource,
-                    null,
-                    owner.reviewPresenter != null ? owner.reviewPresenter::dismissReview : ignored -> {},
-                    !sensitiveTurn && AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt),
-                    calendarRequest == null ? null : calendarRequest.confirmedBy(status, root),
-                    calendarSource, reads
-                );
-                owner.deviceActionClient.pollAndReviewPendingProposalsAsync(
-                    channel,
-                    owner.trackedProposalReviewer(stillCurrent),
-                    filesTurn
-                );
-            }
-
-            if (owner.reviewCoordinator != null && owner.reviewPresenter != null) {
-                var scopedPresenter = scopedReviewPresenter(owner.reviewPresenter, onPage, 0L, stillCurrent);
+            var scopedPresenter = owner.reviewPresenter != null
+                ? scopedReviewPresenter(owner.reviewPresenter, onPage, 0L, stillCurrent)
+                : null;
+            if (owner.reviewCoordinator != null && scopedPresenter != null) {
                 AlphaHeadlessReviewCoordinator.EmailDraft emailDraft = actionResults != null
                     ? AlphaHeadlessReviewCoordinator.extractEmailDraft(actionResults, turnKey)
                     : null;
@@ -706,6 +744,36 @@ public final class AlphaBrokerTurnBridge {
                     owner.reviewCoordinator.presentEmailDraftAsync(emailDraft, scopedPresenter);
                 }
                 owner.reviewCoordinator.pollAndReviewPendingAsync(channel, scopedPresenter, decidedIds);
+            }
+
+            if (hasDeviceHeaders && owner.deviceActionClient != null) {
+                AlphaFilesReply terminal = AlphaFilesReply.from(root);
+                String userMessageId = root.opt("userMessageId") instanceof String u ? u.trim() : "";
+                var bound = read;
+                var reads = bound == null ? null : new AlphaHeadlessDeviceActionClient.ReadTurn(bound.epoch(),
+                    new AlphaHeadlessDeviceActionClient.ReadOrigin(bound.request(), bound.chat(), terminal.messageId()),
+                    () -> filesCurrent.getAsBoolean() && bound.current().getAsBoolean() && terminal.actions().size() == 1,
+                    bound.publish());
+                Consumer<String> dismissReview = id -> {
+                    if (owner.reviewCoordinator != null) owner.reviewCoordinator.unregisterTrackedReview(id);
+                    if (owner.reviewPresenter != null) owner.reviewPresenter.dismissReview(id);
+                };
+                AlphaHeadlessDeviceActionClient.FilesTurn filesTurn = new AlphaHeadlessDeviceActionClient.FilesTurn(
+                    terminal,
+                    sensitiveTurn ? AlphaFilesReply.Mode.NONE : AlphaFilesReply.Mode.TYPED,
+                    filesCurrent,
+                    liveDirectSource,
+                    null,
+                    dismissReview,
+                    !sensitiveTurn && AlphaHeadlessDeviceActionClient.calendarPromptAllowsDraft(turnPrompt),
+                    calendarRequest == null ? null : calendarRequest.confirmedBy(status, root),
+                    calendarSource, reads, null, conversationId, userMessageId
+                );
+                owner.deviceActionClient.pollAndReviewPendingProposalsAsync(
+                    channel,
+                    owner.trackedProposalReviewer(scopedPresenter),
+                    filesTurn
+                );
             }
         }
 

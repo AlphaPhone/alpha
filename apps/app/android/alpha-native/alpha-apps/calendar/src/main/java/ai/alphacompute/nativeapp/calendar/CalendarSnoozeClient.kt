@@ -18,29 +18,36 @@ internal suspend fun requestCalendarSnooze(
     untilMs: Long,
     session: ResidentSession,
     current: () -> Boolean,
-): Boolean = withContext(Dispatchers.IO) {
-    val request = CalendarSnoozeRequest.create(session, item.id, item.revision, untilMs) ?: return@withContext false
+): Boolean {
+    val request = CalendarSnoozeRequest.create(session, item.id, item.revision, untilMs) ?: return false
+    if (item.completedAtMs != null || item.alertMinutes == null) return false
+    return calendarReminderCall(context, CalendarSnoozeRequest.METHOD, request.argument, current) == request.receipt
+}
+
+internal suspend fun calendarReminderCall(
+    context: Context, method: String, argument: String, current: () -> Boolean,
+): String? = withContext(Dispatchers.IO) {
     fun ready() = current() && AlphaCrossAppIntents.isUnlocked(context)
-    if (item.completedAtMs != null || item.alertMinutes == null || !ready()) return@withContext false
+    if (!ready()) return@withContext null
     try {
         val pm = context.packageManager
         val authority = CalendarSnoozeRequest.AUTHORITY
-        val provider = pm.resolveContentProvider(authority, 0) ?: return@withContext false
+        val provider = pm.resolveContentProvider(authority, 0) ?: return@withContext null
         if (provider.packageName != CalendarSnoozeRequest.REMINDERS ||
             provider.readPermission != CalendarSnoozeRequest.PERMISSION ||
             provider.writePermission != CalendarSnoozeRequest.PERMISSION ||
             pm.checkSignatures(context.packageName, provider.packageName) != PackageManager.SIGNATURE_MATCH
-        ) return@withContext false
+        ) return@withContext null
         val uri = Uri.Builder().scheme("content").authority(authority).build()
         context.contentResolver.acquireUnstableContentProviderClient(uri)?.use { client ->
             ensureActive()
-            if (!ready()) return@use false
-            val reply = client.call(CalendarSnoozeRequest.METHOD, request.argument, null) ?: return@use false
-            reply.size() == 1 && reply.getString(CalendarSnoozeRequest.SAVED) == request.receipt && ready()
-        } ?: false
+            if (!ready()) return@use null
+            val reply = client.call(method, argument, null) ?: return@use null
+            if (reply.size() == 1 && ready()) reply.getString(CalendarSnoozeRequest.SAVED) else null
+        }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        false
+        null
     }
 }

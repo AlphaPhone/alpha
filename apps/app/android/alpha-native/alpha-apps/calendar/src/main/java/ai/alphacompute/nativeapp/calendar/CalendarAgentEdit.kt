@@ -124,7 +124,7 @@ internal object CalendarAgentEdit {
             val result = JSONObject().put("version", 1).put("kind", "calendar_edit_local").put("status", status)
                 .put("timeZone", if (zone.id == "Z") "UTC" else zone.id).put("events", events)
             if (shown != null) {
-                val (start, end) = CalendarDateMath.computeDraftEpochRange(shown, zone)
+                val (start, end) = CalendarDateMath.computeDraftEpochRange(shown, zone) ?: return refuse()
                 result.put("shown", summary(shown.title, start, end, shown.isAllDay))
             }
             if (!current()) return refuse()

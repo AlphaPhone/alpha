@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
@@ -24,6 +25,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MessagesLogicTest {
+    // spec/app/messages/index.md, "A tap toggles message actions and a stationary hold opens them"
+    @Test fun onlyTheTappedWebLinkLeavesMessages() {
+        val first = "https://example.org/A_(B)"
+        val second = "HTTP://example.org/path?q=1&y=2"
+        val body = "See ($first), or $second! No https://user:pass@example.org https://bad:70000/ file:///private"
+        val opened = mutableListOf<String>()
+        val shown = messageLinks(body) { opened.add(it) }
+        assertEquals(body, shown.text)
+        val links = shown.getLinkAnnotations(0, shown.length)
+        assertEquals(listOf(first, second), links.map { body.substring(it.start, it.end) })
+        assertTrue(opened.isEmpty())
+        val link = links.last().item as androidx.compose.ui.text.LinkAnnotation.Clickable
+        requireNotNull(link.linkInteractionListener).onClick(link)
+        assertEquals(listOf(second), opened)
+        for (invalid in listOf("https://", "http://@example.org", "https://evil.org\\@other.org", "https://example.org/\u202efile")) {
+            assertTrue(messageLinks(invalid) { error("wrong URL") }.getLinkAnnotations(0, invalid.length).isEmpty())
+        }
+    }
+
 
     private class FakeSmsSystemProvider(
         var perms: SmsPermissionsSnapshot,
@@ -1404,5 +1424,110 @@ class MessagesLogicTest {
         assertEquals("t-existing", store.uiState.value.activeThreadId)
         assertNotNull(store.uiState.value.lastSendError)
         assertEquals("Hello again", store.uiState.value.composerText)
+    }
+
+    @Test
+    fun composerDockClearanceRemovesDeadVoidWhileClearingWideBarAndStowedPill() {
+        val wideBarTopAboveNavDp = AlphaIpcContract.DOCK_BOTTOM_MARGIN_DP +
+            AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP +
+            AlphaIpcContract.DOCK_BAR_HEIGHT_DP +
+            2 * AlphaIpcContract.DOCK_RING_DP +
+            AlphaIpcContract.DOCK_SHADOW_TOP_DP
+        val stowedTouchTopAboveNavDp = AlphaIpcContract.DOCK_APP_BAR_CLEARANCE_DP +
+            AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP +
+            AlphaIpcContract.DOCK_RING_DP +
+            AlphaIpcContract.DOCK_STOWED_TOUCH_HEIGHT_DP
+        val composerBottomAboveNavDp = MESSAGES_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE.value +
+            MESSAGES_COMPOSER_ROW_VERTICAL_PADDING.value
+
+        assertTrue(
+            "Composer clearance must eliminate the old 152dp dead void",
+            MESSAGES_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE.value <= 120f,
+        )
+        assertTrue(
+            "Composer controls ($composerBottomAboveNavDp dp) must stay above wide Ask Alpha bar ($wideBarTopAboveNavDp dp)",
+            composerBottomAboveNavDp > wideBarTopAboveNavDp.toFloat(),
+        )
+        assertTrue(
+            "Composer controls ($composerBottomAboveNavDp dp) must clear stowed pill touch target ($stowedTouchTopAboveNavDp dp)",
+            composerBottomAboveNavDp >= stowedTouchTopAboveNavDp.toFloat(),
+        )
+    }
+
+    // spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"
+    @Test
+    fun contactHandoffPlansExistingNewAndFallbackRoutesAndFormatsSubtitles() {
+        assertEquals(listOf("+14155550142"), conversationRecipients("+1 (415) 555-0142"))
+        assertEquals(listOf("+14155550142", "+16505550188"), conversationRecipients("+14155550142, +16505550188"))
+        assertTrue(conversationRecipients("Unknown").isEmpty())
+        assertTrue(conversationRecipients("   ").isEmpty())
+
+        assertTrue(isShortCodeNumber("22000"))
+        assertTrue(isShortCodeNumber("123456"))
+        assertFalse(isShortCodeNumber("4155550142"))
+        assertFalse(isShortCodeNumber("+1 (415) 555-0142"))
+
+        val existing = requireNotNull(
+            planContactHandoff(
+                phoneNumber = "+14155550142",
+                hasReadContacts = true,
+                match = ResolvedContactMatch(contactId = 42L, lookupKey = "abc-42", displayName = "Maya Lin"),
+            ),
+        )
+        assertEquals(ContactHandoffAction.VIEW_EXISTING, existing.action)
+        assertEquals(42L, existing.contactId)
+        assertEquals("abc-42", existing.lookupKey)
+
+        val insertNew = requireNotNull(
+            planContactHandoff(
+                phoneNumber = "+14155550199",
+                hasReadContacts = true,
+                match = null,
+            ),
+        )
+        assertEquals(ContactHandoffAction.INSERT_NEW, insertNew.action)
+        assertNull(insertNew.contactId)
+        assertEquals("+14155550199", insertNew.phoneNumber)
+
+        val showOrCreate = requireNotNull(
+            planContactHandoff(
+                phoneNumber = "+14155550199",
+                hasReadContacts = false,
+                match = null,
+            ),
+        )
+        assertEquals(ContactHandoffAction.SHOW_OR_CREATE, showOrCreate.action)
+        assertEquals("+14155550199", showOrCreate.phoneNumber)
+        assertNull(planContactHandoff("Unknown", hasReadContacts = true, match = null))
+        assertNull(planContactHandoff("   ", hasReadContacts = false, match = null))
+
+        assertEquals(
+            "SMS · +14155550142",
+            formatThreadSubtitle(MessageTransportKind.SMS, "Maya Lin", "+14155550142", recipientCount = 1, hasPictures = false, offerAddContact = false),
+        )
+        assertEquals(
+            "SMS · Add contact",
+            formatThreadSubtitle(MessageTransportKind.SMS, "+14155550199", "+14155550199", recipientCount = 1, hasPictures = false, offerAddContact = true),
+        )
+        assertEquals(
+            "SMS · +14155550199 · Add contact",
+            formatThreadSubtitle(MessageTransportKind.SMS, "Alex", "+14155550199", recipientCount = 1, hasPictures = false, offerAddContact = true),
+        )
+        assertEquals(
+            "MMS · +14155550142",
+            formatThreadSubtitle(MessageTransportKind.SMS, "Maya Lin", "+14155550142", recipientCount = 1, hasPictures = true, offerAddContact = false),
+        )
+        assertEquals(
+            "MMS · 3 people",
+            formatThreadSubtitle(MessageTransportKind.SMS, "Group", "+14155550142, +14155550188, +14155550199", recipientCount = 3, hasPictures = false, offerAddContact = false),
+        )
+        assertEquals(
+            "RCS - End-to-end encrypted",
+            formatThreadSubtitle(MessageTransportKind.RCS, "Maya Lin", "+14155550142", recipientCount = 1, hasPictures = false, offerAddContact = false),
+        )
+        assertEquals(
+            "RCS · Add contact",
+            formatThreadSubtitle(MessageTransportKind.RCS, "+14155550199", "+14155550199", recipientCount = 1, hasPictures = false, offerAddContact = true),
+        )
     }
 }

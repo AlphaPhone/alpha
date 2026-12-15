@@ -185,6 +185,7 @@ class AndroidMapsLocationTracker(
     private val context: Context,
     private val onLocationFix: (MapsLocationFix) -> Unit,
     private val onLocationLost: () -> Unit,
+    private val onLiveFix: ((MapsLocationFix, Long) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val locationManager: LocationManager? =
@@ -214,6 +215,9 @@ class AndroidMapsLocationTracker(
             appContext,
             Manifest.permission.ACCESS_COARSE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
+
+    internal fun watching(fine: Boolean) = providerListeners.isNotEmpty() && hasLocationPermission() &&
+        fine == hasFineLocationPermission() && isLocationEnabled()
 
     fun hasLocationPermission(): Boolean =
         hasFineLocationPermission() || hasCoarseLocationPermission()
@@ -442,7 +446,7 @@ class AndroidMapsLocationTracker(
                 onLocationLost()
                 return
             }
-            deliverLocation(location, providerHint = provider)
+            deliverLocation(location, providerHint = provider, liveNanos = location.elapsedRealtimeNanos)
         }
 
         @Deprecated("Deprecated in Android framework")
@@ -456,7 +460,7 @@ class AndroidMapsLocationTracker(
         }
     }
 
-    private fun deliverLocation(location: Location, providerHint: String? = null) {
+    private fun deliverLocation(location: Location, providerHint: String? = null, liveNanos: Long? = null) {
         val fine = hasFineLocationPermission()
         val age = locationAgeMs(location)
         if (age !in -MAPS_MAX_FIX_AHEAD_MS..MAPS_MAX_FIX_AGE_MS) return
@@ -475,10 +479,10 @@ class AndroidMapsLocationTracker(
             isApproximate = isApproximate,
             capturedAtMs = SystemClock.elapsedRealtime() - age,
         )
-        deliverFix(sample)
+        deliverFix(sample, liveNanos)
     }
 
-    private fun deliverFix(sample: MapsLocationFix) {
+    private fun deliverFix(sample: MapsLocationFix, liveNanos: Long? = null) {
         if (!hasLocationPermission() || !isLocationEnabled() || !sample.isApproximate && !hasFineLocationPermission()) {
             onLocationLost()
             return
@@ -490,7 +494,7 @@ class AndroidMapsLocationTracker(
             if (!sample.isApproximate) latestPreciseFixElapsedMs = sample.capturedAtMs
             pendingFixWaiters.toList().also { pendingFixWaiters.clear() }
         }
-        onLocationFix(sample)
+        if (liveNanos != null && onLiveFix != null) onLiveFix(sample, liveNanos) else onLocationFix(sample)
         waiting.forEach { it.complete(sample.point) }
     }
 

@@ -1,5 +1,5 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Store a new sign-in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/signIn.md, "Story: Sign in with Google"; spec/app/account/signIn.md, "Story: Change my mind"
-import { SignInRefused, type SignInAttempt, type SignInReceipt } from "@elizaos/os-bridges"
+import { SignInRefused, type SignInAttempt, type SignInClient, type SignInReceipt } from "@elizaos/os-bridges"
 import type * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Access from "../../gen/app__account__access.effect.vibe"
@@ -8,6 +8,7 @@ import * as Change from "../../gen/app__account__change.effect.vibe"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import * as Google from "../../gen/app__account__google.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
+import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device, accountInvalidations, isAndroidNative, native, removeAndroidCredential } from "../platform/index.vibe"
@@ -45,27 +46,25 @@ effect function releaseForSignIn(): void!!Resident.Machine {
 effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
   const shelf = try AccountShelf
   const session = try Session.Machine
-  const status = try readSignInStatus()
-  if (Option.isNone(status)) {
-    return { type: "signInRead", ticket: check, ok: false, account: 0, authority: "", endsAt: 0 }
-  }
-  const account = status.value.account
-  const base = identityFromSignInAccount(account)
-  if (account.kind !== "signedIn" || base === undefined) {
-    if (Session.canSignInRead(try session.get(), check, 0)) try shelf.update((now) => ({ ...now, identity: undefined }))
-    return { type: "signInRead", ticket: check, ok: true, account: 0, authority: "", endsAt: 0 }
-  }
+  const initial = try readSignInStatus()
+  const account = Option.isSome(initial) ? initial.value.account : undefined
   const cloud = try Cloud
-  const profileClient = cloud.clientFor(account.credentialId) ?? cloud.client
-  const profile = timeout(tryPromise(() => profileClient.account()), "5 seconds") catch () => undefined
-  const enriched = {
+  const phone = signInBridge() !== undefined
+  const client = account?.kind === "signedIn" ? phone ? cloud.clientFor(account.credentialId) : cloud.client : undefined
+  const profile = client === undefined ? undefined : (timeout(tryPromise((signal) => client.account({ signal })), "5 seconds") catch () => undefined)
+  const status = phone && client !== undefined ? try readSignInStatus() : initial
+  const base = Option.isSome(status) ? identityFromSignInAccount(status.value.account) : undefined
+  const identity = base !== undefined && account?.kind === "signedIn" && account.credentialId === base.credentialId &&
+      profile?.id === base.userId && profile.organization_id === base.organizationId ? {
     ...base,
-    email: profile?.email?.trim() ?? base.email,
-    phone: profile?.phone?.trim() ?? base.phone,
-    name: profile?.name?.trim() ?? base.name,
-  }
-  if (Session.canSignInRead(try session.get(), check, enriched.id)) try shelf.update((now) => ({ ...now, identity: enriched }))
-  return { type: "signInRead", ticket: check, ok: true, account: enriched.id, authority: authorityOf(enriched), endsAt: enriched.endsAt }
+    email: profile.email?.trim() ?? base.email,
+    phone: profile.phone?.trim() ?? base.phone,
+    name: profile.name?.trim() ?? base.name,
+  } : base
+  const id = identity?.id ?? 0
+  if (Session.canSignInRead(try session.get(), check, id)) try shelf.update((now) => ({ ...now, identity }))
+  return { type: "signInRead", ticket: check, ok: Option.isSome(status), account: id,
+    authority: identity === undefined ? "" : authorityOf(identity), endsAt: identity?.endsAt ?? 0 }
 }
 
 effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | AccountShelf | Time | Session.Machine) {
@@ -237,7 +236,10 @@ const sessionBoundary = Layer.effect(Session.Machine, effect {
   const inner = try Session.Machine
   const shelf = try AccountShelf
   const signIn = try SignIn.Machine
+  const provider = try Provider.Machine
+  // spec/app/account/provider.md, "Story: Restart or erase"
   const erased = effect {
+    try contained(provider.send({ type: "erase" }), "retire provider reviews on erase")
     try shelf.eraseSession()
     try contained(signIn.send({ type: "erase" }), "retire sign-in attempts on erase")
   }
@@ -356,7 +358,7 @@ effect function verifyOtpCode(ticket: number, attempt: number, code: SignIn.Secr
   if (receipt === "Wrong") {
     return { type: "verified", ticket, verdict: "Wrong", account: 0, factor: state.factor, free, now: untimed }
   }
-  if (receipt === undefined) {
+  if (receipt === undefined || receipt.attempt !== nativeId || (state.step === "Second" && receipt.verdict.kind === "FactorAsked")) {
     return { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: state.factor, free, now: untimed }
   }
   const mapped = try verdictFromNative(bridge, receipt.verdict)
@@ -380,6 +382,7 @@ effect function settleGoogleUnreachable(tab: number): void!!SignInPorts {
 effect function openGoogleSignIn(tab: number): void!!SignInPorts {
   const shelf = try AccountShelf
   const bridge = signInBridge()
+  try shelf.setLatestNativeAttempt(undefined)
   if (bridge === undefined) {
     try settleGoogleUnreachable(tab)
     return
@@ -392,13 +395,23 @@ effect function openGoogleSignIn(tab: number): void!!SignInPorts {
   const signIn = try SignIn.Machine
   const state = try signIn.get()
   if (!state.tab.open || state.tab.number !== tab) return
-  try shelf.setLatestNativeAttempt(receipt.attempt)
-  if (receipt.verdict.kind === "CodeOnItsWay") return
+  if (receipt.verdict.kind === "CodeOnItsWay") {
+    try shelf.setLatestNativeAttempt(receipt.attempt)
+    return
+  }
+  try returnGoogleReceipt(bridge, receipt, tab)
+}
+
+effect function returnGoogleReceipt(bridge: SignInClient, receipt: SignInReceipt, tab: number): void!!SignInPorts {
+  const signIn = try SignIn.Machine
+  const shelf = try AccountShelf
   const mapped = try verdictFromNative(bridge, receipt.verdict)
   const session = try Session.Machine
   const current = try signIn.get()
   const free = (try session.get()).work === "Resting"
   if (SignIn.canReturned(current, tab, mapped.verdict, mapped.account)) {
+    if (mapped.verdict === "NeedsSecond") try shelf.setNativeAttempt(current.attempt + 1, receipt.attempt)
+    else try shelf.setLatestNativeAttempt(undefined)
     try storeNativeVerdict(mapped, "Google", "")
     try contained(signIn.send({ type: "returned", tab, verdict: mapped.verdict, account: mapped.account, factor: mapped.factor, free, now: untimed }), "google sign-in returned")
   }
@@ -463,16 +476,12 @@ function signInTimers(state: SignIn.SignIn) {
 const watchSignInSettled = started(effect {
   const shelf = try AccountShelf
   const signIn = try SignIn.Machine
-  const session = try Session.Machine
   const bridge = signInBridge()
   if (bridge === undefined) return
   try Stream.runForEach(shelf.signInEvent(), effect (receipt) => {
-    const mapped = try verdictFromNative(bridge, receipt.verdict)
     const state = try signIn.get()
-    const free = (try session.get()).work === "Resting"
-    if (state.step === "Browser" && state.tab.open && SignIn.canReturned(state, state.tab.number, mapped.verdict, mapped.account)) {
-      try storeNativeVerdict(mapped, "Google", "")
-      try contained(signIn.send({ type: "returned", tab: state.tab.number, verdict: mapped.verdict, account: mapped.account, factor: mapped.factor, free, now: untimed }), "google sign-in settled")
+    if (state.step === "Browser" && state.tab.open && receipt.attempt === (try shelf.latestNativeAttempt())) {
+      try returnGoogleReceipt(bridge, receipt, state.tab.number)
     } else if (state.tab.orphan && SignIn.canReturnedCold(state, state.tab.number)) {
       try contained(signIn.send({ type: "returnedCold", tab: state.tab.number }), "google sign-in returned cold")
     }

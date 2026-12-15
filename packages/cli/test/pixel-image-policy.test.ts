@@ -65,7 +65,7 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
         hash_tree_data_extent: { start: 0, blocks: 2 }, hash_tree_extent: { start: 2, blocks: 1 },
         fec_data_extent: { start: 0, blocks: 3 }, fec_extent: { start: 3, blocks: 1 },
       };
-      const signedTree = [["Partition Name", "system"], ["Image Size", "8192 bytes"], ["Tree Offset", "8192"],
+      const signedTree = [["Version of dm-verity", "1"], ["Partition Name", "system"], ["Image Size", "8192 bytes"], ["Tree Offset", "8192"],
         ["Tree Size", "4096 bytes"], ["FEC num roots", "2"], ["FEC offset", "12288"], ["FEC size", "4096 bytes"],
         ["Data Block Size", "4096 bytes"], ["Hash Block Size", "4096 bytes"], ["Hash Algorithm", "sha256"], ["Salt", "abc0"]];
       const avb = ["    Hashtree descriptor:\n" + signedTree.map(([key, value]) => `      ${key}: ${value}\n`).join("")];
@@ -83,17 +83,35 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       type Manifest = Parameters<typeof verifyBridgePartitions>[2];
       const delta: Manifest = { ...target, minor: 9, partitions: target.partitions.map<Manifest["partitions"][number]>(p => ({ ...p, source: image(sourceBytes),
         sourceOperations: 1, extents: p.name === "system" ? regions : {} })) };
-      const verify = (bridge: Manifest) => verifyBridgePartitions(source, target, bridge, directories, avb);
+      const verify = (bridge: Manifest, descriptors = avb) => verifyBridgePartitions(source, target, bridge, directories, descriptors);
       expect((await verify(delta)).map(p => [p.name, p.prior.sha256, p.target.sha256])).toEqual(
         names.map(name => [name, digest(sourceBytes), digest(targetBytes)]));
+      for (const field of ["Version of dm-verity: 0", "Version of dm-verity: 1 bytes", "Version of dm verity: 1", "Version of dm-verity: 1\n      FEC size: 0"]) {
+        await expect(verify(delta, [avb[0].replace("Version of dm-verity: 1", field)])).rejects.toThrow("Invalid AVB");
+      }
       for (const [key, value] of [["POWERWASH", "1"], ["SPL_DOWNGRADE", "1"], ["RUN_POST_INSTALL", "0"], ["SWITCH_SLOT_ON_REBOOT", "0"]]) {
         await expect(verify({ ...delta, properties: { [key]: value } })).rejects.toThrow("Unsafe Pixel update_engine install properties");
       }
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, sourceOperations: 0 })) })).rejects.toThrow("No verified operations");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: {} })) })).rejects.toThrow("Missing verity");
+      const treeOnly = { hash_tree_data_extent: regions.hash_tree_data_extent, hash_tree_extent: regions.hash_tree_extent };
+      await expect(verify({ ...delta, partitions: delta.partitions.map(p => p.name === "system" ? { ...p, extents: treeOnly } : p) }))
+        .rejects.toThrow("Missing verity tree or FEC for Pixel system postinstall");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, source: image(targetBytes) })) })).rejects.toThrow("Incremental source differs");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: { ...p.extents,
         ...(p.name === "system" && { hash_tree_extent: { start: 1, blocks: 1 } }) } })) })).rejects.toThrow("differs from signed AVB");
+      const hashTreeOnly = { hash_tree_data_extent: regions.hash_tree_data_extent, hash_tree_extent: regions.hash_tree_extent };
+      const vabcSystem = (extents: Record<string, { start: number; blocks: number }>, fecRoots = 0): Manifest => ({
+        ...delta, vabc: true,
+        partitions: delta.partitions.map(p => p.name === "system" ? { ...p, extents, verity: { ...p.verity, fecRoots } } : p),
+      });
+      await expect(verify({ ...vabcSystem(hashTreeOnly), vabc: false })).rejects.toThrow("Missing verity");
+      expect((await verify(vabcSystem(hashTreeOnly))).map(p => [p.name, p.prior.sha256, p.target.sha256])).toEqual(
+        names.map(name => [name, digest(sourceBytes), digest(targetBytes)]));
+      await expect(verify(vabcSystem({ ...hashTreeOnly, fec_data_extent: regions.fec_data_extent }))).rejects.toThrow("differs from signed AVB");
+      await expect(verify(vabcSystem({ ...hashTreeOnly, fec_extent: regions.fec_extent }))).rejects.toThrow("differs from signed AVB");
+      await expect(verify(vabcSystem(hashTreeOnly, 2))).rejects.toThrow("verity parameters differ from signed AVB");
+      await expect(verify(vabcSystem({ hash_tree_data_extent: regions.hash_tree_data_extent }))).rejects.toThrow("Missing verity");
       await expect(verify({ ...delta, partitions: delta.partitions.slice(0, 2) })).rejects.toThrow("partition inventories differ");
       put(directories.delta, "modem.img", sourceBytes);
       await expect(verify(delta)).rejects.toThrow("Reconstructed Pixel partition differs: modem.img");

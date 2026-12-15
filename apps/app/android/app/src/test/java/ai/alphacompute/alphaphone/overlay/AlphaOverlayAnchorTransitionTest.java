@@ -9,7 +9,9 @@ import static org.robolectric.util.ReflectionHelpers.getField;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import android.app.Application;
+import android.content.res.Configuration;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -38,7 +40,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
         ShadowSettings.setCanDrawOverlays(true);
         Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
-        controller = AlphaFloatingOverlayController.shared(app);
+        controller = new AlphaFloatingOverlayController(app, null);
         controller.resetCustomPosition();
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
             controller.attachFallbackService(app);
@@ -193,6 +195,46 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(0f, ring.getTranslationY(), 0.001f);
     }
 
+    // spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"
+    @Test public void stowedCapsuleRestoresTheBarFromTheTopEdgeOfItsFullTouchTarget() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        controller.stowDockForTest();
+        advanceMs(400);
+        layoutDockRoot();
+
+        float density = app.getResources().getDisplayMetrics().density;
+        FrameLayout ring = getField(controller, "pillRingFrame");
+        View pill = getField(controller, "pillContainer");
+        assertEquals("Show Ask Alpha", pill.getContentDescription());
+        assertTrue(pill.isClickable());
+        assertEquals(Math.round(88 * density), pill.getWidth());
+        assertEquals(Math.round(44 * density), pill.getHeight());
+        assertEquals(pill.getHeight(), ring.getHeight());
+        var capsule = (android.graphics.drawable.LayerDrawable) pill.getBackground();
+        assertEquals(Math.round(64 * density), capsule.getLayerWidth(0));
+        assertEquals(Math.round(20 * density), capsule.getLayerHeight(0));
+
+        long time = android.os.SystemClock.uptimeMillis();
+        float x = ring.getWidth() / 2f;
+        var down = android.view.MotionEvent.obtain(time, time, android.view.MotionEvent.ACTION_DOWN, x, 0.5f, 0);
+        var up = android.view.MotionEvent.obtain(time, time + 16, android.view.MotionEvent.ACTION_UP, x, 0.5f, 0);
+        try {
+            assertTrue(ring.dispatchTouchEvent(down));
+            assertTrue(ring.dispatchTouchEvent(up));
+        } finally {
+            down.recycle();
+            up.recycle();
+        }
+        advanceMs(400);
+        layoutDockRoot();
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        assertEquals(Math.round(2 * density), ring.getPaddingTop());
+        assertEquals(Math.round(2 * density), ring.getPaddingBottom());
+    }
+
     @Test public void sameAnchorTransitionRetainsInPlaceWidthMorph() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
@@ -236,6 +278,39 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertNull(getField(controller, "pillWidthAnimator"));
+    }
+
+    // spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"
+    @Test public void immediateKeyboardReturnUsesTheNewBottomRowAndDisconnectReleasesIt() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("com.example.reader", "ReaderActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        controller.stowDockForTest();
+        advanceMs(400);
+        layoutDockRoot();
+        View root = controller.debugRootView();
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
+
+        controller.onOverlayEnvironmentChanged(false, true, false);
+        advanceMs(16);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertTrue(controller.isExternalImeVisible());
+        assertTrue((controller.currentWindowFlags() & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+        controller.onOverlayEnvironmentChanged(false, false, true);
+        advanceMs(16);
+        org.junit.Assert.assertSame(root, controller.debugRootView());
+        assertFalse(controller.isExternalImeVisible());
+        assertEquals(0, controller.currentWindowFlags() & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, controller.currentPlacement().yMarginDp());
+
+        controller.onAccessibilityDisconnected();
+        advanceMs(200);
+        assertTrue(controller.isPillStowed());
+        assertFalse(controller.hasBottomInteractiveControls());
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
     }
 
     @Test public void canceledTransientEnvHideAvoidsSurfaceTeardownAndClearsPassThrough() {
@@ -340,6 +415,270 @@ public final class AlphaOverlayAnchorTransitionTest {
         ));
     }
 
+    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    @Test public void fallbackClearsOneBottomRowUntilTheForegroundIsConfirmed() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        layoutDockRoot();
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        assertEquals(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, lp.type);
+        float density = app.getResources().getDisplayMetrics().density;
+        int nav = getField(controller, "navBottomInsetPx");
+        int rowDepth = Math.round((16 + 48) * density);
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        assertFalse(controller.hasBottomInteractiveControls());
+        assertEquals(nav + rowDepth, lp.y);
+
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(16);
+        assertNull(getField(controller, "pendingPlacementSettleTask"));
+        assertNull(getField(controller, "dockYAnimator"));
+        assertEquals(8, controller.currentPlacement().yMarginDp());
+        assertEquals((int) getField(controller, "navBottomInsetPx") + Math.round(8 * density), lp.y);
+        advanceMs(600);
+        assertEquals(8, controller.currentPlacement().yMarginDp());
+        controller.onAccessibilityDisconnected();
+        advanceMs(600);
+        assertFalse(controller.isPillStowed());
+        assertFalse(controller.hasBottomInteractiveControls());
+        int inset = getField(controller, "navBottomInsetPx");
+        assertEquals(inset + rowDepth, lp.y);
+        assertEquals(0, lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+        controller.onForegroundWindowChanged("", "", false, false);
+        advanceMs(600);
+        assertEquals((int) getField(controller, "navBottomInsetPx") + rowDepth, lp.y);
+        controller.onForegroundWindowChanged("com.example.reader", "ReaderActivity", false, false);
+        advanceMs(600);
+        assertEquals(8, controller.currentPlacement().yMarginDp());
+        org.junit.Assert.assertSame(lp, getField(controller, "layoutParams"));
+        int finalInset = getField(controller, "navBottomInsetPx");
+        assertEquals(finalInset + Math.round(8 * density), lp.y);
+    }
+
+    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    @Test public void fixedPagerClearsImmediatelyAndLeavesNoGapOnTheNextApp() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        String pkg = "com.example.reader";
+        controller.onForegroundWindowChanged(pkg, "ReaderActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        var controls = pagerControls(pkg);
+        controller.onOverlayEnvironmentChanged(false, false, controls, null);
+        advanceMs(32);
+        var placed = controller.currentPlacement();
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, placed.placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, placed.gravity());
+        assertPagerClear(controls);
+        assertFalse(controller.isPillStowed());
+        controller.onForegroundWindowChanged("com.example.other", "OtherActivity", false, false);
+        advanceMs(600);
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
+        controller.onOverlayEnvironmentChanged(false, false, controls, null);
+        advanceMs(600);
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
+    }
+
+    // spec/app/assistant/dock.md, "The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether the owner stowed Ask Alpha, and whether a drag left the bar or pill in place"
+    @Test public void aPagerAppearingDuringADockGestureWaitsForRelease() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        String pkg = "com.example.reader";
+        controller.onForegroundWindowChanged(pkg, "ReaderActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        android.widget.LinearLayout dock = getField(controller, "pillContainer");
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        int atDown = lp.y;
+        var down = android.view.MotionEvent.obtain(1L, 1L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0);
+        var cancel = android.view.MotionEvent.obtain(1L, 601L, android.view.MotionEvent.ACTION_CANCEL, 20f, 20f, 0);
+        try {
+            dock.onInterceptTouchEvent(down);
+            advanceMs(64);
+            assertEquals("initial layout moved the dock before the pager appeared", atDown, lp.y);
+            var controls = pagerControls(pkg);
+            controller.onOverlayEnvironmentChanged(false, false, controls, null);
+            advanceMs(600);
+            assertEquals("the new pager moved a held dock", atDown, lp.y);
+            dispatchNavInset((int) getField(controller, "navBottomInsetPx") + 18);
+            assertEquals("navigation inset moved the held wide bar", atDown, lp.y);
+            dock.onInterceptTouchEvent(cancel);
+            advanceMs(600);
+            assertPagerClear(controls);
+            assertFalse(controller.isPillStowed());
+        } finally {
+            down.recycle();
+            cancel.recycle();
+        }
+    }
+
+    @Test public void aQueuedLoweringAndNewNavigationInsetsCannotMoveAHeldDock() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        String pkg = "com.example.reader";
+        controller.onForegroundWindowChanged(pkg, "ReaderActivity", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        controller.stowDockForTest();
+        advanceMs(300);
+        var controls = pagerControls(pkg);
+        controller.onOverlayEnvironmentChanged(false, false, controls, null);
+        advanceMs(400);
+        assertTrue(controller.isPillStowed());
+        assertTrue(controller.hasBottomInteractiveControls());
+        assertEquals(64, controller.currentPlacement().yMarginDp());
+        assertTrue(controller.isRootVisible());
+        assertTrue(controller.debugDockView().isLaidOut());
+        assertFalse(AlphaOverlayMotion.isReducedMotion(app));
+        android.widget.LinearLayout dock = getField(controller, "pillContainer");
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        int navBefore = getField(controller, "navBottomInsetPx");
+        assertTrue(lp.y >= controls.topDepthPx());
+        assertEquals(navBefore + Math.round(64 * app.getResources().getDisplayMetrics().density), lp.y);
+        int[] atDown = {-1};
+        var down = android.view.MotionEvent.obtain(1L, 1L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0);
+        var cancel = android.view.MotionEvent.obtain(1L, 801L, android.view.MotionEvent.ACTION_CANCEL, 20f, 20f, 0);
+        try {
+            controller.onOverlayEnvironmentChanged(false, false, false);
+            android.os.Handler queue = getField(controller, "mainHandler");
+            queue.post(() -> {
+                assertFalse("removal dispatched", controller.hasBottomInteractiveControls());
+                assertNotNull("lowering queued", getField(controller, "pendingPlacementSettleTask"));
+                atDown[0] = lp.y;
+                dock.onInterceptTouchEvent(down);
+                assertNull("lowering suspended", getField(controller, "pendingPlacementSettleTask"));
+            });
+            advanceMs(600);
+            assertTrue("DOWN delivered", atDown[0] >= 0);
+            assertEquals("scheduled placement", atDown[0], lp.y);
+            assertEquals(64, controller.currentPlacement().yMarginDp());
+            int oldNav = getField(controller, "navBottomInsetPx");
+            dispatchNavInset(oldNav + 18);
+            assertEquals("navigation inset", atDown[0], lp.y);
+            dock.onInterceptTouchEvent(cancel);
+            advanceMs(600);
+            int nav = getField(controller, "navBottomInsetPx");
+            assertTrue(controller.isPillStowed());
+            assertEquals(8, controller.currentPlacement().yMarginDp());
+            assertEquals(nav + Math.round(8 * app.getResources().getDisplayMetrics().density), lp.y);
+        } finally {
+            down.recycle();
+            cancel.recycle();
+        }
+    }
+
+    @Test public void cancellingAnEdgeDragRestoresTheOwnersPosition() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var saved = new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.END, 160);
+        controller.saveCustomPosition(saved);
+        assertEquals("edge before layout", saved, AlphaDockLayoutPolicy.load(app));
+        advanceMs(400);
+        layoutDockRoot();
+        assertEquals("edge at DOWN", saved, AlphaDockLayoutPolicy.load(app));
+        android.widget.LinearLayout dock = getField(controller, "pillContainer");
+        var down = android.view.MotionEvent.obtain(10L, 10L, android.view.MotionEvent.ACTION_DOWN, 260f, 80f, 0);
+        var move = android.view.MotionEvent.obtain(10L, 40L, android.view.MotionEvent.ACTION_MOVE, 60f, 80f, 0);
+        var cancel = android.view.MotionEvent.obtain(10L, 60L, android.view.MotionEvent.ACTION_CANCEL, 10f, 80f, 0);
+        try {
+            dock.onInterceptTouchEvent(down);
+            assertTrue(dock.onInterceptTouchEvent(move));
+            assertTrue((boolean) getField(dock, "dragging"));
+            dock.onInterceptTouchEvent(cancel);
+            assertEquals("edge just after CANCEL", saved, AlphaDockLayoutPolicy.load(app));
+            advanceMs(600);
+            assertEquals("edge after settling", saved, AlphaDockLayoutPolicy.load(app));
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE, controller.currentPlacement().placement());
+            assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
+            android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+            assertEquals(Math.round(AlphaDockLayoutPolicy.EDGE_MARGIN_DP * app.getResources().getDisplayMetrics().density), lp.x);
+        } finally {
+            down.recycle();
+            move.recycle();
+            cancel.recycle();
+            controller.resetCustomPosition();
+        }
+    }
+
+    @Test public void losingTheTouchToTheKeyboardOrSheetCannotFreezeTheNextDock() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        String pkg = "com.example.reader";
+        controller.onForegroundWindowChanged(pkg, "ReaderActivity", false, false);
+        advanceMs(300);
+        for (boolean keyboard : new boolean[] {true, false}) {
+            layoutDockRoot();
+            android.widget.LinearLayout dock = getField(controller, "pillContainer");
+            var down = android.view.MotionEvent.obtain(1L, 1L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0);
+            try {
+                dock.onInterceptTouchEvent(down);
+                if (keyboard) {
+                    controller.onOverlayEnvironmentChanged(false, true, false);
+                    advanceMs(240);
+                    assertTrue(controller.isExternalImeVisible());
+                    assertFalse(controller.isRootVisible());
+                    controller.onOverlayEnvironmentChanged(false, false, false);
+                } else {
+                    controller.expandFromAssist("widget", "", false);
+                    advanceMs(200);
+                    assertTrue(controller.isSheetExpanded());
+                    controller.collapseToPill();
+                }
+                advanceMs(600);
+                assertTrue(controller.isRootVisible());
+                assertEquals(0, controller.currentWindowFlags() & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+                var controls = pagerControls(pkg);
+                controller.onOverlayEnvironmentChanged(false, false, controls, null);
+                advanceMs(64);
+                assertPagerClear(controls);
+                controller.onOverlayEnvironmentChanged(false, false, false);
+                advanceMs(600);
+                assertEquals(8, controller.currentPlacement().yMarginDp());
+            } finally {
+                down.recycle();
+            }
+        }
+    }
+
+    private void dispatchNavInset(int bottomPx) {
+        var bars = android.graphics.Insets.of(0, 0, 0, bottomPx);
+        controller.debugDockView().dispatchApplyWindowInsets(new android.view.WindowInsets.Builder()
+            .setInsets(android.view.WindowInsets.Type.navigationBars(), bars)
+            .setInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars(), bars).build());
+        assertEquals(bottomPx, (int) getField(controller, "navBottomInsetPx"));
+    }
+
+    private ai.alphacompute.control.AlphaAccessibilityService.BottomControls pagerControls(String pkg) {
+        float density = app.getResources().getDisplayMetrics().density;
+        androidx.core.graphics.Insets display = getField(controller, "displayBars");
+        int inset = display.bottom;
+        return new ai.alphacompute.control.AlphaAccessibilityService.BottomControls(
+            pkg, inset + Math.round(64 * density), inset + Math.round(16 * density));
+    }
+
+    private void assertPagerClear(ai.alphacompute.control.AlphaAccessibilityService.BottomControls controls) {
+        float density = app.getResources().getDisplayMetrics().density;
+        int inset = getField(controller, "navBottomInsetPx");
+        assertTrue("reader row exceeds the fixed-controls range, top=" + controls.topDepthPx() + " nav=" + inset,
+            controls.topDepthPx() <= inset + 136 * density);
+        int rowDp = 0;
+        while (inset + rowDp * density < controls.topDepthPx()) rowDp++;
+        int expectedMarginDp = rowDp + 8;
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        assertTrue(lp.y >= controls.topDepthPx());
+        assertEquals(expectedMarginDp, controller.currentPlacement().yMarginDp());
+        assertEquals(inset + Math.round(expectedMarginDp * density), lp.y);
+    }
+
+    @Test public void clearanceSkipsAlreadyInsetButtonsAndTheOwnersChosenEdge() {
+        var app = AlphaFloatingOverlayController.AppMode.STANDARD;
+        var bar = AlphaDockLayoutPolicy.resolvePlacement(app, "com.example.reader", false,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT);
+        assertEquals(108, bar.clearControls(372, 282, 72, 3f).yMarginDp());
+        assertEquals(bar, bar.clearControls(372, 312, 72, 3f));
+        assertEquals(108, bar.clearControls(155, 131, 30, 1.25f).yMarginDp());
+        assertEquals(bar, bar.clearControls(155, 132, 30, 1.25f));
+        assertEquals(72, bar.clearControls(264, 120, 72, 3f).yMarginDp());
+        var edge = AlphaDockLayoutPolicy.resolvePlacement(app, "com.example.reader", false,
+            new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.END, 24));
+        assertEquals(edge, edge.clearControls(264, 120, 72, 3f));
+    }
+
     @Test public void stowedVerticalClearanceShiftGlidesWithoutAlphaBlinkOrCrossTransition() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.onForegroundWindowChanged("com.example.reader", "ReaderActivity", false, false);
@@ -417,6 +756,29 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(0f, ring.getTranslationY(), 0.001f);
     }
 
+    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    @Test public void movingDockNeverCountsItsWindowOffsetAsAnotherNavigationInset() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        layoutDockRoot();
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        androidx.core.graphics.Insets bars = getField(controller, "displayBars");
+        int restingY = lp.y;
+        assertTrue(restingY > bars.bottom);
+        for (int frame = 0; frame < 4; frame++) {
+            var relative = android.graphics.Insets.of(0, 0, 0, lp.y);
+            int navigation = android.view.WindowInsets.Type.navigationBars();
+            controller.debugRootView().dispatchApplyWindowInsets(new android.view.WindowInsets.Builder()
+                .setInsets(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.of(0, 280, 0, 0))
+                .setInsets(navigation, relative)
+                .setInsetsIgnoringVisibility(navigation, relative)
+                .build());
+            advanceMs(16);
+            assertEquals(bars.top, (int) getField(controller, "statusTopInsetPx"));
+            assertEquals(bars.bottom, (int) getField(controller, "navBottomInsetPx"));
+            assertEquals(restingY, lp.y);
+        }
+    }
+
     @Test public void stowOverAppBarGlidesYAndMorphsWithoutRootMinimumWidthPop() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.onForegroundWindowChanged("com.example.chat", "ChatActivity", false, false);
@@ -431,6 +793,9 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertNotNull(ring);
         assertNotNull(lp);
         int startY = lp.y;
+        assertNull(getField(controller, "dockYAnimator"));
+        assertEquals((int) getField(controller, "navBottomInsetPx")
+            + Math.round(8 * app.getResources().getDisplayMetrics().density), startY);
         ring.setTranslationY(12f);
 
         controller.stowDockForTest();
@@ -503,6 +868,36 @@ public final class AlphaOverlayAnchorTransitionTest {
         advanceMs(64);
         assertFalse(controller.isSystemOverlayHidden());
         assertEquals(View.VISIBLE, root.getVisibility());
+    }
+
+    @Test public void landscapeFallbackDockAnchorsAtBottomInsteadOfMiddleWhilePortraitPreservesClearance() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        Configuration cfg = app.getResources().getConfiguration();
+        DisplayMetrics dm = app.getResources().getDisplayMetrics();
+        int origOrientation = cfg.orientation;
+        int origW = dm.widthPixels;
+        int origH = dm.heightPixels;
+        try {
+            // Portrait fallback without Accessibility reserves BOTTOM_NAV_CLEARANCE_DP (64dp).
+            cfg.orientation = Configuration.ORIENTATION_PORTRAIT;
+            dm.widthPixels = 1080;
+            dm.heightPixels = 2424;
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "onDisplayConfigurationChanged");
+            advanceMs(32);
+            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, controller.currentPlacement().yMarginDp());
+
+            // Rotating to landscape anchors the dock cleanly at DEFAULT_BOTTOM_MARGIN_DP (8dp) instead of mid-screen.
+            cfg.orientation = Configuration.ORIENTATION_LANDSCAPE;
+            dm.widthPixels = 2424;
+            dm.heightPixels = 1080;
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(controller, "onDisplayConfigurationChanged");
+            advanceMs(32);
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
+        } finally {
+            cfg.orientation = origOrientation;
+            dm.widthPixels = origW;
+            dm.heightPixels = origH;
+        }
     }
 
     private void layoutDockRoot() {

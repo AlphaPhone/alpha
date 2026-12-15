@@ -184,6 +184,15 @@ pending New item remain as they were. The normal writer keeps the edit.
 An existing checklist Item field can also be replaced with owner approval.
 The screen distinguishes repeated Item labels by their order without giving
 away their text. Filling one preserves its tick, every other row and the pending item.
+
+While a previously saved, unlinked checklist is saving, its fields remain
+available for that exact draft and save. Title and Item still require review
+of the replacement. Ask Alpha can fill an empty New item locally. The first
+change retires the old offer, even if the same words come back. No approval
+carries over when the save finishes. A later edit belongs to the next save.
+No press is offered during this write, and converting a text note into a
+checklist must finish saving before the fields become available.
+
 Check item and Uncheck item identify the row by its position. An approved toggle
 changes only that item’s tick and the normal writer keeps the change.
 Ask Alpha can press Add item after the owner approves the exact pending text

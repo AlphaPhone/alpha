@@ -26,12 +26,7 @@ data class GoogleMailAccount(
     val linkedAt: String? = null,
 ) {
     val canRead: Boolean
-        get() = connected && (
-            capabilities.contains("google.gmail.triage") ||
-                capabilities.contains("google.gmail.mailbox") ||
-                capabilities.contains("google.gmail.manage") ||
-                capabilities.contains("google.gmail.drafts")
-            )
+        get() = connected && connectionId.isNotBlank() && "google.gmail.triage" in capabilities
 
     val canModify: Boolean
         get() = canRead && (

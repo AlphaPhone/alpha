@@ -10,7 +10,7 @@ import java.util.Set;
 /**
  * User-owned dock placement and drag-reposition persistence policy.
  * Keeps the Ask Alpha dock horizontally centered at the bottom across Home and apps without
- * automatic app-switch shifting, tucking, or right-edge shoving. Only transitions between the wide
+ * automatic tucking or moving to the side. A fixed row of buttons can lift the resting bar. Only transitions between the wide
  * bar, centered 3-icon compact pill, or custom user-dragged edge when the user explicitly swipes
  * or drags it (or during active voice/control sessions). Swiped down, Ask Alpha is stowed as a small white pill,
  * lifted clear of an app's own bottom bar or bottom controls so they stay usable.
@@ -102,7 +102,25 @@ final class AlphaDockLayoutPolicy {
         boolean wideBar,
         boolean compactPill,
         boolean cameraBubble
-    ) {}
+    ) {
+        ResolvedPlacement reserveBottomRow() {
+            if (placement != DockPlacement.BOTTOM_WIDE_BAR || yMarginDp >= BOTTOM_NAV_CLEARANCE_DP) return this;
+            return new ResolvedPlacement(placement, gravity, xMarginDp, BOTTOM_NAV_CLEARANCE_DP, wideBar, compactPill, cameraBubble);
+        }
+
+        /** Shift only a resting wide bar occupying the same vertical space. Keep the app's touch targets clear. */
+        ResolvedPlacement clearControls(int topDepthPx, int bottomDepthPx, int navPx, float density) {
+            if (placement != DockPlacement.BOTTOM_WIDE_BAR || !Float.isFinite(density) || density <= 0f
+                || topDepthPx <= bottomDepthPx) return this;
+            int bottom = navPx + Math.round(yMarginDp * density);
+            int ringTop = bottom + Math.round(AlphaIpcContract.DOCK_SHADOW_BOTTOM_DP * density)
+                + Math.round(AlphaIpcContract.DOCK_BAR_HEIGHT_DP * density)
+                + 2 * Math.round(AlphaIpcContract.DOCK_RING_DP * density);
+            if (topDepthPx <= bottom || bottomDepthPx >= ringTop) return this;
+            int margin = (int) Math.ceil((topDepthPx - navPx) / density) + DEFAULT_BOTTOM_MARGIN_DP;
+            return new ResolvedPlacement(placement, gravity, xMarginDp, Math.min(margin, 144), wideBar, compactPill, cameraBubble);
+        }
+    }
 
     private AlphaDockLayoutPolicy() {}
 

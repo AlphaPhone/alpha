@@ -1104,6 +1104,8 @@ class WalletLogicTest {
         assertTrue(probe.recordedCalls.all { it.first == "GET" })
     }
 
+    // spec/app/wallet/transfer.md, "Story: Send"
+    // spec/app/wallet/passes.md, "Story: Add or import a pass while rejecting raw payment card numbers"
     @Test
     fun sendAndAddPassSheetModifiersScrollVerticallyWithoutRedundantImePadding() {
         val previousInspector = isDebugInspectorInfoEnabled
@@ -1116,11 +1118,15 @@ class WalletLogicTest {
                 }
             assertTrue(inspect(Modifier.imePadding()).any { it.contains(":imePadding:") })
 
-            val sendElements = inspect(walletSendSheetContentModifier(ScrollState(0)))
+            val outer = object : Modifier.Element {}
+            val first = inspect(outer).single()
+            val sendElements = inspect(outer.walletSendSheetContent(ScrollState(0)))
+            assertEquals(first, sendElements.first())
             assertTrue(sendElements.any { it.contains("Scroll", ignoreCase = true) })
             assertFalse(sendElements.any { it.contains(":imePadding:") })
 
-            val addPassElements = inspect(walletAddPassSheetContentModifier(ScrollState(0)))
+            val addPassElements = inspect(outer.walletAddPassSheetContent(ScrollState(0)))
+            assertEquals(first, addPassElements.first())
             assertTrue(addPassElements.any { it.contains("Scroll", ignoreCase = true) })
             assertFalse(addPassElements.any { it.contains(":imePadding:") })
         } finally {

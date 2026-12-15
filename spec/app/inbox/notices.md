@@ -71,6 +71,10 @@ the pending Ask action, returns to the opened email, and leaves the
 notification available. The owner sends the resulting question from the
 usual Ask Alpha composer.
 
+The standalone web Inbox opens the same message but cannot attach it to
+system chat. It releases the Ask action without spending it and offers
+the same choice to open chat without the email as the message menu.
+
 ```quint
 type NoticeReview = { tap: bool, account: bool, reader: bool, revision: bool }
 

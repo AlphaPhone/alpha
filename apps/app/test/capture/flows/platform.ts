@@ -6,13 +6,11 @@ import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
 import { control } from "./assistant.ts";
 import { addToHome } from "./clock.ts";
 import { steady } from "./kit.ts";
-import { away, display } from "./shell.ts";
+import { away, display, homeOf, homeWithoutDrawer } from "./shell.ts";
+import { throughToHome } from "./startup.ts";
 import { builder } from "./workflows.ts";
 
 const earlier = 'spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"' as const;
-
-/** Home's own layer, as a person can reach it. */
-const homeOf = (page: Page) => page.locator("[data-alpha-home-layer]:not([inert])");
 
 /** `text` sent to Ask Alpha from its bar, and its answer given time to come. */
 async function ask(page: Page, text: string) {
@@ -111,13 +109,12 @@ export const platform: AreaFlows = {
       id: "alpha-image",
       title: "An Alpha image: Phone, Messages and Contacts",
       stories: ['spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities"'],
-      async run({ page, shot, press }) {
+      async run({ page, shot }) {
         await shot("Home on an Alpha image");
         await page.locator('[data-home-tile="view:Phone"]').click();
         await page.waitForTimeout(1000);
         await shot("Phone, the image's own");
-        await press("home");
-        await page.locator('[data-home-tile="view:Contacts"]').click();
+        await page.getByRole("tab", { name: "Contacts", exact: true }).click();
         await page.waitForTimeout(1000);
         await shot("Contacts, the image's own");
       },
@@ -130,10 +127,11 @@ export const platform: AreaFlows = {
         Object.assign(world, { image: false });
       },
       async run({ page, shot }) {
-        await shot("Home on stock Android: no Phone, Messages or Contacts");
-        await homeOf(page).getByRole("button", { name: "Apps", exact: true }).click();
-        await page.getByRole("dialog", { name: "Apps" }).waitFor();
-        await shot("Apps on stock Android");
+        await homeWithoutDrawer(page);
+        for (const app of ["Phone", "Messages", "Contacts"]) {
+          if (await homeOf(page).locator(`[data-home-tile="view:${app}"]`).count()) throw new Error(`Stock Android exposed ${app}`);
+        }
+        await shot("Home on stock Android: no Phone, Messages, Contacts or Apps drawer");
       },
     },
     {
@@ -161,20 +159,26 @@ export const platform: AreaFlows = {
       stories: ['spec/app/platform/index.md, "Story: Talk to the resident agent"'],
       async run({ page, shot, world }) {
         await ask(page, "What is on my calendar today?");
+        await page.getByText("You said: What is on my calendar today?", { exact: true }).waitFor();
         await shot("the resident agent answered");
         world.residentAvailable = false;
-        await ask(page, "And tomorrow?");
-        await shot("the agent cannot be reached: the question stays in the composer");
+        const question = "And tomorrow?";
+        await ask(page, question);
+        const check = control(page, "Check for reply");
+        await check.waitFor();
+        await shot("the agent cannot be reached and the outcome needs checking");
         world.residentAvailable = true;
-        await page.waitForTimeout(4000);
-        const retry = page.getByRole("button", { name: /Try again|Retry/ }).first();
-        if (await retry.isVisible()) await retry.click();
-        else await page.getByRole("button", { name: "Send" }).click();
-        await page.waitForTimeout(3500);
-        await shot("the agent back: the question answered");
+        await check.click();
+        await page.getByRole("img", { name: "Not sent", exact: true }).waitFor();
+        await shot("the agent is back and has no record of the question");
+        await ask(page, question);
+        await page.getByText(`You said: ${question}`, { exact: true }).waitFor();
+        if (world.ask.said.filter((text) => text === question).length !== 1) throw new Error("The agent did not receive the question exactly once");
+        await shot("asked again after checking, the question answered");
         world.ask.nextDropsWith = { text: "Tomorrow starts with the 1:1 with Maya at ten.", untold: [] };
         world.ask.nextReplyChunks = ["Tomorrow starts with the 1:1 with Maya at ten."];
         await ask(page, "What is first tomorrow?");
+        await page.getByText("Tomorrow starts with the 1:1 with Maya at ten.", { exact: true }).waitFor();
         await shot("the reply's stream broke before its end: its stored answer shown once");
       },
     },
@@ -252,9 +256,10 @@ export const platform: AreaFlows = {
         await ask(page, "Remind me at noon to call the bank");
         await shot("asked, and nothing heard of it yet: Stop offered");
         await control(page, "Stop reply").click();
-        await page.getByRole("img", { name: /Cannot tell yet|May not have arrived/ }).last().waitFor({ timeout: 60_000 });
-        await page.waitForTimeout(800);
-        await shot("stopped: withdrawn, and whether it reached the agent is not known, Check for reply offered");
+        await page.getByRole("img", { name: "Stopped", exact: true }).waitFor({ timeout: 60_000 });
+        await control(page, "Check for reply").waitFor();
+        if (world.ask.turns.size !== 0) throw new Error("The agent is still holding the stopped turn");
+        await shot("the agent confirmed the stop and the owner can still check for a reply");
       },
     },
     {
@@ -267,25 +272,30 @@ export const platform: AreaFlows = {
       async run({ page, shot, open, world }) {
         await open("Maps");
         await page.waitForTimeout(1500);
+        const waiting = page.getByText("Limit reached · retry in 1m", { exact: true });
         const over = async () => {
-          await page.getByText(/request limit reached|used your Maps allowance/).first().waitFor({ state: "hidden", timeout: 150_000 });
+          await waiting.waitFor({ state: "hidden", timeout: 150_000 });
           await page.waitForTimeout(500);
         };
         await searchMaps(page, "Harbour");
+        await waiting.waitFor();
         await shot("refused with a wait of six seconds: told to try again in a minute");
         const during = searches(world);
         await searchMaps(page, "Harbour Cafe");
         await shot(`searched again a moment later (${String(searches(world) - during)} requests went out)`);
         await over();
         await searchMaps(page, "Harbour Gallery");
-        await page.getByText("Harbour Gallery").first().waitFor({ timeout: 15_000 }).catch(() => undefined);
+        await control(page, "Harbour Gallery").waitFor({ timeout: 15_000 });
+        if (searches(world) <= during) throw new Error("No search left the phone after the wait");
         await shot(`the wait over (${String(searches(world) - during)} requests went out): the search answered`);
         world.maps.limited = 0;
         await searchMaps(page, "Harbour");
+        await waiting.waitFor();
         await shot("refused without naming a wait: a minute is told all the same");
         await over();
         world.maps.limited = 150;
         await searchMaps(page, "Cafe");
+        await page.getByText("Limit reached · retry in 3m", { exact: true }).waitFor();
         await shot("refused with a wait of two and a half minutes: told three minutes");
       },
     },
@@ -299,14 +309,15 @@ export const platform: AreaFlows = {
       async run({ page, shot, open, world }) {
         await open("Maps");
         await page.waitForTimeout(1500);
-        const waiting = page.getByText(/request limit reached/).first();
+        const waiting = page.getByText("Limit reached · retry in 10m", { exact: true });
         await searchMaps(page, "Harbour");
         await waiting.waitFor({ timeout: 60_000 });
         await shot("refused with a wait of ten minutes: told so");
         const during = searches(world);
         await searchMaps(page, "Harbour Cafe");
         await waiting.waitFor();
-        await shot(`searched again while it waits: the wait still said, ${String(searches(world) - during)} requests went out`);
+        if (searches(world) !== during) throw new Error("Maps sent a search before the wait ended");
+        await shot("searched again while Maps waits, no new request sent");
       },
     },
     {
@@ -351,6 +362,8 @@ export const platform: AreaFlows = {
       async run({ page, shot }) {
         await page.getByRole("button", { name: "Send code" }).waitFor({ timeout: 240_000 });
         await shot("signed out: Alpha asks to sign in");
+        await page.getByRole("button", { name: "Continue without an account", exact: true }).click();
+        await throughToHome(page, shot);
       },
     },
     {
@@ -676,14 +689,13 @@ export const platform: AreaFlows = {
           Object.defineProperty(window, "localStorage", { configurable: true, get: () => { throw new DOMException("Access is denied for this document.", "SecurityError"); } });
         });
         await page.reload({ waitUntil: "domcontentloaded" });
-        await page.getByRole("button", { name: "Open conversation" }).or(page.getByRole("button", { name: "Type", exact: true })).or(page.getByText("Something went wrong")).first().waitFor({ timeout: 90_000 });
-        await page.waitForTimeout(2500);
-        await shot(`the store refuses every read (SecurityError): Alpha opens in memory on ${await showing(page)}`);
-        if (await homeOf(page).first().isVisible()) {
-          await open("Notes");
-          await page.waitForTimeout(2500);
-          await shot("Notes: nothing Alpha kept shows");
-        }
+        await control(page, "Skip").waitFor();
+        await shot("without readable setup state, Alpha starts the access walkthrough");
+        await capture.home();
+        await shot("the store refuses every read and Home opens in memory");
+        await open("Notes");
+        await control(page, "New note").waitFor();
+        await shot("Notes after opening with the store still unreadable");
       },
     },
   ] satisfies Flow[]).map(steady),

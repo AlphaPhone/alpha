@@ -10,6 +10,7 @@ import ai.alphacompute.os.settings.vault.AesGcmVaultCipher
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -85,7 +86,7 @@ class ProviderKeysControllerTest {
             val args = requireNotNull(SettingsJson.parseObject(argsJson))
             val body = when {
                 malformedMethod == method -> """{"ok":true,"mode":"local","config":{}}"""
-                method == "saveConfig" -> {
+                method == "saveConfig" || method == "saveVoiceConfig" -> {
                     val config = SettingsJson.obj(
                         "configured" to "true",
                         "hasApiKey" to "true",
@@ -94,12 +95,16 @@ class ProviderKeysControllerTest {
                         "updatedAtMs" to "1750000000123",
                         "maskedKey" to SettingsJson.quote(AlphaByokKeyStore.maskApiKey(requireNotNull(args.str("apiKey")))),
                         "provider" to SettingsJson.quote(requireNotNull(args.str("provider"))),
-                        "baseUrl" to SettingsJson.quote(requireNotNull(args.str("baseUrl"))),
-                        "model" to SettingsJson.quote(requireNotNull(args.str("model"))),
+                        "baseUrl" to args.str("baseUrl")?.let(SettingsJson::quote),
+                        "model" to args.str("model")?.let(SettingsJson::quote),
+                        "preferredProvider" to args.str("provider")?.let(SettingsJson::quote),
+                        "modelId" to args.str("modelId")?.let(SettingsJson::quote),
+                        "voiceId" to args.str("voiceId")?.let(SettingsJson::quote),
                     )
                     """{"ok":true,"config":$config}"""
                 }
-                method == "clearConfigIfCurrent" -> """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
+                method == "clearConfigIfCurrent" || method == "clearVoiceConfigIfCurrent" ->
+                    """{"ok":true,"config":{"configured":false,"hasApiKey":false,"enabled":false}}"""
                 method == "setMode" -> SettingsJson.obj(
                     "ok" to "true",
                     "mode" to SettingsJson.quote(requireNotNull(args.str("mode"))),
@@ -126,6 +131,7 @@ class ProviderKeysControllerTest {
     ) : ProviderKeyVerifier {
         val llmProbes = mutableListOf<List<String>>()
         val voiceProbes = mutableListOf<Pair<String, String>>()
+        var beforeAnswer: suspend () -> Unit = {}
 
         override suspend fun verifyLlmKey(
             providerId: String,
@@ -134,6 +140,7 @@ class ProviderKeysControllerTest {
             apiKey: String,
         ): KeyVerificationResult {
             llmProbes += listOf(providerId, baseUrl, model, apiKey)
+            beforeAnswer()
             return llmResult
         }
 
@@ -142,6 +149,7 @@ class ProviderKeysControllerTest {
             apiKey: String,
         ): KeyVerificationResult {
             voiceProbes += providerId to apiKey
+            beforeAnswer()
             return voiceResult
         }
     }
@@ -192,12 +200,6 @@ class ProviderKeysControllerTest {
         } catch (_: GeneralSecurityException) {
         }
 
-        assertTrue(runCatching { store.saveLlm(llmCreds) }.isFailure)
-        assertTrue(runCatching { store.clearVoice() }.isFailure)
-        assertTrue(tampered.contentEquals(file.readBytes()))
-        store.clearAll()
-        assertFalse(store.hasStoredFile())
-        store.saveLlm(llmCreds)
         val voiceCreds = ByokVoiceCredentials(
             providerId = "cartesia",
             modelId = "sonic-3.5",
@@ -206,16 +208,24 @@ class ProviderKeysControllerTest {
             verifiedAtMs = 1_700_000_000_500L,
             updatedAtMs = 1_700_000_000_500L,
         )
+        assertTrue(runCatching { store.saveLlm(llmCreds) }.isFailure)
+        assertTrue(runCatching { store.clearVoice(voiceCreds) }.isFailure)
+        assertTrue(tampered.contentEquals(file.readBytes()))
+        store.clearAll()
+        assertFalse(store.hasStoredFile())
+        store.saveLlm(llmCreds)
         assertFalse(voiceCreds.toString().contains("voice_123456"))
         store.saveVoice(voiceCreds)
         assertEquals(voiceCreds, store.load().voice)
 
+        assertTrue(runCatching { store.clearVoice(voiceCreds.copy(apiKey = "sk_car_private_123456")) }.isFailure)
+        assertEquals(voiceCreds, store.load().voice)
         assertTrue(runCatching { store.clearLlm(llmCreds.copy(apiKey = "csk-another-value-9876")) }.isFailure)
         assertEquals(llmCreds, store.load().llm)
         store.clearLlm(llmCreds)
         assertNull(store.load().llm)
         assertNotNull(store.load().voice)
-        store.clearVoice()
+        store.clearVoice(voiceCreds)
         assertFalse(store.hasStoredFile())
     }
 
@@ -289,6 +299,8 @@ class ProviderKeysControllerTest {
         assertEquals(LocalAiMode.OWN_KEY, controller.state.value.activeMode)
         assertEquals(listOf(LocalAiMode.OWN_KEY), modeCallbacks)
         assertEquals(true, configuredCallbacks.last())
+        assertEquals(CoreKeyRevision(7, 1750000000123L), store.load().selectedLlm)
+        assertTrue(store.cachedSetup(false))
         assertTrue(controller.state.value.coreBridgeSynced)
         assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectLlm" && it.second == "saveConfig" })
         assertTrue(bridge.coreCalls.any { it.first == "AlphaLocalLlm" && it.second == "setMode" && it.third.contains("own-key") })
@@ -310,6 +322,7 @@ class ProviderKeysControllerTest {
         advanceUntilIdle()
         assertEquals("sk-v...5566", controller.state.value.savedVoice?.maskedKey)
         assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectVoice" && it.second == "saveVoiceConfig" && it.third.contains("\"enabled\":true") })
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("synced with Alpha"))
 
         controller.updateLlmModel("claude-haiku-4-5")
         controller.testLlmConnection()
@@ -355,7 +368,10 @@ class ProviderKeysControllerTest {
         controller.removeVoiceKey()
         advanceUntilIdle()
         assertNull(controller.state.value.savedVoice)
-        assertTrue(bridge.coreCalls.any { it.first == "ElizaDirectVoice" && it.second == "saveVoiceConfig" && it.third.contains("\"clearKey\":true") })
+        val voiceRemoval = bridge.coreCalls.single { it.first == "ElizaDirectVoice" && it.second == "clearVoiceConfigIfCurrent" }
+        assertTrue(voiceRemoval.third == bridge.coreCalls.single { it.second == "saveVoiceConfig" }.third)
+        assertNull(store.load().voice)
+        assertNotNull(store.load().llm)
 
         controller.removeLlmKey()
         advanceUntilIdle()
@@ -377,6 +393,163 @@ class ProviderKeysControllerTest {
         assertNull(SettingsJson.parseObject(bridge.coreCalls.last().third)?.get("directConfig"))
 
         controller.close()
+    }
+
+    // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
+    @Test
+    fun anObservedEngineChangeRetiresOlderChecksAndReceiptsEvenAfterReturningToCloud() = runTest {
+        for (change in listOf("verification", "saveConfig", "setMode", "unchanged")) {
+            val store = AlphaByokKeyStore(
+                File(tempFolder.root, "engine-$change.enc"),
+                AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+            )
+            val bridge = RecordingBridge()
+            val started = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val verifier = FakeVerifier().apply { beforeAnswer = { started.complete(Unit); answer.await() } }
+            val selected = mutableListOf<LocalAiMode>()
+            val controller = ProviderKeysController(
+                store, bridge, verifier, onSelectLocalAiMode = { selected += it },
+                dispatcher = StandardTestDispatcher(testScheduler),
+            )
+            try {
+                controller.start(LocalAiMode.CLOUD)
+                controller.updateLlmApiKeyInput("csk-proposed-9999")
+                bridge.beforeReply = { method ->
+                    if (change == method) controller.syncExternalMode(LocalAiMode.LOCAL)
+                }
+                controller.saveLlmKey()
+                started.await()
+                if (change == "verification") controller.syncExternalMode(LocalAiMode.LOCAL)
+                controller.syncExternalMode(LocalAiMode.CLOUD)
+                answer.complete(Unit)
+                advanceUntilIdle()
+                val state = controller.state.value
+                assertNull(state.busyAction)
+                assertEquals(change != "verification", store.hasStoredFile())
+                val expected = when (change) {
+                    "verification" -> emptyList()
+                    "saveConfig" -> listOf("saveConfig")
+                    else -> listOf("saveConfig", "setMode")
+                }
+                assertEquals(expected, bridge.coreCalls.map { it.second })
+                if (change == "unchanged") {
+                    assertEquals(listOf(LocalAiMode.OWN_KEY), selected)
+                    assertTrue(state.coreBridgeSynced)
+                    assertEquals(LocalAiMode.OWN_KEY, state.activeMode)
+                } else {
+                    assertTrue(selected.isEmpty())
+                    assertFalse(state.coreBridgeSynced)
+                    assertNull(store.load().confirmedTextKey())
+                    assertEquals(if (change == "verification") LocalAiMode.CLOUD else LocalAiMode.LOCAL, state.activeMode)
+                    assertTrue(state.errorMessage.orEmpty().contains("engine changed"))
+                }
+            } finally {
+                answer.complete(Unit)
+                controller.close()
+            }
+        }
+    }
+
+    // spec/app/account/provider.md, "Story: Use my own key"
+    @Test
+    fun leavingTheEditorRetiresTypedKeysAndPendingChecksBeforeSaving() = runTest {
+        for (voice in listOf(false, true)) {
+            val store = AlphaByokKeyStore(
+                File(tempFolder.root, "leaving-$voice.enc"),
+                AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+            )
+            val bridge = RecordingBridge()
+            val started = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val verifier = FakeVerifier().apply { beforeAnswer = { started.complete(Unit); answer.await() } }
+            val controller = ProviderKeysController(store, bridge, verifier, dispatcher = StandardTestDispatcher(testScheduler))
+            controller.start(LocalAiMode.CLOUD)
+            controller.updateLlmApiKeyInput("csk-proposed-9999")
+            controller.updateVoiceApiKeyInput("sk_car_proposed_9999")
+            if (voice) controller.saveVoiceKey() else controller.saveLlmKey()
+            started.await()
+            controller.retireInput()
+            answer.complete(Unit)
+            advanceUntilIdle()
+            val state = controller.state.value
+            assertEquals("", state.llmApiKeyInput)
+            assertEquals("", state.voiceApiKeyInput)
+            assertNull(state.busyAction)
+            assertNull(state.statusMessage)
+            assertNull(state.llmVerifiedMessage)
+            assertNull(state.voiceVerifiedMessage)
+            assertTrue(bridge.coreCalls.isEmpty())
+            assertFalse(store.hasStoredFile())
+            controller.close()
+        }
+    }
+
+    // spec/app/account/provider.md, "Story: Use my own key"
+    @Test
+    fun unreachableVoiceProviderLeavesBothCopiesAloneAndClearsThePreviousSuccess() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "offline-voice.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val verifier = FakeVerifier()
+        val controller = ProviderKeysController(store, bridge, verifier, dispatcher = StandardTestDispatcher(testScheduler))
+        controller.start(LocalAiMode.LOCAL)
+        controller.updateVoiceApiKeyInput("sk_car_first_9999")
+        controller.saveVoiceKey()
+        advanceUntilIdle()
+        val saved = requireNotNull(store.load().voice)
+        assertNotNull(controller.state.value.voiceVerifiedMessage)
+        assertNotNull(controller.state.value.statusMessage)
+        bridge.coreCalls.clear()
+        controller.updateVoiceApiKeyInput("sk_car_next_8888")
+        assertNull(controller.state.value.voiceVerifiedMessage)
+        assertNull(controller.state.value.statusMessage)
+        verifier.voiceResult = KeyVerificationResult(ok = false, message = "Provider unreachable.")
+        controller.saveVoiceKey()
+        advanceUntilIdle()
+        assertEquals(saved, store.load().voice)
+        assertEquals(saved.maskedKey, controller.state.value.savedVoice?.maskedKey)
+        assertEquals("Provider unreachable.", controller.state.value.errorMessage)
+        assertNull(controller.state.value.statusMessage)
+        assertNull(controller.state.value.voiceVerifiedMessage)
+        assertTrue(bridge.coreCalls.isEmpty())
+        controller.close()
+    }
+
+    // spec/app/account/provider.md, "Story: Restart or erase"
+    @Test
+    fun onlyTheExactConfirmedTextKeySurvivesOfflineSetupChecks() {
+        val file = File(tempFolder.root, "setup.enc")
+        val cipher = AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey())
+        val store = AlphaByokKeyStore(file, cipher)
+        val voice = ByokVoiceCredentials("cartesia", "model", "voice", "sk_car_voice_9999")
+        val original = ByokLlmCredentials("custom", "https://one.example/v1", "model", "same-original-9999")
+        val first = CoreKeyRevision(1, 456L)
+        store.saveVoice(voice)
+        assertFalse(store.cachedSetup(true))
+        store.saveLlm(original)
+        assertFalse(store.cachedSetup(true))
+        store.confirmLlm(original, first)
+        assertTrue(AlphaByokKeyStore(file, cipher).cachedSetup(false))
+        store.clearVoice(voice)
+        assertTrue(store.cachedSetup(false))
+        val oldSelection = requireNotNull(store.confirmedTextKey())
+        val rebound = original.copy(baseUrl = "https://two.example/v1")
+        store.saveLlm(rebound, original)
+        assertFalse(store.cachedSetup(true))
+        assertTrue(runCatching { store.confirmLlm(original, first) }.isFailure)
+        store.confirmLlm(rebound, first)
+        store.forgetSelection(oldSelection)
+        assertTrue(store.cachedSetup(false))
+        val rotated = rebound.copy(apiKey = "same-replaced-9999")
+        assertEquals(rebound.maskedKey, rotated.maskedKey)
+        store.saveLlm(rotated, rebound)
+        assertFalse(store.cachedSetup(true))
+        assertTrue(runCatching { store.confirmLlm(rebound, first) }.isFailure)
+        file.writeText("damaged")
+        assertFalse(store.cachedSetup(true))
     }
 
     @Test
@@ -408,14 +581,17 @@ class ProviderKeysControllerTest {
         assertFalse(controller.state.value.coreBridgeSynced)
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("did not confirm"))
         assertFalse(bridge.coreCalls.any { it.second == "setMode" })
+        assertFalse(store.cachedSetup(true))
 
         controller.updateVoiceApiKeyInput("sk_car_fallback_9999")
         controller.saveVoiceKey(verifyBeforeSave = true)
         advanceUntilIdle()
 
         assertNotNull(controller.state.value.savedVoice)
-        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Android Keystore"))
-        assertTrue(controller.state.value.statusMessage.orEmpty().contains("not yet registered"))
+        assertNull(controller.state.value.statusMessage)
+        assertNull(controller.state.value.voiceVerifiedMessage)
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("Saved in Settings"))
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("cannot sync"))
 
         controller.close()
     }
@@ -491,7 +667,7 @@ class ProviderKeysControllerTest {
         controller.close()
     }
 
-    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
+    // spec/app/account/provider.md, "Only removing the text key in use clears the provider choice in Account"
     @Test
     fun removalKeepsTheLocalCopyUntilCoreConfirmsAndNeverReassignsTheProvider() = runTest {
         val store = AlphaByokKeyStore(
@@ -591,7 +767,7 @@ class ProviderKeysControllerTest {
         controller.start(LocalAiMode.LOCAL)
         bridge.beforeReply = {
             val saved = requireNotNull(store.load().llm)
-            store.saveLlm(saved.copy(apiKey = "csk-second-9876"))
+            store.saveLlm(saved.copy(apiKey = "csk-second-9876"), saved)
         }
         controller.updateLlmApiKeyInput("csk-first-9876")
         controller.saveLlmKey()
@@ -602,7 +778,7 @@ class ProviderKeysControllerTest {
         controller.start(LocalAiMode.LOCAL)
         bridge.beforeReply = {
             val saved = requireNotNull(store.load().llm)
-            store.saveLlm(saved.copy(apiKey = "csk-third-9876"))
+            store.saveLlm(saved.copy(apiKey = "csk-third-9876"), saved)
         }
         controller.removeLlmKey()
         advanceUntilIdle()
@@ -617,7 +793,7 @@ class ProviderKeysControllerTest {
             bridge.beforeReply = { method ->
                 if (method == "setMode") {
                     val saved = requireNotNull(store.load().llm)
-                    store.saveLlm(saved.copy(apiKey = if (reselect) "csk-sixth-9876" else "csk-fifth-9876"))
+                    store.saveLlm(saved.copy(apiKey = if (reselect) "csk-sixth-9876" else "csk-fifth-9876"), saved)
                 }
             }
             if (reselect) {
@@ -633,6 +809,207 @@ class ProviderKeysControllerTest {
             assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
             assertNotNull(controller.state.value.errorMessage)
         }
+        controller.close()
+    }
+
+    @Test
+    fun voiceRemovalWaitsForCoreAndRefusesReplacementsEvenWithTheSameMaskAndTimestamp() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "voice.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val verifier = FakeVerifier()
+        val controller = ProviderKeysController(store, bridge, verifier, dispatcher = StandardTestDispatcher(testScheduler))
+        controller.start(LocalAiMode.LOCAL)
+        bridge.malformedMethod = "saveVoiceConfig"
+        controller.updateVoiceApiKeyInput("sk-v-first-9876")
+        controller.saveVoiceKey()
+        advanceUntilIdle()
+        assertNull(controller.state.value.statusMessage)
+        assertNull(controller.state.value.voiceVerifiedMessage)
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("did not confirm"))
+        val original = requireNotNull(store.load().voice)
+        val replacement = original.copy(apiKey = "sk-v-second-9876")
+        assertEquals(original.maskedKey, replacement.maskedKey)
+        val guarded = "clearVoiceConfigIfCurrent"
+        bridge.coreCalls.clear()
+        for (failed in listOf(true, false)) {
+            bridge.failedMethod = if (failed) guarded else null
+            bridge.malformedMethod = if (failed) null else guarded
+            controller.removeVoiceKey()
+            advanceUntilIdle()
+            assertEquals(original, store.load().voice)
+            val state = controller.state.value
+            assertNotNull(state.savedVoice)
+            assertNull(state.busyAction)
+            assertNull(state.statusMessage)
+            assertFalse(requireNotNull(state.errorMessage).contains(original.apiKey))
+        }
+        assertEquals(listOf(guarded, guarded), bridge.coreCalls.map { it.second })
+        bridge.malformedMethod = null
+        bridge.coreCalls.clear()
+        store.saveVoice(replacement, original)
+        controller.testVoiceConnection()
+        advanceUntilIdle()
+        assertEquals(1, verifier.voiceProbes.size)
+        controller.removeVoiceKey()
+        advanceUntilIdle()
+        assertTrue(bridge.coreCalls.isEmpty())
+        assertEquals(replacement, store.load().voice)
+        controller.start(LocalAiMode.LOCAL)
+        bridge.beforeReply = { store.saveVoice(original, replacement) }
+        controller.removeVoiceKey()
+        advanceUntilIdle()
+        assertEquals(listOf(guarded), bridge.coreCalls.map { it.second })
+        assertEquals(original, store.load().voice)
+        assertNotNull(controller.state.value.errorMessage)
+        assertNull(controller.state.value.statusMessage)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        controller.start(LocalAiMode.LOCAL)
+        bridge.beforeReply = {}
+        controller.removeVoiceKey()
+        advanceUntilIdle()
+        assertNull(store.load().voice)
+        assertNull(controller.state.value.savedVoice)
+        assertEquals(LocalAiMode.LOCAL, controller.state.value.activeMode)
+        controller.close()
+    }
+
+    @Test
+    fun returningFromVerificationCannotOverwriteAKeyAnotherSettingsVisitSavedOrRemoved() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        for (voice in listOf(false, true)) for (change in listOf("insert", "replace", "remove")) {
+            val store = AlphaByokKeyStore(
+                File(tempFolder.root, "race-$voice-$change.enc"),
+                AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+            )
+            val started = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            val verifier = FakeVerifier().apply { beforeAnswer = { started.complete(Unit); answer.await() } }
+            val bridge = RecordingBridge()
+            val selected = mutableListOf<LocalAiMode>()
+            val configured = mutableListOf<Boolean>()
+            val stale = ProviderKeysController(
+                store, bridge, verifier, onSelectLocalAiMode = { selected += it },
+                onByokConfiguredChanged = { configured += it }, dispatcher = dispatcher, clockMs = { 123L },
+            )
+            val fresh = ProviderKeysController(store, RecordingBridge(), FakeVerifier(), dispatcher = dispatcher, clockMs = { 123L })
+            fun save(controller: ProviderKeysController, key: String) {
+                if (voice) {
+                    controller.updateVoiceApiKeyInput(key)
+                    controller.saveVoiceKey()
+                } else {
+                    controller.updateLlmApiKeyInput(key)
+                    controller.saveLlmKey()
+                }
+            }
+            fresh.start(LocalAiMode.LOCAL)
+            if (change != "insert") {
+                save(fresh, "same-original-9876")
+                advanceUntilIdle()
+            }
+            stale.start(LocalAiMode.LOCAL)
+            configured.clear()
+            save(stale, if (change == "replace") "" else "same-pending-9876")
+            started.await()
+            assertTrue(bridge.coreCalls.isEmpty())
+            assertEquals(if (voice) "save-voice" else "save-llm", stale.state.value.busyAction)
+            if (change == "remove") {
+                if (voice) fresh.removeVoiceKey() else fresh.removeLlmKey()
+            } else {
+                save(fresh, "same-replacement-9876")
+            }
+            advanceUntilIdle()
+            val latest = store.load()
+            assertEquals(if (change == "remove") null else "same-replacement-9876", if (voice) latest.voice?.apiKey else latest.llm?.apiKey)
+            answer.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(latest, store.load())
+            assertTrue(bridge.coreCalls.isEmpty())
+            assertTrue(selected.isEmpty() && configured.isEmpty())
+            val state = stale.state.value
+            assertEquals(LocalAiMode.LOCAL, state.activeMode)
+            assertFalse(state.coreBridgeSynced)
+            assertNull(state.busyAction)
+            assertNull(state.statusMessage)
+            assertFalse(requireNotNull(state.errorMessage).contains("same-"))
+            if (!voice && change == "replace") {
+                stale.selectAiEngine(LocalAiMode.OWN_KEY)
+                advanceUntilIdle()
+                stale.removeLlmKey()
+                advanceUntilIdle()
+                assertTrue(bridge.coreCalls.isEmpty())
+                assertEquals(latest, store.load())
+            }
+            stale.close()
+            fresh.close()
+        }
+    }
+
+    @Test
+    fun reopeningSettingsWhileAProbeCompletesRetiresTheOldDraftBeforeSaving() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "reopen.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val verifier = FakeVerifier()
+        val controller = ProviderKeysController(store, bridge, verifier, dispatcher = StandardTestDispatcher(testScheduler))
+        controller.start(LocalAiMode.LOCAL)
+        verifier.beforeAnswer = { controller.start(LocalAiMode.CLOUD) }
+        controller.selectLlmProvider("custom")
+        controller.updateLlmBaseUrl("https://example.test/v1")
+        controller.updateLlmModel("chat")
+        controller.updateLlmApiKeyInput("secret-for-custom")
+        controller.saveLlmKey()
+        advanceUntilIdle()
+        assertEquals(1, verifier.llmProbes.size)
+        assertTrue(bridge.coreCalls.isEmpty())
+        assertFalse(store.hasStoredFile())
+        val state = controller.state.value
+        assertEquals(LocalAiMode.CLOUD, state.activeMode)
+        assertEquals("cerebras", state.llmProviderId)
+        assertEquals("", state.llmApiKeyInput)
+        assertNull(state.busyAction)
+        controller.close()
+    }
+
+    @Test
+    fun independentSlotChangesSurviveVerificationAndALateCoreReplyCannotConfirmAnotherVoiceKey() = runTest {
+        val store = AlphaByokKeyStore(
+            File(tempFolder.root, "independent.enc"),
+            AesGcmVaultCipher(AesGcmVaultCipher.generateEphemeralKey()),
+        )
+        val bridge = RecordingBridge()
+        val verifier = FakeVerifier()
+        val controller = ProviderKeysController(store, bridge, verifier, dispatcher = StandardTestDispatcher(testScheduler))
+        controller.start(LocalAiMode.LOCAL)
+        val voice = ByokVoiceCredentials("openai", "tts", "coral", "sk-v-original-1234")
+        verifier.beforeAnswer = { store.saveVoice(voice) }
+        controller.updateLlmApiKeyInput("text-original-1234")
+        controller.saveLlmKey()
+        advanceUntilIdle()
+        assertEquals(voice, store.load().voice)
+        assertEquals("text-original-1234", store.load().llm?.apiKey)
+        assertTrue(controller.state.value.coreBridgeSynced)
+        controller.start(LocalAiMode.OWN_KEY)
+        verifier.beforeAnswer = {}
+        bridge.beforeReply = {
+            val previous = requireNotNull(store.load().voice)
+            store.saveVoice(previous.copy(apiKey = "sk-v-later-1234"), previous)
+        }
+        controller.updateVoiceApiKeyInput("sk-v-verified-1234")
+        controller.saveVoiceKey()
+        advanceUntilIdle()
+        assertEquals(listOf("saveConfig", "setMode", "saveVoiceConfig"), bridge.coreCalls.map { it.second })
+        assertEquals("sk-v-later-1234", store.load().voice?.apiKey)
+        assertEquals("text-original-1234", store.load().llm?.apiKey)
+        val state = controller.state.value
+        assertEquals(LocalAiMode.OWN_KEY, state.activeMode)
+        assertNull(state.statusMessage)
+        assertNull(state.voiceVerifiedMessage)
+        assertFalse(requireNotNull(state.errorMessage).contains("sk-v-"))
         controller.close()
     }
 

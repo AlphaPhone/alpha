@@ -131,6 +131,7 @@ sealed interface QuickPreviewState {
         override val entry: FileEntry,
         val text: String,
         val truncated: Boolean,
+        internal val fromListing: Boolean = false,
     ) : QuickPreviewState
 
     data class Image(
@@ -650,6 +651,7 @@ class FilesStore(
     }
 
     fun setLoading(loading: Boolean) {
+        if (loading) retireListedText()
         _uiState.update {
             it.copy(
                 listing = if (loading) FilesListing.LOADING else FilesListing.READY,
@@ -736,6 +738,7 @@ class FilesStore(
                 reviewingErase = false,
                 trashMarked = emptySet(),
                 isHomeScreen = false,
+                currentDirectoryPath = if (section == FilesSection.BROWSE) state.rootPath else state.currentDirectoryPath,
                 filterOpen = state.searchQuery.isNotEmpty(),
                 kindFilter = null,
                 selection = null, selectionOperation = null,
@@ -751,6 +754,9 @@ class FilesStore(
         _uiState.update {
             it.copy(
                 section = FilesSection.BROWSE,
+                entries = if (it.section == FilesSection.TRASH) emptyList() else it.entries,
+                reviewingErase = false,
+                trashMarked = emptySet(),
                 isHomeScreen = false,
                 currentDirectoryPath = clean,
                 searchQuery = "",
@@ -773,6 +779,7 @@ class FilesStore(
     }
 
     fun replaceEntries(entries: List<FileEntry>) {
+        retireListedText()
         _uiState.update {
             it.copy(entries = entries, listing = FilesListing.READY, selection = null, selectionOperation = null,
                 trashMarked = emptySet(), reviewingErase = false)
@@ -985,6 +992,10 @@ class FilesStore(
         _uiState.update { it.copy(previewState = preview, resolvingDocument = false, selectedInfoEntry = null, menu = null, selection = null, selectionOperation = null) }
     }
 
+    private fun retireListedText() {
+        if ((_uiState.value.previewState as? QuickPreviewState.Text)?.fromListing == true) closePreview()
+    }
+
     fun closePreview() {
         previewJob?.cancel()
         previewJob = null
@@ -1106,7 +1117,11 @@ object FilesAgentOpenHandler {
         routeSection?.let { section ->
             store.closePreview()
             store.closeInfo()
-            store.selectSection(section)
+            if (section == FilesSection.BROWSE) {
+                store.navigateToDirectory(store.uiState.value.rootPath)
+            } else {
+                store.selectSection(section)
+            }
         }
         target.queryOrPayload("sort")?.let { rawSort ->
             FileSortField.fromWire(rawSort)?.let { sort ->

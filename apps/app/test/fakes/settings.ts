@@ -1,6 +1,6 @@
 // spec/app/settings/index.md, "Story: Find a setting and come back"
 import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, ListenerStatus, PasswordEditorInput, PasswordEntrySummary, PasswordsStatus, LaunchTarget, LauncherAppsChange, MirrorChoice, MirrorHistoryRow, MirrorPolicyChange, MirrorStatus, NativeCrashEntry, NoticeRow, SystemFacts, SystemHostPlugin, SystemPlugin, SystemSettingsPage, SystemVolumeStatus, ApprovedJoinResult, ConnectOptions, ConnectivityResult, WiFiNetwork, WiFiPlugin } from "@elizaos/os-bridges";
-import type { PasswordProvider, PasswordProviderAction } from "../../src/platform/systemSettings.vibe";
+import type { PasswordProvider, PasswordProviderAction, SavedPaymentCardSummary } from "../../src/platform/systemSettings.vibe";
 import type { PermissionState } from "@capacitor/core";
 import type { LauncherScene } from "./launcher.ts";
 import { answered, type Faked, plugin, rejection } from "./phone.ts";
@@ -71,6 +71,10 @@ export interface SettingsScene {
   readonly passwords: PasswordEntrySummary[];
   readonly passwordEdits: Array<PasswordEditorInput | undefined>;
   readonly passwordRowActions: Array<{ choice: "copy" | "reveal" | "remove"; id: string; revision: number }>;
+  readonly paymentCards: SavedPaymentCardSummary[];
+  readonly paymentCardEdits: Array<PasswordEditorInput | undefined>;
+  readonly matchedLoginOrigins: string[];
+  beforeLoginMatch?: (origin: string) => Promise<void>;
   mirror: MirrorStatus;
   readonly mirrorChoices: MirrorChoice[];
   readonly mirrorHistory: MirrorHistoryRow[];
@@ -96,7 +100,7 @@ export interface SettingsScene {
   connectivity: ConnectivityResult;
   /** The notification channels Android holds for Alpha. The journeys' blocked one is no phone's: `alphaChannels` are those Alpha creates. */
   channels: ReadonlyArray<{ id: string; name: string; importance: number; blocked: boolean; groupBlocked: boolean }>;
-  carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField; refusesSettings?: boolean };
+  carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField; refusesSettings?: boolean; beforeRead?: () => Promise<void> };
   /** Each Google consent Alpha's host kept to launch the agent with, oldest first: one told again unchanged is kept once, as `AlphaAgentService.keep` does. */
   readonly consents: Array<{ gmailChanges: boolean; calendarEdits: boolean; driveChanges: boolean }>;
   /** How many times Alpha told the host a consent at all, kept or not. */
@@ -134,6 +138,7 @@ export function settingsScene(): SettingsScene {
     launcher: true, version: "1.4.0",
     hostFacts: { androidRelease: "16", permissions: { Microphone: false, Calendar: true } },
     passwordsUnlocked: false, passwords: [], passwordEdits: [], passwordRowActions: [],
+    paymentCards: [], paymentCardEdits: [], matchedLoginOrigins: [],
     mirror: { revision: "policy-1", enabled: false, paused: false, accessGranted: true, connected: true, history: false, historyUnavailable: false, apps: [] },
     mirrorChoices: [{ packageName: "example.reader", label: "News reader" }], mirrorHistory: [], mirrorRows: [],
     autofill: { supported: true, selected: "none" }, autofillDestination: "autofill-picker",
@@ -356,7 +361,7 @@ export function alphaCarrierSetup(scene: SettingsScene, image: boolean, roles: (
   const field = (value: string): CarrierField => ({ status: "available", value });
   const role = (held: boolean) => field(held ? "held" : "not-held");
   return () => ({
-    read: () => Promise.resolve({
+    read: () => (scene.carrier.beforeRead?.() ?? Promise.resolve()).then(() => ({
       status: "ready", aospImage: image, canChooseSms: image && !roles().sms, smsRole: role(roles().sms), dialerRole: role(roles().dialer), eid: { status: "not-read" },
       hardware: {
         manufacturer: field("Google"), model: field("Pixel 9"), device: field("tokay"), android: field(scene.hostFacts.androidRelease), baseband: field("g5400c-250130-250331-B-13302564"),
@@ -367,7 +372,7 @@ export function alphaCarrierSetup(scene: SettingsScene, image: boolean, roles: (
         operator: field("Carrier"), operatorCode: field("310260"), dataState: field(scene.facts.mobileDataEnabled === true ? "Connected" : "Disconnected"),
         networkType: field("5G NR"), dataEnabled: field(scene.facts.mobileDataEnabled === true ? "On" : "Off"), roaming: field("Not roaming"),
       }] },
-    }),
+    })),
     readEid: () => Promise.resolve(scene.carrier.eid),
     openSettings: async ({ page: target }: { page: string }) => {
       if (scene.carrier.refusesSettings) throw new Error("Unsupported carrier settings page.");
@@ -397,6 +402,12 @@ export function elizaSense(scene: SettingsScene, listener: ListenerScene): Faked
 
 /** Android's autofill status and provider picker through the native Passwords bridge. */
 export function elizaPasswords(scene: SettingsScene): Faked {
+  const checkEditor = () => {
+    if (!scene.passwordsUnlocked) throw rejection("locked");
+    if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
+    if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+    return undefined;
+  };
   const check = (choice: "copy" | "reveal" | "remove", id: string, revision: number | undefined) => {
     if (!scene.passwordsUnlocked) throw rejection("locked");
     const index = scene.passwords.findIndex((entry) => entry.id === id && entry.revision === revision);
@@ -436,9 +447,8 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       return { removed: true };
     }),
     openEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput>): ReturnType<ElizaPasswordsPlugin["openEditor"]> => answered(() => {
-      if (!scene.passwordsUnlocked) throw rejection("locked");
-      if (scene.passwordEditorAnswer === "failed") throw rejection("failed");
-      if (scene.passwordEditorAnswer === "cancelled") return { status: "cancelled" as const };
+      const declined = checkEditor();
+      if (declined) return declined;
       if (entryId === undefined && expectedRevision === undefined) {
         scene.passwordEdits.push(undefined);
         scene.passwords.push({ id: "entry-new", label: "New account", username: "owner", updatedAt: 1000, revision: 1,
@@ -457,6 +467,45 @@ export function elizaPasswords(scene: SettingsScene): Faked {
       await page(scene, scene.autofillDestination);
       return { status: "opened", destination: scene.autofillDestination };
     },
+    listCards: () => answered(() => {
+      if (!scene.passwordsUnlocked) throw rejection("locked");
+      return { cards: structuredClone(scene.paymentCards) };
+    }),
+    openCardEditor: ({ entryId, expectedRevision }: Partial<PasswordEditorInput> = {}) => answered(() => {
+      const declined = checkEditor();
+      if (declined) return declined;
+      if (entryId === undefined && expectedRevision === undefined) {
+        scene.paymentCardEdits.push(undefined);
+        scene.paymentCards.push({
+          id: "card-new", revision: 1, label: "Personal Visa", brand: "Visa", last4: "4242",
+          cardholderName: "Alpha Owner", expiryMonth: 12, expiryYear: 2029, billingZip: "94107", updatedAt: 1000,
+        });
+        return { status: "saved" as const, id: "card-new", revision: 1 };
+      }
+      if (entryId === undefined || expectedRevision === undefined) throw rejection("invalid");
+      scene.paymentCardEdits.push({ entryId, expectedRevision });
+      const found = scene.paymentCards.find(({ id }) => id === entryId);
+      if (!found || found.revision !== expectedRevision) throw rejection("conflict");
+      const updated: SavedPaymentCardSummary = { ...found, label: "Updated Visa", revision: found.revision + 1 };
+      scene.paymentCards.splice(scene.paymentCards.indexOf(found), 1, updated);
+      return { status: "saved" as const, id: updated.id, revision: updated.revision };
+    }),
+    removeCard: ({ id, expectedRevision }: { id: string; expectedRevision?: number }) => answered(() => {
+      if (!scene.passwordsUnlocked) throw rejection("locked");
+      const idx = scene.paymentCards.findIndex((card) => card.id === id && card.revision === expectedRevision);
+      if (expectedRevision === undefined || idx < 0) throw rejection("conflict");
+      scene.paymentCards.splice(idx, 1);
+      return { removed: true };
+    }),
+    matchingLogin: async ({ origin }: { origin: string }) => {
+      const matched = scene.matchedLoginOrigins.includes(origin);
+      await scene.beforeLoginMatch?.(origin);
+      return { matched };
+    },
+    redactKnownSecrets: ({ text }: { text: string }) => Promise.resolve({
+      redacted: text,
+      replacementCount: 0,
+    }),
   });
 }
 

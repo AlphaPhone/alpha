@@ -289,6 +289,56 @@ public final class AlphaOverlayReviewQueueTest {
         }
     }
 
+    // spec/app/drive/agent.md, "Story: Execute approved Drive actions with phone-verified cards, live revocation, untrusted-data framing and strict bounds"
+    @Test public void longStandaloneReviewsScrollWithoutHidingEitherChoice() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            shadowOf(host.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+            var lock = shadowOf(host.getSystemService(android.app.KeyguardManager.class));
+            lock.setIsDeviceLocked(false);
+            lock.setKeyguardLocked(false);
+            var overlay = new AlphaFloatingOverlayController(host, () -> new AlphaAgentService.Session(5, "owner"));
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);
+            try {
+                List<Boolean> choices = new ArrayList<>();
+                String detail = "Google account owner@example.test\n" + "Edit document line\n".repeat(160) + "Final edit";
+                overlay.externalReviewPresenter().showReview("drive:1", "drive", "Edit document?", detail,
+                    "Approve", "Decline", choices::add);
+                shadowOf(Looper.getMainLooper()).idle();
+                ViewGroup window = getField(overlay, "standaloneReviewWindow");
+                assertNotNull(window);
+                int size = Math.round(320 * host.getResources().getDisplayMetrics().density);
+                window.measure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.AT_MOST));
+                window.layout(0, 0, size, window.getMeasuredHeight());
+                TextView contents = findTextView(window, detail);
+                assertNotNull(contents);
+                assertTrue(contents.getParent() instanceof android.widget.ScrollView);
+                var scroll = (android.widget.ScrollView) contents.getParent();
+                assertTrue(scroll.getHeight() > 0 && scroll.canScrollVertically(1));
+                scroll.scrollTo(0, contents.getHeight());
+                assertTrue(scroll.getScrollY() > 0);
+                assertFalse(scroll.canScrollVertically(1));
+                for (String label : List.of("Approve", "Decline")) {
+                    TextView button = findTextView(window, label);
+                    assertNotNull(button);
+                    var bounds = new android.graphics.Rect();
+                    button.getDrawingRect(bounds);
+                    window.offsetDescendantRectToMyCoords(button, bounds);
+                    assertTrue(label, bounds.height() > 0 && bounds.top >= 0 && bounds.bottom <= window.getHeight());
+                }
+                assertTrue(choices.isEmpty());
+                assertTrue(findTextView(window, "Decline").performClick());
+                assertEquals(List.of(false), choices);
+                assertFalse(overlay.hasStandaloneReviewWindowForTest());
+            } finally {
+                callInstanceMethod(overlay, "dismissStandaloneReviewCards");
+                org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false);
+                overlay.chatClientForTest().close();
+            }
+        }
+    }
+
     // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
     @Test public void delayedEmailReviewStaysAfterItsOwnReplyOrRequestWhenTheReplyWasEmpty() {
         for (String reply : List.of("Email prepared", "")) {
@@ -495,11 +545,19 @@ public final class AlphaOverlayReviewQueueTest {
                 {"messages":[{"id":"reply","text":"Restored answer","role":"assistant"}]}
                 """);
             var paths = new java.util.concurrent.CopyOnWriteArrayList<String>();
+            record DelayedRead(CompletableFuture<Void> requested, CompletableFuture<JSONObject> release) {}
+            var delayed = new AtomicReference<DelayedRead>();
             var channel = AlphaBrokerTurnBridgeTest.channelWithRoutes("""
-                [{"method":"GET","path":"/api/conversations"},{"method":"GET","path":"/api/conversations/private-1/messages"}]
+                [{"method":"GET","path":"/api/conversations"},{"method":"GET","path":"/api/conversations/private-1/messages"},
+                 {"method":"GET","path":"/api/conversations/private-2/messages"}]
                 """, null, (path, payload) -> {
                     paths.add(path);
-                    return path.equals("/api/conversations") ? chats : messages;
+                    if (path.equals("/api/conversations")) return chats;
+                    if (path.equals("/api/conversations/private-2/messages")) return null;
+                    var read = delayed.getAndSet(null);
+                    if (read == null) return messages;
+                    read.requested().complete(null);
+                    return read.release().join();
                 });
             try {
                 client.configureAgentForTest(() -> channel, null, null, 1000L, 20L);
@@ -541,17 +599,82 @@ public final class AlphaOverlayReviewQueueTest {
                 assertEquals(open, editor.getText().toString());
                 serving.set(owner);
                 assertEquals(List.of("/api/conversations"), paths);
+                TextView status = getField(overlay, "sheetHistoryStatus");
+                String moved = "Chat moved out of view. Choose again.";
+                for (boolean fail : List.of(false, true)) {
+                    var read = new DelayedRead(new CompletableFuture<>(), new CompletableFuture<>());
+                    delayed.set(read);
+                    try {
+                        submit.accept(open);
+                        read.requested().get(5, TimeUnit.SECONDS);
+                        scroll.scrollTo(0, 1);
+                        scroll.scrollTo(0, 0);
+                        assertEquals(moved, status.getText().toString());
+                    } finally {
+                        read.release().complete(fail ? null : messages);
+                    }
+                    worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    assertEquals(moved, status.getText().toString());
+                    assertEquals("one", client.activeConversationId());
+                    assertTrue(list.isShown());
+                    assertNull(findTextView(transcript, "Restored answer"));
+                }
+                submit.accept(open);
+                assertTrue(list.getChildAt(1).performClick());
+                scroll.scrollTo(0, 1);
+                scroll.scrollTo(0, 0);
+                assertEquals("Opening chat…", status.getText().toString());
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals("Could not open conversation.", status.getText().toString());
+                assertEquals("one", client.activeConversationId());
                 submit.accept(open);
                 editor.setText("Newer edit");
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals("one", client.activeConversationId());
                 assertEquals("Newer edit", editor.getText().toString());
+                record LateRead(boolean newerNotice, JSONObject reply) {}
+                for (var late : List.of(new LateRead(false, null), new LateRead(true, null), new LateRead(true, messages))) {
+                    var read = new DelayedRead(new CompletableFuture<>(), new CompletableFuture<>());
+                    delayed.set(read);
+                    try {
+                        submit.accept(open);
+                        read.requested().get(5, TimeUnit.SECONDS);
+                        assertEquals("Opening chat…", status.getText().toString());
+                        editor.setText("Keep this draft");
+                        editor.setSelection(5, 9);
+                        if (late.newerNotice()) {
+                            setField(overlay, "pendingScreenReviewRequiresCoreVisit", true);
+                            assertTrue(list.getChildAt(1).performClick());
+                        }
+                    } finally {
+                        setField(overlay, "pendingScreenReviewRequiresCoreVisit", false);
+                        read.release().complete(late.reply());
+                    }
+                    worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    assertEquals("one", client.activeConversationId());
+                    assertEquals("room", client.draftRoute().room());
+                    assertEquals("Keep this draft", editor.getText().toString());
+                    assertEquals(5, editor.getSelectionStart());
+                    assertEquals(9, editor.getSelectionEnd());
+                    assertTrue(list.isShown());
+                    if (late.newerNotice()) {
+                        assertTrue(status.isShown());
+                        assertEquals("Finish the current turn or review before switching chats.", status.getText().toString());
+                    } else {
+                        assertFalse(status.isShown());
+                        assertEquals("", status.getText().toString());
+                    }
+                }
                 submit.accept(open);
                 worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
                 shadowOf(Looper.getMainLooper()).idle();
-                assertEquals(List.of("/api/conversations", "/api/conversations/private-1/messages",
-                    "/api/conversations/private-1/messages"), paths);
+                String first = "/api/conversations/private-1/messages";
+                assertEquals(List.of("/api/conversations", first, first, first,
+                    "/api/conversations/private-2/messages", first, first, first, first, first), paths);
                 assertEquals("private-1", client.activeConversationId());
                 assertEquals("room-1", client.draftRoute().room());
                 assertFalse(list.isShown());

@@ -25,6 +25,8 @@ function installPhonePlugins(options: {
   readonly signedIn: boolean;
   readonly withNativePrefs: boolean;
   readonly initialPrefs?: ReadonlyArray<readonly [string, string]>;
+  readonly beforeRead?: (key: string) => Promise<void> | undefined;
+  readonly onWarm?: () => void;
 }): { readonly prefs: Map<string, string> } {
   const prefs = new Map<string, string>(options.initialPrefs ?? []);
   const defs: Parameters<typeof plugIn>[0] = {
@@ -47,12 +49,19 @@ function installPhonePlugins(options: {
       warmSpeechOutput: () => Promise.resolve({}),
     }),
     ElizaCloudSpeech: () => ({
-      prewarmCloudSpeech: () => Promise.resolve({}),
+      prewarmCloudSpeech: () => {
+        options.onWarm?.();
+        return Promise.resolve({});
+      },
       cloudStreamTiming: () => Promise.resolve({}),
     }),
     ...(options.withNativePrefs ? {
       AlphaPreferences: (emit) => ({
-        get: (args: { readonly key: string }) => Promise.resolve({ found: prefs.has(args.key), value: prefs.get(args.key) ?? null }),
+        get: async ({ key }: { readonly key: string }) => {
+          const reply = { found: prefs.has(key), value: prefs.get(key) ?? null };
+          await options.beforeRead?.(key);
+          return reply;
+        },
         set: (args: { readonly key: string; readonly value: string }) => {
           prefs.set(args.key, args.value);
           emit("changed", { key: args.key, value: args.value });
@@ -99,6 +108,45 @@ it("confirms a model download cancellation only when the phone accepts that exac
 });
 
 const readVoiceAccount = Effect.flatMap(VoiceBridge, (v) => v.account());
+
+// spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"
+it.each(["voice mode", "account"])("retires a delayed speech preference read after the %s changes", async (change) => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  let warms = 0;
+  installPhonePlugins({
+    signedIn: true,
+    withNativePrefs: true,
+    initialPrefs: [[VOICE_MODE_KEY, "cloud"]],
+    beforeRead: (key) => {
+      if (held || key !== VOICE_MODE_KEY) return;
+      held = true;
+      entered.resolve();
+      return release.promise;
+    },
+    onWarm: () => { warms += 1; },
+  });
+  const runtime = ManagedRuntime.make(Layer.mergeAll(sharedStore(KeyValueStore.layerMemory), phoneVoiceBridge));
+  try {
+    const bridge = await runtime.runPromise(VoiceBridge);
+    const warming = runtime.runPromise(bridge.prewarm(true));
+    await entered.promise;
+    if (change === "voice mode") await runtime.runPromise(setVoiceMode("local"));
+    else await runtime.runPromise(bridge.forgetAccount());
+    release.resolve();
+    await warming;
+    expect((await runtime.runPromise(readVoiceAccount)).kind).toBe(change === "voice mode" ? "signedOut" : "signedIn");
+    expect(warms).toBe(0);
+    if (change === "voice mode") await runtime.runPromise(setVoiceMode("cloud"));
+    await runtime.runPromise(bridge.prewarm(true));
+    await runtime.runPromise(Effect.yieldNow);
+    expect(warms).toBe(1);
+  } finally {
+    release.resolve();
+    await runtime.dispose();
+  }
+});
 
 describe('Independent LLM and Voice local/cloud mode matrix across monolith and multi-app modes (spec/app/voice/route.md, "Story: Choose where speech is processed"; spec/app/account/provider.md, "Story: See where my requests go")', () => {
   // spec/app/voice/route.md, "Story: Choose where speech is processed"

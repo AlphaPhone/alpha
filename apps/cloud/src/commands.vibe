@@ -130,8 +130,21 @@ effect function database(found: Flags, command: "migrate" | "register" | "prices
     switch (command) {
       case "migrate": {
         try elizaosCloud(["migrate", ...at], values)
-        const location = parseStoreLocation(store) catch effect () => { throw new OperatorFailed({ problem: "the Slack mailbox database location is invalid" }) }
-        Effect.provide(prepareSlackMailbox, storeLayer(location)) catch effect () => { throw new OperatorFailed({ problem: "the Slack mailbox migration failed" }) }
+        const location = parseStoreLocation(store) catch effect () => {
+          const problem = "the Slack mailbox database location is invalid"
+          throw new OperatorFailed({ problem, message: problem })
+        }
+        Effect.provide(prepareSlackMailbox, storeLayer(location)) catch effect (failure) => {
+          const phase = new Map([
+            ["open", "opening the store"],
+            ["connect", "connecting to the database"],
+            ["begin", "starting the transaction"],
+            ["script", "applying the schema"],
+            ["commit", "committing the transaction"],
+          ]).get(failure.operation) ?? "preparing the database"
+          const problem = "the Slack mailbox migration failed while " + phase
+          throw new OperatorFailed({ problem, message: problem })
+        }
         break
       }
       case "register": try elizaosCloud(["client", "apply", "--file", written.file, ...at], values); break

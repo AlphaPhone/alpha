@@ -59,7 +59,7 @@ import { StandaloneView, type AlphaSurface, drawnView } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
-import { LaunchFailure } from "./startup/LaunchFailure.tsx";
+import { LaunchFailure } from "./LaunchFailure.tsx";
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
@@ -418,6 +418,16 @@ async function handleAppViewIntent(
   surface: HTMLElement,
 ): Promise<AlphaIntentResult> {
   const payload = parseIntentPayload(detail.payloadJson);
+  if (view === "Messages" && (detail.uri.startsWith("alpha://messages/compose") || payload.action === "compose")) {
+    if (detail.uri !== "alpha://messages/compose" || payload.view !== view || payload.action !== "compose"
+      || (payload.from !== "Contacts" && payload.from !== "Phone") || typeof payload.to !== "string"
+      || !/^\+?[0-9]{3,20}$/u.test(payload.to) || Object.keys(payload).length !== 4) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const { receiveMessageAddress } = await import("./messages/composer.vibe");
+    const addressed = await alpha.runtime.runPromise(receiveMessageAddress(payload.to));
+    return addressed ? { switched: true, result: { view, addressed } } : { switched: false, errorCode: "DraftUnavailable" };
+  }
   if (view === "Clock" && payload.clockTab !== undefined) {
     const selected = ClockView.parseEvent({ type: "selectTab", tab: payload.clockTab });
     if (selected?.type === "selectTab" && await alpha.runtime.runPromise(Effect.flatMap(ClockView.Machine, (clock) => showClockTab(clock, selected.tab)))) {
@@ -468,7 +478,7 @@ async function handleAppViewIntent(
       }));
       return { switched: accepted, result: { view, uri: detail.uri, opened: accepted && payload.atOnce } };
     }
-    if (payload.action === "open_link" && payload.from === "Inbox") {
+    if (payload.action === "open_link" && (payload.from === "Inbox" || (payload.from === "Messages" && detail.uri === "alpha://browser/open"))) {
       const [{ default: browser }, { openMessageLink }] = await Promise.all([
         import("./browser/index.tsx"),
         import("./browser/browser.vibe"),

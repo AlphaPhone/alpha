@@ -89,7 +89,7 @@ async function waitNamed({ page, world }: Capture) {
   const origin = page.locator('input[aria-label="Starting point"]');
   await origin.fill("gallery");
   await origin.press("Enter");
-  await page.getByText(/Maps request limit reached/).first().waitFor();
+  await page.getByText("Limit reached · retry in 2m", { exact: true }).waitFor();
   await page.waitForTimeout(800);
 }
 
@@ -397,6 +397,8 @@ export const maps: AreaFlows = {
         await page.clock.install();
         await openMaps(capture);
         await field(page).click();
+        await button(page, "Coffee").and(page.locator(":enabled")).waitFor();
+        await shot("empty search with categories ready");
         const now = await page.evaluate(() => Date.now());
         await page.clock.pauseAt(now + 15_000);
         await field(page).fill("gall");

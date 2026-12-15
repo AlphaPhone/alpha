@@ -31,7 +31,7 @@ export function withInboxReads(plugin: AgentPlugin): AgentPlugin {
     const explicitWindow = typeof parameters === "object" && parameters !== null && ("startAt" in parameters || "endAt" in parameters)
     const input = explicitWindow ? undefined : Option.getOrUndefined(decodeRead(parameters))
     if (input === undefined) return read(runtime, message, state, options, callback, responses)
-    const day = input.purpose === "today" ? turnDay(message, Date.now()) : undefined
+    const day = input.purpose === "today" ? turnDay(message, message.createdAt ?? Date.now()) : undefined
     const { window, ...search } = input
     const query = day === undefined ? inboxReplyCandidatesQuery : `${inboxIncomingQuery} after:${day.startMs / 1000} before:${day.endMs / 1000}`
     const request = day !== undefined && window === "today" ? search : input

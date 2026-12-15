@@ -314,7 +314,7 @@ const MAPS_PLACES = [
 const MAPS_KINDS = [
   { label: "Coffee", query: "coffee", icon: "sun" },
   { label: "Food", query: "food", icon: "star" },
-  { label: "Gas", query: "gas", icon: "zap" },
+  { label: "Gas", query: "gas station", icon: "zap" },
   { label: "Pharmacy", query: "pharmacy", icon: "plus" },
   { label: "Groceries", query: "groceries", icon: "list" },
   { label: "Gym", query: "gym", icon: "gauge" },
@@ -486,11 +486,26 @@ function activeTabOf(B) {
   return B.tabs.find((t) => t.id === B.activeTabId) || B.tabs[0];
 }
 
-function autofillEntry(S, tab, page) {
-  const vault = S.passwords;
-  if (!vault?.autofillEnabled || vault.open || tab.private || tab.status !== "shown" || !page?.isLogin || !page.https ||
-      S.browser.addressOpen || S.browser.tabsOpen || S.browser.libraryOpen || S.browser.agentTakeover) return null;
-  return vault.entries.find(entry => entry.website === page.host) || null;
+function loginOffer(S, tab) {
+  const B = S.browser;
+  if (P.nativeSuite || S.view !== "Browser" || S.assistantDetent !== "Bar" || S.drawerOpen || S.shadeOpen ||
+      S.confirmDialog || S.sharePanel || S.passwords?.open || B.menuOpen || B.addressOpen || B.tabsOpen ||
+      B.libraryOpen || B.findOpen || B.agentTakeover || B.agentPageCard || B.readingOverlay || B.privateExtConfirm ||
+      B.copilot.selectedPageId || tab.id !== B.activeTabId || tab.private || tab.status !== "shown" ||
+      tab.history[tab.historyIdx] !== tab.url) return undefined;
+  let url;
+  try { url = new URL(tab.url); } catch { return undefined; }
+  if (url.protocol !== "https:" || url.username || url.password) return undefined;
+  if (!P.matchingLogin(S, url.origin)) return undefined;
+  const offer = B.login;
+  if (offer && offer.tab === tab.id && offer.visit === B.editorVisit && offer.url === tab.url) return offer;
+  return { tab: tab.id, visit: B.editorVisit, url: tab.url, host: url.hostname, ticket: ++nextBrowserVisit };
+}
+
+function liveLogin(S, el) {
+  const offer = S.browser.login;
+  return offer && !offer.dismissed && String(offer.ticket) === el.dataset.ticket &&
+    loginOffer(S, activeTabOf(S.browser)) === offer;
 }
 
 const HOME_SEARCH = "Search Google or type a URL";
@@ -540,7 +555,6 @@ function backInTab(B) {
   const tab = B.tabs.find(t => t.id === B.activeTabId);
   if (!tab || tab.historyIdx <= 0) return false;
   resetBrowserEditor(B);
-  tab.filledId = null;
   tab.url = tab.history[--tab.historyIdx];
   tab.status = "shown";
   return true;
@@ -639,10 +653,9 @@ function renderBrowser(S, ctx) {
   const field = (visible, label) => visible ? mark(true, label) + ' data-native-visit="' + (B.editorVisit || 0) + '"' : "";
   const title = layer ? ' data-native-title="' + layer + '"' : "";
 
-  const entry = autofillEntry(S, tab, page);
-  const pwUnlocked = S.passwords?.vaultState === "unlocked";
-  const showAutofillBar = Boolean(entry);
-  const filled = entry && pwUnlocked && tab.filledId === entry.id && tab.filledUrl === tab.url;
+  const offer = loginOffer(S, tab);
+  B.login = offer;
+  const ticket = offer && { "data-ticket": offer.ticket };
 
   const canBack = tab.historyIdx > 0;
   const canForward = tab.historyIdx >= 0 && tab.historyIdx < tab.history.length - 1;
@@ -795,8 +808,8 @@ function renderBrowser(S, ctx) {
 
         ${page.isLogin ? `<div class="card-quiet" style="display:flex;flex-direction:column;gap:0.5rem" data-proto-id="browser-login-form">
           <div style="font-size:var(--text-xs);font-weight:var(--weight-semibold);color:var(--muted-foreground)">Sign-in fields</div>
-          <input type="text" class="field" readonly value="${filled ? esc(entry.username) : ""}" placeholder="Username or email" aria-label="Site username" data-proto-id="browser-login-user" />
-          <input type="password" class="field" readonly value="${filled ? "••••••••••••" : ""}" placeholder="Password" aria-label="Site password" data-proto-id="browser-login-pass" />
+          <input type="text" class="field" readonly value="" placeholder="Username or email" aria-label="Site username" data-proto-id="browser-login-user" />
+          <input type="password" class="field" readonly value="" placeholder="Password" aria-label="Site password" data-proto-id="browser-login-pass" />
           ${ui.button({ label: "Sign in", variant: "primary", size: "sm", act: "br-login-submit", id: "browser-login-submit" })}
         </div>` : ""}
       </article>
@@ -1143,16 +1156,9 @@ function renderBrowser(S, ctx) {
         ${bodyHtml}
       </div>
 
-      ${showAutofillBar ? `<div class="mw-browser-autofill-bar" data-proto-id="browser-autofill-bar">
-        <div class="mw-inline-row" style="min-width:0;flex:1">
-          ${icon("key", "ico-sm")}
-          <span class="truncate" style="font-size:var(--text-sm)">
-            ${pwUnlocked ? `Autofill ${esc(entry.username)} for ${esc(page.host)}` : `Passwords locked for ${esc(page.host)}`}
-          </span>
-        </div>
-        ${pwUnlocked
-          ? ui.button({ label: "Fill", variant: "primary", size: "sm", act: "br-autofill-apply", id: "br-autofill-fill-btn" })
-          : ui.button({ label: "Unlock", variant: "secondary", size: "sm", act: "br-open-passwords", id: "br-autofill-unlock-btn" })}
+      ${offer && !offer.dismissed ? `<div class="mw-browser-autofill-bar" data-screen-withheld data-proto-id="browser-autofill-bar">
+        ${ui.button({ label: `Fill ${offer.host} login`, icon: "lock", variant: "secondary", size: "sm", act: "br-login-open", attrs: ticket })}
+        ${ui.iconBtn({ icon: "x", ariaLabel: "Dismiss login autofill", act: "br-login-dismiss", attrs: ticket })}
       </div>` : ""}
 
       ${subOverlay}
@@ -1798,11 +1804,11 @@ P.registerDomain("browser-maps", {
   },
 
   onNavigate: (S, nextView, opts) => {
+    if (nextView !== "Browser") S.browser.login = undefined;
     if (nextView === "Browser" && opts && opts.url) {
       const tab = activeTabOf(S.browser);
       resetBrowserEditor(S.browser);
       tab.homeQuery = "";
-      tab.filledId = null;
       tab.url = opts.url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), opts.url];
@@ -1913,7 +1919,6 @@ P.registerDomain("browser-maps", {
       const tab = active;
       resetBrowserEditor(S.browser);
       tab.homeQuery = "";
-      tab.filledId = null;
       tab.url = v.url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), v.url];
@@ -1931,7 +1936,6 @@ P.registerDomain("browser-maps", {
       const tab = activeTabOf(S.browser);
       resetBrowserEditor(S.browser);
       tab.homeQuery = "";
-      tab.filledId = null;
       tab.url = url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), url];
@@ -1950,7 +1954,6 @@ P.registerDomain("browser-maps", {
       if (tab.historyIdx < tab.history.length - 1) {
         tab.historyIdx += 1;
         resetBrowserEditor(S.browser);
-        tab.filledId = null;
         tab.url = tab.history[tab.historyIdx];
         tab.status = "shown";
       }
@@ -2187,7 +2190,6 @@ P.registerDomain("browser-maps", {
       const tab = activeTabOf(S.browser);
       resetBrowserEditor(S.browser);
       tab.homeQuery = "";
-      tab.filledId = null;
       tab.url = url;
       tab.status = "shown";
       tab.history = [...tab.history.slice(0, tab.historyIdx + 1), url];
@@ -2203,14 +2205,11 @@ P.registerDomain("browser-maps", {
       if (S.passwords) S.passwords.open = true;
       else ctx.showToast("Passwords unavailable");
     },
-    "br-autofill-apply": (S, _el, ctx) => {
-      const tab = activeTabOf(S.browser);
-      const page = tab.url ? pageForUrl(tab.url) : null;
-      const entry = autofillEntry(S, tab, page);
-      if (!entry || S.passwords.vaultState !== "unlocked") return;
-      tab.filledId = entry.id;
-      tab.filledUrl = tab.url;
-      ctx.showToast(`Autofilled credentials for ${page.host}`);
+    "br-login-open": (S, el) => {
+      if (liveLogin(S, el)) S.passwords.open = true;
+    },
+    "br-login-dismiss": (S, el) => {
+      if (liveLogin(S, el)) S.browser.login.dismissed = true;
     },
     "br-login-submit": (_S, _el, ctx) => { ctx.showToast("Demo sign-in (no credentials sent)"); },
     "br-copilot-toggle": (S) => { S.browser.copilot.passiveCapture = !S.browser.copilot.passiveCapture; },

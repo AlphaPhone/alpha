@@ -190,7 +190,9 @@ current Inbox visit, where a signed-out owner can sign in. Back closes Account
 and keeps the search field and its text.
 
 In standalone Inbox, Ask Alpha can press the Inbox, Sent and Archive folder
-chips when enabled for a different folder. The action is confirmed when the
+chips or choose a different enabled folder from More folders. The menu
+can reopen from any of those folders. Opening **Trash, more folders**
+only shows the choices and never moves a message. Choosing a folder is confirmed when the
 same account's chosen folder shows the messages from that first read or its
 empty state. The folder labels are fixed and the message contents stay private.
 
@@ -211,7 +213,12 @@ pure def search(s: Mailbox, query: str): Moved = asking(0, turned({ ...s.selecte
 
 On standalone Inbox, Ask Alpha can press Clear search for an unsubmitted
 draft with text. The same Search mail field becomes empty and the folder's
-current read remains. The draft value stays private.
+current read remains. After the owner submits a search and results load,
+Clear search on a nonempty field returns to the first page of the same
+folder and keeps the empty field open. Alpha waits for that page to appear
+under the same account and grant before confirming. A change to the draft
+retires the offer even if the old text returns. The draft value, query and
+message rows stay private.
 
 As in Sunday's v119, Search opens the search field in place of the folder's
 title, and the field stays open while it is empty. While it is open the
@@ -513,6 +520,10 @@ pure def chooseAll(s: Mailbox, shown: Set[int]): Mailbox =
 ```
 
 ### A swipe chooses that message alone, to be archived
+
+A horizontal swipe is never a tap. When archive is unavailable, including
+while another change is held for Undo, a swipe neither opens the email
+nor changes its selection. An ordinary tap still works.
 
 ```quint
 pure def canSwipe(s: Mailbox, message: int): bool = canChoose(s, message)

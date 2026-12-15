@@ -531,8 +531,20 @@ class CameraStore(
         return nextMode
     }
 
-    fun setFlash(mode: FlashMode) {
-        editPreview { it.copy(flashMode = mode, statusMessage = "Flash: ${mode.label}") }
+    fun setFlash(mode: FlashMode): Boolean {
+        val current = _uiState.value
+        val normalized = cameraEffectiveFlash(current.mode, mode)
+        val effectiveCurrent = cameraEffectiveFlash(current.mode, current.flashMode)
+        if (effectiveCurrent == normalized && current.flashMode == normalized) return false
+        editPreview { state ->
+            val label = if (state.mode == CameraMode.VIDEO) {
+                cameraFlashChoiceLabel(CameraMode.VIDEO, normalized)
+            } else {
+                "Flash: ${normalized.label}"
+            }
+            state.copy(flashMode = normalized, statusMessage = label)
+        }
+        return true
     }
 
     fun cycleTimer(): TimerOption {

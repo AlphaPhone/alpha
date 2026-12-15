@@ -85,18 +85,18 @@ export const image: AreaFlows = {
         await launch(page, "Settings");
         await page.getByRole("button", { name: "General", exact: true }).click();
         await reveal(page, page.getByText(/^(Install update|Downloading update)$/).first());
-        await shot("an update offered, installed by Alpha itself: no unknown-apps prompt");
+        await shot("Update offered");
         await onPhone((world) => {
           world.update.installAnswer = undefined;
           world.update.installHeld = new Promise<void>((resolve) => { Object.assign(world.update, { letGo: resolve }); });
         });
         await page.getByText("Install update", { exact: true }).first().click();
         await page.getByText("Downloading update").first().waitFor();
-        await shot("Install tapped: downloading, with nothing about unknown apps");
+        await shot("Downloading update");
         await onPhone((world) => { (world.update as unknown as { letGo: () => void }).letGo(); });
-        await page.getByText("Android is installing the update.").waitFor();
-        await reveal(page, page.getByText("Android is installing the update."));
-        await shot("Android is installing it, no permission asked for");
+        await page.getByText("Update requested.", { exact: true }).waitFor();
+        await reveal(page, page.getByText("Update requested.", { exact: true }));
+        await shot("Update requested without a permission prompt");
         await page.evaluate(() => sessionStorage.setItem("alpha-capture-updated", "1"));
         await page.reload({ waitUntil: "domcontentloaded", timeout: 180_000 });
         await page.locator("[data-alpha-home-layer]").first().waitFor({ state: "attached", timeout: 120_000 });

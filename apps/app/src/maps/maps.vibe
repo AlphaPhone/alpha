@@ -400,6 +400,24 @@ export function allowedOf(grant: Grant): Allowed {
   return grant === "precise" ? "Granted" : grant === "approximate" ? "Limited" : grant === "denied" ? "Denied" : "Unasked"
 }
 
+// spec/app/maps/index.md, "Story: Use my location"
+/** Keep the permission check inside the action's four seconds and start only the same authorized one-shot finder. */
+export effect function recenterShown(current: (state: State) => boolean): (number | undefined)!!(Location | Screen.Machine | Credits.Machine) {
+  const screen = try Screen.Machine
+  const checked = try Effect.timeoutOption((try Location).permission(), "1 second")
+  if (Option.isNone(checked)) return undefined
+  const grant = allowedOf(checked.value)
+  if (grant !== "Granted" && grant !== "Limited") {
+    try ignore(screen.send({ type: "observeLocation", grant }, current))
+    return undefined
+  }
+  const credits = try (try Credits.Machine).get()
+  if (!credits.drawn || credits.infoOpen) return undefined
+  const accepted = screen.send({ type: "useMyLocation" }, (state) =>
+    state.link.plane === credits.plane && state.link.location.grant === grant && current(state)) catch () => undefined
+  return accepted?.state.link.session
+}
+
 // spec/app/maps/index.md, "A fix goes to whoever holds the location"; spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"; spec/app/maps/connection.md, ""Use my location" gives up after 15 seconds without a fix"
 function located(session: number, once: boolean): Stream.Stream<Ev, never, Location | NetworkLocation | Time | Screen.Machine | Atlas> {
   return Stream.unwrap(effect {
@@ -411,7 +429,13 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
     if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
     try ignore(location.clear())
     const began = try time.now()
-    const exact = (try location.permission()) === "precise"
+    const grant = allowedOf(try location.permission())
+    if (grant !== "Granted" && grant !== "Limited") {
+      try ignore(screen.send({ type: "observeLocation", grant }, currentSession))
+      return Stream.fromEffect(Effect.interrupt)
+    }
+    if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
+    const exact = grant === "Granted"
     let gps = false
     const fixes = location.watch()
       |> Stream.map(%, (heard): { readonly fix: Sighting; readonly fromGps: boolean } | undefined => {

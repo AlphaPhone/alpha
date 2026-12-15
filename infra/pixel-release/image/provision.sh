@@ -26,7 +26,97 @@ mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/disk/by-id/google-pixel-inpu
 test -d /mnt/pixel-source/aosp/.repo
 test ! -e /mnt/pixel-source/aosp/vendor/alphaphone
 test ! -e /mnt/pixel-source/aosp/out
-rsync -aH --numeric-ids --chown=root:root /mnt/pixel-source/aosp/ /srv/aosp/
+copy_aosp_tree() {
+  local src=${1%/} dst=${2%/} workers=$3
+  [[ "$src" == /* && "$dst" == /* && -d "$src" && ! -L "$src" && -d "$dst" && ! -L "$dst" && "$workers" =~ ^[1-9][0-9]*$ ]] || return 1
+  local -a candidates=(
+    .
+    prebuilts
+    prebuilts/module_sdk
+    frameworks
+    .repo
+    .repo/project-objects
+    .repo/project-objects/platform
+    .repo/project-objects/platform/prebuilts
+    .repo/project-objects/platform/frameworks
+    .repo/project-objects/platform/packages
+    .repo/project-objects/platform/system
+    .repo/project-objects/platform/external
+    packages
+    packages/apps
+    packages/modules
+    system
+    external
+    .repo/projects
+    .repo/projects/prebuilts
+    .repo/projects/frameworks
+    .repo/projects/packages
+    .repo/projects/system
+    .repo/projects/external
+  )
+  local -a expanded=()
+  local dir parent target item found
+  for dir in "${candidates[@]}"; do
+    if [[ "$dir" == . ]]; then
+      target=$src
+    else
+      parent=${dir%/*}
+      if [[ "$parent" == "$dir" ]]; then parent=.; fi
+      found=0
+      for item in "${expanded[@]}"; do
+        if [[ "$item" == "$parent" ]]; then found=1; break; fi
+      done
+      [[ "$found" == 1 ]] || continue
+      target=$src/$dir
+    fi
+    if [[ -d "$target" && ! -L "$target" ]]; then
+      expanded+=("$dir")
+      if [[ "$dir" != . ]]; then
+        mkdir -p "$dst/$dir" || return 1
+      fi
+    fi
+  done
+  local shard_list dir_entries entry rel rc=0
+  shard_list=$(mktemp) || return 1
+  dir_entries=$(mktemp) || { rm -f "$shard_list"; return 1; }
+  for dir in "${expanded[@]}"; do
+    if [[ "$dir" == . ]]; then target=$src; else target=$src/$dir; fi
+    find "$target" -mindepth 1 -maxdepth 1 -print0 > "$dir_entries" || { rm -f "$dir_entries" "$shard_list"; return 1; }
+    while IFS= read -r -d '' entry; do
+      rel=${entry#"$src/"}
+      [[ "$rel" != "$entry" && -n "$rel" ]] || { rm -f "$dir_entries" "$shard_list"; return 1; }
+      found=0
+      for item in "${expanded[@]}"; do
+        if [[ "$item" == "$rel" ]]; then found=1; break; fi
+      done
+      if [[ "$found" == 0 ]]; then
+        printf '%s\0' "$rel"
+      fi
+    done < "$dir_entries"
+  done > "$shard_list" || { rm -f "$dir_entries" "$shard_list"; return 1; }
+  rm -f "$dir_entries"
+  if [[ -s "$shard_list" ]]; then
+    xargs -0 -n 1 -P "$workers" bash -ceu '
+      set -o pipefail
+      src=$1; dst=$2; rel=$3
+      parent=${rel%/*}
+      if [[ "$parent" == "$rel" ]]; then parent=.; fi
+      rsync -aH --numeric-ids --chown=root:root -- "$src/$rel" "$dst/$parent/" || exit 255
+    ' _ "$src" "$dst" < "$shard_list" || rc=$?
+  fi
+  rm -f "$shard_list"
+  (( rc == 0 )) || return "$rc"
+  local i
+  for (( i=${#expanded[@]}-1; i>=0; i-- )); do
+    dir=${expanded[$i]}
+    if [[ "$dir" == . ]]; then
+      chmod --reference="$src" "$dst" && chown 0:0 "$dst" && touch -r "$src" "$dst" || return 1
+    else
+      chmod --reference="$src/$dir" "$dst/$dir" && chown 0:0 "$dst/$dir" && touch -r "$src/$dir" "$dst/$dir" || return 1
+    fi
+  done
+}
+copy_aosp_tree /mnt/pixel-source/aosp /srv/aosp 16
 install -m 644 /mnt/pixel-source/otatools.zip /srv/releasetools/otatools.zip
 printf '%s  %s\n' "$tools_sha" /srv/releasetools/otatools.zip | sha256sum -c -
 printf '%s\n' "$tools_sha" > /srv/releasetools/otatools.sha256

@@ -21,4 +21,10 @@ public final class RemotePasswordsPlugin extends CorePluginProxy {
     @PluginMethod public void reveal(PluginCall call) { forwardToCore(call, "reveal"); }
     @PluginMethod public void copy(PluginCall call) { forwardToCore(call, "copy"); }
     @PluginMethod public void openAutofillSettings(PluginCall call) { forwardToCore(call, "openAutofillSettings"); }
+    @PluginMethod public void listCards(PluginCall call) { forwardToCore(call, "listCards"); }
+    @PluginMethod public void openCardEditor(PluginCall call) { forwardToCore(call, "openCardEditor"); }
+    @PluginMethod public void removeCard(PluginCall call) { forwardToCore(call, "removeCard"); }
+    @PluginMethod public void matchingLogin(PluginCall call) { forwardToCore(call, "matchingLogin"); }
+    @PluginMethod public void matchingCard(PluginCall call) { forwardToCore(call, "matchingCard"); }
+    @PluginMethod public void redactKnownSecrets(PluginCall call) { forwardToCore(call, "redactKnownSecrets"); }
 }

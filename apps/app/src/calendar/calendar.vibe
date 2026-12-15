@@ -141,7 +141,7 @@ effect function readDay(source: Source, ticket: number, day: number): Event!!(Ph
       shown.drop("Phone")
       return { type: "sourceUnavailable", source, ticket } as Event
     }
-    const rows = shown.keep("Phone", day, listed.events.map(phoneRow))
+    const rows = shown.keep("Phone", day, listed.events.map(phoneRow), listed.truncated)
     try ignore((try KeyValueStore.KeyValueStore).set(revisionsKey, JSON.stringify(shown.revisions())))
     return { type: "phoneAnswered", ticket, ok: true, rows: rows.length, limited: listed.truncated } as Event
   } catch () => ({ type: "phoneAnswered", ticket, ok: false, rows: 0, limited: false })

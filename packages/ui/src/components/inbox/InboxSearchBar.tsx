@@ -14,7 +14,7 @@ export type InboxSearchBarProps = {
   /** Closes the search when the owner presses Escape. */
   onClose?: () => void;
   thin?: boolean;
-  /** Binds the actual Clear button while this standalone draft has unsubmitted text. */
+  /** Binds the actual Clear button while the standalone search field has text. */
   thinClear?: RefCallback<HTMLButtonElement> | undefined;
 };
 
@@ -27,7 +27,7 @@ export function InboxSearchBar({ value: held, onValueChange, onSearch, focusOnOp
   const focus = useCallback((field: HTMLInputElement | null) => { if (focusOnOpen) field?.focus(); }, [focusOnOpen]);
   const [typed, setTyped] = useState({ text: held, over: held, revision: 0 });
   const value = typed.over === held ? typed.text : held;
-  const clear = thin && held === "" && value !== "" && onSearch !== undefined ? thinClear : undefined;
+  const clear = thin && value !== "" && onSearch !== undefined ? thinClear : undefined;
   const type = (text: string) => {
     setTyped((before) => ({ text, over: held, revision: before.revision + 1 }));
     onValueChange(text);

@@ -1,6 +1,6 @@
 import { Button, TabsList, TabsTrigger, cn } from "@repo/ui";
 import { ChevronLeft } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefCallback } from "react";
 import { ContactsGlyph, Dialpad, RecentsGlyph, VoicemailGlyph } from "./icons.ts";
 
 export interface PhoneTabsProps {
@@ -11,6 +11,7 @@ export interface PhoneTabsProps {
   onBack?: () => void;
   backLabel?: string;
   thinNavigation?: boolean;
+  thinVoicemail?: RefCallback<HTMLButtonElement>;
   /** Actions shown on the right of the single header row, such as New contact. */
   children?: ReactNode;
 }
@@ -38,14 +39,16 @@ const tabs = [
  * Single-row Phone header: optional Back on the left, centered Recents/Keypad/(Voicemail)/Contacts icon pill in the
  * middle with an accessible screen-reader title, and view actions (such as New contact) on the right.
  */
-export function PhoneTabs({ title, contacts, voicemail, unheard, onBack, backLabel = "Back to apps", thinNavigation, children }: PhoneTabsProps) {
+export function PhoneTabs({ title, contacts, voicemail, unheard, onBack, backLabel = "Back to apps", thinNavigation, thinVoicemail, children }: PhoneTabsProps) {
   const selector = (
     <TabsList aria-label="Phone" className="gap-0.5 rounded-panel p-[3px]">
       {tabs.map(({ name, Icon }) => {
         if ((name === "Voicemail" && !voicemail) || (name === "Contacts" && !contacts)) return null;
+        const openVoicemail = name === "Voicemail" ? thinVoicemail : undefined;
         return (
-          <TabsTrigger key={name} value={name} data-alpha-phone-tab={name.toLowerCase()}
-            data-alpha-thin-control={thinNavigation && (name === "Recents" || name === "Keypad") ? "" : undefined}
+          <TabsTrigger key={name} value={name} data-alpha-phone-tab={name.toLowerCase()} ref={openVoicemail}
+            data-screen-label={openVoicemail ? name : undefined}
+            data-alpha-thin-control={openVoicemail ? "phone-tabs" : thinNavigation && (name === "Recents" || name === "Keypad") ? "" : undefined}
             className="relative grid h-11 w-12 flex-none place-items-center px-0 text-foreground transition-none">
             <Icon aria-hidden className="size-5" />
             <span className="sr-only">{name}</span>

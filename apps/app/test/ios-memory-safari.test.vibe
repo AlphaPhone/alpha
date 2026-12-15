@@ -524,6 +524,8 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       try Effect.yieldNow
       expect(calls.policies).toEqual([{ passive: false, overlay: true }])
 
+      const approvalsMachine: Approvals.Machine.Shape = try Approvals.Machine
+      try approvalsMachine.send({ type: "propose", id: 1001, operation: "Change", expires: 120000, signedIn: 1 }, From.agent)
       const proposed = try proposeSafariAction({
         kind: "extract",
         targetDomain: "www.zillow.com",
@@ -535,8 +537,8 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       expect(calls.enqueued).toHaveLength(0)
 
       const pendingId = (try copilot.get()).pendingAction
-      expect(pendingId).toBeGreaterThan(0)
-      const approvalsMachine: Approvals.Machine.Shape = try Approvals.Machine
+      expect(pendingId).toBeGreaterThan(1001)
+      expect(desk.detail(1001)).toBeUndefined()
       const approvalEntry = Approvals.entry(try approvalsMachine.get(), pendingId)
       expect(approvalEntry.review.showing).toBe(true)
 

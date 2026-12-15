@@ -15,7 +15,7 @@ class InboxEmailReviewTest {
     private val message = MailFullMessage(summary, "Read these terms", "<b>not the body</b>")
     private val state = InboxUiState(
         connectionStatus = InboxConnectionStatus.CONNECTED,
-        accounts = listOf(GoogleMailAccount("grant", "owner@example.org", true, listOf("google.gmail.mailbox"))),
+        accounts = listOf(GoogleMailAccount("grant", "owner@example.org", true, listOf("google.gmail.triage", "google.gmail.mailbox"))),
         activeAccountId = "grant", selectedMessageId = summary.id, threadMessages = listOf(message),
     )
 

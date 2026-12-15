@@ -115,20 +115,17 @@ public final class AlphaDirectConfigStore {
         long updatedAtMs
     ) {
         public boolean isUsable() {
-            return enabled && providerEnvKeyName() != null && isValidApiKey(apiKey);
+            return enabled && supported() && isValidApiKey(apiKey);
         }
 
         public String maskedKey() {
             return maskSecret(apiKey);
         }
 
-        public String providerEnvKeyName() {
-            if (provider == null) return null;
-            return switch (provider.toLowerCase(Locale.ROOT)) {
-                case "cartesia" -> "CARTESIA_API_KEY";
-                case "openai" -> "OPENAI_API_KEY";
-                case "elevenlabs" -> "ELEVENLABS_API_KEY";
-                default -> null;
+        private boolean supported() {
+            return provider != null && switch (provider.toLowerCase(Locale.ROOT)) {
+                case "cartesia", "openai", "elevenlabs" -> true;
+                default -> false;
             };
         }
 
@@ -161,7 +158,38 @@ public final class AlphaDirectConfigStore {
         }
     }
 
-    private record StoredBundle(LlmConfig llm, VoiceConfig voice) {}
+    record StoredBundle(LlmConfig llm, VoiceConfig voice) {}
+
+    // spec/app/account/provider.md, "Story: Choose Cloud or my key"
+    static StoredBundle confirmedKeys(Context context) throws JSONException {
+        synchronized (LOCK) {
+            return confirmedSummaryLocked(context);
+        }
+    }
+
+    static void restoreIfUnselected(Context context, StoredBundle prior, StoredBundle attempted, String priorMode)
+        throws IOException, GeneralSecurityException, JSONException {
+        synchronized (LOCK) {
+            if (confirmedSummaryLocked(context).equals(attempted) && priorMode.equals(AlphaAgentService.resolvedLlmMode(context))) {
+                persistBundleLocked(context, prior);
+            }
+        }
+    }
+
+    static StoredBundle replaceConfirmed(Context context, StoredBundle reviewed, boolean voice, JSONObject replacement)
+        throws IOException, GeneralSecurityException, JSONException {
+        synchronized (LOCK) {
+            if (!confirmedSummaryLocked(context).equals(reviewed)) throw new IllegalStateException();
+            if (voice) {
+                if (replacement == null) clearVoice(context);
+                else saveVoice(context, replacement);
+            } else {
+                if (replacement == null) clearLlm(context);
+                else saveLlm(context, replacement);
+            }
+            return confirmedSummaryLocked(context);
+        }
+    }
 
     private AlphaDirectConfigStore() {}
 
@@ -293,7 +321,7 @@ public final class AlphaDirectConfigStore {
     public static JSONObject readLlmSummaryJson(Context context) throws JSONException {
         if (context == null) return emptyLlmJson();
         synchronized (LOCK) {
-            StoredBundle current = loadBundleLocked(context);
+            StoredBundle current = confirmedSummaryLocked(context);
             return current.llm() == null ? emptyLlmJson() : current.llm().toSafeJson();
         }
     }
@@ -360,7 +388,7 @@ public final class AlphaDirectConfigStore {
                 resolvedKey,
                 System.currentTimeMillis()
             );
-            if (enabled && updated.providerEnvKeyName() == null) {
+            if (enabled && !updated.supported()) {
                 throw new IllegalArgumentException("Unsupported voice provider.");
             }
             persistBundleLocked(context, new StoredBundle(current.llm(), updated));
@@ -370,9 +398,23 @@ public final class AlphaDirectConfigStore {
 
     /** Clears the stored Direct-Key Voice configuration while preserving any LLM configuration. */
     public static JSONObject clearVoice(Context context) throws IOException, GeneralSecurityException, JSONException {
+        return clearVoice(context, null);
+    }
+
+    static JSONObject clearVoice(Context context, JSONObject expected) throws IOException, GeneralSecurityException, JSONException {
         if (context == null) return emptyVoiceJson("auto");
         synchronized (LOCK) {
             StoredBundle current = readForUpdateLocked(context);
+            VoiceConfig live = current.voice();
+            if (live == null) return emptyVoiceJson("auto");
+            if (expected != null && (!Boolean.valueOf(live.enabled()).equals(expected.opt("enabled"))
+                || !live.provider().equals(expected.opt("provider"))
+                || !live.preferredProvider().equals(expected.opt("provider"))
+                || !live.modelId().equals(expected.opt("modelId"))
+                || !live.voiceId().equals(expected.opt("voiceId"))
+                || !live.apiKey().equals(expected.opt("apiKey")))) {
+                throw new IllegalArgumentException("The saved voice configuration changed.");
+            }
             persistBundleLocked(context, new StoredBundle(current.llm(), null));
             return emptyVoiceJson("auto");
         }
@@ -392,7 +434,7 @@ public final class AlphaDirectConfigStore {
     public static JSONObject readVoiceSummaryJson(Context context) throws JSONException {
         if (context == null) return emptyVoiceJson("auto");
         synchronized (LOCK) {
-            StoredBundle current = loadBundleLocked(context);
+            StoredBundle current = confirmedSummaryLocked(context);
             return current.voice() == null ? emptyVoiceJson("auto") : current.voice().toSafeJson();
         }
     }
@@ -487,7 +529,26 @@ public final class AlphaDirectConfigStore {
         }
     }
 
+    // spec/app/account/provider.md, "Erasing Alpha leaves no key and no provider, and refuses every answer still in flight"
+    static boolean resetPending(Context context) {
+        boolean pending;
+        try {
+            pending = AlphaResetPlugin.RESET.pending(context);
+        } catch (RuntimeException unavailable) {
+            pending = true;
+        }
+        if (pending) synchronized (LOCK) {
+            clearCacheLocked();
+        }
+        return pending;
+    }
+
+    private static void requireAvailable(Context context) throws IOException {
+        if (resetPending(context)) throw new IOException("Provider keys unavailable during reset.");
+    }
+
     private static StoredBundle loadBundleLocked(Context context) {
+        if (resetPending(context)) return new StoredBundle(null, null);
         File file = storeFile(context);
         if (!file.isFile()) {
             clearCacheLocked();
@@ -506,19 +567,34 @@ public final class AlphaDirectConfigStore {
         }
     }
 
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    private static StoredBundle confirmedSummaryLocked(Context context) throws JSONException {
+        try {
+            return readForUpdateLocked(context);
+        } catch (IOException | GeneralSecurityException | JSONException | RuntimeException unreadable) {
+            throw new JSONException("Could not confirm saved provider keys.");
+        }
+    }
+
     /** A failed read may hide a configured provider. Never replace it with an empty bundle. */
     private static StoredBundle readForUpdateLocked(Context context)
         throws IOException, GeneralSecurityException, JSONException {
         byte[] plaintext = null;
         try {
+            requireAvailable(context);
             File file = storeFile(context);
             if (Files.notExists(file.toPath())) {
                 clearCacheLocked();
                 return new StoredBundle(null, null);
             }
             plaintext = cipherBackend.decrypt(Files.readAllBytes(file.toPath()));
+            requireAvailable(context);
             JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
-            StoredBundle bundle = new StoredBundle(parseLlm(root.optJSONObject("llm")), parseVoice(root.optJSONObject("voice")));
+            if (!root.has("llm") && !root.has("voice")) throw new JSONException("Invalid saved provider settings.");
+            StoredBundle bundle = new StoredBundle(
+                parseLlm(root.has("llm") ? root.getJSONObject("llm") : null),
+                parseVoice(root.has("voice") ? root.getJSONObject("voice") : null)
+            );
             cachedPath = file.getAbsolutePath();
             cachedLastModified = file.lastModified();
             cachedBundle = bundle;
@@ -535,6 +611,7 @@ public final class AlphaDirectConfigStore {
         throws IOException, GeneralSecurityException, JSONException {
         File file = storeFile(context);
         if (bundle.llm() == null && bundle.voice() == null) {
+            requireAvailable(context);
             Files.deleteIfExists(file.toPath());
             clearCacheLocked();
             return;
@@ -569,7 +646,9 @@ public final class AlphaDirectConfigStore {
         } finally {
             Arrays.fill(plaintext, (byte) 0);
         }
+        requireAvailable(context);
         writePrivateBytes(file.toPath(), encrypted);
+        requireAvailable(context);
         cachedPath = file.getAbsolutePath();
         cachedLastModified = file.lastModified();
         cachedBundle = bundle;

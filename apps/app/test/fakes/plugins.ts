@@ -105,6 +105,10 @@ function windows(scene: Scene["launcher"], emit: (event: string, data: unknown) 
       if (finished) scene.finishedTasks += 1;
       return Promise.resolve({ finished });
     },
+    openAlphaOverlay: (request: unknown) => {
+      scene.overlay?.requests.push(request);
+      return Promise.resolve({ opened: scene.overlay?.opened === true });
+    },
     launchSiblingApp: ({ targetPackage }: { targetPackage: string }) => {
       if (scene.standalone) scene.siblings.push(targetPackage);
       return Promise.resolve({ launched: scene.standalone });

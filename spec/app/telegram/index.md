@@ -23,12 +23,20 @@ This spec holds only what the phone decides beyond them.
 From the ordinary signed-in list in the launcher or standalone Telegram, Ask Alpha can
 press New chat, fill Username or phone number in that sheet, and press
 Close new chat. The launcher keeps Ask Alpha in the sheet while the
-owner types. Closing clears the unsubmitted draft and returns to
+owner types. It confirms a fill only while that exact edit is still
+drawn in the same field. If the owner changes the name and then restores
+it, the earlier fill stays unconfirmed. Closing clears the unsubmitted draft and returns to
 the same mounted list and filter. Only the owner's Open starts a contact
 lookup. A change of sign-in clears the draft and any sign-out confirmation
 and prevents a queued lookup or sign-out from acting on the new account.
 The screen offer uses the fixed labels and keeps account identity, the
 draft and chat rows private.
+
+In the standalone app, Ask Alpha can press **Telegram options** on the
+loaded chat list with an empty search and no draft or review open. The
+same account, filter, list and search edit must still be current when
+the button's own menu appears. Only the menu title is shared. The
+account name, menu actions and chats underneath stay private.
 
 The signed native Telegram activity offers its mounted search, ordinary
 chat filters and **New chat**. The native dialog offers **Username
@@ -148,6 +156,18 @@ use the fixed menu, field, clear and close labels. Chat identities, query
 text and results stay with the owner. Opening a photo, profile, profile
 editor or forwarding sheet withdraws the underlying chat controls and
 context. The same applies while saving a profile, forwarding or pinning.
+
+In a loaded standalone chat that accepts messages, with an empty composer
+and no reply, edit or search open, Ask Alpha can press **Attach media**.
+The untouched picker offers only **Close attachments**. Closing must
+return to that same empty composer and account. Starting any file, photo
+or voice choice ends the offer. Only the fixed title Attachments and
+control labels reach Ask Alpha. Chat identity, files, captions, recording
+and sending stay with the owner.
+Closing the picker, leaving the chat or hiding Telegram stops voice
+capture. A late microphone grant releases its tracks without recording.
+Only the current choice can supply a preview. A late file, recording or
+send result cannot change or close a picker opened again.
 
 ```quint
 import read as R from "../../kit/read"

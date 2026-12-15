@@ -186,7 +186,7 @@ export function VoicemailTab({ runtime, now, thinPlayback }: Props) {
   if (!state) return null;
   const rows = state.items > 0 ? held.rows : [];
   return (
-    <div>
+    <div data-alpha-voicemail-list={state.front && !state.open && state.list.status === "Loaded" && rows.length === state.items ? state.list.ticket : undefined}>
       {state.list.status === "Loading" && rows.length === 0 && <div className="flex justify-center p-5"><Spinner label="Reading voicemail" /></div>}
       {state.list.status === "Failed" && <Banner variant="destructive" className="mx-4">Couldn’t load voicemail</Banner>}
       {state.list.status === "Loaded" && rows.length === 0 && <EmptyState icon={<Voicemail />} title="No voicemails" />}
