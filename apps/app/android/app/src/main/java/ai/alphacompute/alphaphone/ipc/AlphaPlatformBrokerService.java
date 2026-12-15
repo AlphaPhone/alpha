@@ -1065,12 +1065,13 @@ public final class AlphaPlatformBrokerService extends Service {
         return map;
     }
 
-    private static String encodeCloudHeaders(CloudRequests.Answered answered) {
+    static String encodeCloudHeaders(CloudRequests.Answered answered) {
         JSONObject headers = new JSONObject();
         try {
             if (answered.etag() != null) headers.put("etag", answered.etag());
             if (answered.contentType() != null) headers.put("contentType", answered.contentType());
             if (answered.retryAfter() != null) headers.put("retryAfter", answered.retryAfter());
+            if (answered.cacheControl() != null) headers.put("cacheControl", answered.cacheControl());
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }

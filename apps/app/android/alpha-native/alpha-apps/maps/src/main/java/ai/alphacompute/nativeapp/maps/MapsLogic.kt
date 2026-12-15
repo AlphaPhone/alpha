@@ -76,6 +76,8 @@ data class MapsUiState(
     val isNavigating: Boolean = false,
     val activeStepIndex: Int = 0,
     val statusMessage: String? = null,
+    val cloudSurface: MapsCloudSurface? = null,
+    val viewportCopyright: String = "",
 ) {
     // spec/app/maps/index.md, "A finger held still on the map for half a second drops a pin there, never during guidance"
     internal val canHoldMap: Boolean
@@ -101,9 +103,32 @@ data class MapsUiState(
         get() = savedPlaces.filter { it.slot == SavedPlaceSlot.FAVORITE }
 
     // spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge"
+    internal val hasGoogleRasterMap: Boolean
+        get() = cloudSurface?.drawsGoogleMap == true
+
+    internal val usesCloudRasterMap: Boolean
+        get() = cloudSurface?.drawsCloudMap == true
+
     internal val googleMapMissing: Boolean
-        get() = selectedPlace?.google == true || activeRoute?.google == true ||
-            (activeSheet == MapsSheet.SEARCH_RESULTS && searchResults.any { it.google })
+        get() = !hasGoogleRasterMap && (
+            cloudSurface?.google == true ||
+                selectedPlace?.google == true ||
+                activeRoute?.google == true ||
+                (activeSheet == MapsSheet.SEARCH_RESULTS && searchResults.any { it.google })
+            )
+
+    internal fun canDrawPlaceOnMap(place: MapPlace?): Boolean =
+        place != null && !place.unverifiedReference && (
+            if (place.google) hasGoogleRasterMap && place.providerId == cloudSurface?.providerId
+            else place.canKeepOrShare
+        )
+
+    internal fun canRequestDirections(place: MapPlace? = selectedPlace): Boolean =
+        place != null && !place.unverifiedReference &&
+            (!place.google || (hasGoogleRasterMap && place.providerId == cloudSurface?.providerId))
+
+    internal fun supportsGuidance(route: RoutePlan? = activeRoute): Boolean =
+        route != null && route.supportsGuidanceOn(if (hasGoogleRasterMap) cloudSurface?.providerId else null)
 
     // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
     internal fun showsPlace(shown: MapPlace?) =
@@ -233,6 +258,31 @@ class MapsStore(
         _uiState.update {
             MapsUiState(savedPlaces = it.savedPlaces, savedReadable = it.savedReadable,
                 statusMessage = if (it.savedReadable) null else UNREADABLE)
+        }
+    }
+
+    internal fun setCloudSurface(surface: MapsCloudSurface?) {
+        _uiState.update { state ->
+            if (state.cloudSurface == surface) state
+            else state.copy(
+                cloudSurface = surface,
+                viewportCopyright = if (state.cloudSurface?.providerId == surface?.providerId) state.viewportCopyright else "",
+            )
+        }
+    }
+
+    internal fun clearViewportCopyright() {
+        _uiState.update { state ->
+            if (state.viewportCopyright.isEmpty()) state
+            else state.copy(viewportCopyright = "")
+        }
+    }
+
+    internal fun setViewportCopyright(providerId: String, copyright: String?) {
+        val cleaned = copyright?.trim().orEmpty()
+        _uiState.update { state ->
+            if (state.cloudSurface?.providerId != providerId || state.viewportCopyright == cleaned) state
+            else state.copy(viewportCopyright = cleaned)
         }
     }
 
@@ -383,7 +433,7 @@ class MapsStore(
         }
 
         if (request != requestId) return emptyList()
-        val firstPoint = outcome.places.firstOrNull()?.takeIf { it.canKeepOrShare }?.point
+        val firstPoint = outcome.places.firstOrNull()?.takeIf { _uiState.value.canDrawPlaceOnMap(it) }?.point
         _uiState.update { state ->
             state.copy(
                 isSearching = false,
@@ -410,30 +460,41 @@ class MapsStore(
     // spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is"
     internal suspend fun selectAgentPlace(place: MapPlace): MapPlace? {
         selectPlace(place)
-        if (!place.unverifiedReference || place.google) return place
+        if (!place.unverifiedReference) return place
+        val activeGoogleProvider = uiState.value.cloudSurface?.takeIf { it.drawsGoogleMap }?.providerId
+        if (place.google && activeGoogleProvider == null) return place
         val generic = place.providerId.isEmpty() || place.providerId == "eliza-cloud"
-        if (!generic && place.providerId !in openPlaceProviders) return place
+        val allowedOpen = place.providerId in openPlaceProviders
+        val allowedGoogle = activeGoogleProvider != null && (place.providerId == activeGoogleProvider || place.providerId.isGoogleProvider())
+        if (!generic && !allowedOpen && !allowedGoogle) return place
         val request = requestId
         val before = uiState.value
         val verified = try {
-            remoteService.readPlace(place.id)
+            remoteService.readPlace(place.id, activeGoogleProvider)
         } catch (_: MapsCloudWaiting) {
             return null
         }
         if (request != requestId || !uiState.value.showsPlace(before.selectedPlace)) return null
-        if (verified == null || !verified.canRequestDirections || verified.providerId !in openPlaceProviders ||
-            (!generic && verified.providerId != place.providerId) || verified.id != place.id || verified.point != place.point
+        val current = uiState.value
+        val providerMatches = when {
+            verified == null -> false
+            verified.google -> current.hasGoogleRasterMap &&
+                verified.providerId == current.cloudSurface?.providerId &&
+                (generic || place.providerId == verified.providerId || place.providerId.isGoogleProvider())
+            else -> verified.providerId in openPlaceProviders && (generic || verified.providerId == place.providerId)
+        }
+        if (verified == null || !current.canRequestDirections(verified) || !providerMatches ||
+            verified.id != place.id || verified.point != place.point
         ) {
             showStatusMessage("Could not verify this place. Directions are unavailable.")
             return place
         }
-        val current = uiState.value
         showPlace(verified, centerCamera = current.cameraCenter == before.cameraCenter && current.zoom == before.zoom)
         return verified
     }
 
     private fun showPlace(place: MapPlace, centerCamera: Boolean) {
-        val recenter = centerCamera && place.canKeepOrShare
+        val recenter = centerCamera && _uiState.value.canDrawPlaceOnMap(place)
         _uiState.update { state ->
             state.copy(
                 selectedPlace = place,
@@ -577,7 +638,7 @@ class MapsStore(
         if (request != requestId) return null
         val stateBefore = _uiState.value
         val destination = stateBefore.selectedPlace ?: return null
-        if (stateBefore.isNavigating || !destination.canRequestDirections) return null
+        if (stateBefore.isNavigating || !stateBefore.canRequestDirections(destination)) return null
         val current = currentLocation()
         val origin = explicitOrigin ?: current ?: stateBefore.cameraCenter
         val fromFix = origin == current
@@ -625,7 +686,7 @@ class MapsStore(
 
         if (request != requestId) return null
         if (route == null || !route.validPreview || route.mode != mode ||
-            (stateBefore.activeRoute?.supportsGuidance == true && !route.supportsGuidance)
+            (stateBefore.supportsGuidance(stateBefore.activeRoute) && !stateBefore.supportsGuidance(route))
         ) {
             _uiState.update {
                 it.copy(
@@ -643,7 +704,7 @@ class MapsStore(
                 routeFromFix = fromFix,
                 activeStepIndex = 0,
                 statusMessage = when {
-                    !route.supportsGuidance -> PREVIEW_ONLY_MESSAGE
+                    !state.supportsGuidance(route) -> PREVIEW_ONLY_MESSAGE
                     !fromFix -> "Preview from the selected starting point."
                     else -> null
                 },
@@ -683,7 +744,7 @@ class MapsStore(
 
     private suspend fun previewFromPhone(mode: TravelMode, awaitLocation: suspend () -> GeoPoint?) {
         val request = requestId
-        if (uiState.value.selectedPlace?.canRequestDirections != true) return
+        if (!uiState.value.canRequestDirections(uiState.value.selectedPlace)) return
         val origin = currentLocation() ?: awaitLocation()?.takeIf { uiState.value.locationPermissionGranted }
         if (request != requestId) return
         if (origin == null) {
@@ -712,7 +773,7 @@ class MapsStore(
         if (shown == null || state.activeRoute !== shown || state.isSearching || state.isLoadingRoute || state.isNavigating ||
             state.activeSheet != MapsSheet.DIRECTIONS || shown.mode != state.travelMode || state.selectedPlace == null
         ) return false
-        if (!state.selectedPlace.canRequestDirections || !shown.supportsGuidance || !state.routeFromFix) {
+        if (!state.canRequestDirections(state.selectedPlace) || !state.supportsGuidance(shown) || !state.routeFromFix) {
             showStatusMessage(PREVIEW_ONLY_MESSAGE)
             return false
         }
@@ -804,7 +865,7 @@ class MapsStore(
             return RerouteOutcome.Unavailable
         }
         if (request != requestId) return null
-        if (route == null || !route.supportsGuidance || route.mode != stateBefore.travelMode || guidanceLocation() == null) {
+        if (route == null || !stateBefore.supportsGuidance(route) || route.mode != stateBefore.travelMode || guidanceLocation() == null) {
             _uiState.update {
                 it.copy(
                     isLoadingRoute = false,
@@ -975,7 +1036,7 @@ class MapsStore(
             state.copy(
                 userFix = null,
                 cameraCenter = if (state.cameraFromFix) {
-                    state.selectedPlace?.takeIf { it.canKeepOrShare }?.point ?: MapsUiState().cameraCenter
+                    state.selectedPlace?.takeIf { state.canDrawPlaceOnMap(it) }?.point ?: MapsUiState().cameraCenter
                 } else state.cameraCenter,
                 cameraFromFix = false,
                 locationPermissionGranted = available,
@@ -1291,13 +1352,14 @@ object MapsAgentOpenHandler {
         if (referenced && (point == null || providerPlaceId == null || segment == "search")) return refuse()
         val localCoordinates = providerPlaceId?.takeIf { it.startsWith("coordinates:") }
             ?.let { MapsProjection.parseCoordinateQuery(it.substringAfter(':')) }
-        val unresolved = referenced && !provider.isGoogleProvider() &&
+        val googleAllowed = provider.isGoogleProvider() && store.uiState.value.hasGoogleRasterMap
+        val unresolved = referenced && (!provider.isGoogleProvider() || googleAllowed) &&
             !((provider.isEmpty() || provider == "coordinates") && point != null && point == localCoordinates)
 
         suspend fun directions(destination: MapPlace): Boolean {
             val place = if (referenced) store.selectAgentPlace(destination) ?: return refuse()
                 else destination.also { store.selectPlace(it) }
-            if (!place.canRequestDirections) {
+            if (!store.uiState.value.canRequestDirections(place)) {
                 verified.reply(false, null, "Unavailable")
                 return false
             }
@@ -1311,7 +1373,7 @@ object MapsAgentOpenHandler {
                     store.awaitingLocation(mode)
                     "awaiting-location"
                 }
-                route == null || !route.supportsGuidance || !store.uiState.value.routeFromFix -> {
+                route == null || !store.uiState.value.supportsGuidance(route) || !store.uiState.value.routeFromFix -> {
                     verified.reply(false, null, "Unavailable")
                     return false
                 }

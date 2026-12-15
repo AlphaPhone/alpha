@@ -222,8 +222,24 @@ public final class AlphaHeadlessViewOpenHandler {
         Double longitude,
         String travelMode,
         boolean nearPhone,
-        String requestKey
+        String requestKey,
+        String provider
     ) {
+        public PreparedMapsHandoff(
+            String action,
+            boolean startNavigation,
+            String name,
+            String address,
+            String providerPlaceId,
+            Double latitude,
+            Double longitude,
+            String travelMode,
+            boolean nearPhone,
+            String requestKey
+        ) {
+            this(action, startNavigation, name, address, providerPlaceId, latitude, longitude, travelMode, nearPhone, requestKey, null);
+        }
+
         public String buildAlphaUri() {
             boolean isSearch = "MAPS_PLACE".equals(action);
             String segment = startNavigation ? "navigate" : (isSearch ? "search" : "place");
@@ -243,6 +259,9 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
                 if (providerPlaceId != null && !providerPlaceId.isBlank()) {
                     params.add("providerPlaceId=" + encodeQueryValue(providerPlaceId));
+                    if (provider != null && !provider.isBlank()) {
+                        params.add("provider=" + encodeQueryValue(provider.trim()));
+                    }
                 }
             } else {
                 String query = name != null && !name.isBlank()
@@ -272,8 +291,11 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (isSearch && nearPhone) obj.put("intent", PLACE_NEAR);
                 if (name != null && !name.isBlank()) obj.put("name", name.trim());
                 if (address != null && !address.isBlank()) obj.put("address", address.trim());
-                if (providerPlaceId != null && !providerPlaceId.isBlank()) {
+                if (!isSearch && providerPlaceId != null && !providerPlaceId.isBlank()) {
                     obj.put("providerPlaceId", providerPlaceId.trim());
+                    if (provider != null && !provider.isBlank()) {
+                        obj.put("provider", provider.trim());
+                    }
                 }
                 if (latitude != null && longitude != null) {
                     obj.put("lat", latitude);
@@ -297,7 +319,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (nearPhone) obj.put("intent", PLACE_NEAR);
                 if (name != null && !name.isBlank()) obj.put("name", name);
                 if (address != null && !address.isBlank()) obj.put("address", address);
-                if (providerPlaceId != null && !providerPlaceId.isBlank()) obj.put("providerPlaceId", providerPlaceId);
+                if (providerPlaceId != null && !providerPlaceId.isBlank()) {
+                    obj.put("providerPlaceId", providerPlaceId);
+                    if (provider != null && !provider.isBlank()) obj.put("provider", provider.trim());
+                }
                 if (latitude != null && longitude != null) {
                     obj.put("latitude", latitude);
                     obj.put("longitude", longitude);
@@ -318,6 +343,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 String name = blankToNull(obj.optString("name", ""));
                 String address = blankToNull(obj.optString("address", ""));
                 String providerPlaceId = blankToNull(obj.optString("providerPlaceId", ""));
+                String provider = blankToNull(obj.optString("provider", obj.optString("providerId", "")));
                 Double lat = obj.has("latitude") ? obj.optDouble("latitude", Double.NaN) : null;
                 Double lng = obj.has("longitude") ? obj.optDouble("longitude", Double.NaN) : null;
                 if (lat != null && !Double.isFinite(lat)) lat = null;
@@ -337,7 +363,8 @@ public final class AlphaHeadlessViewOpenHandler {
                     lng,
                     travelMode,
                     nearPhone,
-                    requestKey
+                    requestKey,
+                    providerPlaceId != null ? provider : null
                 );
                 return parsed.buildAlphaUri().isEmpty() ? null : parsed;
             } catch (JSONException invalid) {
@@ -1840,6 +1867,10 @@ public final class AlphaHeadlessViewOpenHandler {
             String name = blankToNull(placeObj.optString("name", ""));
             String address = blankToNull(placeObj.optString("formattedAddress", placeObj.optString("address", "")));
             String providerPlaceId = blankToNull(placeObj.optString("providerPlaceId", placeObj.optString("placeId", "")));
+            String provider = providerPlaceId == null ? null : blankToNull(placeObj.optString(
+                "providerId",
+                placeObj.optString("provider", scope.optString("providerId", scope.optString("provider", "")))
+            ));
             Double lat = extractCoordinate(placeObj, true);
             Double lng = extractCoordinate(placeObj, false);
             if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
@@ -1860,7 +1891,8 @@ public final class AlphaHeadlessViewOpenHandler {
                 lng,
                 travelMode,
                 false,
-                ""
+                "",
+                provider
             );
             String deepUri = provisional.buildAlphaUri();
             if (deepUri.isEmpty()) continue;
@@ -1879,7 +1911,8 @@ public final class AlphaHeadlessViewOpenHandler {
                 lng,
                 travelMode,
                 false,
-                requestKey
+                requestKey,
+                provider
             );
         }
         return matched;
@@ -2439,6 +2472,7 @@ public final class AlphaHeadlessViewOpenHandler {
         String name = blankToNull(placeObj.optString("name", ""));
         String address = blankToNull(placeObj.optString("formattedAddress", placeObj.optString("address", "")));
         String providerPlaceId = blankToNull(placeObj.optString("providerPlaceId", placeObj.optString("placeId", "")));
+        String provider = providerPlaceId == null ? null : blankToNull(placeObj.optString("providerId", placeObj.optString("provider", "")));
         Double lat = extractCoordinate(placeObj, true);
         Double lng = extractCoordinate(placeObj, false);
         if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
@@ -2456,7 +2490,8 @@ public final class AlphaHeadlessViewOpenHandler {
             lng,
             travelMode,
             false,
-            ""
+            "",
+            provider
         );
         return handoff.buildAlphaUri().isEmpty() ? null : handoff;
     }
