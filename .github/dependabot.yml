@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # The protected Pixel signer is our own workflow. Its reviewed commit
+    # must match the release controller and can belong to several branches.
+    ignore:
+      - dependency-name: "AlphaPhone/alpha/.github/workflows/pixel-sign.yml"
     groups:
       github-actions:
         patterns:
