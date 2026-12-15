@@ -3320,8 +3320,7 @@ describe("Browser hit-test", () => {
     }
   }, 30_000);
 
-  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/index.md, "Story: See my mail"
-  it('Returns from Inbox messages (spec/app/inbox/message.md, "Story: Read a message")', async () => {
+  const openThinInbox = async (start: "unavailable" | "recovered") => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
     world.slots.add("inbox-saved-bodies");
@@ -3333,30 +3332,34 @@ describe("Browser hit-test", () => {
     const attachmentBytes = new TextEncoder().encode(privateContents);
     fixture.files = [...(fixture.files ?? []), { partId: "2", name: privateFile, mimeType: "text/plain", size: attachmentBytes.length, supported: true }];
     fixture.attachmentData = { ...fixture.attachmentData, "2": attachmentBytes };
+    const arrived = letter(78, "Latest Inbox result after refresh", ["INBOX"]);
+    const recovered = letter(79, "A recovered Inbox result", ["INBOX"]);
+    if (start === "recovered") world.inbox.mail.unshift(recovered, arrived);
+    const replies: { unavailable: boolean; sent?: Promise<void>; inbox?: Promise<void>; accounts?: Promise<void> } = {
+      unavailable: start === "unavailable",
+    };
     const { cloud } = services(world);
-    const offlineAccounts: { current: Promise<void> | undefined } = { current: undefined };
-    let sentPage: Promise<void> | undefined;
-    let refreshedInbox: Promise<void> | undefined;
-    let inboxUnavailable = true;
     const mount = () => openOver(fakeWorld(world, { cloud: async (request) => {
       const url = new URL(request.url);
-      if (offlineAccounts.current !== undefined && url.pathname === "/api/v1/eliza/google/accounts") await offlineAccounts.current;
+      if (replies.accounts !== undefined && url.pathname === "/api/v1/eliza/google/accounts") await replies.accounts;
       const answer = await cloud(request);
-      if (sentPage !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:sent") await sentPage;
-      if (inboxUnavailable && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
+      if (replies.sent !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:sent") await replies.sent;
+      if (replies.unavailable && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
         && !url.searchParams.has("pageToken")) return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
-      if (refreshedInbox !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
-        && !url.searchParams.has("pageToken")) await refreshedInbox;
+      if (replies.inbox !== undefined && url.pathname.endsWith("/gmail/search") && url.searchParams.get("query") === "in:inbox"
+        && !url.searchParams.has("pageToken")) await replies.inbox;
       return answer;
     } }), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
     const app = await mount();
     const list = page.getByRole("list", { name: "Email messages" });
     const inboxReads = () => world.inbox.pageReads.filter(({ query, cursor }) => query === "in:inbox" && cursor === null).length;
     const standup = list.getByRole("button", { name: /Standup notes/ });
-    const revised = list.getByRole("button", { name: /Revised term sheet/ });
-    const back = page.getByRole("button", { name: "Back to the list", exact: true });
-    const standupMessage = page.getByRole("main", { name: "Standup notes", exact: true });
-    const revisedMessage = page.getByRole("main", { name: "Revised term sheet", exact: true });
+    return { app, mount, world, fixture, privateFile, privateContents, arrived, recovered, replies, list, inboxReads, standup };
+  };
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Recovers Inbox folders and refreshes (spec/app/inbox/index.md, "Story: See my mail")', async () => {
+    const { world, arrived, recovered, replies, list, inboxReads, standup } = await openThinInbox("unavailable");
     const initialFailure = page.getByText("Mail could not be read", { exact: true });
     const firstTryAgain = page.getByRole("button", { name: "Try again", exact: true });
     await expect.element(initialFailure).toBeVisible();
@@ -3371,9 +3374,9 @@ describe("Browser hit-test", () => {
     const heldFirst = Promise.withResolvers<void>();
     const failedFirstReads = inboxReads();
     expect(failedFirstReads).toBeGreaterThanOrEqual(2);
-    inboxUnavailable = false;
+    replies.unavailable = false;
     const firstMessages = world.inbox.mail.splice(0);
-    refreshedInbox = heldFirst.promise;
+    replies.inbox = heldFirst.promise;
     try {
       expect(thinBridge()?.perform(retryFirst)).toBe("pending");
       await expect.poll(inboxReads).toBe(failedFirstReads + 1);
@@ -3382,7 +3385,7 @@ describe("Browser hit-test", () => {
       heldFirst.resolve();
       await expect.poll(() => thinBridge()?.status(retryFirst)).toBe("applied");
     } finally {
-      refreshedInbox = undefined;
+      delete replies.inbox;
       heldFirst.resolve();
       world.inbox.mail.push(...firstMessages);
     }
@@ -3416,7 +3419,7 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(staleSent)).toBe("refused");
 
     const heldSent = Promise.withResolvers<void>();
-    sentPage = heldSent.promise;
+    replies.sent = heldSent.promise;
     const sentId = thinOffer()?.controls.find(({ label }) => label === "Sent")?.id ?? "";
     const beforeSent = world.inbox.pageReads.filter(({ query }) => query === "in:sent").length;
     try {
@@ -3428,7 +3431,7 @@ describe("Browser hit-test", () => {
       heldSent.resolve();
       await expect.poll(() => thinBridge()?.status(sentId)).toBe("applied");
     } finally {
-      sentPage = undefined;
+      delete replies.sent;
       heldSent.resolve();
     }
     await expect.element(sentNote).toBeVisible();
@@ -3471,11 +3474,10 @@ describe("Browser hit-test", () => {
     const menu = refreshMail.element().closest("[data-alpha-thin-layer='inbox-options']");
     const refreshId = offeredRefresh?.controls[0]?.id ?? "";
     const heldRefresh = Promise.withResolvers<void>();
-    const arrived = "Latest Inbox result after refresh";
-    world.inbox.mail.unshift(letter(78, arrived, ["INBOX"]));
-    const newRow = list.getByRole("button", { name: new RegExp(arrived, "u") });
+    world.inbox.mail.unshift(arrived);
+    const newRow = list.getByRole("button", { name: new RegExp(arrived.card.subject, "u") });
     const priorReads = inboxReads();
-    refreshedInbox = heldRefresh.promise;
+    replies.inbox = heldRefresh.promise;
     try {
       expect(thinBridge()?.perform(refreshId)).toBe("pending");
       await expect.poll(inboxReads).toBe(priorReads + 1);
@@ -3485,13 +3487,13 @@ describe("Browser hit-test", () => {
       heldRefresh.resolve();
       await expect.poll(() => thinBridge()?.status(refreshId)).toBe("applied");
     } finally {
-      refreshedInbox = undefined;
+      delete replies.inbox;
       heldRefresh.resolve();
     }
     await expect.element(newRow).toBeVisible();
     expect(menu?.isConnected).toBe(false);
     expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
-    inboxUnavailable = true;
+    replies.unavailable = true;
     await options.click();
     await refreshMail.click();
     const failedList = page.getByText("Gmail could not be reached", { exact: true });
@@ -3519,14 +3521,13 @@ describe("Browser hit-test", () => {
     await expect.element(failedList).toBeVisible();
     await expect.poll(() => thinBridge()?.status(repeatedRetry), { timeout: 4_500 }).toBe("uncertain");
 
-    inboxUnavailable = false;
+    replies.unavailable = false;
     const retryId = thinOffer()?.controls.find(({ label }) => label === "Try again")?.id ?? "";
     const heldRetry = Promise.withResolvers<void>();
-    const recovered = "A recovered Inbox result";
-    world.inbox.mail.unshift(letter(79, recovered, ["INBOX"]));
-    const recoveredRow = list.getByRole("button", { name: new RegExp(recovered, "u") });
+    world.inbox.mail.unshift(recovered);
+    const recoveredRow = list.getByRole("button", { name: new RegExp(recovered.card.subject, "u") });
     const beforeRetry = inboxReads();
-    refreshedInbox = heldRetry.promise;
+    replies.inbox = heldRetry.promise;
     try {
       expect(thinBridge()?.perform(retryId)).toBe("pending");
       await expect.poll(inboxReads).toBe(beforeRetry + 1);
@@ -3535,12 +3536,23 @@ describe("Browser hit-test", () => {
       heldRetry.resolve();
       await expect.poll(() => thinBridge()?.status(retryId)).toBe("applied");
     } finally {
-      refreshedInbox = undefined;
+      delete replies.inbox;
       heldRetry.resolve();
     }
     await expect.element(recoveredRow).toBeVisible();
     await expect.element(failedList).not.toBeInTheDocument();
     expect(folders.element().closest("[data-alpha-subview='inbox-list']")).toBe(originalPane);
+    await expect.element(standup).toBeEnabled();
+    expect([world.inbox.changes, world.inbox.attached, world.inbox.attachmentReads]).toEqual([[], [], []]);
+  }, 30_000);
+
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"; spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/index.md, "Story: See my last list when offline"
+  it('Returns from Inbox messages (spec/app/inbox/message.md, "Story: Read a message")', async () => {
+    const { app, mount, world, fixture, privateFile, privateContents, replies, list, inboxReads, standup } = await openThinInbox("recovered");
+    const revised = list.getByRole("button", { name: /Revised term sheet/ });
+    const back = page.getByRole("button", { name: "Back to the list", exact: true });
+    const standupMessage = page.getByRole("main", { name: "Standup notes", exact: true });
+    const revisedMessage = page.getByRole("main", { name: "Revised term sheet", exact: true });
     await expect.element(standup).toBeEnabled();
     const openSearch = page.getByRole("button", { name: "Search email", exact: true });
     const search = page.getByRole("searchbox", { name: "Search mail", exact: true });
@@ -3650,7 +3662,7 @@ describe("Browser hit-test", () => {
       const leaveResults = matchingResults?.controls.find(({ label }) => label === action)?.id ?? "";
       const beforeLeaving = inboxReads();
       const heldReturn = Promise.withResolvers<void>();
-      refreshedInbox = heldReturn.promise;
+      replies.inbox = heldReturn.promise;
       try {
         expect(thinBridge()?.perform(leaveResults)).toBe("pending");
         await expect.poll(inboxReads).toBe(beforeLeaving + 1);
@@ -3659,7 +3671,7 @@ describe("Browser hit-test", () => {
         heldReturn.resolve();
         await expect.poll(() => thinBridge()?.status(leaveResults)).toBe("applied");
       } finally {
-        refreshedInbox = undefined;
+        delete replies.inbox;
         heldReturn.resolve();
       }
       expect(inboxReads()).toBe(beforeLeaving + 1);
@@ -3772,7 +3784,7 @@ describe("Browser hit-test", () => {
     await app.close();
 
     const held = Promise.withResolvers<void>();
-    offlineAccounts.current = held.promise;
+    replies.accounts = held.promise;
     try {
       await mount();
       await expect.element(page.getByText("Saved list", { exact: true })).toBeVisible();
@@ -8378,6 +8390,8 @@ describe("Browser hit-test", () => {
     expect(noticeOffer).toMatchObject({ view: "camera", layer: "camera-mode", controls: expect.arrayContaining([
       { role: "button", label: noticeLabel, id: expect.any(String) as unknown },
     ]) as unknown });
+    expect(noticeOffer?.controls.some(({ label }) => label === focusLabel)).toBe(false);
+    expect(bridge?.perform(idleFocus)).toBe("refused");
     const dismiss = noticeOffer?.controls.find(({ label }) => label === noticeLabel)?.id ?? "";
     const viewfinder = page.getByRole("region", { name: "Camera", exact: true }).element();
     expect(["applied", "pending"]).toContain(bridge?.perform(dismiss));
