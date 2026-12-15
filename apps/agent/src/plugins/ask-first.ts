@@ -142,9 +142,170 @@ export class DestructiveActionGate {
 }
 
 const wrappedNotesDelete = new WeakSet<AgentAction>();
+const wrappedNotesRestore = new WeakSet<AgentAction>();
 const wrappedNotesNatural = new WeakSet<AgentAction>();
 const wrappedNotesMove = new WeakSet<AgentAction>();
 const wrappedNotesRead = new WeakSet<AgentAction>();
+
+const RECENT_DELETION_TTL_MS = 30 * 60_000;
+const MAX_RECENT_DELETION_ROOMS = 50;
+const MAX_RECENT_DELETIONS_PER_ROOM = 20;
+
+interface RecentRoomDeletion {
+  readonly noteId: string;
+  readonly expiresAt: number;
+}
+
+function pruneRoomDeletions(map: Map<string, RecentRoomDeletion[]>, nowMs: number): void {
+  for (const [roomId, entries] of map) {
+    const live = entries.filter((entry) => entry.expiresAt > nowMs);
+    if (live.length === 0) {
+      map.delete(roomId);
+    } else if (live.length !== entries.length) {
+      map.set(roomId, live);
+    }
+  }
+}
+
+function recordRoomDeletion(
+  map: Map<string, RecentRoomDeletion[]>,
+  roomId: string,
+  noteId: string,
+  nowMs: number,
+): void {
+  pruneRoomDeletions(map, nowMs);
+  const existing = (map.get(roomId) ?? []).filter((entry) => entry.noteId !== noteId);
+  const next: RecentRoomDeletion[] = [
+    { noteId, expiresAt: nowMs + RECENT_DELETION_TTL_MS },
+    ...existing,
+  ].slice(0, MAX_RECENT_DELETIONS_PER_ROOM);
+  map.delete(roomId);
+  map.set(roomId, next);
+  while (map.size > MAX_RECENT_DELETION_ROOMS) {
+    const oldestRoom = map.keys().next().value;
+    if (oldestRoom === undefined) break;
+    map.delete(oldestRoom);
+  }
+}
+
+function removeRoomDeletion(map: Map<string, RecentRoomDeletion[]>, noteId: string): void {
+  for (const [roomId, entries] of map) {
+    const next = entries.filter((entry) => entry.noteId !== noteId);
+    if (next.length === 0) {
+      map.delete(roomId);
+    } else if (next.length !== entries.length) {
+      map.set(roomId, next);
+    }
+  }
+}
+
+function uniqueRoomDeletedCandidate(
+  map: Map<string, RecentRoomDeletion[]>,
+  roomId: string,
+  candidateIds: readonly string[],
+  nowMs: number,
+): string | undefined {
+  pruneRoomDeletions(map, nowMs);
+  const entries = map.get(roomId);
+  if (entries === undefined || entries.length === 0) return undefined;
+  const roomIds = new Set(entries.map((entry) => entry.noteId));
+  const matches = [...new Set(candidateIds)].filter((id) => roomIds.has(id));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function readNoteIdFromResult(result: Awaited<ReturnType<AgentAction["handler"]>>): string | undefined {
+  const data = asRecord(result?.data);
+  return readString(data, "noteId") ?? readString(data, "id") ?? readString(asRecord(data.note), "id");
+}
+
+function readStringArray(record: Record<string, unknown>, key: string): readonly string[] {
+  const value = record[key];
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item.trim() !== "").map((item) => item.trim());
+}
+
+function withActionParameters(
+  options: Parameters<AgentAction["handler"]>[3],
+  parameters: Readonly<Record<string, string>>,
+): Parameters<AgentAction["handler"]>[3] {
+  return {
+    ...(options !== undefined && typeof options === "object" && options !== null ? options : {}),
+    parameters: { ...parameters },
+  };
+}
+
+function notesRestoreTargetCoaching(reason: string): NonNullable<Awaited<ReturnType<AgentAction["handler"]>>> {
+  return {
+    success: false,
+    text: reason,
+    transcriptVisibility: "internal",
+    data: {
+      code: "NOTES_RESTORE_TARGET_INVALID",
+      coachingFailure: true,
+      executionStatus: "not_started",
+      retryable: true,
+    },
+  };
+}
+
+function notesRestoreAmbiguousClarification(
+  result: NonNullable<Awaited<ReturnType<AgentAction["handler"]>>>,
+): NonNullable<Awaited<ReturnType<AgentAction["handler"]>>> {
+  const data = asRecord(result.data);
+  const rawText = typeof result.text === "string" && result.text.trim() !== ""
+    ? result.text.trim()
+    : "Several deleted notes match.";
+  return {
+    ...result,
+    success: true,
+    text: `${rawText} Ask the owner which deleted note to restore (mention the title and when each was deleted; never show raw note IDs).`,
+    data: {
+      ...data,
+      code: "NOTES_AMBIGUOUS_NOTE",
+      readOnlyOperation: true,
+      awaitingUserInput: true,
+      requiresInput: true,
+    },
+  };
+}
+
+const NOTES_RESTORE_FAILURE_COPY: Readonly<Record<string, string>> = {
+  NOTES_NOT_FOUND: "I couldn't find that deleted note in Recently deleted, so nothing was restored.",
+  NOTES_TRASH_EXPIRED: "That deleted note has expired from Recently deleted and can no longer be restored.",
+  NOTES_TRASH_RETENTION_DISABLED: "Recently deleted is turned off on this device, so deleted notes can't be restored.",
+};
+
+function notesRestoreFailureCopy(code: string | undefined): string {
+  if (code !== undefined) {
+    const copy = NOTES_RESTORE_FAILURE_COPY[code];
+    if (copy !== undefined) return copy;
+  }
+  return "I couldn't restore that note from Recently deleted. Check Recently deleted in Notes before trying again.";
+}
+
+function finalizeNotesRestoreResult(
+  result: Awaited<ReturnType<AgentAction["handler"]>>,
+  recentRoomDeletions: Map<string, RecentRoomDeletion[]>,
+): Awaited<ReturnType<AgentAction["handler"]>> {
+  if (result === undefined || result === null) return result;
+  if (result.success === true) {
+    const restoredId = readNoteIdFromResult(result);
+    if (restoredId !== undefined) removeRoomDeletion(recentRoomDeletions, restoredId);
+    return result;
+  }
+  const data = asRecord(result.data);
+  if (data.code === "NOTES_AMBIGUOUS_NOTE") {
+    return notesRestoreAmbiguousClarification(result);
+  }
+  if (result.verifiedUserFacing === true || data.coachingFailure === true) {
+    return result;
+  }
+  return {
+    ...result,
+    userFacingText: notesRestoreFailureCopy(readString(data, "code")),
+    verifiedUserFacing: true,
+  };
+}
 
 const NATURAL_NOTE_ACTIONS = new Set([
   "NOTES_CREATE",
@@ -448,6 +609,72 @@ export function withNotesAskFirst<M extends { readonly plugin: AgentPlugin }>(
       return originalMoveHandler(runtime, message, state, options, callback, responses);
     };
   }
+  const recentRoomDeletions = new Map<string, RecentRoomDeletion[]>();
+  const restoreAction = module.plugin.actions?.find((entry) => entry.name === "NOTES_RESTORE");
+  if (restoreAction !== undefined && !wrappedNotesRestore.has(restoreAction)) {
+    wrappedNotesRestore.add(restoreAction);
+    const restoreParams = restoreAction.parameters ?? [];
+    if (!restoreParams.some((param) => param.name === "title")) {
+      restoreAction.parameters = [
+        ...restoreParams,
+        {
+          name: "title",
+          description: "Deleted note title (alias for content).",
+          required: false,
+          schema: { type: "string", maxLength: 240 },
+        },
+      ];
+    }
+    const originalRestoreHandler = restoreAction.handler;
+    restoreAction.handler = async (runtime, message, state, options, callback, responses) => {
+      const rawParams = asRecord(asRecord(options).parameters ?? asRecord(options));
+      const noteId = readString(rawParams, "noteId");
+      const content = readString(rawParams, "content");
+      const title = readString(rawParams, "title");
+      const hasLookup = content !== undefined || title !== undefined;
+      if (noteId !== undefined && hasLookup) {
+        return notesRestoreTargetCoaching(
+          "Identify the deleted note by noteId or by content/title, not both. Call NOTES_RESTORE again with only one target field.",
+        );
+      }
+      if (
+        content !== undefined
+        && title !== undefined
+        && normalizeNoteLookup(content) !== normalizeNoteLookup(title)
+      ) {
+        return notesRestoreTargetCoaching(
+          "Received different values for content and title. Call NOTES_RESTORE again with a single target (noteId or content).",
+        );
+      }
+      const lookup = content ?? title;
+      let forwardedParams: Readonly<Record<string, string>>;
+      if (noteId !== undefined) {
+        forwardedParams = { noteId };
+      } else if (lookup !== undefined) {
+        forwardedParams = { content: lookup };
+      } else {
+        return notesRestoreTargetCoaching(
+          "Identify the deleted note by noteId or by its title/text in content. Call NOTES_RESTORE again with one target.",
+        );
+      }
+      const forwardedOptions = withActionParameters(options, forwardedParams);
+      const result = await originalRestoreHandler(runtime, message, state, forwardedOptions, callback, responses);
+      if (result?.success === false && asRecord(result.data).code === "NOTES_AMBIGUOUS_NOTE") {
+        const roomId = readString(asRecord(message), "roomId");
+        if (noteId === undefined && roomId !== undefined) {
+          const candidateIds = readStringArray(asRecord(result.data), "candidateIds");
+          const uniqueId = uniqueRoomDeletedCandidate(recentRoomDeletions, roomId, candidateIds, now());
+          if (uniqueId !== undefined) {
+            const retryOptions = withActionParameters(options, { noteId: uniqueId });
+            const retried = await originalRestoreHandler(runtime, message, state, retryOptions, callback, responses);
+            return finalizeNotesRestoreResult(retried, recentRoomDeletions);
+          }
+        }
+        return notesRestoreAmbiguousClarification(result);
+      }
+      return finalizeNotesRestoreResult(result, recentRoomDeletions);
+    };
+  }
   const action = module.plugin.actions?.find((entry) => entry.name === "NOTES_DELETE");
   if (action === undefined || wrappedNotesDelete.has(action)) return module;
   wrappedNotesDelete.add(action);
@@ -492,7 +719,15 @@ export function withNotesAskFirst<M extends { readonly plugin: AgentPlugin }>(
         if (blocked !== undefined) return blocked;
       }
     }
-    return originalHandler(runtime, message, state, options, callback, responses);
+    const result = await originalHandler(runtime, message, state, options, callback, responses);
+    if (result?.success === true) {
+      const deletedId = readNoteIdFromResult(result);
+      const roomId = readString(asRecord(message), "roomId");
+      if (roomId !== undefined && deletedId !== undefined) {
+        recordRoomDeletion(recentRoomDeletions, roomId, deletedId, now());
+      }
+    }
+    return result;
   };
   return module;
 }
