@@ -188,7 +188,15 @@ a:focus-visible {
 
 @media (max-width: 480px) {
   .proto-stage { padding: 0; gap: 0; }
-  .proto-bar { border-radius: 0; border-left: 0; border-right: 0; border-top: 0; }
+  .proto-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-top: 0;
+  }
+  .proto-bar > * { flex: none; }
   .phone-frame {
     width: 100%;
     height: calc(100dvh - 52px);
