@@ -81,9 +81,11 @@ function drawerApp(id: string, app: InstalledApp): DrawerApp {
 /** A press on a tile of one of Alpha's own apps fetches its screen at once. */
 const pressTile = (id: string) => { if (id.startsWith("view:")) homeFrame.want(id as `view:${View}`); };
 
-/** Home's tiles as shown, one per line: its id, then `!` for an installed tile that takes no touch. */
-const tilesKey = (h: Home.Home, s: Shell, beside: boolean): string => Home.tilesShown(h, s).map((tile) =>
-  idOf(tile) + (tile.tag === "Installed" && !h.editing && !Home.favoriteAt(h, tile.app, s, beside) ? "!" : "")).join("\n");
+/** The default launcher shows only Alpha views. Keep installed favourites for other presentations and the assistant. */
+const tilesKey = (h: Home.Home, s: Shell, beside: boolean): string => Home.tilesShown(h, s)
+  .filter((tile) => h.host !== "AsLauncher" || tile.tag === "Own")
+  .map((tile) => idOf(tile) + (tile.tag === "Installed" && !h.editing && !Home.favoriteAt(h, tile.app, s, beside) ? "!" : ""))
+  .join("\n");
 
 const mountedTileOrder = (frame: Element) => Array.from(frame.querySelectorAll("[data-home-tile]"),
   (tile) => tile.getAttribute("data-home-tile")).join("\n");
@@ -289,6 +291,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const deck = (
     <HomeScreen
       launcher={h.host === "AsLauncher"}
+      className={h.host === "AsLauncher" ? "alpha-launcher-home" : undefined}
       onEnableSystemUpdates={enableUpdates}
       planNotice={planNotice}
       cards={Home.showsCards(h) ? day : []}

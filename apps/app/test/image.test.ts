@@ -1676,7 +1676,7 @@ else:
       publicationJobs: [publishJob, { ...publishJob, id: 72, run_attempt: 2 }], uploadLogs: { 71: uploadLog(1), 72: uploadLog(1) } };
     save(retried);
     queue();
-    expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1", native_ui: true, suite_run: "85", suite_attempt: "3" }]);
+    expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1", native_ui: false }]);
     const queued = read();
     save({ ...retried, uploadLogs: { 71: uploadLog(1), 72: uploadLog(1, 99) } });
     expect(queue).toThrow(/differs from the original launcher upload/);
@@ -1684,7 +1684,7 @@ else:
     save({ ...retried, publishedArtifact: { ...publishedArtifact, id: 90, name: "pixel-launcher-2" },
       uploadLogs: { 71: uploadLog(1), 72: uploadLog(2, 90) }, pixel: { ...pixel, id: 61, display_title: "Pixel 10a release for launcher publication 40.2" } });
     queue();
-    expect(read().dispatched).toEqual([...queued.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "2", native_ui: true, suite_run: "85", suite_attempt: "3" }]);
+    expect(read().dispatched).toEqual([...queued.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "2", native_ui: false }]);
     for (const [conflict, reason] of [
       [{ head_repository: { id: 999 } }, /different head_repository/],
       [{ repository: repository.id }, /invalid repository/],

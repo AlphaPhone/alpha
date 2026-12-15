@@ -762,15 +762,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Publish the signed native suite and verify its separate Core channel
-        id: native
-        timeout-minutes: 130
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/native_update.py queue
       - name: Admit the exact published launcher before the next channel change
         env:
           GH_TOKEN: ${{ github.token }}
-          NATIVE_SUITE_RUN: ${{ steps.native.outputs.suite_run }}
-          NATIVE_SUITE_ATTEMPT: ${{ steps.native.outputs.suite_attempt }}
         run: python3 scripts/ci/app_update_producer.py launcher-queue-pixel

@@ -23,16 +23,24 @@ function runStep(name: string, cwd: string, env: Record<string, string>) {
 }
 
 describe('Suite version codes (spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing")', () => {
-  it("binds native and OS delivery to one successful, versioned launcher publication", () => {
+  it("keeps one public launcher and OS publication and limits native builds to internal artifacts", () => {
     const scripts = join(import.meta.dirname, "../scripts/ci");
     const result = spawnSync("python3", ["-m", "unittest", "test_native_update"], { cwd: scripts, encoding: "utf8" });
     expect(result.status, result.stdout + result.stderr).toBe(0);
     const release = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release.yml"), "utf8"));
     const queue = step("Admit the exact published launcher before the next channel change", release, "queue-pixel");
-    expect(queue.getIn(["env", "NATIVE_SUITE_RUN"])).toBe("${{ steps.native.outputs.suite_run }}");
-    expect(queue.getIn(["env", "NATIVE_SUITE_ATTEMPT"])).toBe("${{ steps.native.outputs.suite_attempt }}");
-    const publish = step("Re-verify signed APKs and publish isolated suite prerelease", workflow, "publish");
-    expect(publish.get("run")).not.toContain("--clobber");
+    expect(queue.get("run")).toBe("python3 scripts/ci/app_update_producer.py launcher-queue-pixel");
+    expect(queue.getIn(["env", "NATIVE_SUITE_RUN"])).toBeUndefined();
+    expect(queue.getIn(["env", "NATIVE_SUITE_ATTEMPT"])).toBeUndefined();
+    const dependencies = release.getIn(["jobs", "queue-pixel", "needs"]);
+    if (!isSeq(dependencies)) throw new Error("Missing release dependencies");
+    expect(dependencies.toJSON()).toEqual(["publish", "reconcile"]);
+    expect(release.hasIn(["jobs", "queue-native"])).toBe(false);
+    expect(workflow.hasIn(["jobs", "publish"])).toBe(false);
+    const pixel = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release-pixel.yml"), "utf8"));
+    const gate = step("Require the original Alpha launcher for customer OTA", pixel, "admit");
+    expect(gate.get("if")).toBe("inputs.native_ui && inputs.purpose != 'qualification'");
+    expect(gate.get("run")).toContain("exit 1");
   });
 
   it("uses one resolved version for all three builds and records the original request separately", () => {
