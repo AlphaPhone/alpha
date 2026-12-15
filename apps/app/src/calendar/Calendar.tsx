@@ -1965,6 +1965,14 @@ function useDraftFields(runtime: CalendarProps["runtime"], day: number, state: E
   return { fields, setFields: replace, bindForm, formRef, onKeep };
 }
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+function calendarEditLayer(e: Editor.Editor, reminder: boolean, ownDraft: boolean, reminderDraft: boolean) {
+  if (reminderDraft) return reminderDraftLayer;
+  if (!ownDraft || !e.shown || e.draft.sync === "Saving" || e.confirming !== "NoConfirm") return undefined;
+  if (reminder && e.form === "EditReminder") return reminderDraftLayer;
+  return !reminder && Editor.canKeepMyChanges(e) ? "calendar-event-changed" : undefined;
+}
+
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Hand Android Calendar what Alpha cannot write"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/writing.md, "A missing or repeated wall time is refused, and nothing is saved"; spec/app/calendar/writing.md, "An existing event whose timing cannot be shown as a wall-clock span keeps its original time"
 function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { day: number; today: number; connected: boolean; viewOwner: number }) {
   const editor = useEditor(runtime);
@@ -1984,7 +1992,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const saving = e.draft.sync === "Saving";
   const reviewingReschedule = e.confirming === "ConfirmReschedule";
   const discard = reminder && e.form === "NewEvent" && (e.confirming === "ConfirmDiscard" || editor.can({ type: "askDiscard" }));
-  const reminderDraft = standalone && discard && view.state?.front === true && e.owner === viewOwner && !e.unreadable;
+  const ownDraft = standalone && view.state?.front === true && e.owner === viewOwner && !e.unreadable;
+  const reminderDraft = ownDraft && discard;
+  const statusLayer = calendarEditLayer(e, reminder, ownDraft, reminderDraft);
   const save = reminder ? { type: "saveReminder" } as const : { type: "save" } as const;
   const blank = fields.title.trim() === "";
   const plain: Editor.Event = { type: "editTitle", blank };
@@ -2143,8 +2153,8 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   };
   return (
     <CalendarFormPage ref={bindForm} className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
-      data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : reminderDraft ? reminderDraftLayer : undefined}
-      data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={reminderDraft ? "" : undefined}
+      data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : statusLayer}
+      data-alpha-thin-ready={peopleScope?.ready} data-alpha-thin-describe={statusLayer === undefined ? undefined : ""}
       backLayer={!thinDraft ? undefined : returnsToEvent ? "calendar-event-detail" : "calendar-day"}
       backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>

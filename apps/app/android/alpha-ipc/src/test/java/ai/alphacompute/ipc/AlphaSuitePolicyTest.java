@@ -3710,6 +3710,22 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(calendar, encoded.replace("calendar-reminder-discard", "calendar-reminder-draft")));
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test public void calendarConflictReportsOnlyTheFixedStatusOnTheAppSurface() {
+        var app = AlphaSuitePolicy.defaults().ruleForView("Calendar");
+        var calendar = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+        var encoded = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"calendar","layer":"calendar-event-changed","revision":1,"controls":[]}
+            """;
+        var offer = ThinNotesObservation.offer(calendar, encoded);
+        assertNotNull(offer);
+        assertEquals("Event changed", offer.publicTitle());
+        assertTrue(offer.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("[]", "[{\"role\":\"button\",\"label\":\"Keep my changes\"}]")));
+        assertNull(ThinNotesObservation.offer(calendar, encoded.replace("[]", "[],\"title\":\"private title\"")));
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION), encoded));
+    }
+
     @Test public void describesCalendarRepeatPhoneDestinationAndAlertOnItsSignedNewEventDraft() {
         var policy = AlphaSuitePolicy.defaults();
         var calendar = new ThinNotesObservation.Profile(policy.ruleForView("Calendar"), ThinNotesObservation.APP_ACTION);

@@ -405,6 +405,12 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(withheldDialog(blank, protectedActions)).toBe(true);
     expect(withheldDialog(undefined, protectedActions)).toBe(false);
     expect(withheldDialog(blank, [])).toBe(false);
+    const empty = { text: "", controls: [] };
+    expect(withheldDialog({ ...empty, root: host }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, text: "private" }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, heading: "private" }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, layer: "private" }, protectedActions)).toBe(false);
+    expect(withheldDialog({ ...empty, tab: "private" }, protectedActions)).toBe(false);
     expect(withheldDialog(blank, [...protectedActions, { element: host, kind: "protected" }])).toBe(false);
     for (const kind of ["absent", "ambiguous"] as const) {
       expect(withheldDialog(blank, protectedActions.map(({ element }) => ({ element, kind })))).toBe(false);

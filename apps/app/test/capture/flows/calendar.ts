@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import type { ThinWebScreenBridge } from "../../../src/assistant/thin-web-screen.ts";
 import { agentEvent, agentRequest } from "../../fakes/calendar.ts";
 import { account } from "../../fakes/cloud.ts";
 import type { Scene } from "../../fakes/scene.ts";
@@ -11,6 +12,24 @@ import { deviceNoteWorld, deviceNoticesPhone, servePhoneRead, startStatementDevi
 
 const hour = 3_600_000;
 const wide = { width: 1024, height: 768 };
+
+/** A private editor exposes only the fixed status. An owner review exposes nothing, even through the existing bridge. */
+async function expectCalendarStatus(page: Page, layer: "calendar-reminder-draft" | "calendar-event-changed" | null) {
+  if (!standalone(page, "Calendar")) return;
+  const response = await page.evaluate(() => {
+    const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+    return host.alphaThinScreen?.read();
+  });
+  if (layer === null) {
+    if (response !== null) throw new Error("The Calendar reschedule review must withhold the entire screen");
+    return;
+  }
+  const offer = response?.offer;
+  if (!offer || offer.view !== "calendar" || offer.layer !== layer || offer.controls.length !== 0 || response?.reviewOffer
+    || response?.labels || Object.keys(offer).some((key) => !["protocol", "view", "layer", "revision", "controls"].includes(key))) {
+    throw new Error("Expected only the public Calendar draft status");
+  }
+}
 
 /** Midnight of the day `off` days from today. */
 const midnight = (off: number) => {
@@ -2300,6 +2319,7 @@ export const calendar: AreaFlows = {
         await act(page, "Edit event");
         await page.getByRole("textbox", { name: "Title" }).waitFor();
         await page.waitForTimeout(800);
+        await expectCalendarStatus(page, "calendar-reminder-draft");
         await shot("the reminder's own form");
         await page.getByRole("textbox", { name: "Title" }).fill("Bring the blue notebook and pen");
         await save(page);
@@ -2313,12 +2333,14 @@ export const calendar: AreaFlows = {
         await page.getByLabel("Reminder time").fill("12:00");
         await button(page, "Save event").click();
         await page.getByText("Time passed", { exact: true }).waitFor();
+        await expectCalendarStatus(page, "calendar-reminder-draft");
         await shot("moved to a time already past: Time passed, nothing sent");
         await page.waitForTimeout(6000);
         await button(page, "Weekdays").click();
         await page.getByLabel("Calendar date").fill(dateField(Array.from({ length: 7 }, (_, index) => index + 1).find((off) => midnight(off).getDay() === 6) ?? 1));
         await button(page, "Save event").click();
         await page.getByText("Pick a weekday", { exact: true }).waitFor();
+        await expectCalendarStatus(page, "calendar-reminder-draft");
         await shot("weekdays on a Saturday: Pick a weekday, nothing sent");
         await page.waitForTimeout(6000);
         await button(page, "Once").click();
@@ -2326,9 +2348,11 @@ export const calendar: AreaFlows = {
         await page.getByLabel("Reminder time").fill("22:45");
         await button(page, "Save event").click();
         await page.getByRole("dialog").getByText("Reschedule?").waitFor();
+        await expectCalendarStatus(page, null);
         await shot("moving a completed reminder asks to reschedule it");
         await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
         await page.waitForTimeout(1000);
+        await expectCalendarStatus(page, "calendar-reminder-draft");
         await shot("called off: the draft stays as I wrote it");
         await button(page, "Save event").click();
         await page.getByRole("dialog").getByRole("button", { name: "Reschedule" }).click();
@@ -2397,6 +2421,7 @@ export const calendar: AreaFlows = {
         await edit(page, "School run");
         await page.getByRole("textbox", { name: "Title" }).fill("School run, both of them");
         await save(page);
+        await expectCalendarStatus(page, "calendar-event-changed");
         await shot("the phone could not confirm the change, and its read shows the event moved on");
         await restart(capture);
         await shot("restarted: the change is in doubt");
@@ -2414,6 +2439,7 @@ export const calendar: AreaFlows = {
           throw new Error("Calendar's conflict notice overlaps its choices");
         }
         if (await title.isEnabled()) throw new Error("Calendar allowed editing before the conflict was resolved");
+        await expectCalendarStatus(page, "calendar-event-changed");
         await shot("the event changed, choose before editing");
         await button(page, "Keep my changes").click();
         await title.fill("School run, the twins");
@@ -3473,6 +3499,7 @@ export const calendar: AreaFlows = {
         await save(page);
         await scroll(page, "Event details", -3000);
         await page.waitForTimeout(500);
+        await expectCalendarStatus(page, "calendar-reminder-draft");
         await shot("the reminder changed elsewhere, the save refused: the form back, and what it says");
         await page.unroute(items);
         await capture.press("back");
@@ -3484,6 +3511,7 @@ export const calendar: AreaFlows = {
         if (await button(page, "Resume event draft").isVisible()) {
           await button(page, "Resume event draft").click();
           await page.waitForTimeout(1200);
+          await expectCalendarStatus(page, "calendar-reminder-draft");
           await shot("the reminder change resumed");
           await capture.press("back");
           await page.waitForTimeout(1000);
