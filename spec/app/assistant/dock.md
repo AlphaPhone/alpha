@@ -136,7 +136,9 @@ pure val phoneValues = Set(S::initial,
   { ...S::initial, trail: List(S::Calendar, S::Notes), assistant: S::Full, image: true },
   { ...S::initial, assistant: S::Typing, contacts: true },
   { ...S::initial, drawer: true, assistant: S::Sheet },
-  { ...S::initial, trail: List(S::Calendar), assistant: S::Bar })
+  { ...S::initial, trail: List(S::Calendar), assistant: S::Bar },
+  { ...S::initial, trail: List(S::Browser), assistant: S::Bar },
+  { ...S::initial, trail: List(S::Messages), assistant: S::Bar, image: true })
 
 pure def lawTheShellSettlesWhereTheGestureLands(phone: S::Shell, direction: Direction, flick: bool, height: int, floor: int, full: int): bool =
   applied(asked(phone.assistant, landing(phone.assistant, direction, flick, height, floor, full).detent), phone).assistant
@@ -378,10 +380,10 @@ pure def click(d: Dock, now: int): Moved =
 
 A still press on the white pill, or its button pressed by a screen reader
 or a keyboard, brings back the bar or the pill the view rests on, in place,
-as the phone's own overlay does. On Phone, Messages and Contacts, where the
-app's own bar stands in for Ask Alpha's and the white pill is how Ask Alpha
-rests, it brings back the compact pill, above the app's bar. The late click
-of a gesture just ended does nothing.
+as the phone's own overlay does. On Phone, Messages and Contacts, Classic
+restores its compact pill above the app's bar. Core restores its wide bar
+or the compact controls at the edge the owner chose. The late click of a
+gesture just ended does nothing.
 
 ```quint
 pure def canShow(d: Dock, now: int): bool = d.gesture == Idle and now >= d.at
@@ -665,29 +667,61 @@ pure def lawAClosedKeyboardLeavesTypingForTheBar(phone: S::Shell): bool =
 
 ## Story: Keep the app's screen while Ask Alpha rests
 
-> As the owner, I want Ask Alpha at rest inside an app to take as little of
-> the screen as it did before VibeStack: a small pill centred above the
-> bottom edge with Alpha's mark, Type and Talk, while Home and the Browser
-> start with the whole bar to type in. I want to drag the chat input down
-> to collapse it, in every app and on Home, into a small white pill that a
-> tap or a drag up brings back, so apps that keep their controls at the
-> bottom stay usable, and I want Ask Alpha always floating over every app
-> within reach.
+> As the owner, I want Ask Alpha within reach as I move between apps.
+> In Classic I want the compact pill inside an app and the whole bar on
+> Home and in the Browser. On the native phone I want Core's bar to stay
+> where I put it. I want to swipe it down to a small white pill so I can
+> reach controls at the bottom, then bring it back without opening chat.
+
+Classic draws Ask Alpha inside the launcher page. Its resting shape comes
+from the view on that page. In the native suite, Core owns a separate
+Android window. Its shape follows the owner's placement and the signed
+foreground reports described in [Shell](../shell/).
 
 ### Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet
 
-The pill is how the bar is drawn in an app other than the Browser, not
-another height: Back, gestures and every guard treat it as the bar. Home
+In Classic, the compact pill and whole bar share one height in the
+model. Back, gestures and every guard treat both as the bar. Home
 and the Browser rest on the whole bar. Alpha's mark opens the sheet, Type
 focuses the composer, and Talk starts a spoken turn. A swipe up that starts
 on one of the pill's buttons opens the sheet, which follows the finger as it
 does from the bar, as the pill in Alpha before VibeStack did; a press there
 that does not move stays that button's tap, and a swipe down stows it.
 
-Core's floating pill over standalone apps uses the same compact blue mark,
-Type and Talk controls. Its rounded surface ends at the pill, leaving the
-app visible around it. The mark opens the sheet without raising the
-keyboard, Type focuses Message Alpha, and Talk starts a spoken turn.
+Core starts with the wide bar centred at the bottom on Home, in the
+Browser and over other apps. Switching apps alone keeps that form.
+A saved side position shows the compact mark, Type and Talk controls
+at that edge. The compact controls can be moved by dragging. A diagonal
+drag on the wide bar keeps it centred. A swipe down stows either form
+as the white pill. A signed communications bar also stows Core until
+the owner brings it back.
+A tap or upward swipe on Core's white pill restores the resting controls
+without opening chat. Voice and phone control use the wide bar while
+active and keep the owner's stow and edge choices for when they finish.
+
+On an eligible screen the raised sheet takes the place of the resting
+dock. When Android reports another app's keyboard, Core hides the
+dock and lets touches through until that keyboard leaves. Ask Alpha's
+own keyboard stays with the open sheet.
+The Camera viewfinder and an Assistant surface that owns the dock hide
+the resting controls. An active voice session or action can still show
+its controls there. A locked or protected surface withholds the overlay
+even during an active session.
+
+When Android Accessibility reports a fixed row under the centred resting
+bar, Core lifts the bar above the controls within its lower screen band.
+It leaves the owner's chosen edge, the raised sheet and the app's taps
+alone. Scrolling rows do not move the bar. Leaving the app releases its
+space. When the fallback window has no confirmed foreground, Core cannot
+measure other apps' buttons. Its centred resting bar leaves 64 dp above
+the navigation inset for a bottom row. Confirming the foreground restores
+normal placement. Signed app reports, manual stow, edge placement and live
+voice and control strips keep their own rules. The moving dock measures
+the system bars from the display and accepts changed window insets.
+Its own distance from the screen edge
+cannot increase the space it reserves on the next frame. The full-screen
+sheet also accounts for the bars and cutout reported to its window.
+
 On Core's wide resting bar, Chat actions (+) sits beside Alpha's mark
 in the same row. It opens the sheet with the attachment choices and
 Search chat, leaving the keyboard down until the owner chooses to type.
@@ -697,13 +731,50 @@ that editor on that visit. Closing, replacing or yielding the sheet
 cancels it. A late focus event cannot open the keyboard on another view.
 
 ```quint
-type Form = WholeBar | CompactPill | StowedPill | Raised
+type Form = WholeBar | CompactPill | StowedPill | Raised | HiddenDock
 
 pure def form(phone: S::Shell, stow: Stow): Form =
   if (phone.assistant != S::Bar) Raised
   else if (stow == Stowed or (S::ownBarStandsIn(phone) and stow != Shown)) StowedPill
   else if (phone.trail.length() > 0 and not(S::showing(phone, S::Browser))) CompactPill
   else WholeBar
+
+type CoreSurface = OrdinaryApp | SignedAppBar | CameraViewfinder | AssistantDock
+
+pure def coreForm(phone: S::Shell, stow: Stow, surface: CoreSurface, edge: bool, voiceActive: bool, controlActive: bool, externalIme: bool, withheld: bool): Form =
+  if (withheld) HiddenDock
+  else if (phone.assistant != S::Bar) Raised
+  else if (externalIme or S::cameraHidesDock(phone, surface == CameraViewfinder, voiceActive, controlActive)) HiddenDock
+  else if (voiceActive or controlActive) WholeBar
+  else if (surface == AssistantDock) HiddenDock
+  else if (S::coreStowed(phone, surface == SignedAppBar, stow == Shown, stow == Stowed)) StowedPill
+  else if (edge) CompactPill
+  else WholeBar
+
+pure def lawCoreKeepsTheCentredBarAcrossOrdinaryApps(phone: S::Shell): bool =
+  phone.assistant == S::Bar implies coreForm(phone, Resting, OrdinaryApp, false, false, false, false, false) == WholeBar
+
+pure def lawCoreRestoresTheOwnersPositionAboveASignedBar(phone: S::Shell, edge: bool): bool =
+  phone.assistant == S::Bar implies
+    (coreForm(phone, Resting, SignedAppBar, edge, false, false, false, false) == StowedPill and
+     coreForm(phone, Shown, SignedAppBar, edge, false, false, false, false) == (if (edge) CompactPill else WholeBar))
+
+pure def lawCoreKeepsItsStowThroughVoiceAndControl(phone: S::Shell, edge: bool, voiceActive: bool, controlActive: bool): bool =
+  phone.assistant == S::Bar implies
+    coreForm(phone, Stowed, OrdinaryApp, edge, voiceActive, controlActive, false, false)
+      == (if (voiceActive or controlActive) WholeBar else StowedPill)
+
+pure def lawCoreClearsTheViewfinderAndAssistantAtRest(phone: S::Shell, stow: Stow, surface: CoreSurface, edge: bool, voiceActive: bool, controlActive: bool): bool =
+  (phone.assistant == S::Bar and (surface == CameraViewfinder or surface == AssistantDock)) implies
+    coreForm(phone, stow, surface, edge, voiceActive, controlActive, false, false)
+      == (if (voiceActive or controlActive) WholeBar else HiddenDock)
+
+pure def lawAnExternalKeyboardHidesOnlyTheDock(phone: S::Shell, stow: Stow, surface: CoreSurface, edge: bool, voiceActive: bool, controlActive: bool): bool =
+  coreForm(phone, stow, surface, edge, voiceActive, controlActive, true, false)
+    == (if (phone.assistant == S::Bar) HiddenDock else Raised)
+
+pure def lawCoreWithholdsEveryFormOnProtectedScreens(phone: S::Shell, stow: Stow, surface: CoreSurface, edge: bool, voiceActive: bool, controlActive: bool, externalIme: bool): bool =
+  coreForm(phone, stow, surface, edge, voiceActive, controlActive, externalIme, true) == HiddenDock
 
 pure def pill(phone: S::Shell, stow: Stow): bool =
   form(phone, stow) == CompactPill or form(phone, stow) == StowedPill
@@ -728,8 +799,9 @@ app's own controls at the foot of the screen come back. On Phone, Messages
 and Contacts, whose own bar stands in for Ask Alpha's, Ask Alpha rests as
 the white pill unless the owner's tap showed it, so it is within reach over
 every app, and the white pill or the compact pill sits just above the app's
-bar. A drag up from the white pill raises the sheet with the finger, as a
-drag up from the bar does.
+bar. In Classic a drag up from the white pill raises the sheet with the
+finger. In Core it brings back the resting controls. A further swipe up
+opens the sheet.
 
 ```quint
 pure def lawStowingAtRestShowsTheWhitePillEverywhere(phone: S::Shell): bool =

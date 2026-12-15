@@ -95,6 +95,8 @@ final class AlphaNativeScreen {
     private static final Control NOTES_LIST = new Control("button", "List view");
     private static final String NATIVE_NOTE_OPTIONS = "notes-editor-options";
     private static final String NATIVE_NOTE_ANALYSIS = "notes-editor-analysis";
+    private static final String NATIVE_NOTE_RECORDING = "notes-recording-active";
+    private static final String NATIVE_NOTE_KEEP = "notes-recording-discard-review";
     private static final int SAVED_ROWS_CONTROL_LIMIT = 60;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
@@ -442,22 +444,24 @@ final class AlphaNativeScreen {
             HUD_PHONE, Set.of(new Control("button", "Digest"), HUD_COLLAPSE),
             HUD_DIGEST, Set.of(new Control("button", "Phone Use"), HUD_COLLAPSE))),
         new App(new ComponentName(NATIVE_NOTES, "ai.alphacompute.nativeapp.notes.NotesActivity"),
-            "Notes", Map.of(
-                "notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
-                    "New note", "Search notes", "Close search", "Notes options", "Clear folder filter", "Show all notes"),
-                NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted"),
-                NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done")),
-                NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted")),
-                NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder")),
-                NATIVE_NOTES_FOLDER, FOLDER_DRAFT,
-                NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER),
-                NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis")),
-                "notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
+            "Notes", Map.ofEntries(
+                Map.entry("notes-list", withButtons(Set.of(new Control("field", "Search your notes"), CLEAR_SEARCH),
+                    "New note", "Search notes", "Close search", "Notes options", "Clear folder filter", "Show all notes")),
+                Map.entry(NATIVE_NOTES_OPTIONS, withButtons(Set.of(NOTES_LIST, NOTES_GRID), "Select", "New folder", "Recently deleted")),
+                Map.entry(NATIVE_NOTES_SELECTION, Set.of(new Control("button", "Done"))),
+                Map.entry(NATIVE_NOTES_TRASH, Set.of(new Control("heading", "Recently deleted"), new Control("button", "Close recently deleted"))),
+                Map.entry(NATIVE_NOTES_MOVE, Set.of(new Control("button", "Close move to folder"))),
+                Map.entry(NATIVE_NOTES_FOLDER, FOLDER_DRAFT),
+                Map.entry(NATIVE_NOTE_OPTIONS, withButtons(Set.of(), "Close note options", MOVE_TO_FOLDER)),
+                Map.entry(NATIVE_NOTE_ANALYSIS, Set.of(new Control("button", "Close note analysis"))),
+                Map.entry(NATIVE_NOTE_RECORDING, withButtons(Set.of(), "Pause", "Resume")),
+                Map.entry(NATIVE_NOTE_KEEP, Set.of(new Control("button", "Keep"))),
+                Map.entry("notes-editor", Set.of(new Control("field", "Title"), new Control("field", "Note"),
                     new Control("button", "Back"), new Control("button", "More options"), new Control("button", MOVE_TO_FOLDER),
                     new Control("button", "Pin note"), new Control("button", "Unpin note"),
                     new Control("button", "Add checklist"), new Control("button", "List item"),
                     new Control("button", "Default tint"), new Control("button", "Sage tint"), new Control("button", "Sand tint"),
-                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
+                    new Control("button", "Mist tint"), new Control("button", "Terracotta tint"))))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
                 NATIVE_PHONE_RECENTS, withButtons(PHONE_LIST, "Contact", "Save"),
@@ -1044,6 +1048,7 @@ final class AlphaNativeScreen {
             if (reminderRow && !byControl.containsKey(REMINDERS_SEARCH.equals(layer) ? SEARCH_REMINDERS : REMINDERS_BACK)) return null;
             if (REMINDERS_FILTERS.equals(layer) && byControl.keySet().containsAll(REMINDER_COMPLETION)) return null;
             if (BROWSER_FIND.equals(layer) && !byControl.keySet().equals(FIND_CONTROLS) && !byControl.keySet().equals(FIND_WITH_STEPS)) return null;
+            if ((NATIVE_NOTE_RECORDING.equals(layer) || NATIVE_NOTE_KEEP.equals(layer)) && byControl.size() != 1) return null;
             if (NATIVE_NOTES_OPTIONS.equals(layer) && byControl.containsKey(NOTES_GRID) && byControl.containsKey(NOTES_LIST)) return null;
             if (NATIVE_TELEGRAM.equals(app.activity()) && byControl.containsKey(CLEAR_SEARCH)
                 && !byControl.containsKey(TELEGRAM_CONVERSATION.equals(layer) ? TELEGRAM_CHAT_SEARCH : TELEGRAM_SEARCH)) return null;
@@ -1097,6 +1102,8 @@ final class AlphaNativeScreen {
                 case FILES_RENAME_DRAFT -> "Rename";
                 case NATIVE_NOTE_OPTIONS -> "Note options";
                 case NATIVE_NOTE_ANALYSIS -> "Note analysis";
+                case NATIVE_NOTE_RECORDING -> "Voice recording";
+                case NATIVE_NOTE_KEEP -> "Discard this recording?";
                 case NATIVE_MESSAGES_LIST -> "Messages";
                 case NATIVE_MESSAGES_THREAD -> "Conversation";
                 case "messages-attachments" -> "Attachments";
@@ -1721,10 +1728,19 @@ final class AlphaNativeScreen {
         }
     }
 
-    ControlInstance controlInstance(ComponentName component, BooleanSupplier permitted) {
+    private Target controlTarget(ComponentName component) {
         Target target = foreground;
-        if (!requiresAppControls(component) || target == null || target.roots() != Roots.SINGLE
-            || !target.app().activity().equals(component) || !current(target)) return null;
+        return requiresAppControls(component) && target != null && target.roots() == Roots.SINGLE
+            && target.app().activity().equals(component) && current(target) ? target : null;
+    }
+
+    boolean hasControlTarget(ComponentName component) {
+        return controlTarget(component) != null;
+    }
+
+    ControlInstance controlInstance(ComponentName component, BooleanSupplier permitted) {
+        Target target = controlTarget(component);
+        if (target == null) return null;
         long epoch = visibilityEpoch;
         return new ControlInstance(component, target.activity(), () -> permitted.getAsBoolean()
             && visibilityEpoch == epoch && visibleActivities.size() == 1 && visibleActivities.contains(target.activity())

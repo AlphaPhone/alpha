@@ -572,6 +572,23 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     expect(coordinator.readState()).toMatchObject({ pending: null, needsReconcile: true });
   });
 
+  it("withholds an unidentified Files window and never carries Files clearance into Drive", () => {
+    const coordinator = new AlphaControlCoordinator();
+    const packageName = "ai.alphacompute.native.files";
+    const files = "ai.alphacompute.nativeapp.files.FilesActivity";
+    const drive = "ai.alphacompute.nativeapp.files.drive.DriveActivity";
+    expect(isBlockedTarget(packageName)).toBe(false);
+    for (const [i, activityName] of [files, undefined, "", "android.view.View", drive, files].entries()) {
+      coordinator.observe({
+        tier: "TierAccessibility", packageName, activityName, protection: "ScreenClear",
+        webUri: "https://example.org/hidden", screenshotBase64: "hidden",
+      }, 1000 + i);
+      expect(coordinator.readState().foreground).toMatchObject(activityName === files
+        ? { targetKind: "AllowedApp", screenshotBase64: "hidden" }
+        : { targetKind: "BlockedApp", screenshotBase64: null, webUri: null, nodes: [] });
+    }
+  });
+
   it("blocks expanded security packages and matches restricted activity substrings case-insensitively", () => {
     const expandedBlocked = [
       "ai.alphacompute.native.calendar",
@@ -596,6 +613,9 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       expect(BLOCKED_PACKAGES.has(pkg)).toBe(true);
       expect(isBlockedTarget(pkg)).toBe(true);
     }
+    expect(isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.drive.DriveActivity")).toBe(true);
+    expect(isBlockedTarget("ai.alphacompute.native.files", ".drive.driveactivity")).toBe(true);
+    expect(isBlockedTarget("ai.alphacompute.native.files", "ai.alphacompute.nativeapp.files.FilesActivity")).toBe(false);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.purchaseactivity")).toBe(true);
     expect(isBlockedTarget("com.google.android.gms", "com.google.android.gms.AUTH.loginactivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);

@@ -1927,7 +1927,9 @@ pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensit
 The overlay never adds an Alpha app's picture or identifies that app from its
 screenshot context on its own. The owner can choose Screen in the composer to
 attach a picture. Android must observe the same clear, unblocked app window
-before and after taking it. The request must still belong to the same
+before and after taking it. When Android identified an activity for that
+window, losing it or seeing a different activity ends the choice even if
+the package and window number are unchanged. The request must still belong to the same
 window visit, open sheet, owner, chat and turn when the picture reaches
 the draft. Switching away and back or turning See screen off and on cannot
 revive a request. If either observation is missing, permission ends or

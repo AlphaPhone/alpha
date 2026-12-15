@@ -3135,7 +3135,14 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             assertFalse(controller.isPillStowed());
 
+            var replacementContactsBar = new OverlayFixtureBar(contactsBar.uid());
+            replacementContactsBar.report(registry, true);
+            drainOverlayFrame();
+            assertTrue(controller.isRootVisible() && controller.isPillStowed());
             contactsBar.report(registry, false);
+            drainOverlayFrame();
+            assertTrue(controller.isPillStowed());
+            replacementContactsBar.report(registry, false);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());
             assertFalse(controller.isPillStowed());
@@ -3200,6 +3207,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    private static void assertSplitDockReport(AlphaFloatingOverlayController controller, boolean owner) {
+        var output = new java.io.StringWriter();
+        controller.dumpState(new java.io.PrintWriter(output));
+        String report = output.toString();
+        assertEquals(BuildConfig.DEBUG, report.contains("splitDockOwner=" + owner + " splitDockPolicyBlocked=" + owner));
+        assertFalse(report.contains(AlphaIpcContract.OS_OVERLAY_PACKAGE));
+        assertFalse(report.contains("screenCurrent=true"));
+        assertFalse(report.contains("screenControlTarget=true"));
+    }
+
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     public void signedSplitComposerKeepsItsOwnEditorWhenAccessibilityIsOff() throws Exception {
@@ -3229,6 +3246,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             split.report(registry, true);
             drainOverlayFrame();
             assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertSplitDockReport(controller, true);
             assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
             assertFalse(controller.isSheetExpanded());
 
@@ -3240,6 +3258,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertFalse(controller.chatClientForTest().isVoiceActivityActive());
             split.report(registry, false);
             drainOverlayFrame();
+            assertSplitDockReport(controller, false);
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
             controller.expandFromAssist("gesture", null, false);
             drainOverlayFrame();
@@ -3290,11 +3309,13 @@ public final class AlphaOverlayChatClientVoiceTest {
             new OverlayFixtureBar(22_025).report(registry, true);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());
+            assertSplitDockReport(controller, false);
             packages.setPackagesForUid(22_025, pkg);
             var visit = new OverlayFixtureBar(22_025);
             visit.report(registry, true);
             drainOverlayFrame();
             assertTrue(AlphaContextRegistryService.splitSheetOwnsRestingDock());
+            assertSplitDockReport(controller, true);
             assertFalse(AlphaContextRegistryService.hasForegroundAppBarOwner());
             assertEquals("", AlphaContextRegistryService.currentForegroundRegisteredPackage());
             assertFalse(controller.isAssistantForegroundHidden());
@@ -3320,9 +3341,11 @@ public final class AlphaOverlayChatClientVoiceTest {
             visit.report(registry, false);
             drainOverlayFrame();
             assertFalse(controller.isRootVisible());
+            assertSplitDockReport(controller, true);
             newer.report(registry, false);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());
+            assertSplitDockReport(controller, false);
             assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         } finally {
             ShadowBinder.reset();

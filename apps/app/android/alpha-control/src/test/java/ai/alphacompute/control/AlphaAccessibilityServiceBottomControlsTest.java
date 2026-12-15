@@ -183,6 +183,18 @@ public final class AlphaAccessibilityServiceBottomControlsTest {
     }
 
     @Test
+    public void fixedPagerMeasuresBothButtonEdgesWithoutCountingScrolledRows() {
+        var pager = container(scrollableList(clickableRow(1900, 2385)),
+            new FakeNode(true, false, true, false, false, false, 44, 2140, 540, 2272),
+            new FakeNode(true, false, true, false, false, false, 540, 2140, 1036, 2272));
+        var controls = AlphaAccessibilityService.bottomControls(pager, "com.example.reader", SCREEN_HEIGHT, DENSITY);
+        Assert.assertNotNull(controls);
+        Assert.assertEquals("com.example.reader", controls.owner());
+        Assert.assertEquals(SCREEN_HEIGHT - 2140, controls.topDepthPx());
+        Assert.assertEquals(SCREEN_HEIGHT - 2272, controls.bottomDepthPx());
+    }
+
+    @Test
     public void launcherAndBrowserPackagesAlwaysReturnFalse() {
         FakeNode fixedBar = container(
             new FakeNode(true, false, true, false, false, false, 0, 2220, 360, 2380)

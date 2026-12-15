@@ -14,7 +14,7 @@ import ai.alphacompute.nativeapp.common.screen.containsScreenRow
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
-import android.media.AudioManager
+import android.os.Build
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -39,7 +39,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
-import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -108,16 +107,20 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private val pendingUpsertJobs = mutableMapOf<String, Job>()
     private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
+    private var transcriptionJob: Job? = null
     private var pendingRecordVisit: NotesEditorVisit? = null
     private var waitingForRecordGrant = false
-    private var activeRecordingClipId: String? = null
+    private val recordingWindow = RecordingWindow()
+    private val recording get() = NotesRecording.live?.takeIf { it.window === recordingWindow && it.take.store === store }
+    private var pendingResume: String? = null
+    private var pendingInterrupted: Any? = null
     private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
     private var listViewport: LayoutCoordinates? = null
     private var listSnackbar: LayoutCoordinates? = null
     private val coverPlacements = mutableMapOf<NotesScreenCover, LayoutCoordinates>()
     private val foregroundVisit = MutableStateFlow<Any?>(null)
-    private val screenFrames = NotesScreenFrames { expected, control ->
+    private val screenFrames = NotesScreenFrames(pressRecording = ::handleRecordingAction) { expected, control ->
         val visit = foregroundVisit.value
         fun confirmed(drawn: NotesScreenFrame?) =
             drawn != null && drawn.state === expected && control in drawn.visible
@@ -128,7 +131,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     private val recordAudioPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val granted = hasRecordAudioPermission()
             store.setRecordAudioPermission(granted)
             waitingForRecordGrant = false
             val visit = pendingRecordVisit ?: return@registerForActivityResult
@@ -137,7 +141,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             } else {
                 pendingRecordVisit = null
                 if (store.uiState.value.editor?.visit === visit) {
-                    store.cancelVoiceRecording("Microphone permission is required to record voice notes.")
+                    if (store.uiState.value.voiceRecording == null) {
+                        store.cancelVoiceRecording("Microphone permission is required to record voice notes.")
+                    }
                 }
             }
         }
@@ -146,12 +152,32 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        brokerProbe = AndroidBinderBrokerProbe(applicationContext)
-        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
+        val retained = NotesRecording.live
+        if (retained?.window != null) {
+            finish()
+            return
+        }
         contextPublisher = AlphaContextPublisher.create(applicationContext, "notes")
-        openStorage(null)
-        preferAccount = task.preferAccount ?: store.uiState.value.notes.isEmpty()
-        if (savedInstanceState == null) handleIncomingIntent(intent)
+        if (retained == null) {
+            brokerProbe = AndroidBinderBrokerProbe(applicationContext)
+            transport = ResilientAlphaAgentTransport(probe = brokerProbe)
+            openStorage(null)
+            preferAccount = task.preferAccount ?: store.uiState.value.notes.isEmpty()
+        } else {
+            retained.window = recordingWindow
+            brokerProbe = retained.probe
+            transport = retained.transport
+            activeSession = retained.session
+            preferAccount = retained.session != null
+            database = retained.database
+            voiceRecorder = retained.take.recorder
+            voicePlayer = NotesVoicePlayer()
+            store = retained.take.store
+            sessionScope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
+            followEdits(retained.session)
+            task.forgetEditor()
+        }
+        if (savedInstanceState == null) acceptVisit(intent)
         lifecycleScope.launch {
             transport.ownerSession.collect { session ->
                 if (activeSession === session) return@collect
@@ -184,22 +210,29 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         store = NotesStore(
             transport = transport,
             persistence = SqliteNotesPersistence(database),
-            voiceTranscriber = probe?.let { BinderNotesVoiceTranscriber(probe = it) } ?: NoOpNotesVoiceTranscriber,
             agentClient = probe?.let { NotesAgentClient(probe = it) },
             eraseDeviceClip = voiceRecorder::eraseDeleted,
-            onSyncEvent = if (probe == null) null else { event ->
-                if (session === activeSession && session === transport.ownerSession.value) handleSyncEvent(event)
-            },
         )
         activeSession = session
+        followEdits(session)
+        store.voiceStored = voiceRecorder::stored
         task.restoreEditor(store, session)
+        store.offerInterrupted(voiceRecorder)
         store.setRecordAudioPermission(hasRecordAudioPermission())
         if (session != null && isActivityResumed) sessionScope.launch { store.syncWithAgent() }
     }
 
-    private fun closeStorage() {
+    private fun followEdits(session: ResidentSession?) {
+        store.onSyncEvent = if (session == null) null else { event ->
+            if (session === activeSession && session === transport.ownerSession.value) handleSyncEvent(event)
+        }
+    }
+
+    private fun closeStorage(detach: Boolean = false) {
+        retireTranscription()
         store.forgetDeferredDelete()
-        stopActiveRecordingIfAny()
+        if (!detach) stopActiveRecordingIfAny()
+        store.onSyncEvent = null
         pendingRecordVisit = null
         sessionScope.cancel()
         pendingUpsertJobs.clear()
@@ -210,9 +243,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         coverPlacements.clear()
         currentScreen()
         contextPublisher.clear()
-        voiceRecorder.release()
         voicePlayer.release()
-        database.close()
+        if (!detach) {
+            voiceRecorder.release()
+            database.close()
+        }
     }
 
     @Composable
@@ -257,26 +292,6 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     if (store.uiState.value.editor == null) {
                         store.syncWithAgent()
                     }
-                }
-            }
-
-            LaunchedEffect(uiState.voiceRecording?.take) {
-                var nextModeCheck = 0L
-                while (isActive && uiState.voiceRecording?.isRecording == true) {
-                    val active = store.uiState.value.voiceRecording ?: break
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (now >= nextModeCheck) {
-                        nextModeCheck = now + 250L
-                        val blocked = microphoneBusy()
-                        if (blocked && !active.paused) pauseRecording(active, blocked)
-                        else if (active.paused && blocked != active.resumeBlocked) {
-                            store.setRecordingPaused(active, true, blocked, voiceRecorder.elapsedMs())
-                        }
-                    }
-                    if (!active.paused && voiceRecorder.isRecording) {
-                        store.updateVoiceRecordingMeter(voiceRecorder.elapsedMs(), voiceRecorder.readNormalizedAmplitude())
-                    }
-                    delay(if (active.paused) 250L else 60L)
                 }
             }
 
@@ -367,12 +382,22 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 },
                 onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
                 onAppendAlphaAnalysis = store::appendAnalysisToNote,
-                onToggleVoiceRecording = ::toggleVoiceRecording,
+                onToggleVoiceRecording = { id ->
+                    if (currentStore() && uiState.voiceRecording?.take === store.uiState.value.voiceRecording?.take) {
+                        toggleVoiceRecording(id)
+                    }
+                },
                 onRecordingAction = ::handleRecordingAction,
+                meter = if (isActivityResumed) ::readMeter else null,
                 onTogglePlayVoiceClip = ::togglePlayVoiceClip,
                 onSeekVoiceClip = ::seekVoiceClip,
                 onTranscribeVoiceClip = { noteId, clipId ->
-                    sessionScope.launch { store.transcribeVoiceClip(noteId, clipId) }
+                    if (currentStore() && uiState === store.uiState.value) transcribe(noteId, clipId)
+                },
+                onAddTranscript = { note, clip, visit ->
+                    if (currentStore() && foregroundVisit.value != null && AlphaCrossAppIntents.isUnlocked(this@NotesActivity)) {
+                        store.addTranscript(note, clip, visit)
+                    }
                 },
                 onDeleteVoiceClip = ::deleteVoiceClip,
                 onDismissVoiceStatus = store::clearVoiceStatusMessage,
@@ -393,10 +418,27 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         pendingRecordVisit = null
-        stopActiveRecordingIfAny()
         setIntent(intent)
         task.forgetEditor()
-        handleIncomingIntent(intent)
+        acceptVisit(intent)
+    }
+
+    private fun acceptVisit(incoming: Intent) {
+        pendingResume = null
+        if (NotesRecording.isNotice(incoming)) {
+            setIntent(Intent())
+            pendingResume = NotesRecording.resumeReceipt(incoming)
+            startPendingRecording()
+            return
+        }
+        if (recording != null || store.uiState.value.voiceRecording != null) {
+            AlphaNativeAgentOpenActivity.consumeHandoff(incoming)?.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            if (incoming.action == Intent.ACTION_SEND) {
+                Toast.makeText(this, "Stop recording before opening a different note.", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        handleIncomingIntent(incoming)
     }
 
     override fun onStart() {
@@ -409,16 +451,24 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onResume()
         store.setRecordAudioPermission(hasRecordAudioPermission())
         isActivityResumed = true
-        if (activeSession == null || activeSession === transport.ownerSession.value) store.retryVoiceSaves()
+        recordingWindow.front = foregroundVisit.value != null
+        if (activeSession == null || activeSession === transport.ownerSession.value) {
+            store.retryVoiceSaves()
+            if (recording == null) store.offerInterrupted(voiceRecorder)
+        }
         startPendingRecording()
         if (activeSession != null) sessionScope.launch { store.syncWithAgent() }
     }
 
     override fun onPause() {
+        retireTranscription()
         isActivityResumed = false
+        recordingWindow.front = false
+        pendingResume = null
         store.forgetDeferredDelete()
         if (store.uiState.value.listMode == NotesListMode.TRASH) store.showListMode(NotesListMode.LIST)
-        stopActiveRecordingIfAny()
+        recording?.leave()
+        store.uiState.value.voiceRecording?.takeIf { it.discardReview != null }?.let { store.reviewVoiceDiscard(it, false) }
         if (activeSession != null) flushPendingUpserts()
         if (store.uiState.value.voicePlayback.clipId != null) {
             voicePlayer.stop()
@@ -435,7 +485,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun onDestroy() {
-        if (isChangingConfigurations) {
+        if (!::store.isInitialized) {
+            super.onDestroy()
+            return
+        }
+        val retained = recording
+        if (isChangingConfigurations && retained == null) {
             task.preferAccount = preferAccount
             if (activeSession == null || activeSession === transport.ownerSession.value) {
                 task.rememberEditor(store.uiState.value.editor, activeSession, store.pendingVoiceSave(), store.blankForRotation())
@@ -443,14 +498,17 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 task.forgetEditor()
             }
         }
-        closeStorage()
-        transport.disconnect()
+        retained?.window = null
+        closeStorage(detach = retained != null)
+        if (retained == null) transport.disconnect()
         contextPublisher.close()
         super.onDestroy()
     }
 
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        if (!topResumed && ::store.isInitialized) retireTranscription()
         foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
+        recordingWindow.front = topResumed && isActivityResumed
         screenFrames.searchPills.foregroundChanged(topResumed)
         if (topResumed) startPendingRecording()
         currentScreen()
@@ -479,7 +537,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 is NotesScreenControl.ChecklistField, is NotesScreenControl.ChecklistToggle,
                 is NotesScreenControl.FolderChip, NotesScreenControl.CLEAR_FOLDER, NotesScreenControl.SHOW_ALL,
                 NotesScreenControl.MOVE_CHIP, NotesScreenControl.MOVE_MENU, NotesScreenControl.CLOSE_MOVE,
-                NotesScreenControl.CLOSE_TRASH ->
+                NotesScreenControl.PAUSE_RECORDING, NotesScreenControl.RESUME_RECORDING, NotesScreenControl.CLOSE_TRASH ->
                     placed.coordinates.fullyDrawnBounds()?.let { it.bottom <= rowBottom } == true
                 else -> if (placed.visit == null) {
                     placed.coordinates.fullyDrawnBounds() != null
@@ -502,70 +560,62 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             PackageManager.PERMISSION_GRANTED
     }
 
-    private fun toggleVoiceRecording(noteId: String) {
+    private fun toggleVoiceRecording(noteId: String, resume: Boolean = false) {
         val state = store.uiState.value
         val editor = state.editor?.takeIf { it.noteId == noteId } ?: return
-        if (state.voiceRecording?.isRecording == true || voiceRecorder.isRecording) {
+        if (!recordingWindow.front || !AlphaCrossAppIntents.isUnlocked(this) ||
+            (activeSession != null && activeSession !== transport.ownerSession.value)
+        ) return
+        if (recording != null) {
             stopActiveRecordingIfAny()
             return
         }
-        if (!isActivityResumed || pendingRecordVisit != null) return
+        if (resume && store.recoverable(editor.visit) == null) return
+        if (!resume && state.voiceRecording != null) {
+            pendingRecordVisit = null
+            store.keepInterrupted(state.voiceRecording, voiceRecorder)
+            return
+        }
+        if (pendingRecordVisit != null || waitingForRecordGrant) return
         pendingRecordVisit = editor.visit
-        waitingForRecordGrant = !hasRecordAudioPermission()
-        if (waitingForRecordGrant) recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        pendingInterrupted = if (resume) state.voiceRecording?.take else null
+        val missing = buildList {
+            if (!hasRecordAudioPermission()) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        waitingForRecordGrant = missing.isNotEmpty()
+        if (waitingForRecordGrant) recordAudioPermissionLauncher.launch(missing.toTypedArray())
         else startPendingRecording()
     }
 
     private fun startPendingRecording() {
-        val visit = pendingRecordVisit ?: return
-        if (waitingForRecordGrant || !isActivityResumed || foregroundVisit.value == null) return
-        pendingRecordVisit = null
-        if (!hasRecordAudioPermission() || isFinishing || isDestroyed || !AlphaCrossAppIntents.isUnlocked(this) || voiceRecorder.isRecording ||
-            (activeSession != null && activeSession !== transport.ownerSession.value)
-        ) return
-        val noteId = store.uiState.value.recordingTarget(visit) ?: return
-        if (microphoneBusy()) {
-            store.cancelVoiceRecording("Microphone is unavailable right now.")
-            return
+        if (!recordingWindow.front || isFinishing || isDestroyed) return
+        pendingResume?.let { receipt ->
+            pendingResume = null
+            recording?.control(RecordingAction.RESUME, receipt)
         }
+        val visit = pendingRecordVisit ?: return
+        if (waitingForRecordGrant) return
+        pendingRecordVisit = null
+        val recovered = store.recoverable(visit)
+        val expected = pendingInterrupted
+        pendingInterrupted = null
+        if (recovered?.take !== expected || !hasRecordAudioPermission() || !AlphaCrossAppIntents.isUnlocked(this) || recording != null ||
+            (activeSession != null && activeSession !== transport.ownerSession.value) ||
+            (recovered == null && store.uiState.value.recordingTarget(visit) == null)
+        ) return
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
-        val clipId = "voice-${UUID.randomUUID()}"
-        if (voiceRecorder.start(clipId)) {
-            activeRecordingClipId = clipId
-            store.beginVoiceRecording(noteId)
-        } else {
-            activeRecordingClipId = null
-            store.cancelVoiceRecording("Microphone is unavailable right now.")
-        }
+        NotesRecording(
+            applicationContext, NoteTake(store, voiceRecorder, visit, recovered?.recoveredClip ?: "voice-${UUID.randomUUID()}"),
+            activeSession, brokerProbe, transport, database, recordingWindow,
+        ).start()
     }
 
     private fun stopActiveRecordingIfAny() {
-        val activeNoteId = store.uiState.value.voiceRecording?.noteId
-        if (!voiceRecorder.isRecording && activeNoteId == null) return
-        val saved = voiceRecorder.stopAndSave()
-        val clipId = activeRecordingClipId
-        activeRecordingClipId = null
-        if (saved != null && activeNoteId != null) {
-            store.finishVoiceRecording(
-                noteId = activeNoteId,
-                filePath = saved.filePath,
-                durationMs = saved.durationMs,
-                clipId = clipId,
-            )
-        } else if (store.uiState.value.voiceRecording?.isRecording == true) {
-            store.cancelVoiceRecording("Could not finish recording. Check the recording length and free storage.")
-        }
-    }
-
-    private fun microphoneBusy(): Boolean = runCatching {
-        getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
-    }.getOrDefault(true)
-
-    // spec/app/notes/recording.md, "The owner pauses and goes on, from Notes or from the notification, and a call pauses the recording"
-    private fun pauseRecording(shown: VoiceRecordingUiState, blocked: Boolean) {
-        if (voiceRecorder.changePause(true)) store.setRecordingPaused(shown, true, blocked, voiceRecorder.elapsedMs())
-        else stopActiveRecordingIfAny()
+        recording?.finish()
     }
 
     // spec/app/notes/recording.md, "The owner reviews the current take before discarding it"
@@ -574,20 +624,60 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         val active = state.voiceRecording ?: return
         if (!isActivityResumed || foregroundVisit.value == null || !AlphaCrossAppIntents.isUnlocked(this) ||
             (activeSession != null && activeSession !== transport.ownerSession.value) ||
-            state.editingNoteId != active.noteId || active.take !== shown.take || !voiceRecorder.isRecording
+            state.editingNoteId != active.noteId || active.take !== shown.take ||
+            (!voiceRecorder.isRecording && active.recoveredClip == null)
         ) return
         when (action) {
-            RecordingAction.PAUSE -> if (!active.paused) pauseRecording(active, microphoneBusy())
-            RecordingAction.RESUME -> if (active.paused && !active.resumeBlocked && !microphoneBusy() && hasRecordAudioPermission()) {
-                if (voiceRecorder.changePause(false)) store.setRecordingPaused(active, false, false, voiceRecorder.elapsedMs())
-                else stopActiveRecordingIfAny()
+            RecordingAction.PAUSE, RecordingAction.RESUME -> {
+                if (active.recoveredClip != null && action == RecordingAction.RESUME) {
+                    toggleVoiceRecording(active.noteId, resume = true)
+                    return
+                }
+                val run = recording ?: return
+                if (shown.paused == active.paused) run.control(action, run.take.receipt)
             }
             RecordingAction.REVIEW -> store.reviewVoiceDiscard(shown, true)
             RecordingAction.KEEP -> store.reviewVoiceDiscard(shown, false)
-            RecordingAction.DISCARD -> if (store.confirmVoiceDiscard(shown)) {
-                voiceRecorder.cancelAndDelete()
-                activeRecordingClipId = null
+            RecordingAction.DISCARD -> if (store.confirmVoiceDiscard(shown, voiceRecorder::discard)) {
+                pendingRecordVisit = null
+                recording?.finish(discarded = true)
             }
+        }
+    }
+
+    private fun readMeter(previous: VoiceRecordingUiState): VoiceRecordingUiState? {
+        val live = recording?.take?.active ?: return null
+        if (!isActivityResumed || live.paused || live.take !== previous.take || !voiceRecorder.isRecording) return null
+        return previous.withLevel(voiceRecorder.elapsedMs(), voiceRecorder.readNormalizedAmplitude())
+    }
+
+    private fun retireTranscription() {
+        transcriptionJob?.cancel()
+        transcriptionJob = null
+        store.cancelTranscription()
+    }
+
+    private fun transcribe(noteId: String, clipId: String) {
+        val page = foregroundVisit.value ?: return
+        val owner = transport.ownerSession.value
+        val source = store
+        val state = source.uiState.value
+        if (state.transcribingClipId == clipId) return retireTranscription()
+        val visit = state.editor?.visit ?: return
+        if (state.editingNoteId != noteId || state.transcribingClipId != null || !AlphaCrossAppIntents.isUnlocked(this)) return
+        val clip = state.editingNote?.voiceClips?.singleOrNull { it.id == clipId } ?: return
+        val audio = voiceRecorder.ownedAudio(clip) ?: return
+        fun current(): Boolean {
+            val live = source.uiState.value
+            return foregroundVisit.value === page && transport.ownerSession.value === owner &&
+                live.editor?.visit === visit && live.voiceRecording == null &&
+                live.editingNote?.voiceClips?.any { it === clip } == true
+        }
+        val local = LocalNoteTranscriber(applicationContext, audio) {
+            current() && source.uiState.value.transcribingClipId == clipId
+        }
+        transcriptionJob = sessionScope.launch {
+            source.transcribeVoiceClip(noteId, clipId, local, ::current)
         }
     }
 
@@ -611,6 +701,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     private fun deleteVoiceClip(noteId: String, clipId: String) {
+        if (store.uiState.value.transcribingClipId == clipId) retireTranscription()
         val clip = store.uiState.value.notes
             .firstOrNull { it.id == noteId }
             ?.voiceClips
@@ -619,12 +710,17 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             voicePlayer.stop()
         }
         if (clip != null && clip.filePath.isNotBlank() && store.removeVoiceClip(noteId, clipId)) {
-            runCatching { File(clip.filePath).delete() }
+            voiceRecorder.eraseDeleted(clip.filePath)
         }
     }
 
     private fun closeEditorSafely() {
+        retireTranscription()
         pendingRecordVisit = null
+        if (recording != null || store.uiState.value.voiceRecording != null) {
+            moveTaskToBack(true)
+            return
+        }
         stopActiveRecordingIfAny()
         voicePlayer.stop()
         store.updateVoicePlayback(VoicePlaybackUiState())
@@ -726,7 +822,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 val session = withTimeoutOrNull(NotesStore.COLD_OPEN_BROKER_WAIT_MS) {
                     transport.ownerSession.first { it != null }
                 }
-                if (session == null || session !== transport.ownerSession.value || !verified.matchesSession(session)) {
+                if (recording != null || store.uiState.value.voiceRecording != null ||
+                    session == null || session !== transport.ownerSession.value || !verified.matchesSession(session)
+                ) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return@launch
                 }
@@ -747,6 +845,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         ) ?: return
         preferAccount = false
         openStorage(null)
+        if (store.uiState.value.voiceRecording != null) return
         store.createNote(
             initialTitle = parsed.title,
             initialBody = parsed.body,

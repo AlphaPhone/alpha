@@ -97,7 +97,7 @@ object NotesDbSchema {
     fun serializeVoiceClips(clips: List<VoiceNoteClip>): String {
         if (clips.isEmpty()) return "[]"
         return clips.joinToString(prefix = "[", postfix = "]") { clip ->
-            """{"id":"${BinderJsonCodec.escape(clip.id)}","filePath":"${BinderJsonCodec.escape(clip.filePath)}","durationMs":${clip.durationMs},"createdEpochSec":${clip.createdEpochSec},"transcript":"${BinderJsonCodec.escape(clip.transcript)}"}"""
+            """{"id":"${BinderJsonCodec.escape(clip.id)}","filePath":"${BinderJsonCodec.escape(clip.filePath)}","durationMs":${clip.durationMs},"createdEpochSec":${clip.createdEpochSec},"transcript":"${BinderJsonCodec.escape(clip.transcript)}","draftTranscript":"${BinderJsonCodec.escape(clip.draftTranscript)}"}"""
         }
     }
 
@@ -108,13 +108,14 @@ object NotesDbSchema {
             val filePath = extractStringAllowEmpty(obj, "filePath") ?: return@mapNotNull null
             val durationMs = extractLongField(obj, "durationMs") ?: 0L
             val createdEpochSec = extractLongField(obj, "createdEpochSec") ?: 0L
-            val transcript = extractStringAllowEmpty(obj, "transcript") ?: ""
+            val data = runCatching { org.json.JSONObject(obj) }.getOrNull() ?: return@mapNotNull null
             VoiceNoteClip(
                 id = id,
                 filePath = filePath,
                 durationMs = durationMs,
                 createdEpochSec = createdEpochSec,
-                transcript = transcript,
+                transcript = data.opt("transcript") as? String ?: "",
+                draftTranscript = data.opt("draftTranscript") as? String ?: "",
             )
         }
     }
