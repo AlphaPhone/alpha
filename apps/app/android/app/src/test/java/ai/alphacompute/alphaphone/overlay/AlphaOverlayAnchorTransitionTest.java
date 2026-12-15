@@ -1020,12 +1020,19 @@ public final class AlphaOverlayAnchorTransitionTest {
             assertEquals(reservedY, lp.y);
 
             // Process death releases the visit and restores fallback clearance immediately.
-            var dyingSignal = new Binder();
+            var dyingSignal = new Binder() {
+                boolean alive = true;
+
+                @Override public boolean isBinderAlive() {
+                    return alive;
+                }
+            };
             long t3 = SystemClock.elapsedRealtimeNanos();
             ShadowBinder.setCallingUid(signalUid);
             assertTrue(registry.publishForegroundContext(dyingSignal, t3, "signal", "/chat/3", "{}", false, 30_000L));
             advanceMs(48);
             assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, shared.currentPlacement().yMarginDp());
+            dyingSignal.alive = false;
             Shadows.shadowOf(dyingSignal).getDeathRecipients().forEach(IBinder.DeathRecipient::binderDied);
             advanceMs(48);
             assertFalse(AlphaContextRegistryService.hasSignedForegroundVisit());

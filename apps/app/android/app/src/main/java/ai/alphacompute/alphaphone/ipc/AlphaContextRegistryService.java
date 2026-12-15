@@ -460,7 +460,7 @@ public final class AlphaContextRegistryService extends Service {
                 && (view == null || view.isEmpty() || view.equals(foregroundRegisteredView))) {
                 clearForegroundRegisteredLocked();
             }
-            notifyOverlay = wasAssistant != assistantInFront()
+            notifyOverlay = retired != null || wasAssistant != assistantInFront()
                 || hadSignedForeground != hasSignedForegroundVisitLocked();
         }
         if (retired != null) retired.unlink();
