@@ -122,16 +122,59 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    private enum NameSource { PROFILE, CONTACT_SYNC, SYSTEM, NICKNAME }
+
+    private record DirectoryName(String text, NameSource source) {
+        private static final DirectoryName EMPTY = new DirectoryName(null, NameSource.PROFILE);
+
+        static DirectoryName from(ContactDirectoryEntry entry) {
+            return entry == null ? EMPTY : entry.name();
+        }
+
+        static DirectoryName read(JSONObject obj) {
+            String text = sanitizeDisplayName(optNullableString(obj, "displayName"));
+            if (text == null) return EMPTY;
+            NameSource source = switch (obj.optString("nameSource", "")) {
+                case "PROFILE" -> NameSource.PROFILE;
+                case "CONTACT_SYNC" -> NameSource.CONTACT_SYNC;
+                case "NICKNAME" -> NameSource.NICKNAME;
+                default -> NameSource.SYSTEM;
+            };
+            return new DirectoryName(text, source);
+        }
+
+        DirectoryName withContact(String name) {
+            return name == null || source == NameSource.NICKNAME ? this : new DirectoryName(name, NameSource.CONTACT_SYNC);
+        }
+
+        DirectoryName withStorage(SignalStorageService.StorageContact contact) {
+            String candidate = contact.bestDisplayName();
+            // The owner can delete a nickname even when the peer has no other name.
+            if (candidate == null && source == NameSource.NICKNAME) return EMPTY;
+            String name = sanitizeDisplayName(candidate);
+            if (name == null) return this;
+            if (contact.nickname() != null) return new DirectoryName(name, NameSource.NICKNAME);
+            if (contact.systemName() != null) return new DirectoryName(name, NameSource.SYSTEM);
+            return source == NameSource.CONTACT_SYNC ? this : new DirectoryName(name, NameSource.PROFILE);
+        }
+
+        DirectoryName withProfile(String name) {
+            return name == null || source != NameSource.PROFILE ? this : new DirectoryName(name, NameSource.PROFILE);
+        }
+    }
+
     /** Encrypted contact directory cache entry (keyed by normalized lowercase bare ACI). */
     record ContactDirectoryEntry(
         String aci,
         String number,
-        String displayName,
+        DirectoryName name,
         String profileKeyBase64,
         SignalThumbnail thumbnail,
         String thumbnailSource,
         long profileFetchedAt
-    ) {}
+    ) {
+        String displayName() { return name.text(); }
+    }
 
     /** Candidate peer whose Signal profile/avatar should be fetched via {@code AuthProfilesService}. */
     record ProfileRefreshCandidate(
@@ -1503,7 +1546,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 if (chatId == null || originals.containsKey(chatId)) continue;
                 ChatRecord prior = chats.get(chatId);
                 if (prior == null && !contact.hasInboxPosition() && !contact.archived()) continue;
-                String cleanName = sanitizedName;
+                String cleanName = sanitizedName != null && cleanAci != null
+                    ? resolveDirectoryDisplayNameLocked(cleanAci) : sanitizedName;
                 if (isRawIdentifierTitle(cleanName, chatId, prior == null ? null : prior.aci(),
                     prior == null ? null : prior.number(), cleanAci, cleanNumber, null)) cleanName = null;
 
@@ -1832,7 +1876,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         String nextNumber = (cleanNumber != null && E164.matcher(cleanNumber).matches())
             ? cleanNumber
             : (prior != null ? prior.number() : null);
-        String nextName = cleanName != null ? cleanName : (prior != null ? prior.displayName() : null);
+        DirectoryName nextName = DirectoryName.from(prior).withContact(cleanName);
         boolean keyChanged = pkB64 != null && (prior == null || !pkB64.equals(prior.profileKeyBase64()));
         String nextPk = pkB64 != null ? pkB64 : (prior != null ? prior.profileKeyBase64() : null);
         SignalThumbnail nextThumb;
@@ -1850,7 +1894,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             nextThumbSource = null;
         }
         long nextFetchedAt = keyChanged ? 0L : (prior != null ? prior.profileFetchedAt() : 0L);
-        if (nextNumber == null && nextName == null && nextPk == null && nextThumb == null && prior == null) {
+        if (nextNumber == null && nextName.text() == null && nextPk == null && nextThumb == null && prior == null) {
             return false;
         }
         ContactDirectoryEntry updated = new ContactDirectoryEntry(
@@ -1879,7 +1923,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             ContactDirectoryEntry updated = new ContactDirectoryEntry(
                 aci,
                 nextNumber,
-                prior != null ? prior.displayName() : null,
+                DirectoryName.from(prior),
                 pkB64,
                 prior != null ? prior.thumbnail() : null,
                 prior != null ? prior.thumbnailSource() : null,
@@ -1911,7 +1955,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             String selfAci = contactAci(expected.aci());
             ContactDirectoryEntry prior = contactDirectory.get(aci);
             String priorDirName = prior != null ? prior.displayName() : null;
-            String nextName = cleanName != null ? cleanName : priorDirName;
+            DirectoryName nextName = DirectoryName.from(prior).withProfile(cleanName);
             SignalThumbnail nextThumb = prior != null ? prior.thumbnail() : null;
             String nextThumbSource = prior != null ? prior.thumbnailSource() : null;
             if (avatarThumbnail != null) {
@@ -1943,9 +1987,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         boolean titleWasRaw = isRawIdentifierTitle(
                             chat.title(), chatKey, chat.aci(), chat.number(), aci, updatedEntry.number(), null
                         );
-                        boolean titleMatchesPriorProfile = priorDirName != null && priorDirName.equals(chat.title());
-                        String nextChatTitle = (cleanName != null && (titleWasRaw || titleMatchesPriorProfile))
-                            ? cleanName
+                        boolean titleMatchesPriorName = priorDirName != null && priorDirName.equals(chat.title());
+                        String nextChatTitle = (nextName.text() != null && (titleWasRaw || titleMatchesPriorName))
+                            ? nextName.text()
                             : chat.title();
                         if (!Objects.equals(nextChatTitle, chat.title())) {
                             chats.put(chatKey, copyChatWith(
@@ -2002,7 +2046,6 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     String e164 = (c.e164() != null && E164.matcher(c.e164().trim()).matches())
                         ? c.e164().trim()
                         : null;
-                    String cleanName = sanitizeDisplayName(c.bestDisplayName());
                     byte[] pk = c.profileKey();
                     String pkB64 = (pk != null && pk.length == SignalProtoWire.PROFILE_KEY_BYTES)
                         ? Base64.getEncoder().encodeToString(pk)
@@ -2011,7 +2054,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         ContactDirectoryEntry prior = contactDirectory.get(aci);
                         boolean keyChanged = pkB64 != null && (prior == null || !pkB64.equals(prior.profileKeyBase64()));
                         String nextNumber = e164 != null ? e164 : (prior != null ? prior.number() : null);
-                        String nextName = cleanName != null ? cleanName : (prior != null ? prior.displayName() : null);
+                        DirectoryName nextName = DirectoryName.from(prior).withStorage(c);
                         String nextPk = pkB64 != null ? pkB64 : (prior != null ? prior.profileKeyBase64() : null);
                         ContactDirectoryEntry nextEntry = new ContactDirectoryEntry(
                             aci,
@@ -2022,7 +2065,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                             prior != null ? prior.thumbnailSource() : null,
                             keyChanged ? 0L : (prior != null ? prior.profileFetchedAt() : 0L)
                         );
-                        if (!nextEntry.equals(prior) && (nextNumber != null || nextName != null || nextPk != null)) {
+                        if (!nextEntry.equals(prior)
+                            && (prior != null || nextNumber != null || nextName.text() != null || nextPk != null)) {
                             putDirectoryEntryLocked(nextEntry);
                             dirty = true;
                             enrichedCount += 1;
@@ -2036,13 +2080,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                             );
                             boolean matchesPriorDir = prior != null && prior.displayName() != null
                                 && prior.displayName().equals(chat.title());
+                            String nextChatNum = e164 != null ? e164 : chat.number();
                             String nextTitle = chat.title();
                             if (isSelf && rawTitle) {
                                 nextTitle = "Note to Self";
-                            } else if (!isSelf && cleanName != null && (rawTitle || matchesPriorDir)) {
-                                nextTitle = cleanName;
+                            } else if (!isSelf && nextName.text() != null && (rawTitle || matchesPriorDir)) {
+                                nextTitle = nextName.text();
+                            } else if (!isSelf && matchesPriorDir && nextName.text() == null) {
+                                nextTitle = nextChatNum != null ? nextChatNum : chatKey;
                             }
-                            String nextChatNum = e164 != null ? e164 : chat.number();
                             String nextChatAci = chat.aci() != null ? chat.aci() : aci;
                             boolean nextBlocked = c.blocked() || chat.blocked();
                             boolean nextArchived = c.archived() || chat.archived();
@@ -2142,7 +2188,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         putDirectoryEntryLocked(new ContactDirectoryEntry(
                             memberAci,
                             priorDir != null ? priorDir.number() : null,
-                            priorDir != null ? priorDir.displayName() : null,
+                            DirectoryName.from(priorDir),
                             pkB64,
                             priorDir != null ? priorDir.thumbnail() : null,
                             priorDir != null ? priorDir.thumbnailSource() : null,
@@ -3533,7 +3579,10 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 for (ContactDirectoryEntry entry : contactDirectory.values()) {
                     JSONObject item = new JSONObject().put("aci", entry.aci());
                     if (entry.number() != null) item.put("number", entry.number());
-                    if (entry.displayName() != null) item.put("displayName", entry.displayName());
+                    if (entry.displayName() != null) {
+                        item.put("displayName", entry.displayName());
+                        item.put("nameSource", entry.name().source().name());
+                    }
                     if (entry.profileKeyBase64() != null) item.put("profileKeyBase64", entry.profileKeyBase64());
                     if (entry.thumbnail() != null) {
                         item.put("thumbnail", entry.thumbnail().encoded);
@@ -3749,7 +3798,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             if (aci == null) continue;
             String number = optNullableString(obj, "number");
             if (number != null && !E164.matcher(number).matches()) number = null;
-            String displayName = sanitizeDisplayName(optNullableString(obj, "displayName"));
+            DirectoryName name = DirectoryName.read(obj);
             String pkB64 = optNullableString(obj, "profileKeyBase64");
             if (pkB64 != null) {
                 try {
@@ -3770,7 +3819,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 }
             }
             long fetchedAt = Math.max(0L, obj.optLong("profileFetchedAt", 0L));
-            contactDirectory.put(aci, new ContactDirectoryEntry(aci, number, displayName, pkB64, thumb, thumbSource, fetchedAt));
+            contactDirectory.put(aci, new ContactDirectoryEntry(aci, number, name, pkB64, thumb, thumbSource, fetchedAt));
         }
     }
 
