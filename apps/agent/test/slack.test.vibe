@@ -125,7 +125,8 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
         selections.push(options?.parameters)
         const channels = options?.parameters && typeof options.parameters === "object" && "section" in options.parameters &&
           options.parameters.section === "channels"
-        if (!channels) return page ? { success: true, data: page } : { success: true, text: "Listed." }
+        if (page) return { success: true, data: page }
+        if (!channels) return { success: true, text: "Listed." }
         return { success: true, data: { workspace: "Alpha Team", uncounted: 0, conversations: [
           { title: "engineering", kind: "channel", counted: true, unread: 2, unreadAtLeast: true },
           { title: "Maya", kind: "direct", counted: true, unread: 1, unreadAtLeast: false },
@@ -231,6 +232,13 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
     const replyCheck = await planner.turnReplyChecks.get(list)?.(runtime, conversations)
     const gap = "Slack may not have counted every conversation."
     page = { workspace: "Alpha Team", uncounted: 0, conversations: [] }
+    const channels = ask("List my unread Slack channels")
+    const channelParams = { parameters: { section: "channels", limit: 20 } }
+    const emptyChannels = await list.handler(runtime, channels, undefined, channelParams)
+    expect(emptyChannels.userFacingText).toBe(`Slack returned no unread channels in Alpha Team. ${gap}`)
+    const channelCheck = await planner.turnReplyChecks.get(list)?.(runtime, channels)
+    expect(channelCheck?.("All channels are caught up.", [{ action: list.name, params: channelParams.parameters, result: emptyChannels }])?.fixed)
+      .toBe(emptyChannels.userFacingText)
     const empty = await list.handler(runtime, conversations, undefined, { parameters })
     expect(empty.userFacingText).toBe(`No unread conversations appeared in the Alpha Team list. ${gap}`)
     expect(replyCheck?.("You have no unread messages.", [{ action: list.name, params: parameters, result: empty }])?.fixed).toBe(empty.userFacingText)
@@ -239,6 +247,8 @@ describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack que
       .toBe(`I couldn’t verify which Slack conversations are unread. ${gap}`)
     page = { ...page, uncounted: 0, conversations: [{ title: "Maya", kind: "direct", counted: true, unread: 1, unreadAtLeast: false }] }
     expect((await list.handler(runtime, conversations, undefined, { parameters })).userFacingText).toBe(`Unread in Alpha Team\nMaya — 1 unread\n${gap}`)
+    page.conversations.push({ title: "launch", kind: "channel", counted: true, unread: 2, unreadAtLeast: false })
+    expect((await list.handler(runtime, channels, undefined, channelParams)).userFacingText).toBe(`Unread in Alpha Team\n#launch — 2 unread\n${gap}`)
     for (const other of [
       ask("Which channels are unread?"), ask("Which Slack channels are unread in Alpha Team?"),
       ask("Show unread channels in Slack and email"), ask("Which channels in Telegram are unread?"),

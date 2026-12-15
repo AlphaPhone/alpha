@@ -5,14 +5,32 @@ import * as Automations from "../../gen/app__workflows__automations.effect.vibe"
 import * as Listing from "../../gen/app__workflows__list.effect.vibe"
 import * as Model from "../../gen/app__workflows.effect.vibe"
 import type { Change, Effect as Out, Event } from "../../gen/app__workflows.effect.vibe"
-import { canFile } from "../../gen/app__workflows__request.effect.vibe"
+import { canFile, file, numbered, type Request, Schemas as RequestSchemas, restart as restartRequest, send as sentRequest, sound, unsettled } from "../../gen/app__workflows__request.effect.vibe"
 import { Agent } from "../platform/index.vibe"
-import { ownerAt } from "../platform/index.vibe"
+import { forgetOwner, launchOwnerAt, ownerAt, residentOwnerKey } from "../platform/index.vibe"
 import { ask } from "../platform/index.vibe"
 import { type Job, answer, applying, following, reacting, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { PromptSchema, WorkflowsApi, sendChangeWhenReady } from "./api.vibe"
 import { type WorkflowRow, Rows, onAgentSync, refresh } from "./list.vibe"
+
+// spec/app/workflows/index.md, "A restart forgets what was on screen and keeps the change"
+interface SavedRename {
+  readonly id: number
+  readonly bytes: string
+  readonly ownerKey: string
+  readonly legacy: boolean
+  readonly release: void!!
+}
+
+interface RecoveredRename {
+  readonly owner: number
+  readonly ticket: number
+  readonly name: string
+  readonly version: string
+  readonly record: SavedRename
+  readonly request: Request
+}
 
 interface Definition {
   readonly row: number
@@ -22,7 +40,7 @@ interface Definition {
 
 export interface DefinitionSnapshot {
   readonly seen?: Definition
-  readonly edit?: { readonly row: number; readonly name: string }
+  readonly edit?: { readonly row: number; readonly name: string; readonly record?: SavedRename }
   readonly toggling: ReadonlySet<number>
 }
 
@@ -30,8 +48,9 @@ const emptyDefinition: DefinitionSnapshot = { toggling: new Set() }
 
 export service DefinitionWords {
   read(row: number): (Definition | undefined)!!
-  store(row: number, workflow: RemoteWorkflow): number!!
-  rename(row: number, name: string): void!!
+  store(row: number, workflow: RemoteWorkflow, recovered?: RecoveredRename): number!!
+  restore(state: Model.Workflows): Model.Workflows!!
+  rename(row: number, name: string, record?: SavedRename): void!!
   name(row: number): string!!
   setToggling(row: number, active: boolean): void!!
   snapshot(this: void): DefinitionSnapshot
@@ -40,20 +59,33 @@ export service DefinitionWords {
 
 const words = Layer.sync(DefinitionWords, () => {
   const shelf = createShelf<DefinitionSnapshot>(emptyDefinition)
+  let recovery: RecoveredRename | undefined
   return {
     read: (row: number) => sync(() => {
       const seen = shelf.get().seen
       return seen?.row === row ? seen : undefined
     }),
-    store: (row: number, workflow: RemoteWorkflow) => sync(() => {
+    store: (row: number, workflow: RemoteWorkflow, recovered?: RecoveredRename) => sync(() => {
       const current = shelf.get()
       const seen = current.seen
-      const version = seen?.row !== row ? 1 : seen.workflow.versionId === workflow.versionId ? seen.version : seen.version + 1
-      shelf.set({ ...current, seen: { row, workflow, version } })
+      const next = seen?.row !== row ? 1 : seen.workflow.versionId === workflow.versionId ? seen.version : seen.version + 1
+      const version = recovered && recovered.version !== workflow.versionId ? Math.max(2, next) : next
+      recovery = recovered
+      const edit = recovered ? { row, name: recovered.name, record: recovered.record } : current.edit
+      shelf.set({ ...current, seen: { row, workflow, version }, edit })
       return version
     }),
-    rename: (row: number, name: string) => sync(() => {
-      shelf.update((current) => ({ ...current, edit: { row, name } }))
+    restore: (state: Model.Workflows) => sync(() => {
+      const { seen } = shelf.get()
+      const kept = recovery
+      if (!kept || !seen || !state.open || state.owner !== kept.owner || state.target !== seen.row
+        || state.detail.status !== "Loading" || state.detail.ticket !== kept.ticket || !canFile(state.change)) return state
+      const named = kept.version === seen.workflow.versionId ? seen.version : seen.version - 1
+      const restored = { ...state, version: seen.version, named, changing: "Rename" as const, newName: Math.max(1, kept.name.length), change: kept.request }
+      return Model.inv(restored) ? restored : state
+    }),
+    rename: (row: number, name: string, record?: SavedRename) => sync(() => {
+      shelf.update((current) => ({ ...current, edit: { row, name, record } }))
     }),
     name: (row: number) => sync(() => {
       const edit = shelf.get().edit
@@ -96,11 +128,13 @@ effect function read(ticket: number, owner: number): Event!!Needs {
   if (state.owner !== owner || selected?.kind !== "Routine" || !(try rows.sameOwner(scope, owner))) return failed
   const { workflow } = try WorkflowsApi
   const result = (workflow.detail(selected.id) catch () => undefined)
+  const recovered = result?.id === selected.id && canFile(state.change)
+    ? try pendingRename(scope, selected.id, owner, ticket) : undefined
   const reaffirmed = ownerAt() catch () => ""
   const live = try machine.get()
-  if (result === undefined || scope !== reaffirmed || live.target !== target || live.owner !== owner
+  if (result?.id !== selected.id || recovered === "unavailable" || scope !== reaffirmed || live.target !== target || live.owner !== owner
     || !Model.canWorkflowRead(live, ticket, Math.max(1, live.version), 1) || selectedRow((try list.get()).place) !== target) return failed
-  const version = try (try DefinitionWords).store(target, result)
+  const version = try (try DefinitionWords).store(target, result, recovered)
   const name = Math.max(1, Math.min(Model.maxName, result.name.length))
   return { type: "workflowRead", ticket, ok: true, version, name, active: result.active, removed: result.removed, scheduled: scheduled(result) }
 }
@@ -108,10 +142,66 @@ effect function read(ticket: number, owner: number): Event!!Needs {
 const HeldChange = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int, mutation: Schema.String, workflowId: Schema.NonEmptyString,
   version: Schema.NonEmptyString, change: Model.Schemas.Change,
+  rename: Schema.optionalKey(Schema.Struct({ name: Schema.NonEmptyString, request: RequestSchemas.Request })),
 }))
 
 const changeKey = (owner: string, id: string) => `alpha/workflows/change/${encodeURIComponent(owner)}/${encodeURIComponent(id)}`
 const TriggerToggleReply = Schema.Struct({ trigger: PromptSchema })
+
+// spec/app/workflows/index.md, "Story: Keep a workflow to its owner and through a restart"
+effect function renameKey(scope: string, owner: number, workflowId: string): (string | undefined)!!(Agent | Rows) {
+  if (!scope) return undefined
+  try forgetOwner()
+  const proof = launchOwnerAt() catch () => undefined
+  if (!proof || proof.agentId !== scope || !(try (try Rows).sameDigestOwner(proof, owner))) return undefined
+  return changeKey(residentOwnerKey(proof), workflowId)
+}
+
+function savedRename(store: KeyValueStore.KeyValueStore, key: string, ownerKey: string, bytes: string, id: number): SavedRename {
+  const release = effect {
+    if ((try orDie(store.get(key))) === bytes) try orDie(store.remove(key))
+  }
+  return { id, bytes, ownerKey, legacy: key !== ownerKey, release }
+}
+
+effect function pendingRename(scope: string, workflowId: string, owner: number, ticket: number): (RecoveredRename | "unavailable" | undefined)!!(KeyValueStore.KeyValueStore | Agent | Rows) {
+  const ownerKey = try renameKey(scope, owner, workflowId)
+  if (!ownerKey) return "unavailable"
+  const store = try KeyValueStore.KeyValueStore
+  const scoped = store.get(ownerKey) catch () => null
+  const key = scoped === undefined ? changeKey(scope, workflowId) : ownerKey
+  const raw = scoped === undefined ? (store.get(key) catch () => null) : scoped
+  if (raw === undefined) return undefined
+  if (raw === null) return "unavailable"
+  const kept = Schema.decodeUnknownEffect(HeldChange)(raw) catch () => undefined
+  if (key !== ownerKey && kept && kept.change !== "Rename") return undefined
+  if (!kept || kept.workflowId !== workflowId || kept.change !== "Rename" || !kept.mutation || !Number.isSafeInteger(kept.id) || kept.id <= 0) return "unavailable"
+  const record = savedRename(store, key, ownerKey, raw, kept.id)
+  if (record.legacy && kept.rename === undefined) {
+    const request = restartRequest(sentRequest(file(numbered(kept.id - 1))))
+    return { owner, ticket, name: "", version: kept.version, record, request }
+  }
+  if (record.legacy || !kept.rename) return "unavailable"
+  const { name, request } = kept.rename
+  if (!name.trim() || name.trim() !== name || name.length > Model.maxName || request.attempt.id !== kept.id
+    || !sound(request) || !unsettled(request)) return "unavailable"
+  return { owner, ticket, name, version: kept.version, record, request }
+}
+
+// spec/app/workflows/index.md, "A restart forgets what was on screen and keeps the change"
+function lifecycleMachine(start = Model.initial) {
+  return Layer.provide(Layer.effect(Model.Machine, effect {
+    const definition = try DefinitionWords
+    let live = start
+    return try Model.machineOver(() => definition.restore(live), effect (next: Model.Workflows) => {
+      const edit = definition.snapshot().edit
+      if (live.changing === "Rename" && live.owner === next.owner && live.target === next.target
+        && !canFile(live.change) && canFile(next.change) && edit?.row === live.target
+        && edit.record?.id === live.change.attempt.id) try edit.record.release
+      live = next
+    })
+  }), words)
+}
 
 const declined = (failure: unknown) =>
   failure instanceof WorkflowActivationRejected || failure instanceof WorkflowPauseRejected || failure instanceof WorkflowLifecycleRejected
@@ -133,7 +223,13 @@ effect function changed(id: number, change: Change, version: number, name: numbe
   const exact = try definition.read(state.target)
   if (exact?.version !== version || !(try rows.sameOwner(scope, state.owner))) return { type: "changeAnswered", id, applied: false }
   const current = exact.workflow
-  const key = changeKey(scope, current.id)
+  const legacy = changeKey(scope, current.id)
+  const nameKey = try renameKey(scope, state.owner, current.id)
+  if (!nameKey || (change !== "Rename" && (store.get(nameKey) catch () => "unavailable") !== undefined)) {
+    return { type: "changeAnswered", id, applied: false }
+  }
+  const key = change === "Rename" ? nameKey : legacy
+  if (key !== legacy && (store.get(legacy) catch () => "unavailable") !== undefined) return { type: "changeUnanswered" }
   const previous = store.get(key) catch () => "unreachable"
   const kept = previous === undefined || previous === "unreachable" ? undefined : (Schema.decodeUnknownEffect(HeldChange)(previous) catch () => undefined)
   if (previous === "unreachable") return { type: "changeUnanswered" }
@@ -141,12 +237,27 @@ effect function changed(id: number, change: Change, version: number, name: numbe
     if (change !== "TurnOn" && change !== "TurnOff" && (kept === undefined || kept.id !== id || kept.workflowId !== current.id || kept.version !== current.versionId || kept.change !== change)) {
       return { type: "changeUnanswered" }
     }
-  } else if (previous !== undefined && (kept === undefined || kept.id >= id)) {
+  } else if (previous !== undefined && (change === "Rename" || kept === undefined || kept.id >= id)) {
     return { type: "changeUnanswered" }
   }
+  const reviewed = change === "Rename" ? try definition.name(state.target) : undefined
+  const context = try Effect.context<Agent | Rows>()
+  const verifiedSlot = Effect.provideContext(renameKey(scope, state.owner, current.id), context)
+  let saved = state.change.again ? previous : undefined
   const persist = effect (mutation: string) => {
-    store.set(key, JSON.stringify({ id, mutation, workflowId: current.id, version: current.versionId, change }))
-      catch effect () => { throw new WorkflowResponseInvalid({ message: "Could not retain the change" }) }
+    if (change === "Rename" && (try verifiedSlot) !== key) throw new WorkflowResponseInvalid({ message: "The workflow owner changed" })
+    const rename = reviewed === undefined ? undefined : { name: reviewed, request: restartRequest(state.change) }
+    const record = JSON.stringify({ id, mutation, workflowId: current.id, version: current.versionId, change, rename })
+    if ((store.get(key) catch () => "unavailable") !== previous) throw new WorkflowResponseInvalid({ message: "The pending change was replaced" })
+    store.set(key, record) catch effect () => { throw new WorkflowResponseInvalid({ message: "Could not retain the change" }) }
+    saved = record
+    if (reviewed !== undefined) {
+      const handle = savedRename(store, key, key, record, id)
+      try definition.rename(state.target, reviewed, handle)
+    }
+  }
+  const clear = effect {
+    if (saved !== undefined && (store.get(key) catch () => undefined) === saved) try ignore(store.remove(key))
   }
   let dispatched = state.change.again
   const outcome = effect {
@@ -155,16 +266,18 @@ effect function changed(id: number, change: Change, version: number, name: numbe
       dispatched = true
       if (change === "TurnOn") try workflow.activate(current.id, current.versionId)
       else try workflow.pause(current.id, current.versionId)
-      try ignore(store.remove(key))
+      try clear
     } else {
       const keep = effect (mutation: string) => {
         try persist(mutation)
         dispatched = true
       }
       if (change === "Rename") {
-        const text = try definition.name(state.target)
-        if (text.length !== name) return "refused"
+        const text = reviewed
+        if (!text || text.length !== name) return "refused"
         if (state.change.again && kept !== undefined) {
+          if (previous !== definition.snapshot().edit?.record?.bytes || kept.rename?.name !== text
+            || (try verifiedSlot) !== key || (store.get(key) catch () => undefined) !== previous) return "unknown"
           const trimmed = text.trim()
           if (trimmed === "" || trimmed.length > 200 || current.description.length > 4000) return "refused"
           try request(`/api/workflow/workflows/${encodeURIComponent(current.id)}/metadata`, { mutationId: kept.mutation, expectedVersionId: current.versionId, name: trimmed, description: current.description })
@@ -183,12 +296,12 @@ effect function changed(id: number, change: Change, version: number, name: numbe
           try workflow.lifecycle(current.id, current.versionId, operation, keep)
         }
       }
-      try ignore(store.remove(key))
+      try clear
     }
     return "applied"
   } catch (failure) => !dispatched || declined(failure) ? "refused" : "unknown"
   if ((ownerAt() catch () => "") !== scope || outcome === "unknown") return { type: "changeUnanswered" }
-  if (outcome === "refused" && !state.change.again) try ignore(store.remove(key))
+  if (outcome === "refused" && !state.change.again) try clear
   try refresh()
   return { type: "changeAnswered", id, applied: outcome === "applied" }
 }
@@ -198,10 +311,15 @@ effect function checked(ticket: number, id: number): Event!!Needs {
   const failed: Event = { type: "changeChecked", ticket, ok: false, found: false, version: Math.max(1, state.version) }
   const exact = try definition.read(state.target)
   if (exact === undefined || !(try rows.sameOwner(scope, state.owner))) return failed
-  const key = changeKey(scope, exact.workflow.id)
-  const raw = (store.get(key) catch () => undefined)
+  const renaming = state.changing === "Rename"
+  const edit = definition.snapshot().edit
+  const record = renaming && edit?.row === state.target ? edit.record : undefined
+  if (renaming && (!record || record.ownerKey !== (try renameKey(scope, state.owner, exact.workflow.id)))) return failed
+  const key = record && !record.legacy ? record.ownerKey : changeKey(scope, exact.workflow.id)
+  const raw = store.get(key) catch () => undefined
   const kept = raw === undefined ? undefined : (Schema.decodeUnknownEffect(HeldChange)(raw) catch () => undefined)
-  if (kept === undefined || kept.id !== id || kept.workflowId !== exact.workflow.id) return failed
+  if (!kept || kept.id !== id || kept.workflowId !== exact.workflow.id || kept.change !== state.changing) return failed
+  if (record && (record.bytes !== raw || (record.legacy ? kept.rename !== undefined : kept.rename?.name !== edit?.name))) return failed
   const answer = effect {
     if (kept.change === "TurnOn" || kept.change === "TurnOff") {
       const current = try workflow.detail(kept.workflowId)
@@ -211,15 +329,18 @@ effect function checked(ticket: number, id: number): Event!!Needs {
     if (kept.mutation === "") return undefined
     const expected = kept.change === "Rename" ? try workflow.reconcileMetadata(kept.workflowId, kept.version, kept.mutation)
       : try workflow.reconcileLifecycle(kept.workflowId, kept.version, kept.mutation, kept.change === "Remove" ? "remove" : "restore")
+    if (record && !record.legacy && expected !== null && (!("name" in expected) || expected.name !== kept.rename?.name)) return undefined
     const current = try workflow.detail(kept.workflowId)
     return { found: expected !== null, current }
   } catch () => undefined
+  if (record && (try renameKey(scope, state.owner, kept.workflowId)) !== record.ownerKey) return failed
+  if ((store.get(key) catch () => undefined) !== raw) return failed
   const confirmed = ownerAt() catch () => ""
   const live = try machine.get()
   if (answer === undefined || scope !== confirmed || live.owner !== state.owner || live.target !== state.target
     || !Model.canChangeChecked(live, ticket, Math.max(1, live.version))) return failed
   const version = try definition.store(state.target, answer.current)
-  if (answer.found || version !== live.named) try ignore(store.remove(key))
+  if ((answer.found || version !== live.named) && (store.get(key) catch () => undefined) === raw) try ignore(store.remove(key))
   if (answer.found) try refresh()
   return { type: "changeChecked", ticket, ok: true, found: answer.found, version }
 }
@@ -298,6 +419,8 @@ export effect function toggleListRow(owner: number, row: WorkflowRow): void!!(Ne
       const key = changeKey(scope, row.id)
       const change: Change = row.on ? "TurnOff" : "TurnOn"
       if ((store.get(key) catch () => "unreachable") !== undefined) return
+      const nameKey = try renameKey(scope, owner, row.id)
+      if (!nameKey || (store.get(nameKey) catch () => "unreachable") !== undefined) return
       const stored = effect {
         try store.set(key, JSON.stringify({ id: 0, mutation: "", workflowId: row.id, version: row.record.versionId, change }))
         return true
@@ -326,9 +449,9 @@ export effect function backLifecycle(): boolean!!Model.Machine {
 }
 
 const released = applying(Model.Machine,
-  (state) => ({ owner: state.owner, target: state.target, id: state.change.attempt.id, free: !state.change.offered && (state.change.attempt.outcome === "Unknown" || state.change.attempt.outcome === "Refused") }),
-  effect ({ owner, target, id, free }: { owner: number; target: number; id: number; free: boolean }) => {
-    if (!free || id <= 0) return
+  (state) => ({ owner: state.owner, target: state.target, kind: state.changing, id: state.change.attempt.id, free: !state.change.offered && (state.change.attempt.outcome === "Unknown" || state.change.attempt.outcome === "Refused") }),
+  effect ({ owner, target, kind, id, free }: { owner: number; target: number; kind: Change; id: number; free: boolean }) => {
+    if (!free || id <= 0 || kind === "Rename") return
     const exact = try (try DefinitionWords).read(target)
     const scope = ownerAt() catch () => ""
     if (exact === undefined || !(try (try Rows).sameOwner(scope, owner))) return
@@ -336,7 +459,7 @@ const released = applying(Model.Machine,
     const store = try KeyValueStore.KeyValueStore
     const raw = store.get(key) catch () => undefined
     const kept = raw === undefined ? undefined : (Schema.decodeUnknownEffect(HeldChange)(raw) catch () => undefined)
-    if (kept?.id === id) try ignore(store.remove(key))
+    if (kept?.id === id && kept.change === kind && kept.workflowId === exact.workflow.id && (store.get(key) catch () => undefined) === raw) try ignore(store.remove(key))
   })
 
 const syncDetail = onAgentSync(() => effect {
@@ -347,4 +470,4 @@ const syncDetail = onAgentSync(() => effect {
   }
 }, "refreshing open workflow detail after agent change")
 
-export const lifecycle = together(reacting(Model, { carry }), words, focus, syncDetail, sending, released)
+export const lifecycle = together(reacting({ ...Model, machine: lifecycleMachine }, { carry }), words, focus, syncDetail, sending, released)

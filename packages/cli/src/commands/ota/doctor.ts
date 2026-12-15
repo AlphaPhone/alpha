@@ -1,3 +1,4 @@
+import { coreManifestUrl } from "./channel.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { stableOsManifest } from "../pixel-stable.ts";
@@ -52,6 +53,7 @@ function checkLauncherChannel(rootDir: string): DoctorCheck {
   const expectedUrl = repo && tag && manifest
     ? `https://github.com/${repo}/releases/download/${tag}/${manifest}`
     : undefined;
+  const coreUrl = /coreUpdateManifestUrl\s*=\s*"([^"]+)"/.exec(cap)?.[1];
   const capUrl = /updateManifestUrl\s*=\s*"([^"]+)"/.exec(cap)?.[1];
   const fields = Array.isArray(host?.buildConfigFields) ? host.buildConfigFields : [];
   const hostField = fields.find(
@@ -64,6 +66,7 @@ function checkLauncherChannel(rootDir: string): DoctorCheck {
   if (repo !== "AlphaPhone/alpha") issues.push(`spec channelRepository is ${String(repo)}, expected AlphaPhone/alpha`);
   if (repoId !== 1396333361) issues.push(`spec channelRepositoryId is ${String(repoId)}, expected 1396333361`);
   if (!keepsEarlier) issues.push("spec earlierRepositories must keep eliza-research/alpha and eliza-research/alphaphone");
+  if (coreUrl !== coreManifestUrl || coreUrl === expectedUrl) issues.push("Core must pin its own public manifest");
   if (expectedUrl === undefined || capUrl !== expectedUrl) issues.push(`capacitor.config.ts updateManifestUrl (${String(capUrl)}) differs from spec (${String(expectedUrl)})`);
   if (expectedUrl === undefined || hostUrl !== expectedUrl) issues.push(`android/host.json ALPHA_UPDATE_MANIFEST_URL (${String(hostUrl)}) differs from spec (${String(expectedUrl)})`);
   if (issues.length > 0) {

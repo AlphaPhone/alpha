@@ -19,6 +19,8 @@ import type { ComponentIndex } from "../../stories/emit.ts"
 import { serve, servingAt, startStudio } from "../src/server.vibe"
 import { agents, scratch } from "./served.vibe"
 
+const toJson = (value: unknown): string => { try { return JSON.stringify(value) } catch { return "null" } }
+const repeatText = (s: string, n: number): string => { try { return s.repeat(n) } catch { return "" } }
 const services = Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerNodeHttp, ExperimentalNodeProcess.layer)
 error JourneyFailed { message: string; cause: unknown }
 const failure = (cause: unknown) => new JourneyFailed({ message: cause instanceof Error ? cause.message : String(cause), cause })
@@ -36,7 +38,7 @@ effect function client(url: string) {
     send,
     get: (route: string, headers: Record<string, string> = {}) => send(HttpClientRequest.get(url + route, { headers })),
     post: (route: string, body: unknown, headers: Record<string, string> = {}) =>
-      send(HttpClientRequest.post(`${url}/api/${route}`, { headers: { "content-type": "application/json", ...headers }, body: HttpBody.text(JSON.stringify(body), headers["content-type"] ?? "application/json") })),
+      send(HttpClientRequest.post(`${url}/api/${route}`, { headers: { "content-type": "application/json", ...headers }, body: HttpBody.text(toJson(body), headers["content-type"] ?? "application/json") })),
     project: effect () => (try send(HttpClientRequest.get(`${url}/api/project`))).body as Snapshot,
   }
 }
@@ -117,7 +119,7 @@ const APP = `const answer = (req, res) => res.end(req.url === "/__vibestack/app-
 const HOLDING = "node -e \"const fs = require('node:fs'); if (fs.existsSync('hold')) { fs.rmSync('hold'); fs.writeFileSync('held', ''); setTimeout(() => {}, 600000) }\""
 
 /** A project whose app is `APP`, started by its `start` script, with a `pnpm cli` that has the `device` command, and a build. */
-const DOOR = { "spec/index.md": "# Door\n", "app.js": APP, "packages/cli/src/commands/device.ts": "export {}\n", "package.json": JSON.stringify({
+const DOOR = { "spec/index.md": "# Door\n", "app.js": APP, "packages/cli/src/commands/device.ts": "export {}\n", "package.json": toJson({
   name: "door", scripts: { test: HOLDING, start: "node app.js", cli: "node -e 0", build: "node -e \"require('node:fs').writeFileSync('built.txt', 'door')\"" },
 }) }
 
@@ -152,7 +154,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
   it.live('a spec is published with its origins, checked, and synced by an agent (spec/index.md, "Story: Edit, then publish"; spec/index.md, "Story: Sync with an agent")', effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem
     const root = try scratch({ "spec/door.md": try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`),
-      "packages/kit/package.json": "{}", "packages/kit/design.md": "", "packages/kit/generated/stories/catalog.json": JSON.stringify({ version: 1, components: [
+      "packages/kit/package.json": "{}", "packages/kit/design.md": "", "packages/kit/generated/stories/catalog.json": toJson({ version: 1, components: [
         { id: "kit-bell", name: "Bell", source: { file: "src/Bell.tsx", line: 1 }, model: { spec: "spec/door.md" }, design: ["design.md#bell"] }] }) })
     const { url, get, post, project, settled } = try studioOn(root)
 
@@ -252,7 +254,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
   it.live('sign-off records the review and a disk write rechecks it (spec/index.md, "Story: Sign off"; spec/index.md, "Story: Check")', effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem
     const text = "# Door\n"
-    const root = try scratch({ "spec/door.md": text, "vibestack.json": JSON.stringify({ signOff: true }), "package.json": JSON.stringify({ name: "door", private: true, scripts: { test: HOLDING } }) })
+    const root = try scratch({ "spec/door.md": text, "vibestack.json": toJson({ signOff: true }), "package.json": toJson({ name: "door", private: true, scripts: { test: HOLDING } }) })
     const { url, post, project, settled } = try studioOn(root)
     const { page, on, issue } = try browse(url)
     const checking = try issue("Check", "check", "Run check")
@@ -297,7 +299,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     // is checked when no job runs and nothing is unpublished"), a spec's model is named from that tree and previewed, and a
     // publish writes into it.
     const model = try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`)
-    const unsigned = try scratch({ "requirements/door.md": model, "requirements/notes/idea.md": "# Idea\n", "vibestack.json": JSON.stringify({ spec: { dir: "requirements", exclude: ["notes"] } }) })
+    const unsigned = try scratch({ "requirements/door.md": model, "requirements/notes/idea.md": "# Idea\n", "vibestack.json": toJson({ spec: { dir: "requirements", exclude: ["notes"] } }) })
     const studio = try studioOn(unsigned)
     const recheck = (try studio.post("check", {})).status
     const recorded = try studio.settled()
@@ -579,7 +581,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
         { id: `${name}-more`, name: "More", kind: "example", args: { amount: at ? 6 : 2 } },
       ],
     })) }
-    const root = try scratch({ "spec/door.md": try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`), "generated/stories/catalog.json": JSON.stringify(catalog), "design.md": "# Preview\n" })
+    const root = try scratch({ "spec/door.md": try fs.readFileString(`${REPO_ROOT}/vibestack/fixtures/door.md`), "generated/stories/catalog.json": toJson(catalog), "design.md": "# Preview\n" })
     const { url } = try studioOn(root)
     const { page, on, bound } = try browse(url)
     const select = bound("components", "Inspect a component and its stories")
@@ -628,7 +630,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     }] }
     const root = try scratch({
       "spec/door.md": door.replace("### " + unlock, "## Story: Unlock the door\n\n### " + unlock),
-      "generated/stories/catalog.json": JSON.stringify(catalog),
+      "generated/stories/catalog.json": toJson(catalog),
       "prototype/index.html": '<!doctype html><title>Door</title><button data-story="spec/door.md, &quot;Story: Use the door&quot;" data-quint="setAlarm">Alarm</button><button data-story="spec/door.md, &quot;Story: Unlock the door&quot;" data-quint="move">Unlock</button>',
       "src/DoorView.tsx": 'export function DoorView({ door }: { door: { alarm: boolean } }) { return <output>{door.alarm ? "alarm on" : "alarm off"}</output>; }\n',
     })
@@ -666,7 +668,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       "spec/index.md": "# Home\n", "outside.md": "",
       // A workspace whose one app has a build script: what Studio builds at a workspace root.
       "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
-      "apps/one/package.json": JSON.stringify({ name: "one", scripts: { build: "node -e \"require('node:fs').writeFileSync('built.txt', 'one')\"" } }),
+      "apps/one/package.json": toJson({ name: "one", scripts: { build: "node -e \"require('node:fs').writeFileSync('built.txt', 'one')\"" } }),
     })
     const { url, get, post, project, settled } = try studioOn(root)
 
@@ -1050,8 +1052,8 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     ]
 
     const nonHtmlNote = (try post("prototypes/notes", { op: "add", file: "style.css", xy: [10, 10], note: "css note" })).status
-    const oversizedNote = (try post("prototypes/notes", { op: "add", file: "index.html", xy: [10, 10], note: "a".repeat(2001) })).status
-    const oversizedPayload = (try post("prototypes/notes", { op: "add", file: "index.html", xy: [10, 10], note: "a".repeat(33_000) })).status
+    const oversizedNote = (try post("prototypes/notes", { op: "add", file: "index.html", xy: [10, 10], note: repeatText("a", 2001) })).status
+    const oversizedPayload = (try post("prototypes/notes", { op: "add", file: "index.html", xy: [10, 10], note: repeatText("a", 33_000) })).status
 
     const notesPath = `${root}/prototype/.notes.json`
     const malformedRaw = "{not-json"
@@ -1084,7 +1086,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
   it.live('enforces dirty session state, custom spec.dir publishing, GET-only events, and loopback servingAt validation (spec/index.md, "Story: Edit, then publish")', effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem
     const root = try scratch({
-      "vibestack.json": JSON.stringify({ spec: { dir: "my-specs" } }),
+      "vibestack.json": toJson({ spec: { dir: "my-specs" } }),
       "my-specs/index.md": "# Custom\n",
     })
     const { post, project, settled } = try studioOn(root)
@@ -1101,7 +1103,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
 
     const evilServingRoot = try scratch({
       "spec/index.md": "# Evil\n",
-      ".studio/serving.json": JSON.stringify({ url: "https://evil.example/?project=." }),
+      ".studio/serving.json": toJson({ url: "https://evil.example/?project=." }),
     })
     const nonLoopbackServing = servingAt(evilServingRoot) catch () => "rejected"
     const writtenCustom = try fs.readFileString(`${root}/my-specs/index.md`)
@@ -1126,7 +1128,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       "spec/index.md": "# Door\n",
       "check-runner.mjs": 'console.log("custom-check:" + process.env.CHECK_TOKEN)\n',
       "dev-runner.mjs": 'console.log("Local: http://127.0.0.1:43210/ (" + process.env.PYTHONPATH + ")")\nsetInterval(() => {}, 1000)\n',
-      "vibestack.json": JSON.stringify({
+      "vibestack.json": toJson({
         studio: {
           check: `CHECK_TOKEN="ok-42" "${NODE}" check-runner.mjs`,
           dev: `PYTHONPATH=.:src "${NODE}" dev-runner.mjs`,
