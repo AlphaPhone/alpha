@@ -496,6 +496,14 @@ export function rewritePartnerLayoutForNative(xml: string): string {
     );
     rendered = rendered.replace(pattern, `$1${entry.launcherActivity}$2${entry.applicationId}$3`);
   }
+  const layout = rendered.replace(/<!--[\s\S]*?-->/g, "");
+  const favorites = layout.match(/<favorite\b[^>]*>/g) ?? [];
+  for (const { applicationId, launcherActivity } of PIXEL_NATIVE_SUITE_ENTRIES) {
+    if (launcherActivity !== null && !favorites.some((tag) =>
+      tag.includes(`packageName="${applicationId}"`) && tag.includes(`className="${launcherActivity}"`))) {
+      throw new Error(`Alpha Home partner layout is missing ${applicationId}/${launcherActivity}`);
+    }
+  }
   return rendered;
 }
 
@@ -1307,6 +1315,9 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
 
   requirePixelEnrollment(options.repoRoot, options.stagedDir);
   verifyHeadlessRuntime(options.repoRoot, headlessCoreApk, "arm64-v8a");
+  const launcherDir = path.join(options.repoRoot, "apps/app/aosp/launcher3");
+  const partnerLayout = "partner/res/xml/partner_default_layout.xml";
+  const layout = rewritePartnerLayoutForNative(readFileSync(path.join(launcherDir, partnerLayout), "utf8"));
   const patches = applyNativeSuitePatches(options.repoRoot, options.aospRoot);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);
@@ -1324,11 +1335,8 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   writeFileSync(secureCameraOverlay, renderNativeSecureCameraOverlay(readFileSync(secureCameraOverlay, "utf8")));
   const wallpaper = stageDefaultWallpaper(options.repoRoot, suiteOut);
   const bootAnimationSha256 = stageBootAnimation(options.repoRoot, suiteOut);
-  copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/launcher3"), path.join(suiteOut, "launcher3"));
-  const partnerLayout = path.join(suiteOut, "launcher3/partner/res/xml/partner_default_layout.xml");
-  if (existsSync(partnerLayout)) {
-    writeFileSync(partnerLayout, rewritePartnerLayoutForNative(readFileSync(partnerLayout, "utf8")));
-  }
+  copyTreeClean(launcherDir, path.join(suiteOut, "launcher3"));
+  writeFileSync(path.join(suiteOut, "launcher3", partnerLayout), layout);
   for (const platformModule of PIXEL_NATIVE_PLATFORM_MODULES) {
     const srcModuleDir = path.join(options.repoRoot, "apps/app/aosp", platformModule);
     const bpFile = path.join(srcModuleDir, "Android.bp");

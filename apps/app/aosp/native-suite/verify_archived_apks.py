@@ -13,6 +13,13 @@ from zlib import adler32
 
 
 LAUNCHER = "SYSTEM_EXT/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk"
+PARTNER = "PRODUCT/app/AlphaPartnerCustomization/AlphaPartnerCustomization.apk"
+FRAMEWORK = "PRODUCT/overlay/AlphaFrameworkOverlay.apk"
+HOME = {
+    PARTNER: ("ai.alphacompute.alpha.launcher3.partner", "com.android.launcher3.action.PARTNER_CUSTOMIZATION"),
+    "PRODUCT/overlay/AlphaLauncher3Overlay.apk": ("ai.alphacompute.alpha.overlay.launcher3", "com.android.launcher3"),
+    FRAMEWORK: ("ai.alphacompute.alpha.overlay.framework", "android"),
+}
 QUICKSTEP = b"Lcom/android/launcher3/uioverrides/QuickstepLauncher;"
 CANCEL = b"Landroid/os/CancellationSignal;"
 CALLBACK = b"Ljava/util/function/Consumer;"
@@ -23,6 +30,49 @@ DIRECT_ACTIONS = {
 OFFER_STRINGS = {b"ai.alphacompute.screen.v1", b"launcher", b"launcher-home-menu",
                  b"launcher-apps", b"Apps list", b"Search apps"}
 MAX_LAUNCHER_BYTES = 128 << 20
+
+
+def verify_home(path, apk):
+    """Check AAPT resource chunks and their required strings in either Android string encoding."""
+    with ZipFile(apk) as module:
+        def resource(pattern):
+            matches = [entry for entry in module.infolist() if re.fullmatch(pattern, entry.filename)]
+            if (len(matches) != 1 or stat.S_ISLNK(matches[0].external_attr >> 16)
+                    or not 0 < matches[0].file_size <= 16 << 20):
+                raise ValueError(f"Missing or invalid Alpha Home resource {pattern} in {path}")
+            return matches[0].filename, module.read(matches[0])
+
+        def compiled(name, *required):
+            _, data = resource(re.escape(name))
+            kind = (2, 12) if name == "resources.arsc" else (3, 8)
+            if len(data) <= kind[1] or unpack_from("<HHI", data) != (*kind, len(data)):
+                raise ValueError(f"Invalid compiled Alpha Home resource {name} in {path}")
+            for value in required:
+                length = len(value)
+                utf8 = bytes((length, length)) + value.encode("ascii") + b"\0"
+                utf16 = bytes((length, 0)) + (value + "\0").encode("utf-16-le")
+                if utf8 not in data and utf16 not in data:
+                    raise ValueError(f"Missing Alpha Home resource {value} in {path}/{name}")
+
+        compiled("AndroidManifest.xml", *HOME[path])
+        if path == PARTNER:
+            layout = "res/xml/partner_default_layout.xml"
+            compiled("resources.arsc", layout, "grid_num_columns", "grid_num_rows")
+            compiled(layout, "favorites", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider",
+                     "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider",
+                     "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider",
+                     "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider",
+                     "ai.alphacompute.native.clock")
+        elif path == FRAMEWORK:
+            name, png = resource(r"res/drawable-nodpi(?:-v\d+)?/default_wallpaper\.png")
+            compiled("resources.arsc", name)
+            with (Path(__file__).resolve().parents[1] / "wallpaper/alpha-next-wallpaper.png").open("rb") as source:
+                header_and_size = source.read(24)
+            if not png.startswith(header_and_size) or not png.endswith(b"\0\0\0\0IEND\xaeB\x60\x82"):
+                raise ValueError(f"Invalid Alpha Home wallpaper in {path}")
+        else:
+            compiled("resources.arsc", "Alpha Home", "derived_app_name", "hotseat_qsb_space_default",
+                     "filtered_components", "com.android.documentsui/com.android.documentsui.LauncherActivity")
 
 
 def _dex_tables(data, offset, literals):
@@ -210,9 +260,10 @@ def verify_boot_animation(archive, expected):
 def verify(archive, expected, overrides):
     """Require one copy in the assigned partition for every approved module."""
     by_name = {PurePosixPath(path).name: path for path in expected}
-    if not expected or len(by_name) != len(expected) or PurePosixPath(LAUNCHER).name in by_name:
+    platform = {PurePosixPath(path).name: path for path in (LAUNCHER, *HOME)}
+    if not expected or len(by_name) != len(expected) or by_name.keys() & platform.keys():
         raise ValueError("Empty or ambiguous Pixel suite")
-    by_name[PurePosixPath(LAUNCHER).name] = LAUNCHER
+    by_name.update(platform)
     replaced = {f"{module}.apk" for module in overrides}
     seen = set()
     embedded = {}
@@ -233,10 +284,14 @@ def verify(archive, expected, overrides):
             wanted = by_name.get(apk_name)
             if wanted is None:
                 continue
-            if path != wanted or path in seen:
+            if path != wanted or path in seen or stat.S_ISLNK(member.external_attr >> 16):
                 raise ValueError(f"Duplicate or misplaced suite APK {path}")
             with target.open(member) as apk:
-                if path == LAUNCHER:
+                if path in HOME:
+                    if member.file_size > 32 << 20:
+                        raise ValueError(f"Oversized Alpha Home APK {path}")
+                    verify_home(path, BytesIO(apk.read()))
+                elif path == LAUNCHER:
                     if member.file_size > MAX_LAUNCHER_BYTES:
                         raise ValueError("Oversized Launcher3 APK")
                     verify_launcher(BytesIO(apk.read()))

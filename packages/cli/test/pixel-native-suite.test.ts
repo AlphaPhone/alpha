@@ -67,17 +67,57 @@ function makeZipApk(targetPath: string, entries: Readonly<Record<string, string 
 
 const coreEntries = Object.fromEntries(runtimeEntries("arm64-v8a").map((entry) => [entry, libraryBytes(entry)]));
 
-describe("presigned split apps in Pixel target files", () => {
+describe('presigned split apps in Pixel target files (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const coreFile = path.join(makeTemp("alpha-core-"), HEADLESS_CORE_APK_NAME);
   const core = makeZipApk(coreFile, coreEntries);
   const admission = [`${core}  ${HEADLESS_CORE_APK_NAME}`];
   const launcher = "SYSTEM_EXT/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+  const partner = "PRODUCT/app/AlphaPartnerCustomization/AlphaPartnerCustomization.apk";
+  const overlay = "PRODUCT/overlay/AlphaLauncher3Overlay.apk";
+  const framework = "PRODUCT/overlay/AlphaFrameworkOverlay.apk";
+  const layout = "res/xml/partner_default_layout.xml";
+  const wallpaper = "res/drawable-nodpi-v4/default_wallpaper.png";
+  function compiled(kind: "xml" | "table", ...values: string[]) {
+    const header = Buffer.alloc(kind === "xml" ? 8 : 12);
+    header.writeUInt16LE(kind === "xml" ? 3 : 2);
+    header.writeUInt16LE(header.length, 2);
+    const result = Buffer.concat([header, ...values.flatMap(value => [
+      Buffer.from([value.length, kind === "xml" ? 0 : value.length]),
+      Buffer.from(value + "\0", kind === "xml" ? "utf16le" : "utf8"),
+    ])]);
+    result.writeUInt32LE(result.length, 4);
+    return result;
+  }
+  function homeApk(files: Record<string, Buffer>) {
+    const file = path.join(makeTemp("alpha-home-"), "app.apk");
+    makeZipApk(file, files);
+    return readFileSync(file);
+  }
+  const homeWidgets = ["Day", "Comms", "Mail", "Clock"].map(name => `ai.alphacompute.alphaphone.widget.Alpha${name}WidgetProvider`);
+  const favorites = {
+    "AndroidManifest.xml": compiled("xml", "ai.alphacompute.alpha.launcher3.partner", "com.android.launcher3.action.PARTNER_CUSTOMIZATION"),
+    "resources.arsc": compiled("table", "grid_num_rows", "grid_num_columns", layout),
+    [layout]: compiled("xml", "favorites", ...homeWidgets, "ai.alphacompute.native.clock"),
+  };
+  const themeNames = ["Alpha Home", "hotseat_qsb_space_default", "filtered_components", "com.android.documentsui/com.android.documentsui.LauncherActivity"];
+  const launcherTheme = {
+    "AndroidManifest.xml": compiled("xml", "ai.alphacompute.alpha.overlay.launcher3", "com.android.launcher3"),
+    "resources.arsc": compiled("table", ...themeNames, "derived_app_name"),
+  };
+  const systemTheme = {
+    "AndroidManifest.xml": compiled("xml", "ai.alphacompute.alpha.overlay.framework", "android"),
+    "resources.arsc": compiled("table", wallpaper),
+    [wallpaper]: readFileSync(path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE)),
+  };
   const controlApk = (mode: string) => execFileSync("python3", [
     path.join(repoRoot, "packages/cli/test/fakes/launcher_controls_apk.py"), mode,
   ]);
   const base = "PRODUCT/priv-app/AlphaPhone/";
-  const entries: Record<string, string | Buffer> = { [base + "AlphaPhone.apk"]: readFileSync(coreFile) };
+  const entries: Record<string, string | Buffer> = {
+    [base + "AlphaPhone.apk"]: readFileSync(coreFile),
+    [partner]: homeApk(favorites), [overlay]: homeApk(launcherTheme), [framework]: homeApk(systemTheme),
+  };
   for (const [name, data] of Object.entries(coreEntries)) entries[base + "lib/arm64/" + path.basename(name)] = data;
   for (const { moduleName, signedAsset } of PIXEL_NATIVE_SUITE_ENTRIES) {
     admission.push(`${sha(moduleName)}  ${signedAsset}`);
@@ -165,6 +205,24 @@ describe("presigned split apps in Pixel target files", () => {
     const sums = admission.join("\n");
     expect(() => verify(entries, sums, null)).toThrow(/Missing suite APKs/);
     expect(() => verify({ ...entries, [misplaced]: good }, sums, good)).toThrow(/misplaced/);
+  });
+
+  it("refuses a working Quickstep without the Alpha Home layout, theme and wallpaper in the system image", () => {
+    for (const name of [partner, overlay, framework]) {
+      const missing = { ...entries };
+      delete missing[name];
+      expect(() => verify(missing)).toThrow(/Missing suite APKs/);
+      expect(() => verify({ ...entries, [name.replace("PRODUCT/", "SYSTEM/")]: "duplicate" })).toThrow(/misplaced/);
+    }
+    for (const [name, broken] of [
+      [partner, { ...favorites, [layout]: compiled("xml", "favorites", homeWidgets[0]!, homeWidgets[3]!, "ai.alphacompute.native.clock") }],
+      [overlay, { ...launcherTheme, "resources.arsc": compiled("table", ...themeNames) }],
+      [partner, { ...favorites, "AndroidManifest.xml": compiled("xml", "ai.alphacompute.alpha.launcher3.partner") }],
+      [overlay, { ...launcherTheme, "resources.arsc": Buffer.alloc(0) }],
+      [overlay, { ...launcherTheme, "AndroidManifest.xml": systemTheme["AndroidManifest.xml"] }],
+      [overlay, { ...launcherTheme, "AndroidManifest.xml": compiled("xml", "ai.alphacompute.alpha.overlay.launcher3", "other.com.android.launcher3") }],
+      [framework, { ...systemTheme, [wallpaper]: Buffer.from("stock") }],
+    ] as const) expect(() => verify({ ...entries, [name]: homeApk(broken) })).toThrow(/Alpha Home/);
   });
 
   it.each([
@@ -770,6 +828,8 @@ describe("pixel-native-suite", () => {
     expect(partnerGridConfig).toContain('<integer name="grid_num_columns">5</integer>');
 
     const baseXml = readFileSync(path.join(repoRoot, "apps/app/aosp/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
+    expect(() => rewritePartnerLayoutForNative("<favorites/>")).toThrow(/Alpha Home/);
+    expect(() => rewritePartnerLayoutForNative(baseXml.replace("nativeapp.phone.PhoneActivity", "Launcher"))).toThrow(/native.phone/);
     const rewritten = rewritePartnerLayoutForNative(baseXml);
     const parseAttrs = (tag: string): Readonly<Record<string, string>> => {
       const attrs: Record<string, string> = {};
@@ -799,9 +859,9 @@ describe("pixel-native-suite", () => {
 
     expect(widgets.map((entry) => [entry.screen, entry.x, entry.y, entry.spanX, entry.spanY, entry.className])).toEqual([
       ["0", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
+      ["0", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
+      ["0", "0", "2", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
       ["1", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
-      ["1", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
-      ["1", "0", "2", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
     ]);
 
     const occupied = new Set<string>();
@@ -827,35 +887,36 @@ describe("pixel-native-suite", () => {
       occupied.add(cell);
     }
     for (let col = 0; col < 5; col += 1) {
-      expect(occupied.has(`0:${col}:0`)).toBe(true);
-      expect(occupied.has(`0:${col}:4`)).toBe(false);
-      expect(occupied.has(`1:${col}:4`)).toBe(false);
+      for (let row = 0; row < 5; row += 1) {
+        expect(occupied.has(`0:${col}:${row}`)).toBe(row !== 4 || col !== 4);
+        expect(occupied.has(`1:${col}:${row}`)).toBe(row < 2);
+      }
     }
 
     const page0Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "0")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page0Apps).toEqual([
-      ["1", "0", "ai.alphacompute.native.notes"],
-      ["1", "1", "ai.alphacompute.native.calendar"],
-      ["1", "2", "ai.alphacompute.native.inbox"],
-      ["1", "3", "ai.alphacompute.native.maps"],
-      ["1", "4", "ai.alphacompute.native.photos"],
-      ["2", "0", "ai.alphacompute.native.telegram"],
-      ["2", "1", "ai.alphacompute.native.slack"],
-      ["2", "2", "ai.alphacompute.native.clock"],
-      ["2", "3", "ai.alphacompute.os.settings"],
+      ["3", "0", "ai.alphacompute.native.notes"],
+      ["3", "1", "ai.alphacompute.native.calendar"],
+      ["3", "2", "ai.alphacompute.native.inbox"],
+      ["3", "3", "ai.alphacompute.native.maps"],
+      ["3", "4", "ai.alphacompute.native.photos"],
+      ["4", "0", "ai.alphacompute.native.telegram"],
+      ["4", "1", "ai.alphacompute.native.slack"],
+      ["4", "2", "ai.alphacompute.native.clock"],
+      ["4", "3", "ai.alphacompute.os.settings"],
     ]);
 
     const page1Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "1")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page1Apps).toEqual([
-      ["3", "0", "ai.alphacompute.native.reminders"],
-      ["3", "1", "ai.alphacompute.native.files"],
-      ["3", "2", "ai.alphacompute.native.workflows"],
-      ["3", "3", "ai.alphacompute.native.wallet"],
-      ["3", "4", "ai.alphacompute.native.contacts"],
+      ["1", "0", "ai.alphacompute.native.reminders"],
+      ["1", "1", "ai.alphacompute.native.files"],
+      ["1", "2", "ai.alphacompute.native.workflows"],
+      ["1", "3", "ai.alphacompute.native.wallet"],
+      ["1", "4", "ai.alphacompute.native.contacts"],
     ]);
 
     const page2Apps = favorites

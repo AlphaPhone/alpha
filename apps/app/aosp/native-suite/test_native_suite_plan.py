@@ -995,26 +995,24 @@ class NativeSuitePlanTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            widgets["ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
-            (0, 0, 0, 5, 1),
-        )
-        self.assertEqual({screen for screen, _, _ in occupied_desktop}, {0, 1})
-        for screen in (0, 1):
-            for col in range(cols):
-                self.assertNotIn((screen, col, 4), occupied_desktop, f"page {screen} row 4 col {col} must stay clear above hotseat")
-        self.assertEqual(
-            set(widgets.keys()),
+            widgets,
             {
-                "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider",
-                "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider",
-                "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider",
-                "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider": (0, 0, 0, 5, 1),
+                "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider": (0, 0, 1, 5, 1),
+                "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider": (0, 0, 2, 5, 1),
+                "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider": (1, 0, 0, 5, 1),
             },
+        )
+        self.assertEqual(
+            occupied_desktop,
+            {(screen, col, row) for screen, height in [(0, 5), (1, 2)]
+             for col in range(cols) for row in range(height)} - {(0, 4, 4)},
         )
 
         overlay_config = ET.fromstring(
             (AOSP_ROOT / "launcher3" / "overlay" / "res" / "values" / "config.xml").read_text()
         )
+        self.assertEqual(overlay_config.findtext("string[@name='derived_app_name']"), "Alpha Home")
         overlay_bools = {node.attrib["name"]: (node.text or "").strip() for node in overlay_config.findall("bool")}
         self.assertEqual(overlay_bools.get("config_alpha_qsb_ask_bar"), "false")
         filtered_items = [

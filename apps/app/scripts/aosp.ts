@@ -3020,14 +3020,12 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         if (stageBrandingDirectory(output, withNativeUi)) {
           stagedDirs.push("branding");
         }
-        if (checked.modules.launcher3.enabled && existsSync(place(SUITE_LAUNCHER3_DIR))) {
+        if (checked.modules.launcher3.enabled) {
           copyDirectoryTreeClean(place(SUITE_LAUNCHER3_DIR), join(output, "launcher3"));
           if (withNativeUi) {
             const partnerLayoutPath = join(output, "launcher3/partner/res/xml/partner_default_layout.xml");
-            if (existsSync(partnerLayoutPath)) {
-              const baseLayout = readFileSync(partnerLayoutPath, "utf8");
-              writeFileSync(partnerLayoutPath, renderNativePartnerDefaultLayout(baseLayout));
-            }
+            const baseLayout = readFileSync(partnerLayoutPath, "utf8");
+            writeFileSync(partnerLayoutPath, renderNativePartnerDefaultLayout(baseLayout));
           }
           stagedDirs.push("launcher3");
         }
