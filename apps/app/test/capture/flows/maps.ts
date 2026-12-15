@@ -466,13 +466,14 @@ export const maps: AreaFlows = {
         await shot("the share panel");
         await press("back");
         await button(page, "Save").click();
-        await page.getByText("Place saved on this device.").waitFor();
+        await page.getByRole("region", { name: "Place details" }).getByRole("button", { name: "Remove from saved", exact: true, pressed: true }).waitFor();
         await shot("place saved");
         await button(page, "Close place").click();
         await press("back");
-        await page.waitForTimeout(800);
+        const chip = page.getByRole("navigation", { name: "Saved places" }).getByRole("button", { name: "Harbour Cafe", exact: true });
+        await chip.waitFor();
         await shot("the saved place as a chip on the map");
-        await listed(page, "Harbour Cafe").click();
+        await chip.click();
         await shot("the saved place opened from its chip");
         await button(page, "Rename place").click();
         await page.locator('input[aria-label="Place name"]').fill("Morning coffee");

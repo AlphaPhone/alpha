@@ -802,12 +802,10 @@ pure def stepThePreviousListIsTakenOnlyByAnUnusedList(before: Maps, via: str, af
 
 ### A saved list that cannot be read is never written over, and a change is told only once it reads back
 
-The owner reads "Saved places could not be read. Existing data has not been
-replaced." and saves nothing. Saving says "Place saved on this device.",
-renaming "Saved place renamed.", removing "Place removed from saved.", and a
-write that did not read back as written "Saved places could not be
-changed."; a full list says "Saved places are full. Remove one before adding
-another."
+If the saved list is unreadable the owner sees "Couldn't load saved places"
+and no write replaces it. Saving says "Saved", renaming "Renamed" and
+removing "Removed". A write that did not read back as written says
+"Couldn't update saved". A full list says "Saved places full".
 
 ```quint
 pure def canSavedUnreadable(m: Maps): bool = m.saved == List() and m.keepable
