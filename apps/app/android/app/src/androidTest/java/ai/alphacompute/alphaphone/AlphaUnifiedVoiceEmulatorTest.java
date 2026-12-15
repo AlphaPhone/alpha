@@ -4,7 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
@@ -21,6 +20,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -28,9 +29,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
-import org.junit.AfterClass;
 import org.junit.Before;
-import org.junit.BeforeClass;
 import org.junit.Test;
 
 /**
@@ -40,50 +39,37 @@ import org.junit.Test;
  */
 public final class AlphaUnifiedVoiceEmulatorTest {
  private static final String TAG = "AlphaVoiceEmulatorTest";
- private static MainActivity launcher;
+ private AlphaDebugVoiceActivity activity;
  private AlphaUnifiedVoiceBridge bridge;
  private ServerSocket server;
  private Thread serverThread;
+ private final ExecutorService workers = Executors.newFixedThreadPool(4);
+ private final List<Socket> clients = new CopyOnWriteArrayList<>();
 
- // With no foreground service, Android 15 grants audio focus only to the app on top.
- @BeforeClass public static void openLauncher() {
+ @Before public void setUp() throws InterruptedException {
   assertTrue("Expected test to run on an Android emulator", AlphaVoiceEmulator.isEmulator());
-  var instrumentation = InstrumentationRegistry.getInstrumentation();
-  var home = new ComponentName(instrumentation.getTargetContext(), MainActivity.class);
-  launcher = (MainActivity) instrumentation.startActivitySync(
-   Intent.makeMainActivity(home).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-  instrumentation.waitForIdleSync();
-  assertTrue("Expected the launcher to resume before starting voice", launcher.isResumedActive());
- }
-
- @AfterClass public static void closeLauncher() {
-  if (launcher == null) return;
-  var instrumentation = InstrumentationRegistry.getInstrumentation();
-  instrumentation.runOnMainSync(launcher::finish);
-  instrumentation.waitForIdleSync();
-  launcher = null;
- }
-
- @Before public void setUp() {
   AlphaDebugAudioFeed.shared().clear();
+  var instrumentation = InstrumentationRegistry.getInstrumentation();
+  var intent = new Intent(instrumentation.getTargetContext(), AlphaDebugVoiceActivity.class);
+  activity = (AlphaDebugVoiceActivity) instrumentation.startActivitySync(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  assertTrue("Voice test window did not gain focus", activity.awaitForeground());
  }
 
- @After public void tearDown() {
-  AlphaDebugAudioFeed.shared().clear();
-  if (bridge != null) {
-   bridge.destroy();
-   bridge = null;
-  }
-  if (server != null) {
+ @After public void tearDown() throws Exception {
+  try {
+   if (bridge != null) bridge.destroy();
+  } finally {
    try {
-    server.close();
-   } catch (IOException ignored) {
+    if (server != null) server.close();
+    if (serverThread != null) serverThread.join(2_000);
+    workers.shutdownNow();
+    for (Socket client : clients) client.close();
+    assertTrue("Loopback listener did not stop", serverThread == null || !serverThread.isAlive());
+    assertTrue("Loopback workers did not stop", workers.awaitTermination(2, TimeUnit.SECONDS));
+   } finally {
+    AlphaDebugAudioFeed.shared().clear();
+    if (activity != null) InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finishAndRemoveTask);
    }
-   server = null;
-  }
-  if (serverThread != null) {
-   serverThread.interrupt();
-   serverThread = null;
   }
  }
 
@@ -112,7 +98,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   List<JSONObject> events = new CopyOnWriteArrayList<>();
   CountDownLatch turnDoneLatch = new CountDownLatch(1);
   CountDownLatch speechCapturedLatch = new CountDownLatch(1);
-  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(launcher, origin, events, turnDoneLatch, null, null, speechCapturedLatch));
+  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(activity, origin, events, turnDoneLatch, null, null, speechCapturedLatch));
 
   long startBeginMs = SystemClock.elapsedRealtime();
   AlphaUnifiedVoiceBridge.StartResult started = bridge.start(
@@ -126,11 +112,11 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   assertEquals(16_000, started.sampleRate);
 
   Intent inject = new Intent(AlphaDebugVoiceReceiver.ACTION_DEBUG_INJECT_VOICE_PCM)
-   .setPackage(launcher.getPackageName())
+   .setPackage(activity.getPackageName())
    .putExtra("mode", "speech")
    .putExtra("durationMs", 256)
    .putExtra("amplitude", 0.35f);
-  launcher.sendBroadcast(inject);
+  activity.sendBroadcast(inject);
 
   assertTrue("Expected capture loop to ingest injected broadcast audio", speechCapturedLatch.await(8, TimeUnit.SECONDS));
   bridge.setMuted("emu-sess-1", true);
@@ -155,6 +141,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   assertTrue(audioStartIndex > llmIndex);
   assertTrue(audioEndIndex > audioStartIndex);
   assertTrue(turnDoneIndex > audioEndIndex);
+  assertTrue(activity.foreground());
  }
 
  // spec/app/voice/index.md, "Story: Mute, interrupt and stop"
@@ -196,7 +183,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   });
 
   List<JSONObject> events = new CopyOnWriteArrayList<>();
-  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(launcher, origin, events, null, playbackStarted, bargeInSeen, null));
+  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(activity, origin, events, null, playbackStarted, bargeInSeen, null));
 
   AlphaUnifiedVoiceBridge.StartResult started = bridge.start(
    new AlphaUnifiedVoiceBridge.StartConfig("emu-sess-barge", "staging", "cred-1", "voice-a", false, true, false)
@@ -208,12 +195,12 @@ public final class AlphaUnifiedVoiceEmulatorTest {
 
   long injectAtMs = SystemClock.elapsedRealtime();
   Intent inject = new Intent(AlphaDebugVoiceReceiver.ACTION_DEBUG_INJECT_VOICE_PCM)
-   .setPackage(launcher.getPackageName())
+   .setPackage(activity.getPackageName())
    .putExtra("mode", "speech")
    .putExtra("durationMs", 450)
    .putExtra("amplitude", 0.65f)
    .putExtra("transcript", "wait what time is it");
-  launcher.sendBroadcast(inject);
+  activity.sendBroadcast(inject);
 
   assertTrue("Expected live voice-onset barge-in during AudioTrack playback", bargeInSeen.await(8, TimeUnit.SECONDS));
   long bargeLatencyMs = SystemClock.elapsedRealtime() - injectAtMs;
@@ -231,6 +218,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   byte[] preRoll = Base64.getDecoder().decode(followUpBody.get().getJSONObject("audio").getString("pcm16Base64"));
   Log.i(TAG, "bargeInPreRollBytes=" + preRoll.length);
   assertTrue("Expected non-empty barge-in pre-roll PCM16 retained for follow-up turn", preRoll.length >= AlphaUnifiedVoiceWire.PCM_FRAME_BYTES);
+  assertTrue(activity.foreground());
  }
 
  private static int firstEventIndex(List<JSONObject> events, String type) {
@@ -245,15 +233,20 @@ public final class AlphaUnifiedVoiceEmulatorTest {
  }
 
  private String startLoopbackServer(LoopbackHandler handler) throws IOException {
-  server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
-  int port = server.getLocalPort();
+  final ServerSocket listener = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+  server = listener;
   serverThread = new Thread(() -> {
-   while (!server.isClosed()) {
+   while (!listener.isClosed()) {
     try {
-     Socket socket = server.accept();
-     Thread worker = new Thread(() -> serveConnection(socket, handler), "emu-voice-http");
-     worker.setDaemon(true);
-     worker.start();
+     Socket socket = listener.accept();
+     clients.add(socket);
+     workers.execute(() -> {
+      try {
+       serveConnection(socket, handler);
+      } finally {
+       clients.remove(socket);
+      }
+     });
     } catch (IOException closed) {
      break;
     }
@@ -261,7 +254,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   }, "emu-voice-accept");
   serverThread.setDaemon(true);
   serverThread.start();
-  return "http://localhost:" + port;
+  return "http://127.0.0.1:" + listener.getLocalPort();
  }
 
  private static void serveConnection(Socket socket, LoopbackHandler handler) {
@@ -317,7 +310,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
  }
 
  private static final class EmulatorHost implements AlphaUnifiedVoiceBridge.Host {
-  private final MainActivity activity;
+  private final AlphaDebugVoiceActivity activity;
   private final String origin;
   private final List<JSONObject> events;
   private final CountDownLatch turnDoneLatch;
@@ -327,7 +320,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   private final AtomicLong epoch = new AtomicLong(1L);
 
   EmulatorHost(
-   MainActivity activity,
+   AlphaDebugVoiceActivity activity,
    String origin,
    List<JSONObject> events,
    CountDownLatch turnDoneLatch,
@@ -359,7 +352,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
 
   @Override public boolean sensitiveSurfaceActive() { return false; }
 
-  @Override public boolean foreground() { return activity.isResumedActive(); }
+  @Override public boolean foreground() { return activity.foreground(); }
 
   @Override public void emit(String eventName, JSONObject payload) {
    events.add(payload);

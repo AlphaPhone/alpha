@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <application>
+  <activity android:name=".AlphaDebugVoiceActivity" android:exported="false"
+    android:excludeFromRecents="true" android:taskAffinity=""
+    android:theme="@android:style/Theme.Material.NoActionBar" />
   <receiver android:name=".AlphaDebugVoiceReceiver" android:exported="false">
    <intent-filter><action android:name="ai.alphacompute.alphaphone.DEBUG_INJECT_VOICE_PCM" /></intent-filter>
   </receiver>
