@@ -20,6 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -358,10 +359,12 @@ public final class SignalClientEngine {
         private final Object enrichmentLock = new Object();
         private volatile SignalDeviceSync deviceSync = new SignalDeviceSync();
         private final AtomicBoolean coldEmptySyncScheduled = new AtomicBoolean(false);
-        private final AtomicBoolean enrichmentPassQueued = new AtomicBoolean(false);
+        // The single-thread executor runs one pass at a time. Track the newest pass under enrichmentLock.
+        private enum EnrichmentPass { IDLE, QUEUED, RUNNING }
+        private EnrichmentPass enrichmentPass = EnrichmentPass.IDLE;
         private final Map<String, Long> profileCooldownUntilMs = new LinkedHashMap<>();
         private final Map<String, Long> groupCooldownUntilMs = new LinkedHashMap<>();
-        private long lastStorageSyncMs;
+        private StorageRefresh storageRefresh = new StorageRefresh();
         private long lastKeysRequestMs;
         private long cachedGroupCredRedemptionTime;
         private byte[] cachedGroupCredBytes;
@@ -1211,6 +1214,7 @@ public final class SignalClientEngine {
                 if (groupsBlob != null) scheduler.execute(() -> ingestSyncedGroupsBlobQuietly(acct, groupsBlob));
             }
 
+            boolean refreshStorage = decoded.fetchLatestType() == SignalProtoWire.FETCH_LATEST_STORAGE_MANIFEST;
             if (decoded.syncKeys() != null) {
                 SignalProtoWire.SyncKeys keys = decoded.syncKeys();
                 String derivedStorageKey = deriveStorageKeyBase64(
@@ -1219,15 +1223,10 @@ public final class SignalClientEngine {
                     keys.storageServiceKey()
                 );
                 if (derivedStorageKey != null && store.updateAccountStorageState(acct, derivedStorageKey, null)) {
-                    SignalEncryptedStore.AccountState updatedAcct = store.account();
-                    if (updatedAcct != null) scheduleEnrichmentPass(updatedAcct, true);
+                    refreshStorage = true;
                 }
             }
-
-            if (decoded.fetchLatestType() == SignalProtoWire.FETCH_LATEST_STORAGE_MANIFEST) {
-                SignalEncryptedStore.AccountState currentAcct = store.account();
-                if (currentAcct != null) scheduleEnrichmentPass(currentAcct, true);
-            }
+            if (refreshStorage) scheduleEnrichmentPass(acct, true);
 
             if (decoded.syncSentMessage() != null) {
                 SignalProtoWire.SyncSentMessage sent = decoded.syncSentMessage();
@@ -2734,12 +2733,12 @@ public final class SignalClientEngine {
             synchronized (enrichmentLock) {
                 profileCooldownUntilMs.clear();
                 groupCooldownUntilMs.clear();
-                lastStorageSyncMs = 0L;
+                storageRefresh = new StorageRefresh();
                 lastKeysRequestMs = 0L;
                 cachedGroupCredRedemptionTime = 0L;
                 cachedGroupCredBytes = null;
                 cachedGroupCredFetchedAtMs = 0L;
-                enrichmentPassQueued.set(false);
+                enrichmentPass = EnrichmentPass.IDLE;
             }
         }
 
@@ -2785,19 +2784,61 @@ public final class SignalClientEngine {
             return false;
         }
 
+        /** Per-link storage demand survives a lost connection until an authenticated read can start. */
+        static final class StorageRefresh {
+            enum Read { SKIP, INCREMENTAL, FULL }
+            private boolean pending;
+            private long nextCheckMs;
+
+            void request() {
+                pending = true;
+            }
+
+            boolean due(long now) {
+                return pending || now >= nextCheckMs;
+            }
+
+            Read begin(boolean connected, long now) {
+                if (!connected || !due(now)) return Read.SKIP;
+                Read read = pending ? Read.FULL : Read.INCREMENTAL;
+                pending = false;
+                nextCheckMs = now + STORAGE_SYNC_COOLDOWN_MS;
+                return read;
+            }
+        }
+
         private void scheduleEnrichmentPass(SignalEncryptedStore.AccountState acct, boolean forceStorage) {
-            if (acct == null || !acct.isLinked() || !canEnrichProfiles()) return;
-            if (!enrichmentPassQueued.compareAndSet(false, true)) return;
+            SignalDeviceSync gate = deviceSync;
+            if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(acct)) return;
+            synchronized (enrichmentLock) {
+                if (gate != deviceSync || unlinking) return;
+                if (forceStorage) storageRefresh.request();
+                EnrichmentPass previous = enrichmentPass;
+                if (!canEnrichProfiles() || previous == EnrichmentPass.QUEUED) return;
+                if (previous == EnrichmentPass.RUNNING && !storageRefresh.pending) return;
+                // An active pass may already have read the manifest. Queue one successor for new keys or edits.
+                enrichmentPass = EnrichmentPass.QUEUED;
+                try {
+                    enrichmentExecutor.execute(() -> executeEnrichmentPass(gate, acct));
+                } catch (RejectedExecutionException rejected) {
+                    enrichmentPass = previous;
+                }
+            }
+        }
+
+        private void executeEnrichmentPass(SignalDeviceSync gate, SignalEncryptedStore.AccountState acct) {
+            synchronized (enrichmentLock) {
+                if (gate != deviceSync) return;
+                enrichmentPass = EnrichmentPass.RUNNING;
+            }
             try {
-                enrichmentExecutor.execute(() -> {
-                    try {
-                        runEnrichmentPassQuietly(acct, forceStorage);
-                    } finally {
-                        enrichmentPassQueued.set(false);
+                runEnrichmentPassQuietly(gate, acct);
+            } finally {
+                synchronized (enrichmentLock) {
+                    if (gate == deviceSync && enrichmentPass == EnrichmentPass.RUNNING) {
+                        enrichmentPass = EnrichmentPass.IDLE;
                     }
-                });
-            } catch (RuntimeException rejected) {
-                enrichmentPassQueued.set(false);
+                }
             }
         }
 
@@ -2856,17 +2897,17 @@ public final class SignalClientEngine {
             enrichmentExecutor.submit(() -> {}).get(timeoutMs, TimeUnit.MILLISECONDS);
         }
 
-        private void runEnrichmentPassQuietly(SignalEncryptedStore.AccountState expected, boolean forceStorage) {
+        private void runEnrichmentPassQuietly(SignalDeviceSync gate, SignalEncryptedStore.AccountState expected) {
             try {
-                if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return;
+                if (gate != deviceSync || unlinking || scheduler.isShutdown()) return;
                 SignalEncryptedStore.AccountState current = store.account();
-                if (current == null || !current.isLinked()) return;
+                if (current == null || !store.matchesLinkedDevice(expected)) return;
 
                 if (authConnection != null && websocketConnected) {
                     if (current.storageKeyBase64() == null || current.storageKeyBase64().isBlank()) {
                         requestSyncKeysIfMissingQuietly(current);
                     } else {
-                        syncStorageOverAuthConnectionQuietly(current, forceStorage);
+                        syncStorageOverAuthConnectionQuietly(gate, current);
                     }
                     refreshGroupsV2BatchOverAuthConnectionQuietly(current);
                 }
@@ -2897,18 +2938,23 @@ public final class SignalClientEngine {
             );
         }
 
-        private void syncStorageOverAuthConnectionQuietly(SignalEncryptedStore.AccountState acct, boolean force) {
+        private void syncStorageOverAuthConnectionQuietly(SignalDeviceSync gate, SignalEncryptedStore.AccountState acct) {
             AuthenticatedChatConnection conn = authConnection;
             if (conn == null || !websocketConnected || unlinking || scheduler.isShutdown()) return;
-            long now = System.currentTimeMillis();
             synchronized (enrichmentLock) {
-                if (!force && now - lastStorageSyncMs < STORAGE_SYNC_COOLDOWN_MS) return;
-                lastStorageSyncMs = now;
+                if (gate != deviceSync || !storageRefresh.due(System.currentTimeMillis())) return;
             }
             try {
                 String authHeader = requestStorageAuthHeader(conn);
                 if (authHeader == null) return;
-                syncStorageServiceNow(acct, authHeader, force);
+                StorageRefresh.Read read;
+                synchronized (enrichmentLock) {
+                    if (gate != deviceSync || unlinking || scheduler.isShutdown()) return;
+                    read = storageRefresh.begin(conn == authConnection && websocketConnected, System.currentTimeMillis());
+                }
+                if (read != StorageRefresh.Read.SKIP) {
+                    syncStorageServiceNow(acct, authHeader, read == StorageRefresh.Read.FULL);
+                }
             } catch (Exception failed) {
                 Log.w(TAG, "Signal Storage Service sync skipped: " + failed.getClass().getSimpleName());
             }

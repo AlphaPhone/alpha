@@ -816,10 +816,12 @@ sys.exit(2)
       put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha, suiteChecksums, suiteManifestSha256 });
       put("sign-receipt.json", { ...signed, launcherSha256: headlessCoreSha, suiteChecksumsSha256, suiteManifestSha256 });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
+      const { signerSha256 } = parseJsonObject(fs.readFileSync(path.join(templateRoot, "apps/app/aosp/signing/release-signer.json"), "utf8"));
+      expect(signerSha256).toMatch(/^[0-9a-f]{64}$/);
       put("suite-receipt.json", {
         schema: "alpha-pixel-suite/v1", run: "48099492775", attempt: "1", sourceSha: pixel,
         versionCode: "1009", headlessCoreApk: "alpha-core-headless-release.apk",
-        signerSha256: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/signing/release-signer.json"), "utf8")).signerSha256,
+        signerSha256,
         headlessCoreSha256: headlessCoreSha, apkCount: 22, suiteChecksumsSha256,
       });
       expect((await execute("--check")).code).toBe(0);
