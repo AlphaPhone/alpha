@@ -822,4 +822,50 @@ public final class AlphaHeadlessOgParityActionsTest {
             )
         );
     }
+
+    @Test public void reviewedPathOpenAwayFromFilesShowsNoticeRefreshesAndNeverBlackholesRetry() throws Exception {
+        var exec = new ParityExecutor();
+        var client = newClient(exec, true);
+        var recorded = new ArrayList<RecordedRpc>();
+        var op = new JSONObject().put("type", "files_open").put("path", "alpha_qa_demo.txt");
+        var requests = new JSONArray().put(proposal("prop-d34-open", op));
+        var events = new ArrayList<String>();
+        var turn = filesTurn(requests, "current-user-message", () -> true, id -> events.add("dismiss"));
+        exec.allowFiles = false;
+        var outcome = client.pollAndReviewPendingProposals(createRpc(recorded, requests), 1L,
+            (id, kind, title, detail, approve, cancel, choose) -> {
+                events.add(kind);
+                if (!approve.isBlank()) choose.accept(true);
+            }, turn).get(0);
+        assertEquals(List.of(AlphaHeadlessDeviceActionClient.FILES_NOTICE), events);
+        assertFalse(outcome.isDone());
+        exec.allowFiles = true;
+        client.onFilesListing();
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, outcome.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of(AlphaHeadlessDeviceActionClient.FILES_NOTICE, "dismiss",
+            AlphaHeadlessDeviceActionClient.TRACKED_REVIEW_KIND), events);
+        assertEquals(List.of("files_open:alpha_qa_demo.txt:null"), exec.calls);
+
+        // Shown-position opens away from Files must NOT show a waiting notice (spec/app/files/index.md),
+        // and returning UNAVAILABLE must NOT permanently trap the proposal id in handledProposalIds.
+        var shownOp = new JSONObject().put("type", "files_open").put("shown", 1);
+        var shownRequests = new JSONArray().put(proposal("prop-d34-shown", shownOp));
+        var shownEvents = new ArrayList<String>();
+        exec.allowFiles = false;
+        var first = client.pollAndReviewPendingProposals(createRpc(recorded, shownRequests), 1L,
+            (id, kind, title, detail, approve, cancel, choose) -> shownEvents.add(kind),
+            filesTurn(shownRequests)).get(0);
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNAVAILABLE, first.get(5, TimeUnit.SECONDS));
+        assertTrue(shownEvents.isEmpty());
+        exec.allowFiles = true;
+        var retry = client.pollAndReviewPendingProposals(createRpc(recorded, shownRequests), 1L,
+            (id, kind, title, detail, approve, cancel, choose) -> {
+                shownEvents.add(kind);
+                choose.accept(true);
+            }, filesTurn(shownRequests));
+        assertEquals(1, retry.size());
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, retry.get(0).get(5, TimeUnit.SECONDS));
+        assertEquals(List.of(AlphaHeadlessDeviceActionClient.TRACKED_REVIEW_KIND), shownEvents);
+        assertTrue(exec.calls.contains("files_open:null:1"));
+    }
 }

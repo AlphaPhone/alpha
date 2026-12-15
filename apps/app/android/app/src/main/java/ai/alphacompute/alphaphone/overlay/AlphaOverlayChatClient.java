@@ -17,6 +17,7 @@ import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaBrowserPageReply;
+import ai.alphacompute.ipc.IAlphaFilesActionSource;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
@@ -32,6 +33,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
@@ -311,6 +313,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         default void dismissTrackedProposalReview(String reviewId) {}
         default BooleanSupplier readVisit() { return () -> true; }
+        default BooleanSupplier filesDirectVisit() { return readVisit(); }
         default void onReadReply(String text, BooleanSupplier current) {}
     }
 
@@ -2966,7 +2969,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private void configureDeviceTurn(StreamedReply reply, JSONObject metadata, Map<String, Object> headers,
+    void configureDeviceTurn(StreamedReply reply, JSONObject metadata, Map<String, Object> headers,
         ScreenSnapshot source, BooleanSupplier visit, boolean spoken, boolean sensitive, boolean plainRequest) throws JSONException {
         var fallback = AlphaFilesReply.negotiate(metadata, headers, sensitive, false, false);
         if (sensitive) return;
@@ -2988,11 +2991,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 () -> lifetime.getAsBoolean() && listener.isSeeScreenEnabled(), source, tabMode, reply.prompt);
         }
         if (fallback == AlphaFilesReply.Mode.NONE) return;
-        boolean local = source != null && "ai.alphacompute.native.files".equals(source.packageName);
-        BooleanSupplier direct = () -> plainRequest && source != null && visit.getAsBoolean() && lifetime.getAsBoolean()
+        IAlphaFilesActionSource initialFiles = AlphaContextRegistryService.currentFilesSource();
+        boolean sourceMatchesFiles = source == null || source.packageName == null || source.packageName.isEmpty()
+            || "ai.alphacompute.native.files".equals(source.packageName);
+        boolean local = (source != null && "ai.alphacompute.native.files".equals(source.packageName))
+            || (initialFiles != null && sourceMatchesFiles);
+        IBinder filesBinder = local && initialFiles != null ? initialFiles.asBinder() : null;
+        BooleanSupplier filesVisit = local ? listener.filesDirectVisit() : visit;
+        BooleanSupplier direct = () -> plainRequest && lifetime.getAsBoolean()
             && !isScreenProtectedOrBlocked(source)
-            && (local ? AlphaContextRegistryService.currentFilesSource() != null
-                : exactNamedWindow(source, peekNamedWindow()) && (source.prepared == null || source.prepared.isCurrent()));
+            && (local
+                ? filesBinder != null && filesVisit.getAsBoolean() && sameLiveFilesSource(filesBinder)
+                : source != null && visit.getAsBoolean()
+                    && exactNamedWindow(source, peekNamedWindow()) && (source.prepared == null || source.prepared.isCurrent()));
         boolean eligible = !askBeforeActingSupplier.getAsBoolean() && direct.getAsBoolean();
         var mode = AlphaFilesReply.negotiate(metadata, headers, false, spoken, eligible);
         if (local && (mode == AlphaFilesReply.Mode.TYPED || mode == AlphaFilesReply.Mode.SPOKEN)) {
@@ -3001,6 +3012,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         reply.filesMode = mode;
         reply.filesSource = direct;
+    }
+
+    private static boolean sameLiveFilesSource(IBinder expected) {
+        if (expected == null || !expected.isBinderAlive()) return false;
+        IAlphaFilesActionSource current = AlphaContextRegistryService.currentFilesSource();
+        return current != null && expected.equals(current.asBinder());
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

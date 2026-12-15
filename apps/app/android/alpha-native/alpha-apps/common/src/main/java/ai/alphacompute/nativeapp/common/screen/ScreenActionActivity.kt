@@ -60,7 +60,12 @@ internal class TopResumedContext(
         return { origin != null && !origin.secure && origin === visit && authorized() }
     }
 
-    fun publish(from: Visit, publisher: AlphaContextPublisher, snapshot: ForegroundContextSnapshot?) {
+    fun publish(
+        from: Visit,
+        publisher: AlphaContextPublisher,
+        snapshot: ForegroundContextSnapshot?,
+        force: Boolean = false,
+    ) {
         windowChanged()
         if (from !== visit || (from.secure && snapshot?.sensitive == false)) return
         if (publisher !== published) release()
@@ -68,7 +73,7 @@ internal class TopResumedContext(
             published?.clear()
         } else {
             published = publisher
-            publisher.publish(snapshot, from.topSinceNanos)
+            publisher.publish(snapshot, from.topSinceNanos, force)
         }
     }
 
@@ -92,9 +97,13 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     protected open fun screenDescription(state: State): Bundle? = null
     protected open fun onAppBarForegroundChanged(topResumed: Boolean) = Unit
 
-    protected fun reportScreenContext(publisher: AlphaContextPublisher, snapshot: ForegroundContextSnapshot) {
+    protected fun reportScreenContext(
+        publisher: AlphaContextPublisher,
+        snapshot: ForegroundContextSnapshot,
+        force: Boolean = false,
+    ) {
         val visit = screenContext.visit ?: return
-        screenContext.publish(visit, publisher, snapshot)
+        screenContext.publish(visit, publisher, snapshot, force)
     }
 
     @Composable

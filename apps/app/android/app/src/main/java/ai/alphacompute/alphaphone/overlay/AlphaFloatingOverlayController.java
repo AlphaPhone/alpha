@@ -3761,6 +3761,17 @@ public final class AlphaFloatingOverlayController implements
         return () -> presentation != null && presentation == sheetPresentation && generation == interactionGeneration.get();
     }
 
+    @Override public BooleanSupplier filesDirectVisit() {
+        long generation = interactionGeneration.get();
+        Object presentation = sheetPresentation;
+        long visit = brokerForegroundVisit.get();
+        return () -> presentation != null && presentation == sheetPresentation
+            && generation == interactionGeneration.get()
+            && brokerForegroundVisit.get() == visit
+            && mode == Mode.SHEET
+            && !keyguardHidden && !isSensitiveHidden() && !protectedForeground && !isDeviceLocked();
+    }
+
     // A reviewed read answers after onAssistantDone has already retired the streaming bubble.
     @Override public void onReadReply(String text, BooleanSupplier current) {
         mainHandler.post(() -> {

@@ -1796,4 +1796,41 @@ class FilesLogicTest {
         assertFalse(filter.matches(store.uiState.value))
         assertNull(store.uiState.value.kindFilter)
     }
+
+    @Test
+    fun resolveFilesActionOwnerAwaitsInitialSessionWithinDeadlineAndFailsClosedOnTimeout() = runTest {
+        val expected = owner(epoch = 7)
+        var awaitCalls = 0
+        assertEquals(expected, resolveFilesActionOwner({ expected }, { awaitCalls++; null }, remainingMs = 500L))
+        assertEquals(0, awaitCalls)
+
+        assertEquals(
+            expected,
+            resolveFilesActionOwner(
+                current = { null },
+                awaitOwner = {
+                    awaitCalls++
+                    delay(50L)
+                    expected
+                },
+                remainingMs = 500L,
+            ),
+        )
+        assertEquals(1, awaitCalls)
+
+        assertNull(resolveFilesActionOwner({ null }, { awaitCalls++; expected }, remainingMs = 0L))
+        assertNull(resolveFilesActionOwner({ null }, { awaitCalls++; expected }, remainingMs = 5_001L))
+        assertEquals(1, awaitCalls)
+
+        assertNull(
+            resolveFilesActionOwner(
+                current = { null },
+                awaitOwner = {
+                    delay(1_000L)
+                    expected
+                },
+                remainingMs = 100L,
+            ),
+        )
+    }
 }

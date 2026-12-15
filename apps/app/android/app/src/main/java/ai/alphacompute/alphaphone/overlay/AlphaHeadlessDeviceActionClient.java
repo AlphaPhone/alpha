@@ -3187,17 +3187,24 @@ public final class AlphaHeadlessDeviceActionClient {
             (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
                 && (!systemControl || directlyRequestedSystemControl(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
+            handledProposalIds.remove(proposal.id());
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }
         BoundAction prepared = tab != null ? tabs.bind().apply(tab) : !files ? null : direct && turn.frame() != null
             ? turn.frame().prepareBound(op) : actionExecutor.prepareFiles(op, state.servingEpoch(), !direct);
         AtomicBoolean answered = new AtomicBoolean();
-        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (!live.getAsBoolean()) {
+            handledProposalIds.remove(proposal.id());
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        }
         if (tab != null && (prepared == null || !prepared.current())) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
         }
         if (files && prepared == null) {
-            if (refreshed || !(op instanceof FilesFolderCreateOperation)) {
+            boolean waitForFiles = op instanceof FilesFolderCreateOperation
+                || (!direct && op instanceof FilesOpenOperation open && open.path() != null && open.shown() == null);
+            if (refreshed || !waitForFiles) {
+                handledProposalIds.remove(proposal.id());
                 return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
             }
             String reviewId = reviewIdForProposal(proposal.id());
@@ -3206,6 +3213,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 if (!answered.compareAndSet(false, true)) return;
                 turn.dismiss().accept(reviewId);
                 if (!valid) {
+                    handledProposalIds.remove(proposal.id());
                     settled.complete(ExecutionOutcome.UNREVIEWED);
                     return;
                 }
