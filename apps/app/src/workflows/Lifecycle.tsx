@@ -56,7 +56,7 @@ export function LifecyclePower({ runtime, row, owner, title, unfinished, interru
 
 /** The review of a change under the workflow's title: what it does, then confirm or cancel. */
 export function LifecycleReview({ runtime, row, owner, unfinished }: Pick<LifecycleProps, "runtime" | "row" | "owner" | "unfinished">) {
-  const { state, send, snapshot } = useLifecycle({ runtime, row, owner });
+  const { model, state, send, snapshot } = useLifecycle({ runtime, row, owner });
   if (state === undefined || !state.review.showing) return null;
   const reviewNameText = state.proposed === "Rename" && snapshot.edit?.row === row ? snapshot.edit.name : "";
   const confirmation: Event = state.change.offered ? { type: "confirmResend" } : { type: "confirmChange", unfinished };
@@ -68,8 +68,8 @@ export function LifecycleReview({ runtime, row, owner, unfinished }: Pick<Lifecy
           : reviewCopy(state.proposed, state.unknownShown, reviewNameText)}
       </p>
       <div className="mt-3.5 flex flex-wrap gap-2">
-        <button type="button" onClick={() => send(confirmation)}
-          className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4 py-2.5 font-semibold text-primary-foreground")}>
+        <button type="button" disabled={!model.can(confirmation)} onClick={() => send(confirmation)}
+          className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4 py-2.5 font-semibold text-primary-foreground disabled:opacity-50")}>
           {state.change.offered ? "Send again" : labels[state.proposed]}
         </button>
         <button type="button" onClick={() => send({ type: "cancelReview" })}
