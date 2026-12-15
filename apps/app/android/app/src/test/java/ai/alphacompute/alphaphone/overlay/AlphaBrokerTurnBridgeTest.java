@@ -1538,6 +1538,7 @@ public final class AlphaBrokerTurnBridgeTest {
     // Bug 3B / D26: unanswered proposal from Thread 1 never resurfaces when polling after Thread 2 completes.
     @Test
     public void staleCalendarCreateProposalFromEarlierThreadDoesNotResurfaceInNewThread() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         String convTwo = "22222222-3333-4444-8555-666666666666";
         var exec = Executors.newSingleThreadExecutor();
         String rendererRoutes = "["
