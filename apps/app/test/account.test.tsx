@@ -1331,8 +1331,9 @@ describe("Account", () => {
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.tier === "Plus");
     await openAccountTab(alpha, "Billing");
     await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-    const standing = () => document.querySelector('[role="tabpanel"] [role="status"]')?.textContent;
-    const paymentWarnings = () => document.querySelector('[role="tabpanel"]')?.textContent?.match(/Payment due/gu) ?? [];
+    const billingPanel = () => document.querySelector('[role="tabpanel"][data-state="active"]');
+    const standing = () => billingPanel()?.querySelector('[role="status"]')?.textContent;
+    const paymentWarnings = () => billingPanel()?.textContent?.match(/Payment due/gu) ?? [];
     expect(standing()).toBe("Payment due");
     expect(paymentWarnings()).toHaveLength(1);
     expect(button("Manage billing")).toBeDefined();
