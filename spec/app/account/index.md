@@ -148,6 +148,11 @@ The owner must still be looking at Account on an unlocked phone. Core
 checks the same sign-in or signed-out device visit and the current hold
 again before accepting the request once. Refreshing, reconnecting,
 returning from sign-in and opening the launcher cannot lift a Stop.
+When Android delivers a delayed or repeated Cloud service command
+after a switch to Local, Core checks the current owner and holds
+again. This automatic handoff cannot replace a live launch, lift
+a Stop or reset exhausted retries for that owner. A Stop that arrives
+during the handoff either prevents the launch or retires it.
 If the local agent exhausts its retries before connecting, Account offers
 Start again. A running device agent is shown separately from cloud sign-in.
 
@@ -159,6 +164,15 @@ pure def gaveUp(s: Resident): bool =
     or (s.tries >= maxTries and (s.why == StartFailed or s.why == FoundDead))
 
 pure def ownerIsAsked(s: Resident): bool = s.phase == Down and not(held(s)) and gaveUp(s)
+
+pure def acceptsLocalHandoff(currentOwner: bool, unlocked: bool, blocked: bool, active: bool, exhausted: bool): bool =
+  currentOwner and unlocked and not(blocked) and not(active) and not(exhausted)
+
+pure def lawAServiceWakeCannotReplaceOrRearm(currentOwner: bool, unlocked: bool, blocked: bool, active: bool, exhausted: bool): bool =
+  (active or exhausted or blocked) implies not(acceptsLocalHandoff(currentOwner, unlocked, blocked, active, exhausted))
+
+pure def lawAServiceWakeNeedsTheCurrentOwner(currentOwner: bool, unlocked: bool): bool =
+  acceptsLocalHandoff(currentOwner, unlocked, false, false, false) iff (currentOwner and unlocked)
 
 pure def canStart(s: Resident, origin: O::Origin): bool = ownerIsAsked(s) and O::acts(origin)
 

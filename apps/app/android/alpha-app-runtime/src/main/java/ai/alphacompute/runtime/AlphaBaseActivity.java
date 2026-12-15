@@ -159,7 +159,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         registerPlugin(RemotePasswordsPlugin.class);
         registerPlugin(RemoteActionJournalPlugin.class);
         registerPlugin(RemoteConnectionPlugin.class);
-        registerPlugin(RemoteHostedDigestPlugin.class);
+        if ("workflows".equals(alphaAppId())) registerPlugin(RemoteHostedDigestPlugin.class);
         registerPlugin(RemoteInboxNoticesPlugin.class);
         registerPlugin(RemoteResetPlugin.class);
         registerPlugin(RemoteLocalLlmPlugin.class);

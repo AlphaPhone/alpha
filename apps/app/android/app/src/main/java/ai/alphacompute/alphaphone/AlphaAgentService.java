@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
 import ai.alphacompute.alphaphone.passwords.AlphaPasswordsBridge;
+import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
@@ -614,9 +615,14 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  private static void requireLiveBroker(Context context) {
+    if (context instanceof AlphaAgentBrokerService broker) broker.requireLive();
+  }
+
   // spec/agent/index.md, "Settings verifies the current resident session"
   public static void ensureSettingsAgent(Context context, String credential) {
     synchronized (AI_MODE_LOCK) {
+      requireLiveBroker(context);
       if (!settingsCredentialCurrent(context, credential) || held(context) || pausedForUpdate()) return;
       String state = status(context).optString("state");
       if ("running".equals(state) || "starting".equals(state)) return;
@@ -713,6 +719,7 @@ public final class AlphaAgentService extends AgentService {
 
   public static boolean startSettingsAgent(Context context, String ticket, String credential) {
     synchronized (AI_MODE_LOCK) {
+      requireLiveBroker(context);
       var review = pendingSettingsStart;
       if (review == null || review.failure() >= 0 || !review.ticket().equals(ticket)
           || !review.visit().credential().equals(credential) || AlphaRecordsRecovery.pending(context)) return false;
@@ -901,6 +908,7 @@ public final class AlphaAgentService extends AgentService {
   public static void stopForOwner(Context context) {
     if (context == null) return;
     synchronized (AI_MODE_LOCK) {
+      requireLiveBroker(context);
       pendingSettingsStart = null;
       ownerStopRevision++;
       stoppedOwner = AlphaAgentCredentials.owner(context);
@@ -1069,6 +1077,7 @@ public final class AlphaAgentService extends AgentService {
   public static void startAgent(Context context) {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
+      requireLiveBroker(context);
       if (classicHeld(context) || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
       startConfigured(context, false);
@@ -1113,6 +1122,7 @@ public final class AlphaAgentService extends AgentService {
   public static void restartAgent(Context context) {
     if (context == null || !AlphaApplication.credentialsReady(context)) return;
     synchronized (AI_MODE_LOCK) {
+      requireLiveBroker(context);
       if (classicHeld(context) || settingsSignOutHeld(context)) return;
       if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
       startConfigured(context, true);
@@ -1149,22 +1159,34 @@ public final class AlphaAgentService extends AgentService {
       stopForOwner(this);
       return super.onStartCommand(intent, flags, startId);
     }
-    if (!isUnlockedForegroundUser(this) || held(this)) {
-      teardownLocalRuntime(this);
-      return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
-    }
-    TextSelection selected = textSelection(this);
-    if (selected.missingKey() || selected.usesLocalRunner(this)) {
+    Intent command = routeServiceStart() ? intent : new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP);
+    return super.onStartCommand(command, flags, startId);
+  }
+
+  // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+  private boolean routeServiceStart() {
+    boolean paused = pausedForUpdate();
+    synchronized (AI_MODE_LOCK) {
+      if (!isUnlockedForegroundUser(this) || held(this)) {
+        teardownLocalRuntime(this);
+        return false;
+      }
+      if (paused) return false;
+      TextSelection selected = textSelection(this);
       if (selected.missingKey()) {
         holdServingInference(true);
         teardownLocalRuntime(this);
-      } else {
-        launchLocalRunner(this, ACTION_RESTART.equals(action), selected);
+        return false;
       }
-      return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
+      if (selected.usesLocalRunner(this)) {
+        if (!exhaustedForOwner(this)) {
+          launchAdmittedLocalRunner(getApplicationContext(), AlphaLocalAgentRunner.LaunchReason.HANDOFF, selected);
+        }
+        return false;
+      }
+      AlphaLocalAgentRunner.shared(this).stop();
+      return true;
     }
-    AlphaLocalAgentRunner.shared(this).stop();
-    return super.onStartCommand(intent, flags, startId);
   }
 
   @Override protected void configureLaunch(Map<String, String> variables) throws LaunchRefused {
@@ -1232,6 +1254,11 @@ public final class AlphaAgentService extends AgentService {
     } else {
       RuntimeUpdatePause.beforeStart();
     }
+    launchAdmittedLocalRunner(appContext, reason, selected);
+  }
+
+  private static void launchAdmittedLocalRunner(Context appContext, AlphaLocalAgentRunner.LaunchReason reason,
+                                                 TextSelection selected) {
     AlphaControlRuntimeBridge.attach(appContext);
     Map<String, String> variables = new LinkedHashMap<>();
     configureLocalLlm(appContext, variables, selected.mode());
