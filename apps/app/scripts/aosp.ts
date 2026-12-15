@@ -2041,7 +2041,7 @@ function suiteModuleSelection(switches: ReadonlySet<string>, target: Target | un
   ].some((name) => switches.has(name));
   if (explicit) {
     return {
-      launcher3: switches.has("with-launcher3"),
+      launcher3: switches.has("with-launcher3") || (target === "Pixel10a" && switches.has("with-native-ui")),
       controlBridge: switches.has("with-control-bridge"),
       sandboxedPlay: switches.has("with-sandboxed-play"),
       themes: switches.has("with-themes"),
@@ -2051,13 +2051,13 @@ function suiteModuleSelection(switches: ReadonlySet<string>, target: Target | un
     };
   }
   return {
-    launcher3: existsSync(place(`${SUITE_LAUNCHER3_DIR}/Android.bp`)),
+    launcher3: target === "Pixel10a" || existsSync(place(`${SUITE_LAUNCHER3_DIR}/Android.bp`)),
     controlBridge: true,
     sandboxedPlay: true,
     themes: existsSync(place(`${SUITE_THEMES_DIR}/Android.bp`)),
     heliboard: target !== "Pixel10a" && existsSync(place(`${SUITE_HELIBOARD_DIR}/Android.bp`)),
     seedvault: existsSync(place(`${SUITE_SEEDVAULT_DIR}/Android.bp`)),
-    nativeSuite: false,
+    nativeSuite: target === "Pixel10a",
   };
 }
 
@@ -2565,15 +2565,17 @@ function copyDirectoryTreeClean(sourceDir: string, destinationDir: string): void
   });
 }
 
-function resolveStagedApkSource(apksDir: string, appId: string): string | undefined {
+function resolveStagedApkSource(apksDir: string, appId: string, nativePixel: boolean): string | undefined {
   const candidates = appId === "core"
     ? [
-      "launcher.apk",
-      "launcher-debug.apk",
-      "launcher-release.apk",
-      "app-launcher-debug.apk",
-      "app-launcher-release.apk",
-      "alpha-launcher-debug.apk",
+      ...(nativePixel ? ["alpha-core-headless-release.apk"] : [
+        "launcher.apk",
+        "launcher-debug.apk",
+        "launcher-release.apk",
+        "app-launcher-debug.apk",
+        "app-launcher-release.apk",
+        "alpha-launcher-debug.apk",
+      ]),
       "core.apk",
       "core-debug.apk",
       "core-release.apk",
@@ -2751,6 +2753,12 @@ const stageSuiteLauncher = (options: {
 }) => Effect.gen(function* () {
   const sourceTree = yield* aaptManifestTree(options.apk, { aapt: options.aapt });
   const core = coreShapeOf(sourceTree);
+  if (options.target === "Pixel10a" && options.withNativeUi && core !== "HeadlessCore") {
+    return yield* new StageRefused({
+      problems: ["Alpha Home requires Headless Core"],
+      message: "The native Pixel suite requires a Core APK without a Home activity.",
+    });
+  }
   if (!coreAdmitted(core, options.withLauncher3)) {
     return yield* new StageRefused({
       problems: ["headless core APK requires --with-launcher3"],
@@ -2933,9 +2941,14 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         : [];
       const resolvedApks = yield* attempt(() => {
         const missing: string[] = [];
+        const nativePixel = target === "Pixel10a" && withNativeUi;
         const rows = activeRegistryApps.map((entry) => {
-          const apkFile = resolveStagedApkSource(apksDir, entry.id);
-          if (apkFile === undefined) missing.push(entry.id === "core" ? `missing Alpha's launcher or core APK (launcher-debug.apk / core-debug.apk) in ${apksDir}` : `missing APK for ${entry.id} in ${apksDir}`);
+          const apkFile = resolveStagedApkSource(apksDir, entry.id, nativePixel);
+          if (apkFile === undefined) {
+            if (entry.id !== "core") missing.push(`missing APK for ${entry.id} in ${apksDir}`);
+            else if (nativePixel) missing.push(`missing Headless Core APK in ${apksDir}`);
+            else missing.push(`missing Alpha's launcher or core APK (launcher-debug.apk / core-debug.apk) in ${apksDir}`);
+          }
           return {
             entry,
             apkFile,

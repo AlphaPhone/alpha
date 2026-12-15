@@ -3544,18 +3544,37 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
     expect(checked).toMatchObject({ ok: true, value: { problems: [] } });
 
-    // spec/app/image/index.md, "A fresh native installation sets up the keyboard and protects private notifications"
-    expect(await run("suite", "validate")).toMatchObject({ ok: true, value: { modules: { heliboard: { enabled: true } } } });
-    const pixel = join(directory, "staged-headless-pixel");
-    const staged = await run("suite", "stage", "--target", "pixel10a", "--output", pixel, "--apks-dir", apksDir, "--aosp-source", source,
-      "--aapt", fakeAapt, "--apksigner", fakeApksigner);
-    expect(staged).toMatchObject({ ok: true, value: { modules: { heliboard: { enabled: false } } } });
-    expect(existsSync(join(pixel, "heliboard"))).toBe(false);
-
     const refusedOutput = join(directory, "staged-headless-no-launcher3");
     const refused = await run("suite", "stage", "--target", "cuttlefish", "--output", refusedOutput, "--apks-dir", apksDir, "--aosp-source", source,
       "--aapt", fakeAapt, "--apksigner", fakeApksigner, "--with-control-bridge");
     expect(refused).toMatchObject({ ok: false, problems: ["headless core APK requires --with-launcher3"] });
+  });
+
+  it('defaults Pixel staging to native Alpha Home with Headless Core even alongside the classic APK (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
+    const directory = scratch();
+    const { apksDir, source, fakeAapt, fakeApksigner } = headlessFixture(directory, headlessLibraries("arm64-v8a"));
+    // spec/app/image/index.md, "A fresh native installation sets up the keyboard and protects private notifications"
+    expect(await run("suite", "validate")).toMatchObject({ ok: true, value: { modules: { heliboard: { enabled: true } } } });
+    const pixel = join(directory, "staged-headless-pixel");
+    for (const { apkName } of NATIVE_SUITE_APKS) {
+      storedApk(apksDir, apkName, { "META-INF/MANIFEST.MF": Buffer.from("Manifest-Version: 1.0\n") });
+    }
+    writeFileSync(join(apksDir, "launcher-debug.apk"), "old launcher");
+    const staged = await run("suite", "stage", "--target", "pixel10a", "--output", pixel, "--apks-dir", apksDir, "--aosp-source", source,
+      "--aapt", fakeAapt, "--apksigner", fakeApksigner);
+    expect(staged).toMatchObject({ ok: true, value: {
+      modules: { heliboard: { enabled: false }, launcher3: { enabled: true }, nativeSuite: { enabled: true } },
+      launcher: { headlessCore: true },
+      apps: [{ id: "core" }],
+    } });
+    expect(readFileSync(join(pixel, "launcher/Launcher.apk"))).toEqual(readFileSync(join(apksDir, "core-debug.apk")));
+    expect(readFileSync(join(pixel, "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png")))
+      .toEqual(readFileSync(place("aosp/wallpaper/alpha-next-wallpaper.png")));
+    expect(existsSync(join(pixel, "heliboard"))).toBe(false);
+    rmSync(join(apksDir, "core-debug.apk"));
+    const missingCore = await run("suite", "stage", "--target", "pixel10a", "--output", join(directory, "missing-core"),
+      "--apks-dir", apksDir, "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner);
+    expect(missingCore).toMatchObject({ ok: false, problems: [`missing Headless Core APK in ${apksDir}`] });
   });
 
   it("stages all 21 pure-native APKs with --with-native-ui, skips all 18 thin APKs, prevents Soong override collisions, updates roles and Launcher3 layout, and enforces Core signer parity", async () => {

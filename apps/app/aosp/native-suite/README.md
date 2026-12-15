@@ -93,17 +93,18 @@ The signed Pixel archive check rejects any of those replaced app modules.
 
 ## Image staging
 
-The entries in `Android.bp` describe all 21 prebuilt APKs under `apks/`. Enable
-pure-native staging with `--with-native-ui` on `pnpm aosp suite validate` and
-`pnpm aosp suite stage` (optionally passing `--native-apks-dir DIR` when the
-21 native APKs live in a separate directory from the Headless Core APK). When
-`--with-native-ui` is enabled, `pnpm aosp suite stage` verifies that every
+The entries in `Android.bp` describe all 21 prebuilt APKs under `apks/`.
+`pnpm aosp suite stage --target pixel10a` defaults to native Alpha Home,
+Headless Core and the 21 native APKs. Pass `--native-apks-dir DIR` if the
+native APKs live separately from Core. For validation, Cuttlefish or an
+explicit module list, select `--with-launcher3 --with-native-ui`.
+Native staging verifies that every
 native APK matches Alpha Core's APK signing certificate for `AGENT_IPC` parity,
 skips all 18 legacy thin Capacitor apps (zero thin APKs staged), sets
 `config_defaultBrowser` to `ai.alphacompute.native.browser` and
 `config_defaultNotes` to `ai.alphacompute.native.notes`, and ships the pure-native
 Launcher3 `partner_default_layout.xml`.
-Without `--with-native-ui`, `pnpm aosp suite stage` continues to package all
+Explicit module lists that omit `--with-native-ui` continue to package all
 legacy apps listed in [`android/suite/apps.json`](../../android/suite/apps.json).
 
 ## Phone Use HUD and Android Assist
