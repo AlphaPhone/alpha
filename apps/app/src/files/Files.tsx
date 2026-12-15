@@ -320,7 +320,7 @@ function bindLibraryMove({ element, from, runtime, currentLibrary, sourceVisit }
         && after.storage.ticket === from.ticket && anchor.querySelector('[role="group"][aria-label="Categories"]') !== null);
     };
   }, JSON.stringify([sourceVisit, from.kind, move, "ticket" in from ? from.ticket : undefined, from.kind === "volume" ? from.index : undefined]),
-  from.kind === "folderPath" || from.kind === "volume" ? "read" : undefined);
+  move.type === "openTop" ? undefined : "read");
 }
 
 function bindTrashNavigation({ element, move, runtime, homeVisit }: {

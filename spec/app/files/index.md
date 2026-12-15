@@ -375,8 +375,11 @@ In standalone Files, Ask Alpha can press the visible All files button or
 one of the fixed category buttons on the settled start page. It can press
 Back in an ordinary settled category or folder when Back stays inside
 Files. The receipt waits for the expected new place to be mounted and its
-own listing to settle, or for the start page to be mounted again. The
-screen offer includes fixed control names and carries no volume names,
+own listing to settle, or for the start page to be mounted again. Opening
+All files, a category or a parent folder gets the same time to read as
+opening a volume by position. If the expected listing never arrives, the
+result stays unconfirmed and Alpha does not repeat the press. The screen
+offer includes fixed control names and carries no volume names,
 paths, or listed file and folder names.
 
 On that start page, Open volume in position N presses a fully visible

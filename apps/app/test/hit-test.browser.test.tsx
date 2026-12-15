@@ -3916,7 +3916,7 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Files tools", exact: true })).toBeVisible();
     const sections = page.getByRole("group", { name: "Categories", exact: true });
     await expect.element(sections.getByRole("button", { name: "All files", exact: true })).toBeVisible();
-    const pressBeforeRead = async (label: string, method: "storageList" | "storageState" = "storageList") => {
+    const pressBeforeRead = async (label: string, method: "storageList" | "storageState" = "storageList", timing: "normal" | "slow" = "normal") => {
       const read = Promise.withResolvers<void>();
       const ready = library.files.gate;
       const calls = library.files.calls.length;
@@ -3925,10 +3925,13 @@ describe("Browser hit-test", () => {
         const id = thinOffer()?.controls.find((control) => control.label === label)?.id ?? "";
         expect(id).not.toBe("");
         expect(thinBridge()?.perform(id)).toBe("pending");
+        const pressedAt = performance.now();
         await expect.poll(() => library.files.calls.slice(calls).filter((call) => call === method)).toEqual([method]);
+        if (timing === "slow") await expect.poll(() => performance.now() - pressedAt, { timeout: 2_500 }).toBeGreaterThan(1_300);
         expect(thinBridge()?.status(id)).toBe("pending");
         read.resolve();
         await expect.poll(() => thinBridge()?.status(id)).toBe("applied");
+        expect(library.files.calls.slice(calls).filter((call) => call === method)).toEqual([method]);
         return id;
       } finally {
         read.resolve();
@@ -4695,9 +4698,10 @@ describe("Browser hit-test", () => {
     await pressBeforeRead("Refresh", "storageState");
     await expect.element(missing).toBeVisible();
     expect(thinBridge()?.perform(oldHome)).toBe("refused");
-    await pressBeforeRead("All files");
+    const opened = await pressBeforeRead("All files", "storageList", "slow");
     await expect.element(downloadFolder).toBeVisible();
     await expect.element(missing).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(opened)).toBe("refused");
     await filesApp.close();
   }, 60_000);
 

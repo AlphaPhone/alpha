@@ -2131,6 +2131,13 @@ public final class AlphaSuitePolicyTest {
         var wrongFilePackage = new ThinNotesObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
             "com.example.files", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
             ThinNotesObservation.APP_ACTION);
+        for (String label : List.of("All files", "Downloads", "Images", "Videos", "Audio", "Documents", "Back")) {
+            assertTrue(ThinNotesObservation.readsFilesListing(files, "files-library", "button", label));
+            assertFalse(ThinNotesObservation.readsFilesListing(wrongFilePackage, "files-library", "button", label));
+            assertFalse(ThinNotesObservation.readsFilesListing(files, "files-options", "button", label));
+            assertFalse(ThinNotesObservation.readsFilesListing(files, "files-library", "field", label));
+            assertFalse(ThinNotesObservation.readsFilesLibraryPosition(files, "files-library", "button", label));
+        }
         for (String label : List.of("Open volume in position 2", "Open folder in position 2", "Open PDF in position 2",
             "Open image in position 2", "Open audio in position 2", "Open video in position 2", "Open text in position 2",
             "Go to folder in path position 2")) {

@@ -132,16 +132,21 @@ public final class ThinScreenResultTest {
              "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Parent folder"},
                          {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"Cancel"}]}
             """);
-        var parent = offer.controls().getFirst();
-        var cancel = offer.controls().getLast();
-        var retained = new WebViewBoundary();
-        retained.start(AlphaBaseActivity.screenReadbackDuration(profile, offer, parent, false, false));
-        retained.respond(0, "\"pending\"");
-        while (retained.scheduled != null && retained.now < 1_800) retained.nextPoll();
-        retained.respond(retained.calls.size() - 1, "\"applied\"");
-        assertEquals(List.of("applied"), retained.replies);
-        assertEquals(1, retained.scripts().stream().filter(DISPATCH::equals).count());
-        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, offer, cancel, false, false));
+        var library = ThinNotesObservation.offer(profile, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"files","layer":"files-library","revision":2,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"All files"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"Files tools"}]}
+            """);
+        for (var screen : List.of(offer, library)) {
+            var retained = new WebViewBoundary();
+            retained.start(AlphaBaseActivity.screenReadbackDuration(profile, screen, screen.controls().getFirst(), false, false));
+            retained.respond(0, "\"pending\"");
+            while (retained.scheduled != null && retained.now < 1_800) retained.nextPoll();
+            retained.respond(retained.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of("applied"), retained.replies);
+            assertEquals(1, retained.scripts().stream().filter(DISPATCH::equals).count());
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(profile, screen, screen.controls().getLast(), false, false));
+        }
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

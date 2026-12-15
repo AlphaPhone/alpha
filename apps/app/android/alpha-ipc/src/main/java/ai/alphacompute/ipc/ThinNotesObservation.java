@@ -84,6 +84,7 @@ public final class ThinNotesObservation {
     private static final List<String> FILES_LIBRARY_POSITION_PREFIXES = List.of(
         FILES_VOLUME_POSITION, FILES_FOLDER_POSITION, FILES_PDF_POSITION, FILES_IMAGE_POSITION, FILES_AUDIO_POSITION,
         FILES_VIDEO_POSITION, FILES_TEXT_POSITION, FILES_ANCESTOR_POSITION);
+    private static final Set<String> FILES_LISTING_BUTTONS = Set.of("All files", "Downloads", "Images", "Videos", "Audio", "Documents", "Back");
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
         "(?:" + String.join("|", FILES_LIBRARY_POSITION_PREFIXES) + ") [1-9][0-9]{0,8}");
     private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
@@ -450,6 +451,12 @@ public final class ThinNotesObservation {
     public static boolean readsFilesLibraryPosition(Profile profile, String layer, String role, String label) {
         return signedFilesApp(profile) && "files-library".equals(layer) && "button".equals(role)
             && label != null && FILES_LIBRARY_POSITION_LABEL.matcher(label).matches();
+    }
+
+    public static boolean readsFilesListing(Profile profile, String layer, String role, String label) {
+        return readsFilesLibraryPosition(profile, layer, role, label)
+            || (signedFilesApp(profile) && "files-library".equals(layer) && "button".equals(role)
+                && label != null && FILES_LISTING_BUTTONS.contains(label));
     }
 
     private static boolean hasFilesLibraryPositionPrefix(String label) {
