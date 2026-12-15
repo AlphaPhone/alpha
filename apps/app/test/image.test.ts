@@ -748,9 +748,9 @@ describe("Update an Alpha Pixel by cable, and get back (spec/app/image/index.md,
     writeFileSync(archive, "");
     truncateSync(archive, 2 ** 31);
     writeFileSync(archive, "x", { flag: "a" });
-    expect(await fallback()).toMatchObject({
-      ok: false, tag: "ReleaseRefused", said: expect.stringContaining("4ec7c05249cde176c7277af25f400dc66e87fabf7158179a191562d4338c42d3"),
-    });
+    const refused = await fallback();
+    expect(refused).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+    expect(refused.ok ? "" : refused.said).toContain("4ec7c05249cde176c7277af25f400dc66e87fabf7158179a191562d4338c42d3");
     expect(readFileSync(file, "utf8")).toBe(before);
   }, 120_000);
 
