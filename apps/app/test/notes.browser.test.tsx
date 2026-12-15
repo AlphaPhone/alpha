@@ -1654,14 +1654,17 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
   const bodyText = page.getByRole("textbox", { name: "Note", exact: true });
   await expect.element(title).toBeVisible();
   await expect.element(bodyText).toBeVisible();
-  expect(read()?.offer).toMatchObject({ layer: "notes-editor", controls: [
+  const pristine = read()?.offer;
+  expect(pristine).toMatchObject({ layer: "notes-editor", controls: [
     { role: "button", label: "Back to notes", consequence: "destructive", id: expect.any(String) as unknown },
+    { role: "button", label: "More", id: expect.any(String) as unknown },
     { role: "field", label: "Title", consequence: "outward", id: expect.any(String) as unknown },
     { role: "field", label: "Note", consequence: "outward", id: expect.any(String) as unknown },
   ] });
-  const priorTitle = offered("Title")?.id ?? "";
-  await page.getByRole("button", { name: "More", exact: true }).click();
+  const priorTitle = pristine?.controls.find(({ label }) => label === "Title")?.id ?? "";
+  await press(pristine?.controls.find(({ label }) => label === "More")?.id ?? "");
   await expect.poll(read).toMatchObject({ offer: { layer: "notes-editor-actions", controls: [] } });
+  expect(world.notes.notes).toHaveLength(originalCount);
   expect(host.alphaThinScreen?.perform(priorTitle, "No longer in front", true)).toBe("refused");
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => offered("Title")?.id).toBeDefined();
@@ -1670,12 +1673,16 @@ it('Works the Notes editor (spec/app/assistant/context.md, "Story: Let my agent 
     const target = offered("Title")?.id ?? "";
     expect(host.alphaThinScreen?.perform(target, `First${character}second`, true)).toBe("refused");
   }
-  const titleId = offered("Title")?.id ?? "";
+  const beforeTyping = read()?.offer;
+  const titleId = beforeTyping?.controls.find(({ label }) => label === "Title")?.id ?? "";
+  const priorMore = beforeTyping?.controls.find(({ label }) => label === "More")?.id;
+  expect(priorMore).toBeDefined();
   expect(host.alphaThinScreen?.perform(titleId, "Unapproved name")).toBe("refused");
   await expect.element(title).toHaveValue("");
   expect(world.notes.notes).toHaveLength(originalCount);
   expect(host.alphaThinScreen?.perform(titleId, "Screen draft title", true)).toBe("applied");
   await expect.element(title).toHaveValue("Screen draft title");
+  expect(host.alphaThinScreen?.perform(priorMore ?? "")).toBe("refused");
   expect(host.alphaThinScreen?.perform(titleId, "Replay", true)).toBe("refused");
   const bodyId = offered("Note")?.id ?? "";
   const body = "Private draft words\n\tKept through the existing Notes autosave";

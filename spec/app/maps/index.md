@@ -364,6 +364,10 @@ input.
 In standalone Maps, Ask Alpha confirms opening Search once the same
 map shows the empty field and the half-height sheet has settled. That
 lets the next press resize it immediately, even without a provider.
+The quiet location check on opening Maps need not finish before Ask
+Alpha resizes an empty Search, opens its visible map credits or chooses
+a category. Resizing or showing credits leaves that check alone. Choosing
+a category ends it like typing a search. Recenter waits for an idle map.
 Ask Alpha can press Clear search in the ordinary
 Search view. Maps confirms it after the same search field and sheet show
 the empty prompt. With the field empty and a provider working for the

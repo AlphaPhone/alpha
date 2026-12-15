@@ -429,7 +429,9 @@ function folderListingVisit(state: FilesState): string | undefined {
 }
 
 function emptySelectionFolderVisit(state: FilesState): string | undefined {
-  return !state.handed && backLayer(state) === "UpLayer" && settledLibrary(state) ? folderListingVisit(state) : undefined;
+  const layer = backLayer(state);
+  const volume = layer === "TopLayer" && state.trail.length === 1 && !state.partial;
+  return !state.handed && (layer === "UpLayer" || volume) && settledLibrary(state) ? folderListingVisit(state) : undefined;
 }
 
 function bindListingDisplay({ element, runtime, currentLibrary, source, change }: {

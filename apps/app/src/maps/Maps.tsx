@@ -683,7 +683,7 @@ function ordinaryMaps(state: State, location: "idle" | "idle-or-quiet" = "idle")
 }
 
 function ordinarySearch(state: State): boolean {
-  return ordinaryMaps(state) && canSearch(state, "", 0);
+  return ordinaryMaps(state, state.query === "" ? "idle-or-quiet" : "idle") && canSearch(state, "", 0);
 }
 
 function ordinaryBrowse(state: State): boolean {
@@ -838,7 +838,7 @@ function placeKindVisit(state: State) {
 type RecenterSource = MapSurfaceSource & Pick<Seen, "view" | "showings" | "here"> & { readonly session: number };
 
 function recenterVisit(state: State) {
-  if (!canUseMyLocation(state) || !allows(state.link.location) || state.link.surface !== "Drawn"
+  if (state.link.locator !== "Nobody" || !canUseMyLocation(state) || !allows(state.link.location) || state.link.surface !== "Drawn"
     || state.pressing || state.pinning || state.pausing || state.waitingProvider || state.owedLocate || state.results !== 0
     || (!ordinaryBrowse(state) && (state.sheet !== "Peek" || placeKindVisit(state) === undefined))) return undefined;
   return JSON.stringify([mode(state), mapSearchVisit(state), state.link.location.grant]);

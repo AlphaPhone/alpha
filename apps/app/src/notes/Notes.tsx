@@ -677,20 +677,33 @@ function checklistFields({ current, creation, content, pending, readEditor, noMe
   };
 }
 
-function bindCurrentDiscard(
+function bindNewNoteMenu(
   trigger: HTMLButtonElement, origin: NonNullable<ReturnType<typeof useNewDraftOrigin>>,
   current: Editor.Editor, readEditor: () => Editor.Editor,
   content: Readable<{ readonly draft: DraftWords | undefined; readonly collection: Collection }>,
+  pristine: DraftWords | undefined,
 ) {
-  return bindNoteDiscard(trigger, () => {
-    const latest = readEditor();
+  const read = (latest = readEditor()) => {
     const { draft, collection } = content.snapshot();
     if (draft?.owner !== origin.identity || collection.owner !== draft.owner || draft.creation !== origin.creation
       || draft.kind !== "Text" || !latest.showing || latest.owner !== current.owner || latest.note !== current.note
       || latest.ticket !== current.ticket || latest.draft.base !== current.draft.base || latest.link.tie !== "NoLink"
       || !(current.fresh ? latest.fresh && Editor.canDiscardDraft(latest, "Owner") : ordinarySavedNote(latest))) return undefined;
     return draft;
-  });
+  };
+  const unbind = bindNoteDiscard(trigger, read);
+  if (!pristine) return unbind;
+  const sameDraft = () => {
+    const latest = readEditor();
+    return !latest.failed && latest.kind === "Text" && latest.made === pristine.made && latest.draft.edits === 0
+      && pristine.id === "" && read(latest) === pristine;
+  };
+  const release = thinScreenDestination(trigger, () => {
+    const editor = trigger.closest('[data-alpha-subview="notes-editor"]');
+    if (!editor || !sameDraft() || trigger.getAttribute("aria-expanded") !== "false") return undefined;
+    return (menu) => editor.contains(trigger) && showsNoteActions(trigger, menu) && sameDraft();
+  }, pristine);
+  return () => { release(); unbind(); };
 }
 
 const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, captureNotesReturn }: {
@@ -851,10 +864,12 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
   const deleteRevision = startedHere && startedHere.owner === current.owner && startedHere.creation === creation
     && kind === "Text" && current.link.tie === "NoLink" && (isFresh ? discarding : deletable && ordinarySavedNote(current))
     ? JSON.stringify([current.owner, creation, current.note, current.ticket, current.draft.base, current.draft.edits]) : undefined;
+  const pristine = standalone && isFresh && thinDraft && deleteRevision && !current.failed && current.draft.edits === 0
+    ? content.snapshot().draft : undefined;
   const bindMore = (trigger: HTMLButtonElement | null) => {
     const release = editorScreen().bindMore(trigger);
     if (!trigger || !startedHere || !deleteRevision) return release;
-    const unbind = bindCurrentDiscard(trigger, startedHere, current, readEditor, content);
+    const unbind = bindNewNoteMenu(trigger, startedHere, current, readEditor, content, pristine);
     return () => { unbind(); release?.(); };
   };
   const menu = (isFresh || current.note > 0) &&
@@ -865,7 +880,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation, opened, cap
       } else setUnboundMenu(open);
       if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, From.owner);
     }}>
-      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore ? editorActionsLayer : undefined}
+      <MenuTrigger ref={bindMore} aria-label="More" data-alpha-thin-control={offerMore || pristine ? editorActionsLayer : undefined}
         data-screen-press-receipt={offerMore ? "" : undefined}
         onPointerDown={(event) => {
           if (event.button !== 0 || event.ctrlKey) return;

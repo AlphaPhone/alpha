@@ -715,8 +715,10 @@ Note and Back to notes. Each requires review because filling can trigger
 autosave and going back can flush the current draft. The review applies to
 one current control and the exact requested value. A fill receipt confirms
 the draft was filled. The Notes editor still owns save and its result.
-The More menu on a new note reports **Note actions** without publishing
-draft words or offering to share, pin or delete the note.
+In standalone Notes, Ask Alpha can press More on a new, untouched text
+note in the editor that created it. The press opens the menu for that
+same draft. An edit retires the offer. The menu reports **Note actions**
+without publishing draft words or offering to share, pin or delete the note.
 A saved checklist can offer New item and More. Filling New
 item confirms the pending field without adding a row or saving the note.
 More opens the same Note actions menu as a saved text note and keeps the

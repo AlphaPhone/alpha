@@ -3851,8 +3851,26 @@ describe("Browser hit-test", () => {
     await pressBeforeRead(secondVolume);
     const folderPath = page.getByRole("navigation", { name: "Folder path", exact: true });
     await expect.element(folderPath.getByText("SD card", { exact: true })).toHaveAttribute("aria-current", "location");
-    await expect.element(browseRows.getByRole("button", { name: "song.mp3", exact: true })).toBeVisible();
+    const song = browseRows.getByRole("button", { name: "song.mp3", exact: true });
+    await expect.element(song).toBeVisible();
     expect(JSON.stringify(thinOffer())).not.toMatch(/SD card|song\.mp3/u);
+    const rootSong = song.element();
+    const rootReads = library.files.calls.length;
+    const emptySelectionTitle = page.getByRole("heading", { name: "0 selected", exact: true });
+    await actThin("Files options");
+    await actThin("Select");
+    await expect.element(emptySelectionTitle).toBeVisible();
+    await expect.element(song).toHaveAttribute("aria-pressed", "false");
+    await expect.element(ownerSelectAll).toBeEnabled();
+    const rootSelection = thinOffer();
+    expect(rootSelection).toMatchObject({ layer: "files-selection-empty", controls: [
+      { role: "button", label: "Cancel selection", id: expect.any(String) as unknown },
+    ] });
+    expect(JSON.stringify(rootSelection)).not.toMatch(/SD card|song\.mp3/u);
+    await actThin("Cancel selection");
+    await expect.element(emptySelectionTitle).not.toBeInTheDocument();
+    expect(song.element()).toBe(rootSong);
+    expect(library.files.calls).toHaveLength(rootReads);
     await actThin("Back");
     await expect.element(card).toBeEnabled();
     await pressBeforeRead(primaryVolume);
@@ -4077,7 +4095,6 @@ describe("Browser hit-test", () => {
     const sameRows = () => browseRows.element() === listingBeforeSelection && listingBeforeSelection.children.length === rowsBeforeSelection.length
       && rowsBeforeSelection.every((row, index) => listingBeforeSelection.children[index] === row);
     const callsBeforeSelection = library.files.calls.length;
-    const emptySelectionTitle = page.getByRole("heading", { name: "0 selected", exact: true });
     await actThin("Files options");
     await expect.element(ownerSelect).toBeEnabled();
     const selectOffer = thinOffer();
@@ -7286,20 +7303,41 @@ describe("Browser hit-test", () => {
   it('Clears a map search in place (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     await page.viewport(390, 844);
     const maps = { ...scene(), phone: true };
+    maps.maps.here = undefined;
+    maps.platform.network.failing = true;
     maps.maps.places.push(cloudPlace("test:station", "Hill Gas Station", 43.7305, 7.422));
     const { savedKey, savedPlaces, mapsView } = await openSavedMap(maps);
+    await expect.poll(() => maps.maps.watches.size).toBe(1);
+    const quietWatch = [...maps.maps.watches];
     await actThin("Search");
     const { mapsSearch, searchSheet, kinds } = mapSearchControls();
     const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
     await expect.element(kinds).toBeVisible();
     const openedSearch = searchSheet.element();
+    // spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"
+    const categories = ["Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"];
+    const chips = () => thinOffer()?.controls.filter(({ label }) => categories.includes(label));
+    const offeredKinds = categories.map((label) => ({ role: "button", label, id: expect.any(String) as unknown }));
+    await expect.poll(chips).toEqual(offeredKinds);
+    await actThin("Raise the search");
+    await actThin("Lower the search");
+    expect(thinOffer()?.controls.some(({ label }) => label === "Recenter")).toBe(false);
+    await actThin("Show half the search");
+    expect([...maps.maps.watches]).toEqual(quietWatch);
+    const requests = () => maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search");
+    expect(requests()).toHaveLength(0);
+    await actThin("Food");
+    await expect.poll(() => maps.maps.watches.size).toBe(0);
+    await expect.element(mapsSearch).toHaveValue("food");
+    expect(requests()).toMatchObject([{ body: { query: "food" } }]);
+    await actThin("Clear search");
     await fillThin({ label: "Search Maps", value: "harbour", layer: "maps-search", role: "searchbox" });
     await mapsSearch.click();
     await userEvent.keyboard("{Enter}");
     const harbour = searchSheet.getByRole("button", { name: "Harbour Cafe", exact: true });
     await expect.element(harbour).toBeVisible();
     const searchActivity = () => ({
-      provider: maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search").length,
+      provider: requests().length,
       coverage: maps.maps.coverageReads,
       location: [...maps.maps.watches],
     });
@@ -7344,9 +7382,7 @@ describe("Browser hit-test", () => {
     await later(mapsView.alpha, 400);
     expect(searchActivity()).toEqual(beforeClear);
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-    const categories = ["Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"];
-    const chips = () => thinOffer()?.controls.filter(({ label }) => categories.includes(label));
-    await expect.poll(chips).toEqual(categories.map((label) => ({ role: "button", label, id: expect.any(String) as unknown })));
+    await expect.poll(chips).toEqual(offeredKinds);
     const gym = kinds.getByRole("button", { name: "Gym", exact: true }).element();
     const port = gym.closest<HTMLElement>("[data-screen-scrollport]");
     if (!port) throw new Error("The search sheet has no scrolling viewport");
@@ -7381,8 +7417,7 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(pressed)).toBe("refused");
     await expect.element(mapsSearch).toHaveValue("gas station");
     await expect.element(searchSheet.getByRole("button", { name: "Hill Gas Station", exact: true })).toBeVisible();
-    const searches = maps.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search");
-    expect(searches.slice(beforeClear.provider)).toMatchObject([{ body: { query: "gas station" } }]);
+    expect(requests().slice(beforeClear.provider)).toMatchObject([{ body: { query: "gas station" } }]);
     expect(chips()).toEqual([]);
     expect(JSON.stringify(thinOffer())).not.toMatch(/station|harbour|private|43\.73/iu);
     await actThin("Clear search");
