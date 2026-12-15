@@ -143,7 +143,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: inputs.operation == 'deliver'
         with:
           name: release-candidate-${{ inputs.candidate }}-${{ inputs.attempt }}
@@ -197,19 +197,19 @@ jobs:
           job: release-candidate
           verification: "false"
           cache-verification: "false"
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           cache-disabled: true
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1
           log-accepted-android-sdk-licenses: false
       - run: printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Install speech model converter dependencies
@@ -286,7 +286,7 @@ jobs:
           SOURCE_ATTEMPT: ${{ inputs.attempt }}
         run: |
           python3 "$RUNNER_TEMP/launcher-storage.py" launcher-store "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/candidate"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -350,18 +350,18 @@ jobs:
         with:
           job: release-deliver
           verification: "false"
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
       - name: Prepare the pinned Eliza packages
         run: |
           pnpm eliza
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: release-candidate-${{ inputs.candidate }}-${{ inputs.attempt }}
           path: ${{ runner.temp }}/candidate
@@ -489,7 +489,7 @@ jobs:
             echo "Signed APK SHA-256: \`$(node -p 'require(process.argv[1]).sha256' "$receipts_dir/private-storage-receipt.json")\`"
             echo "Delivery run id: \`${GITHUB_RUN_ID}\`"
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: release-delivery-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/delivery-receipts
@@ -528,18 +528,18 @@ jobs:
         with:
           job: release-publish
           verification: "false"
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
       - name: Prepare the pinned Eliza packages
         run: |
           pnpm eliza
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-delivery-${{ env.DELIVERY_RUN }}-*
           path: ${{ runner.temp }}/delivery
@@ -649,7 +649,7 @@ jobs:
           pnpm -s release publish --run "$run" --apk artifacts/launcher-release.apk --manifest "$manifest" --execute
           pnpm -s release record --run "$run" --manifest "$manifest"
           cp aosp/signing/release-signer.json "$ledger_dir/release-signer.json"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: release-ledger
@@ -660,7 +660,7 @@ jobs:
             ${{ runner.temp }}/ledger/release-signer.json
             ${{ runner.temp }}/ledger/private-storage-receipt.json
           retention-days: 90
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pixel-launcher-${{ github.run_attempt }}
           path: |
@@ -694,11 +694,11 @@ jobs:
         with:
           job: release-reconcile
           verification: "false"
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: platform-tools build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
@@ -734,13 +734,13 @@ jobs:
           pnpm -s release publish --run "$ledger/run.json" --apk "$apk" --manifest "$manifest" --reconcile
           pnpm -s release record --run "$ledger/run.json" --manifest "$manifest"
           cp aosp/signing/release-signer.json "$ledger/release-signer.json"
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-ledger-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ledger
           if-no-files-found: error
           retention-days: 90
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pixel-launcher-${{ github.run_attempt }}
           path: |
