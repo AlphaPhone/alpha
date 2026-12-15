@@ -69,20 +69,23 @@ async function actThin(label: string, value?: string, reviewed?: true) {
 }
 
 // spec/app/maps/index.md, "Story: Search for a place"
-async function expectPlaceToSettle(current: string, outcome: unknown) {
+async function expectPlaceToSettle(current: string) {
   const details = page.getByRole("region", { name: "Place details", exact: true });
   const close = details.getByRole("button", { name: "Close place", exact: true });
-  await expect.element(close).toBeVisible();
-  const moving = details.element();
-  if (!(moving instanceof HTMLElement) || !moving.offsetParent) throw new Error("Missing place card");
-  moving.style.translate = "0 12px";
+  const hold = document.createElement("style");
+  hold.textContent = 'section[aria-label="Maps"] > section[aria-label="Place details"] { bottom: -12px !important; }';
+  document.head.append(hold);
   try {
+    expect(thinBridge()?.perform(current)).toBe("pending");
+    await expect.element(close).toBeVisible();
+    const moving = details.element();
+    if (!(moving instanceof HTMLElement) || !moving.offsetParent) throw new Error("Missing place card");
     expect(moving.getBoundingClientRect().bottom).toBeGreaterThan(moving.offsetParent.getBoundingClientRect().bottom + 1);
     expect(thinBridge()?.status(current)).toBe("pending");
   } finally {
-    moving.style.removeProperty("translate");
+    hold.remove();
   }
-  await expect.poll(() => outcome === "pending" ? thinBridge()?.status(current) : outcome).toBe("applied");
+  await expect.poll(() => thinBridge()?.status(current)).toBe("applied");
   return details;
 }
 
@@ -7459,7 +7462,7 @@ describe("Browser hit-test", () => {
     const backToPlace = () => thinOffer()?.controls.find(({ label }) => label === "Back to place")?.id;
     await expect.poll(backToPlace).toBeDefined();
     const backId = backToPlace() ?? "";
-    await expectPlaceToSettle(backId, thinBridge()?.perform(backId));
+    await expectPlaceToSettle(backId);
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(thinOffer()?.layer).toBe("maps-place");
     expect(JSON.stringify(thinOffer())).not.toContain(savedName);
@@ -7649,8 +7652,7 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
     const current = resultId(2);
     expect(await refreshMapResult({ alpha: mapsView.alpha, world: maps, next: { ...cafe, name: "Harbour Corner Cafe" } })).toBe(first);
-    const outcome = thinBridge()?.perform(current);
-    const details = await expectPlaceToSettle(current, outcome);
+    const details = await expectPlaceToSettle(current);
     expect(thinBridge()?.perform(current)).toBe("refused");
     await expect.element(details.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
     expect(thinOffer()?.layer).toBe("maps-place");

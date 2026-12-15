@@ -5,7 +5,9 @@ import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
+import ai.alphacompute.nativeipc.ProfileApplication
 import ai.alphacompute.nativeipc.ProfilePreviewState
+import ai.alphacompute.nativeipc.ProfileRestoreSummary
 import ai.alphacompute.os.settings.AlphaThemeProvider
 import ai.alphacompute.os.settings.OverlayChatReset
 import ai.alphacompute.os.settings.PhoneControlReview
@@ -59,7 +61,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.filterNotNull
@@ -101,7 +105,6 @@ internal fun PhoneUseScreen(
     onPreviewProfile: (String, Boolean) -> ProfilePreviewState?,
     onDismissPreview: (Long) -> Boolean,
     onApplyProfile: (String) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onSimulateManualEdit: () -> Unit = {},
     onRestoreProfile: () -> Unit,
     choices: VisibleSettingsChoices,
     previewChoices: VisibleSettingsChoices,
@@ -267,20 +270,28 @@ internal fun PhoneUseScreen(
                         trailingContent = {
                             val active = state.activeProfile
                             StatusPill(
-                                label = active?.displayName ?: "Baseline",
-                                tone = if (active != null) StatusTone.Ok else StatusTone.Neutral,
+                                label = when {
+                                    state.profileChange is ProfileRestoreSummary && active != null -> "Restore pending"
+                                    active != null && state.profileChange?.failedKeys?.isNotEmpty() == true -> "Partial"
+                                    else -> active?.displayName ?: "No profile"
+                                },
+                                tone = StatusTone.Neutral,
                             )
                         },
                     )
                 }
 
-                ProfilePreview.entries.forEach { preset ->
+                val active = state.activeProfile
+                val change = state.profileChange
+                if (active == null) ProfilePreview.entries.forEach { preset ->
                     item {
                         ProfilePresetRow(
                             preset = preset,
-                            isActive = state.activeProfile?.profileId == preset.id,
+                            showApply = state.previewingProfile == null,
                             onPreview = { onPreviewProfile(preset.id, false) },
-                            onApply = { onApplyProfile(preset.id) },
+                            onApply = {
+                                if (current() && currentState.previewingProfile == null) onApplyProfile(preset.id)
+                            },
                             previewModifier = choices.track(
                                 PROFILES, preset.label, false, VisibleSettingsChoices.Change.Open { openPreview(preset) },
                             ),
@@ -357,8 +368,17 @@ internal fun PhoneUseScreen(
                                 modifier = Modifier.padding(top = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Button(onClick = { onApplyProfile(preview.profileId) }) {
-                                    Text("Apply")
+                                if (preview.changes.isNotEmpty()) {
+                                    Button(
+                                        onClick = {
+                                            if (current() && currentState.previewingProfile?.visit == preview.visit) {
+                                                onApplyProfile(preview.profileId)
+                                            }
+                                        },
+                                        modifier = Modifier.semantics { contentDescription = "Apply ${preview.displayName}" },
+                                    ) {
+                                        Text("Apply")
+                                    }
                                 }
                                 OutlinedButton(
                                     onClick = { onDismissPreview(preview.visit) },
@@ -372,8 +392,7 @@ internal fun PhoneUseScreen(
                     }
                 }
 
-                val active = state.activeProfile
-                if (active != null) {
+                if (change != null && preview == null) {
                     item {
                         Column(
                             modifier = Modifier
@@ -381,47 +400,44 @@ internal fun PhoneUseScreen(
                                 .padding(horizontal = 20.dp, vertical = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "${active.displayName} receipt (${active.receiptId})",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = active.manualEditSummary
-                                    ?: "Restore reverts only profile-owned keys and preserves manual edits.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(
-                                modifier = Modifier.padding(top = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(onClick = onRestoreProfile) {
-                                    Text("Restore baseline")
+                            val result = when (change) {
+                                is ProfileApplication -> when {
+                                    active != null -> "${active.displayName} receipt (${active.receiptId})"
+                                    change.failedKeys.isNotEmpty() -> "Profile could not be applied"
+                                    else -> "Settings already match"
+                                }
+                                is ProfileRestoreSummary -> if (active == null) "Restore complete" else "Restore incomplete"
+                            }
+                            Column(modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+                                Text(text = result, style = MaterialTheme.typography.titleMedium)
+                                if (change.failedKeys.isNotEmpty()) {
+                                    val failed = change.failedKeys.joinToString(", ") { ReversibleProfileManager.humanLabel(it) }
+                                    Text(
+                                        text = if (change is ProfileApplication) "Could not apply $failed" else "Could not restore $failed",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                if (change is ProfileRestoreSummary) {
+                                    if (change.restoredLabels.isNotEmpty()) {
+                                        Text("Restored ${change.restoredLabels.joinToString(", ")}")
+                                    }
+                                    change.preservedEditDescriptions.forEach { Text(it) }
+                                }
+                            }
+                            if (active != null) {
+                                Text(
+                                    text = "Restore keeps your manual changes.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(onClick = {
+                                    if (current() && currentState.activeProfile?.receiptId == active.receiptId) onRestoreProfile()
+                                }) {
+                                    Text(if (change is ProfileRestoreSummary) "Retry restore" else "Restore baseline")
                                 }
                             }
                         }
-                    }
-                }
-
-                val restored = state.lastRestoreSummary
-                if (restored != null) {
-                    item {
-                        val details = buildString {
-                            if (restored.restoredLabels.isNotEmpty()) {
-                                append("Restored: ${restored.restoredLabels.joinToString(", ")}")
-                            }
-                            if (restored.preservedEditDescriptions.isNotEmpty()) {
-                                if (isNotEmpty()) append("\n")
-                                append("Preserved manual edit: ${restored.preservedEditDescriptions.joinToString(", ")}")
-                            }
-                        }
-                        SettingsActionRow(
-                            title = "Baseline restored",
-                            summary = details.ifBlank { "No settings required restoration." },
-                            trailingContent = {
-                                StatusPill(label = "Verified", tone = StatusTone.Ok)
-                            },
-                        )
                     }
                 }
             }
@@ -486,7 +502,7 @@ internal fun PhoneUseScreen(
 @Composable
 private fun ProfilePresetRow(
     preset: ProfilePreview,
-    isActive: Boolean,
+    showApply: Boolean,
     onPreview: () -> Unit,
     onApply: () -> Unit,
     modifier: Modifier = Modifier,
@@ -516,9 +532,6 @@ private fun ProfilePresetRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (isActive) {
-                StatusPill(label = "Active", tone = StatusTone.Ok)
-            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(
@@ -527,8 +540,11 @@ private fun ProfilePresetRow(
             ) {
                 Text("Preview diff")
             }
-            if (!isActive) {
-                OutlinedButton(onClick = onApply) {
+            if (showApply) {
+                OutlinedButton(
+                    onClick = onApply,
+                    modifier = Modifier.semantics { contentDescription = "Apply ${preset.title}" },
+                ) {
                     Text("Apply")
                 }
             }

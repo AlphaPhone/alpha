@@ -682,7 +682,7 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     },
                     onZoomIn = { if (active()) store.zoomBy(1.0) },
                     onRecenterGps = { if (active()) handleGpsRecenterTap(visit) },
-                    onLongPressMap = { if (active()) store.dropPin(it) },
+                    onLongPressMap = { if (placeActions()) store.holdMap(it) },
                     onSelectPlace = { place ->
                         val current = store.uiState.value
                         if (placeActions() && current.activeSheet == MapsSheet.SEARCH_RESULTS &&

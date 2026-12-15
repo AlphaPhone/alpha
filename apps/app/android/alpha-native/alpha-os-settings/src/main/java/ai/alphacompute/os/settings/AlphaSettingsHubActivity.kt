@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -74,6 +75,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.flow.map
 
@@ -362,6 +364,8 @@ private fun AlphaSettingsNavApp(
                 val resident by viewModel.residentSession.collectAsStateWithLifecycle()
                 val view = androidx.compose.ui.platform.LocalView.current
                 val visit = foregroundVisit()
+                val currentEntry by navController.currentBackStackEntryAsState()
+                val entryState by entry.lifecycle.currentStateFlow.collectAsState()
                 val accountCurrent = {
                     visit != null && foregroundVisit() === visit && view.hasWindowFocus() && navController.presents(entry)
                 }
@@ -373,6 +377,8 @@ private fun AlphaSettingsNavApp(
                 )
                 AccountBillingScreen(
                     state = reviewed,
+                    ownerReviewReady = visit != null && currentEntry === entry &&
+                        entryState == Lifecycle.State.RESUMED && LocalWindowInfo.current.isWindowFocused,
                     driveFocusRequest = driveFocusRequest,
                     onDriveFocusHandled = onDriveFocusHandled,
                     onBack = back,
@@ -641,7 +647,6 @@ private fun AlphaSettingsNavApp(
                     onPreviewProfile = viewModel::previewProfile,
                     onDismissPreview = viewModel::dismissProfilePreview,
                     onApplyProfile = viewModel::applyProfile,
-                    onSimulateManualEdit = viewModel::simulateManualProfileEdit,
                     onRestoreProfile = viewModel::restoreActiveProfile,
                     choices = choices,
                     previewChoices = previewChoices,

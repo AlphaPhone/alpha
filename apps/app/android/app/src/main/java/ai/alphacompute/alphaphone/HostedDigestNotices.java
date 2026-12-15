@@ -385,7 +385,7 @@ final class HostedDigestNotices {
   Bundle extras = new Bundle();
   extras.putString(PROOF, hash(dispatch));
   Notification.Builder notice = base(title(status)).setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(redacted)
-    .setContentIntent(tap).setOnlyAlertOnce(true).setAutoCancel(true).setTimeoutAfter(LIFETIME_MS)
+    .setContentIntent(tap).setOnlyAlertOnce(true).setTimeoutAfter(LIFETIME_MS)
     .setCategory(Notification.CATEGORY_STATUS).addExtras(extras);
   String askDispatch = record.optString("askDispatchId");
   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && questionSupported(context) && TOKEN.matcher(askDispatch).matches()) {

@@ -4303,6 +4303,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     // spec/app/voice/index.md, "On-device Talk audio stays in the current owner's native capture and resident recognizer"
     private void startDraftRecording(VoiceCapture capture, SpeechDispatch dispatcher) {
         String id = "overlay-decoder-" + UUID.randomUUID();
+        long deadline = SystemClock.elapsedRealtime() + 15_000L;
         capture.decoderRequest = id;
         Consumer<JSONObject> checked = response -> onVoiceThread(() -> {
             if (!currentVoiceCapture(capture) || !id.equals(capture.decoderRequest)) return;
@@ -4313,7 +4314,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             capture.decoderRequest = null;
             // The device bridge reports ready even after a playback-only preparation.
-            if (response == null || !Boolean.TRUE.equals(response.opt("ready"))
+            if (SystemClock.elapsedRealtime() >= deadline || response == null || !Boolean.TRUE.equals(response.opt("ready"))
                 || !"device".equals(response.opt("execution"))
                 || (response.has("ttsOnly") && !Boolean.FALSE.equals(response.opt("ttsOnly")))) {
                 finishVoiceCapture(capture, "Voice unavailable", null);
@@ -4331,7 +4332,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 cancelDecoderRequest(dispatcher, id);
                 finishVoiceCapture(capture, "Voice unavailable", null);
             };
-            if (!voiceHandler.postAtTime(expire, id, SystemClock.uptimeMillis() + 15_000L)) expire.run();
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0 || !voiceHandler.postDelayed(expire, id, remaining)) expire.run();
         }
     }
 

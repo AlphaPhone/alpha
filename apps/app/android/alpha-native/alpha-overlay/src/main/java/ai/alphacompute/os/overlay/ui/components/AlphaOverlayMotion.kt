@@ -1,5 +1,9 @@
 package ai.alphacompute.os.overlay.ui.components
 
+import android.content.ContentResolver
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
@@ -17,7 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -29,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
@@ -196,19 +203,29 @@ object ChatSheetDragPhysics {
     }
 }
 
+private fun ContentResolver.reducedMotion() = AlphaOverlayMotion.isReducedMotionScale(
+    runCatching { Settings.Global.getFloat(this, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(0f),
+)
+
 @Composable
 fun rememberReducedMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        val scale = runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            )
-        }.getOrDefault(1f)
-        AlphaOverlayMotion.isReducedMotionScale(scale)
+    val resolver = LocalContext.current.contentResolver
+    var reduced by remember(resolver) { mutableStateOf(resolver.reducedMotion()) }
+    LifecycleStartEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduced = resolver.reducedMotion()
+            }
+        }
+        val registered = runCatching {
+            resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        }.isSuccess
+        reduced = resolver.reducedMotion()
+        onStopOrDispose {
+            if (registered) resolver.unregisterContentObserver(observer)
+        }
     }
+    return reduced
 }
 
 /** OG animate-sweep horizontal shimmer highlight across Thinking / Processing labels. */
@@ -218,8 +235,8 @@ fun AlphaShimmerText(
     baseColor: Color,
     highlightColor: Color,
     style: TextStyle,
-    reducedMotion: Boolean = rememberReducedMotion(),
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = rememberReducedMotion(),
 ) {
     if (reducedMotion) {
         Text(
@@ -265,8 +282,8 @@ fun AlphaShimmerText(
 @Composable
 fun AlphaThinkingDots(
     color: Color,
-    reducedMotion: Boolean = rememberReducedMotion(),
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = rememberReducedMotion(),
 ) {
     val progress = if (reducedMotion) {
         0f

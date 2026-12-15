@@ -42,9 +42,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun ScreenshotAttachmentStrip(
     attachments: List<ScreenshotAttachment>,
+    modifier: Modifier = Modifier,
     onRemove: ((String) -> Unit)? = null,
     thumbnailSize: Dp = 64.dp,
-    modifier: Modifier = Modifier,
 ) {
     if (attachments.isEmpty()) return
 

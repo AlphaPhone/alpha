@@ -513,6 +513,7 @@ private fun MapsSlippyCanvas(
     modifier: Modifier = Modifier,
 ) {
     val tileRevision by tileLoader.revision.collectAsState()
+    val holdMap by rememberUpdatedState(onLongPressMap)
     val colors = MaterialTheme.colorScheme
     val routePrimary = AlphaElectricBlue
     val routeGlow = AlphaElectricBlue
@@ -536,7 +537,7 @@ private fun MapsSlippyCanvas(
                     }
                 }
             }
-            .pointerInput(uiState.cameraCenter, uiState.zoom, renderTileSize) {
+            .pointerInput(uiState.cameraCenter, uiState.zoom, renderTileSize, uiState.canHoldMap) {
                 detectTapGestures(
                     onDoubleTap = { onZoomIn() },
                     onLongPress = { offset ->
@@ -549,7 +550,7 @@ private fun MapsSlippyCanvas(
                             viewportHeightPx = size.height.toFloat(),
                             tileSize = renderTileSize,
                         )
-                        onLongPressMap(point)
+                        if (uiState.canHoldMap) holdMap(point)
                     },
                 )
             },

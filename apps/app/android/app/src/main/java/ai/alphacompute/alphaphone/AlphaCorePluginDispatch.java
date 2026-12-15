@@ -1441,7 +1441,11 @@ public final class AlphaCorePluginDispatch {
         BiConsumer<String, String> reject
     ) {
         try {
-            HostedDigestDelivery delivery = HostedDigestDelivery.get();
+            HostedDigestDelivery delivery = HostedDigestDelivery.running();
+            if (delivery == null) {
+                reject.accept("UNAVAILABLE", "Hosted digest delivery is unavailable");
+                return;
+            }
             var visit = delivery.visit();
             visit.check();
             Consumer<JSONObject> resolve = result -> {
@@ -1494,7 +1498,7 @@ public final class AlphaCorePluginDispatch {
                     if (granted) intent.putExtra(Settings.EXTRA_CHANNEL_ID, HostedDigestNotices.CHANNEL);
                     visit.check();
                     context.startActivity(intent);
-                    delivery.refreshNotices();
+                    HostedDigestDelivery.refreshNotices();
                     resolve.accept(new JSONObject());
                 }
                 case "settleNotice" -> {

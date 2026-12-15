@@ -1155,11 +1155,10 @@ private fun MessageActionsPillRow(
 @Composable
 private fun ActionPillItem(
     icon: ImageVector,
-    label: String?,
-    contentDescription: String? = label,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
+    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Row(
         modifier = modifier
@@ -1172,19 +1171,17 @@ private fun ActionPillItem(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = if (label == null) contentDescription else null,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier.size(16.dp),
         )
-        if (!label.isNullOrBlank()) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = tint,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
 

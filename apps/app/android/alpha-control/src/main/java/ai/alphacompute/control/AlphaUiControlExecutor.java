@@ -1546,8 +1546,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         try {
             ReversibleProfileController.ProfileReceipt receipt = profileController.apply(spec, nowMs, ttlMs);
             JSONObject json = receipt.toJson();
+            if (receipt.entries.isEmpty()) json.remove("receiptId");
             if (receipt.writeDenied()) {
-                json.remove("receiptId");
                 return new StepOutcome("refused", "PROFILE_WRITE_DENIED", json);
             }
             return new StepOutcome("done", null, json);

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.reminders
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import java.net.URLEncoder
@@ -84,30 +85,21 @@ class RemindersAgentClient(
     }
 
     // spec/app/calendar/editor.md, "A private quick reminder is sent once, then checked by its own identity"
-    internal suspend fun createForCalendar(item: ReminderItem): RemindersSnapshot? {
+    suspend fun createItem(
+        item: ReminderItem,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): RemindersSnapshot? {
         if (!isLive) return null
-        val frame = BrokerRequestFrame(nextId("rem-calendar-add"), "POST", RemindersApiRoutes.ITEMS,
+        val frame = BrokerRequestFrame(nextId("rem-add"), "POST", RemindersApiRoutes.ITEMS,
             bodyJson = RemindersJsonCodec.encodeCreateItemBody(item, createOnly = true))
-        val reply = probe.request(frame, timeoutMs = 5_000L) ?: return null
-        if (!isLive || !reply.isSuccess || reply.callId != frame.callId || reply.status != 201 || reply.errorMessage != null) return null
+        val reply = probe.request(frame, timeoutMs) ?: return null
+        if (!isLive || !reply.isSuccess || reply.callId != frame.callId || reply.errorMessage != null) return null
+        if (item.dueDate == null) return RemindersJsonCodec.parseItemResponse(reply.bodyJson).second
+        if (reply.status != 201) return null
         val root = RemindersJsonParser.parse(reply.bodyJson) as? RJsonValue.Obj ?: return null
         if (!RemindersJsonCodec.calendarReceipt(root)) return null
         val (saved, snapshot) = RemindersJsonCodec.parseItemResponse(reply.bodyJson)
         return snapshot?.takeIf { saved?.id == item.id && it.items.singleOrNull { row -> row.id == item.id } == saved }
-    }
-
-    suspend fun createItem(item: ReminderItem): RemindersSnapshot? {
-        if (!probe.isConnected) return null
-        val resp = probe.request(
-            BrokerRequestFrame(
-                callId = nextId("rem-add"),
-                method = "POST",
-                path = RemindersApiRoutes.ITEMS,
-                bodyJson = RemindersJsonCodec.encodeCreateItemBody(item, createOnly = true),
-            ),
-        ) ?: return null
-        if (!resp.isSuccess) return null
-        return RemindersJsonCodec.parseItemResponse(resp.bodyJson).second
     }
 
     suspend fun updateItem(item: ReminderItem, expectedRevision: Int? = null): RemindersSnapshot? {

@@ -101,6 +101,7 @@ const SCENARIOS = [
   ["loading", "Loading"],
   ["offline", "Offline / Error"],
   ["signed-out", "Signed Out"],
+  ["signed-out-local", "Signed out with a local agent"],
   ["no-plan", "Account / No plan"],
   ["agent-stopped", "Account / Agent stopped by owner"],
   ["agent-kept", "Account / Storage failure with kept records"],
@@ -119,6 +120,7 @@ const SCENARIOS = [
   ...(P.nativeSuite ? [
     ["split-sheet", "Ask Alpha / Split fallback sheet"],
     ["spoken-fill", "Ask Alpha / Spoken draft command"],
+    ["voice-handoff", "Talk / First clip unclear"],
     ["display-60", "Device / 60 Hz panel"],
     ["display-access", "Device / Modify settings access"],
     ["calendar-reminder-lost", "Calendar / Lost reminder receipt"],
@@ -1141,6 +1143,7 @@ function bootPrototype(config = {}) {
     else clockList ??= restingClockList(P.clockRows(S.clk));
     const snap = captureFocusAndScroll();
     const previousAnswers = root.querySelectorAll("[data-screen-reply]").length;
+    const previousSpeech = root.querySelector(".asst-voice-interim-group")?.textContent;
     const pack = THEME_PACKS.find((t) => t.id === S.themePack) || THEME_PACKS[0];
     document.documentElement.classList.toggle("dark", pack.dark);
     document.documentElement.dataset.theme = pack.dark ? "dark" : "light";
@@ -1225,7 +1228,10 @@ function bootPrototype(config = {}) {
     restoreFocusAndScroll(snap);
     const transcript = root.querySelector(".assistant-transcript");
     const answers = transcript?.querySelectorAll("[data-screen-reply]");
-    if (answers?.length > previousAnswers) {
+    const speech = transcript?.querySelector(".asst-voice-interim-group");
+    if (speech && speech.textContent !== previousSpeech) {
+      transcript.scrollTop = transcript.scrollHeight;
+    } else if (answers?.length > previousAnswers) {
       const answer = answers[answers.length - 1];
       transcript.scrollTop += answer.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
     }
@@ -1495,7 +1501,12 @@ function bootPrototype(config = {}) {
     const key = t.dataset && t.dataset.change;
     if (!key) return;
     if (key === "jump-view") { navTo(t.value); return; }
-    if (key === "jump-scenario") { applyScenario(t.value); render(); return; }
+    if (key === "jump-scenario") {
+      applyScenario(t.value);
+      render();
+      root.querySelector(".asst-voice-interim-group")?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     if (key === "jump-theme") { S.themePack = t.value; render(); return; }
     if (key === "jump-text-size") { S.textSize = t.value; render(); return; }
     for (const d of domains) {

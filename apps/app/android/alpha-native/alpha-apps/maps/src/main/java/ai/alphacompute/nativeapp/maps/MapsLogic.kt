@@ -77,6 +77,10 @@ data class MapsUiState(
     val activeStepIndex: Int = 0,
     val statusMessage: String? = null,
 ) {
+    // spec/app/maps/index.md, "A finger held still on the map for half a second drops a pin there, never during guidance"
+    internal val canHoldMap: Boolean
+        get() = !isNavigating && !isLoadingRoute && activeSheet != MapsSheet.DIRECTIONS
+
     internal val canGoBack: Boolean
         get() = isNavigating || activeSheet != MapsSheet.NONE || searchPane != null || isSearching || searchQuery.isNotEmpty()
 
@@ -445,6 +449,10 @@ class MapsStore(
                 statusMessage = null,
             )
         }
+    }
+
+    internal fun holdMap(point: GeoPoint) {
+        if (uiState.value.canHoldMap) dropPin(point)
     }
 
     fun dropPin(point: GeoPoint, label: String? = null) {
