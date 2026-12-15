@@ -66,39 +66,52 @@ export function InboxMessageRow({ sender, initial, subject, snippet, time, unrea
     if (selecting) onChosenChange?.(!chosen);
     else onOpen?.();
   };
+  const row = {
+    type: "button",
+    "aria-current": current || undefined,
+    disabled: selecting ? !onChosenChange : !onOpen,
+    onClick: activate,
+    onPointerDown: start,
+    onPointerUp: end,
+    onPointerCancel: () => { swipeFromRef.current = undefined; },
+    onLostPointerCapture: () => { swipeFromRef.current = undefined; },
+    className: cn(focusRing, "relative flex w-full touch-pan-y items-start gap-3.5 bg-background px-5 py-3.25 text-left focus-visible:-outline-offset-focus disabled:opacity-50", current && "bg-secondary"),
+  } as const;
+  const content = (
+    <>
+      {unread ? <span className="sr-only">Unread</span> : null}
+      {selecting ? (
+        <span aria-hidden className={cn("mt-2 grid size-6 flex-none place-items-center rounded-box border text-background", chosen ? "border-foreground bg-foreground" : "border-muted-foreground")}>
+          {chosen ? <Check className="size-4" /> : null}
+        </span>
+      ) : null}
+      <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-secondary text-sm font-bold text-secondary-foreground">{initial ?? Array.from(sender.trim())[0]?.toUpperCase()}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-h-4.25 items-center gap-1.5 leading-tight">
+          <span className={cn("min-w-0 truncate text-base leading-tight", unread ? "font-bold" : "font-medium")}>{sender}</span>
+          <span className="flex-1" />
+          {attachment ? <Paperclip aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /> : null}
+          <span className="shrink-0 text-xs leading-tight whitespace-nowrap text-muted-foreground">{time}</span>
+        </span>
+        <span className="mt-0.5 flex min-h-4.25 items-center gap-2 leading-tight">
+          <span data-inbox-subject="" className={cn("min-w-0 flex-1 truncate text-subject leading-tight", unread && "font-semibold")}>{subject}</span>
+          <span aria-hidden className={cn("size-2 shrink-0 rounded-full", unread && "bg-primary")} />
+        </span>
+        <span data-screen-withheld="" className="mt-0.5 block min-h-4 truncate text-snippet leading-tight text-muted-foreground">{snippet}</span>
+      </span>
+      {attachment ? <span className="sr-only">Has attachments</span> : null}
+    </>
+  );
   return (
     <div className="relative touch-pan-y overflow-hidden">
       <span aria-hidden className="absolute inset-0 flex items-center justify-end bg-secondary px-6 text-muted-foreground"><Archive className="size-5.5" /></span>
-      <button type="button" role={selecting ? "checkbox" : undefined} aria-checked={selecting ? chosen : undefined} aria-current={current || undefined}
-        ref={thinOpen?.bind} data-screen-label={thinOpen?.label} data-screen-value-withheld=""
-        data-story={thinOpen ? 'spec/app/inbox/message.md, "Story: Read a message"' : undefined} data-quint={thinOpen && "open"}
-        data-alpha-thin-control={thinOpen ? "inbox-message" : undefined} data-screen-fully-visible={thinOpen ? "" : undefined}
-        disabled={selecting ? !onChosenChange : !onOpen} onClick={activate}
-        onPointerDown={start} onPointerUp={end} onPointerCancel={() => { swipeFromRef.current = undefined; }} onLostPointerCapture={() => { swipeFromRef.current = undefined; }}
-        className={cn(focusRing, "relative flex w-full touch-pan-y items-start gap-3.5 bg-background px-5 py-3.25 text-left focus-visible:-outline-offset-focus disabled:opacity-50", current && "bg-secondary")}
-      >
-        {unread ? <span className="sr-only">Unread</span> : null}
-        {selecting ? (
-          <span aria-hidden className={cn("mt-2 grid size-6 flex-none place-items-center rounded-box border text-background", chosen ? "border-foreground bg-foreground" : "border-muted-foreground")}>
-            {chosen ? <Check className="size-4" /> : null}
-          </span>
-        ) : null}
-        <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-secondary text-sm font-bold text-secondary-foreground">{initial ?? Array.from(sender.trim())[0]?.toUpperCase()}</span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-h-4.25 items-center gap-1.5 leading-tight">
-            <span className={cn("min-w-0 truncate text-base leading-tight", unread ? "font-bold" : "font-medium")}>{sender}</span>
-            <span className="flex-1" />
-            {attachment ? <Paperclip aria-hidden className="size-3.5 shrink-0 text-muted-foreground" /> : null}
-            <span className="shrink-0 text-xs leading-tight whitespace-nowrap text-muted-foreground">{time}</span>
-          </span>
-          <span className="mt-0.5 flex min-h-4.25 items-center gap-2 leading-tight">
-            <span data-inbox-subject="" className={cn("min-w-0 flex-1 truncate text-subject leading-tight", unread && "font-semibold")}>{subject}</span>
-            <span aria-hidden className={cn("size-2 shrink-0 rounded-full", unread && "bg-primary")} />
-          </span>
-          <span data-screen-withheld="" className="mt-0.5 block min-h-4 truncate text-snippet leading-tight text-muted-foreground">{snippet}</span>
-        </span>
-        {attachment ? <span className="sr-only">Has attachments</span> : null}
-      </button>
+      {thinOpen && !selecting ? (
+        <button {...row} ref={thinOpen.bind} data-screen-label={thinOpen.label} data-screen-value-withheld=""
+          data-story='spec/app/inbox/message.md, "Story: Read a message"' data-quint="open"
+          data-alpha-thin-control="inbox-message" data-screen-fully-visible="">{content}</button>
+      ) : (
+        <button {...row} role={selecting ? "checkbox" : undefined} aria-checked={selecting ? chosen : undefined} data-screen-value-withheld="">{content}</button>
+      )}
     </div>
   );
 }
