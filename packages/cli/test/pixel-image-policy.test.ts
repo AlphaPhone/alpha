@@ -91,6 +91,9 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       }
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, sourceOperations: 0 })) })).rejects.toThrow("No verified operations");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: {} })) })).rejects.toThrow("Missing verity");
+      const treeOnly = { hash_tree_data_extent: regions.hash_tree_data_extent, hash_tree_extent: regions.hash_tree_extent };
+      await expect(verify({ ...delta, partitions: delta.partitions.map(p => p.name === "system" ? { ...p, extents: treeOnly } : p) }))
+        .rejects.toThrow("Missing verity tree or FEC for Pixel system postinstall");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, source: image(targetBytes) })) })).rejects.toThrow("Incremental source differs");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: { ...p.extents,
         ...(p.name === "system" && { hash_tree_extent: { start: 1, blocks: 1 } }) } })) })).rejects.toThrow("differs from signed AVB");

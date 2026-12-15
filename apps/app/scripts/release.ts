@@ -1373,7 +1373,8 @@ const commands = {
       const archive = "/srv/releasetools/otatools.zip";
       const expected = readFileSync("/srv/releasetools/otatools.sha256", "utf8").trim();
       if (!HEX.test(expected) || sha256File(archive) !== expected) return refuse("the OTA tools differ from the protected signer image pin");
-      return unpackTools(archive, join(work, "tools"));
+      const unpacked = unpackTools(archive, join(work, "tools"));
+      return prepareRetainedPackager(unpacked, expected, reviewed.map((pair) => pair.target.targets.file));
     });
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* Effect.tryPromise({ try: () => withOsUpdateKey(
@@ -1382,7 +1383,7 @@ const commands = {
         for (const { source, target, unsignedTarget } of reviewed) {
           const packaged = await Effect.runPromise(packageRetainedIncremental({
             source, target, unsignedTarget: { file: join(work, `previous-${unsignedTarget}-unsigned.zip`), sha256: unsignedTarget },
-            channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: join(tools, "bin"),
+            channel: join(app, "aosp/pixel10a-ota-channel.json"), factory, keysDir: directory, releasetools: tools,
             out: join(work, `incremental-${source.targets.sha256}-${target.targets.sha256}`),
           }).pipe(Effect.provide(NodeServices.layer)));
           if (wholeFileSigner(packaged.ota, work) !== certificateSha256) return refuse("the retained OTA lacks the enrolled whole-file signature");
@@ -2506,6 +2507,34 @@ export async function checkImageUpdater(archive: string, profile: ImageUpdaterPr
 /** Uses the channel and trust identity already enrolled on the preserving pilot phones. */
 export const checkPilotUpdater = (archive: string, aapt2?: string) => checkImageUpdater(archive,
   { ...pilotUpdater, certificateSha256: pilotUpdater.otaCertificateSha256 }, aapt2);
+
+/** Install the device-FEC entry point beside the original Android 17 tools, before any key is requested. */
+export function prepareRetainedPackager(root: string, imagePin: string, targets: readonly string[]) {
+  const inputs = JSON.parse(readFileSync(join(app, "../../infra/pixel-release/image/inputs.json"), "utf8")) as { tools: string };
+  if (!HEX.test(imagePin) || imagePin !== inputs.tools) return refuse("the protected signer image needs the reviewed Pixel OTA tools");
+  if (!targets.length || targets.some((file) => {
+    const build = fieldsOf(unzipText(file, "SYSTEM/build.prop"));
+    return build["ro.build.version.release"] !== "17" || build["ro.build.version.sdk"] !== "37";
+  })) return refuse("the retained Pixel packager requires an Android 17 target");
+  const name = "ota_from_target_files";
+  const bin = join(root, "bin");
+  const binary = join(bin, name);
+  for (const path of [root, bin, binary]) {
+    const info = lstatSync(path);
+    if (info.uid !== process.getuid?.() || realpathSync(path) !== path || (info.mode & (path === root ? 0o077 : 0o022)) !== 0 ||
+        (path === binary ? !info.isFile() || info.nlink !== 1 || !(info.mode & 0o100) : !info.isDirectory())) {
+      return refuse("the retained Pixel tool must be an owned executable in its private tools directory");
+    }
+  }
+  const entry = join(root, "retained-bin");
+  mkdirSync(entry, { mode: 0o700 });
+  const tool = join(entry, name);
+  if (!/^\/[\w./+-]+$/.test(process.execPath)) return refuse("the signer needs an absolute Node interpreter path");
+  const launcher = Buffer.concat([Buffer.from(`#!${process.execPath}\n`), readFileSync(join(app, "scripts/pixel-retained-ota.mjs"))]);
+  writeFileSync(tool, launcher, { flag: "wx", mode: 0o500 });
+  if (!launcher.equals(readFileSync(tool))) return refuse("the retained Pixel launcher changed during installation");
+  return entry;
+}
 
 /** The OTA tools unpacked into `directory`, refused when an entry or a link would land outside it. */
 function unpackTools(zip: string, directory: string) {
