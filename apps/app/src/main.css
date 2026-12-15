@@ -9,15 +9,14 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Home is an opaque WebView. Use the same artwork as the Pixel framework behind the scrolling tiles. */
-.alpha-launcher-home {
+[data-alpha-launcher-home] {
   background-image: url("../aosp/wallpaper/alpha-next-wallpaper.png");
   background-size: cover;
   background-repeat: no-repeat;
   background-position: center;
 }
 
-.alpha-launcher-home [data-home-tile] {
+[data-alpha-launcher-home] [data-home-tile] {
   --muted-foreground: var(--color-white, white);
 }
 
