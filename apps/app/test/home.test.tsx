@@ -184,20 +184,22 @@ describe("Home on a phone", () => {
     expect([tiles(), localStorage.getItem(savedKey)]).toEqual([alphaApps, "{invalid"]);
   });
 
-  it('Can edit an empty Home without losing a missing app (spec/app/home/index.md, "Story: Edit Home")', async () => {
+  it('Launcher keeps a saved external app hidden while adding an Alpha tile (spec/app/home/index.md, "Story: Edit Home")', async () => {
     const world = holdingHome({ ...scene(), phone: true });
     const clock = { tag: "Installed", app: "org.fixture.clock/org.fixture.clock.Main" } as const;
     localStorage.setItem(savedKey, written([clock]));
     const { alpha } = await open(world, only("home"));
     const homes = home.runtime(alpha);
     await until(alpha, homes, Home.Machine, (h) => h.installed.read.status === "Loaded");
-    expect(tiles()).toEqual([`app:${clock.app}`]);
-    expect(button("Edit Home")).toBeUndefined();
+    expect(tiles()).toEqual([]);
+    expect(document.querySelector(".alpha-launcher-home")).not.toBeNull();
+    expect(button("Edit Home")).toBeDefined();
 
     const listed = world.launcher.apps;
     world.launcher.apps = [];
     world.launcher.changed();
-    await vi.waitFor(() => expect(button("Edit Home")).toBeDefined());
+    await until(alpha, homes, Home.Machine, (h) => !h.installed.apps.includes(clock.app));
+    expect(button("Edit Home")).toBeDefined();
     expect([tiles(), button("Apps")]).toEqual([[], undefined]);
     await press("Edit Home", "beginEditing");
     await until(alpha, homes, Home.Machine, (h) => h.editing);
@@ -233,7 +235,8 @@ describe("Home on a phone", () => {
     expect(button("Edit Home")).toBeUndefined();
     world.launcher.apps = listed;
     world.launcher.changed();
-    await vi.waitFor(() => expect(tiles()).toEqual([`app:${clock.app}`, "view:Notes"]));
+    await until(alpha, homes, Home.Machine, (h) => h.installed.apps.includes(clock.app));
+    expect(tiles()).toEqual(["view:Notes"]);
     expect(localStorage.getItem(savedKey)).toBe(written([clock, { tag: "Own", view: "Notes" }]));
   });
 
@@ -313,7 +316,8 @@ describe("Home on a phone", () => {
       if (width) Object.defineProperty(window, "innerWidth", width);
       if (height) Object.defineProperty(window, "innerHeight", height);
     });
-    const world = holdingHome({ ...scene(), phone: true });
+    // An ordinary app can still show and open the owner's external favourites beside Ask.
+    const world = { ...scene(), phone: true };
     const clock = "org.fixture.clock/org.fixture.clock.Main";
     localStorage.setItem(savedKey, written([{ tag: "Own", view: "Notes" }, { tag: "Installed", app: clock }]));
     const { alpha } = await open(world, only("home", "assistant", "view:Notes", "view:Workflows"));
