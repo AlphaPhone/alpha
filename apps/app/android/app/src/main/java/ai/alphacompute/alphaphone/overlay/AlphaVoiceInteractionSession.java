@@ -434,18 +434,19 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
     final class CoreAssistVisit {
         private volatile boolean admittedOwnedApp;
-        private boolean localAssistant;
+        private volatile boolean localAssistant;
         private boolean localBrowser;
         private boolean acceptsInitialAssist = true;
+        private volatile boolean initialAssistObserved;
         private volatile boolean initialScreenBlocked;
-        private ActivityId initialActivity;
-        private ScreenRefresh screenRefresh;
+        private volatile ActivityId initialActivity;
+        private volatile ScreenRefresh screenRefresh;
         private ScreenScreenshot screenScreenshot;
         private final Runnable expireScreenScreenshot = this::cancelAssistScreenshot;
         private AlphaNativeScreen.ControlInstance controlsToCheck;
         private Consumer<Boolean> waitingForControls;
         private final Runnable expireControlCheck = () -> finishControlCheck(false);
-        private CameraRetarget cameraRetarget;
+        private volatile CameraRetarget cameraRetarget;
         private CameraOrigin cameraOrigin;
         private AlphaNativeScreen.DescriptionRequest deferredDescription;
         private final Runnable expireCameraRetarget = this::cancelCameraRetarget;
@@ -476,6 +477,18 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
         boolean isInitialScreenBlocked() {
             return open() && initialScreenBlocked;
+        }
+
+        boolean canCaptureVerifiedScreen() {
+            ActivityId target = initialActivity;
+            return open()
+                && !localAssistant
+                && !initialScreenBlocked
+                && cameraRetarget == null
+                && screenRefresh == null
+                && target != null
+                && screenshotAllowed()
+                && nativeScreen.isInitialCaptureTargetClear(target);
         }
 
         private boolean screenshotAllowed() {
@@ -654,6 +667,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             admittedOwnedApp = false;
             localBrowser = false;
             localAssistant = false;
+            nativeScreen.retireInitialCaptureTarget();
             nativeScreen.forgetForeground();
             return true;
         }
@@ -976,23 +990,33 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         ComponentName component = structure == null ? null : structure.getActivityComponent();
         if (visit != null && AlphaNativeScreen.requiresAppControls(component)
             && (state.getCount() != 1 || !hasUnprotectedWindow(structure))) {
+            boolean unprotected = structure != null && hasUnprotectedWindow(structure);
+            boolean blocked = component != null && (AlphaControlPolicy.isBlockedTarget(component.getPackageName(), component.getClassName())
+                || AlphaFloatingOverlayController.isPermissionController(component.getPackageName()));
             visit.retireUnderlyingScreen();
+            visit.initialAssistObserved = true;
+            visit.initialScreenBlocked = (structure != null && !unprotected) || blocked;
+            AlphaFloatingOverlayController.shared(getContext()).onAssistScreenStateChanged(visit);
             return;
         }
         String ownedView = (!BuildConfig.ALPHA_CORE_HEADLESS || visit != null) && Build.VERSION.SDK_INT >= 33
             ? nativeScreen.seeForeground(state.getActivityId(), component, state.getCount()) : null;
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
-            if (visit != null) {
+            if (visit != null && !visit.initialAssistObserved) {
+                visit.initialAssistObserved = true;
                 boolean unprotected = structure != null && hasUnprotectedWindow(structure);
                 boolean blocked = component != null && (AlphaControlPolicy.isBlockedTarget(component.getPackageName(), component.getClassName())
                     || AlphaFloatingOverlayController.isPermissionController(component.getPackageName()));
                 visit.initialScreenBlocked = (structure != null && !unprotected) || blocked;
                 if (state.getCount() == 1 && unprotected && component != null && !blocked
-                    && !nativeScreen.isSignedLocalAssistant(component)) {
+                    && !nativeScreen.isSignedLocalAssistant(component) && state.getActivityId() != null) {
                     visit.initialActivity = state.getActivityId();
+                    nativeScreen.watchInitialCaptureTarget(visit.initialActivity);
                 } else {
                     visit.initialActivity = null;
+                    nativeScreen.retireInitialCaptureTarget();
                 }
+                AlphaFloatingOverlayController.shared(getContext()).onAssistScreenStateChanged(visit);
             }
             if (visit != null && component != null && !AlphaFloatingOverlayController.isPermissionController(component.getPackageName())) {
                 visit.localBrowser = AlphaNativeScreen.BROWSER_ACTIVITY.equals(component) && ownedView != null;

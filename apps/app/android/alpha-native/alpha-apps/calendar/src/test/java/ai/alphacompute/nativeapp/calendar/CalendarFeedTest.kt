@@ -7,6 +7,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -324,5 +326,74 @@ class CalendarFeedTest {
         val target = CalendarSyncJsonParser.parseGoogleCloudEvents(sameEvent, null, "one").single()
         assertFalse(BinderCalendarRemoteSyncClient(agent).deleteAgentEvent(target))
         assertTrue(requests.isEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun fetchRemoteSnapshotRunsIndependentAgentAndCloudRequestsConcurrently() = runTest {
+        val zone = ZoneOffset.UTC
+        val start = LocalDate.of(2026, 12, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = LocalDate.of(2027, 2, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val agent = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit) = true
+            override fun unbind() = Unit
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                return when {
+                    frame.path.startsWith(CalendarRemoteRoutes.REMINDER_DAYS) -> {
+                        delay(50L)
+                        BrokerResponseFrame(frame.callId, 200, emptyReminderDays(frame))
+                    }
+                    frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) -> {
+                        delay(3_200L)
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"state":"complete","events":[{"id":"a1","title":"Agent Sync","startAt":"2026-12-15T17:00:00Z","endAt":"2026-12-15T18:00:00Z"}]}""",
+                        )
+                    }
+                    frame.path == CalendarRemoteRoutes.AGENT_CALENDAR_LIST -> {
+                        delay(2_200L)
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"calendars":[{"id":"agent-primary","summary":"Eliza Calendar","provider":"eliza"}]}""",
+                        )
+                    }
+                    else -> error("unexpected agent route ${frame.path}")
+                }
+            }
+        }
+        val cloud = object : CloudBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun request(frame: CloudRequestFrame, timeoutMs: Long): CloudResponseFrame {
+                return when (frame.path) {
+                    CalendarRemoteRoutes.CLOUD_GOOGLE_ACCOUNTS -> {
+                        delay(1_000L)
+                        CloudResponseFrame(frame.callId, 200, one)
+                    }
+                    CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED -> {
+                        delay(1_500L)
+                        CloudResponseFrame(frame.callId, 200, sameEvent)
+                    }
+                    else -> error("unexpected cloud route ${frame.path}")
+                }
+            }
+        }
+
+        val startTime = currentTime
+        val snapshot = BinderCalendarRemoteSyncClient(agent, cloud).fetchRemoteSnapshot(start, end, zone)
+        val elapsedMs = currentTime - startTime
+
+        assertTrue("Expected concurrent remote sync (<4s virtual), took ${elapsedMs}ms", elapsedMs < 4_000L)
+        assertTrue(snapshot.agentConnected)
+        assertTrue(snapshot.cloudConnected)
+        assertTrue(snapshot.sourcesChecked)
+        assertFalse(snapshot.incomplete)
+        assertFalse(snapshot.remindersIncomplete)
+        assertEquals(2, snapshot.events.size)
+        assertEquals(2, snapshot.calendars.size)
     }
 }

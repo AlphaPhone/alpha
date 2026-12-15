@@ -19,7 +19,7 @@ import type { Mount } from "../src/areas.ts";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import assistant from "../src/assistant/index.tsx";
 import { bindScreenControlVisit, describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
-import { screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
+import { nativePressTarget, nativeScreenShown, screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
 import { DeleteMessageDialog } from "../src/messages/DeleteMessageDialog.tsx";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
@@ -926,5 +926,64 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     expect(privateSent.observation).toMatchObject({ view: "wallet", sensitive: true });
     expect(privateSent.screen).toBeUndefined();
     expect(JSON.stringify(privateSent)).not.toContain(privateRecipient);
+  });
+
+  it("preserves public flash/light selections and pins lens targets on native Camera layers", () => {
+    const lease = crypto.randomUUID();
+    const photoOffer = {
+      view: "camera",
+      layer: "camera-photo",
+      revision: 3,
+      lease,
+      actionable: [0, 1, 2, 4],
+      requiresOwnerReview: [0],
+      controls: [
+        { role: "button" as const, label: "Video", consequence: "outward" as const },
+        { role: "button" as const, label: "Switch to front camera", value: "private-ignored" },
+        { role: "option" as const, label: "Flash off" },
+        { role: "option" as const, label: "Flash auto", value: "selected" },
+        { role: "option" as const, label: "Flash on", value: "private-ignored" },
+      ],
+    };
+    const capturedPhoto = nativeScreenShown(photoOffer, "camera", 3, false, true);
+    expect(capturedPhoto?.description.controls).toEqual([
+      { role: "button", label: "Video", consequence: "outward" },
+      { role: "button", label: "Switch to front camera" },
+      { role: "option", label: "Flash off" },
+      { role: "option", label: "Flash auto", value: "selected" },
+      { role: "option", label: "Flash on" },
+    ]);
+    const photoVisit = screenVisit(capturedPhoto, "Turn on the flash");
+    expect(screenRunNow({ type: "screen_press", label: "Flash on" }, false, photoVisit)).toBe("ControlRunsNow");
+    expect(screenRunNow({ type: "screen_press", label: "Flash off" }, false, photoVisit)).toBe("ControlRunsNow");
+    expect(screenRunNow({ type: "screen_press", label: "Flash auto" }, false, photoVisit)).toBe("ControlNotRun");
+    expect(screenRunNow({ type: "screen_press", label: "Switch to front camera" }, false, photoVisit)).toBe("ControlRunsNow");
+    expect(screenRunNow({ type: "screen_press", label: "Video" }, false, photoVisit)).toBe("ControlNeedsReview");
+    expect(nativePressTarget(photoOffer, "Press Switch to front camera")).toEqual(photoOffer.controls[1]);
+    expect(nativePressTarget(photoOffer, "Press Switch to back camera")).toBe("unavailable");
+
+    const videoOffer = {
+      view: "camera",
+      layer: "camera-video",
+      revision: 4,
+      lease,
+      actionable: [0, 1, 3],
+      requiresOwnerReview: [1, 3],
+      controls: [
+        { role: "button" as const, label: "Photo" },
+        { role: "button" as const, label: "Switch to back camera", consequence: "outward" as const },
+        { role: "option" as const, label: "Light off", value: "selected" },
+        { role: "option" as const, label: "Light on", consequence: "outward" as const },
+      ],
+    };
+    const capturedVideo = nativeScreenShown(videoOffer, "camera", 4, false, true);
+    expect(capturedVideo?.description.controls).toEqual([
+      { role: "button", label: "Photo" },
+      { role: "button", label: "Switch to back camera", consequence: "outward" },
+      { role: "option", label: "Light off", value: "selected" },
+      { role: "option", label: "Light on", consequence: "outward" },
+    ]);
+    expect(nativePressTarget(videoOffer, "Press Switch to front camera")).toBe("unavailable");
+    expect(nativePressTarget(videoOffer, "Press Switch to back camera")).toEqual(videoOffer.controls[1]);
   });
 });

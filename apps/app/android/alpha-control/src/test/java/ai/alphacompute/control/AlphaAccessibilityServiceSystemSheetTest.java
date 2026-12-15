@@ -271,4 +271,77 @@ public final class AlphaAccessibilityServiceSystemSheetTest {
         Assert.assertFalse(AlphaAccessibilityService.isSystemBottomSheetMarker(""));
         Assert.assertFalse(AlphaAccessibilityService.isSystemBottomSheetMarker(null));
     }
+
+    @Test
+    public void android14PlusIntentResolverSharesheetIsDetectedOnlyWhenVisibleInViewport() {
+        Assert.assertTrue(AlphaAccessibilityService.isIntentResolverPackage("com.android.intentresolver"));
+        Assert.assertTrue(AlphaAccessibilityService.isIntentResolverPackage(" COM.GOOGLE.ANDROID.INTENTRESOLVER "));
+        Assert.assertFalse(AlphaAccessibilityService.isIntentResolverPackage("com.example.intentresolver"));
+        Assert.assertFalse(AlphaAccessibilityService.isIntentResolverPackage("com.android.intentresolver.fake"));
+        Assert.assertFalse(AlphaAccessibilityService.isIntentResolverPackage("ai.alphacompute.native.messages"));
+        Assert.assertFalse(AlphaAccessibilityService.isIntentResolverPackage(""));
+        Assert.assertFalse(AlphaAccessibilityService.isIntentResolverPackage(null));
+
+        FakeSheetNode sharesheetRoot = new FakeSheetNode(
+            true,
+            null,
+            0,
+            1350,
+            SCREEN_WIDTH,
+            SCREEN_HEIGHT,
+            new FakeSheetNode(true, "com.android.intentresolver:id/targets_grid", 0, 1600, SCREEN_WIDTH, 2260)
+        );
+        Assert.assertTrue(
+            AlphaAccessibilityService.isSystemBottomSheetWindowActive(
+                "com.android.intentresolver",
+                sharesheetRoot,
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT
+            )
+        );
+        Assert.assertTrue(
+            AlphaAccessibilityService.isSystemBottomSheetWindowActive(
+                "com.google.android.intentresolver",
+                sharesheetRoot,
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT
+            )
+        );
+
+        FakeSheetNode invisibleSheet = new FakeSheetNode(false, null, 0, 1350, SCREEN_WIDTH, SCREEN_HEIGHT);
+        FakeSheetNode zeroBoundsSheet = new FakeSheetNode(true, null, 0, 0, 0, 0);
+        FakeSheetNode offscreenSheet = new FakeSheetNode(true, null, 0, SCREEN_HEIGHT + 20, SCREEN_WIDTH, SCREEN_HEIGHT + 500);
+        Assert.assertFalse(
+            AlphaAccessibilityService.isSystemBottomSheetWindowActive(
+                "com.android.intentresolver",
+                invisibleSheet,
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT
+            )
+        );
+        Assert.assertFalse(
+            AlphaAccessibilityService.isSystemBottomSheetWindowActive(
+                "com.android.intentresolver",
+                zeroBoundsSheet,
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT
+            )
+        );
+        Assert.assertFalse(
+            AlphaAccessibilityService.isSystemBottomSheetWindowActive(
+                "com.android.intentresolver",
+                offscreenSheet,
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT
+            )
+        );
+        Assert.assertFalse(
+            AlphaAccessibilityService.isSystemBottomSheetWindowActive(
+                "com.android.intentresolver",
+                null,
+                SCREEN_WIDTH,
+                SCREEN_HEIGHT
+            )
+        );
+    }
 }

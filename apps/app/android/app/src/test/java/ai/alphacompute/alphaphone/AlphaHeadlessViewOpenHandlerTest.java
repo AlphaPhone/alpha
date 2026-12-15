@@ -2172,17 +2172,81 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         );
         assertNotNull(prepared);
         assertTrue(prepared.isTelegramSavedMessages());
-        assertEquals("telegram", prepared.viewId());
+        assertEquals("telegram-saved-messages", prepared.viewId());
 
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         RecordingExecutor tgExec = new RecordingExecutor(Set.of("ai.alphacompute.native.telegram"));
-        AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> CompletableFuture.completedFuture(
-            new AgentChannel.Response(200, "{\"claimId\":\"claim-tg-dedicated\"}".getBytes(StandardCharsets.UTF_8))
-        );
+        List<String> claimedViewIds = new ArrayList<>();
+        List<String> resultViewIds = new ArrayList<>();
+        // Mirror Eliza ViewHost (spec/agent/views.md): claim and result require exact navigationBinding.viewId.
+        AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> {
+            try {
+                JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                String viewId = req.optString("viewId", "");
+                if (!"telegram-saved-messages".equals(viewId)) {
+                    return CompletableFuture.completedFuture(
+                        new AgentChannel.Response(409, "{\"error\":\"binding_mismatch\"}".getBytes(StandardCharsets.UTF_8))
+                    );
+                }
+                if ("/api/views/interact-claim".equals(path)) {
+                    claimedViewIds.add(viewId);
+                    return CompletableFuture.completedFuture(
+                        new AgentChannel.Response(200, "{\"claimId\":\"claim-tg-dedicated\"}".getBytes(StandardCharsets.UTF_8))
+                    );
+                }
+                if ("/api/views/interact-result".equals(path)) {
+                    resultViewIds.add(viewId);
+                    return CompletableFuture.completedFuture(
+                        new AgentChannel.Response(200, "{\"ok\":true}".getBytes(StandardCharsets.UTF_8))
+                    );
+                }
+                return CompletableFuture.completedFuture(new AgentChannel.Response(404, new byte[0]));
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        };
         tgExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
             true, "{\"view\":\"telegram\",\"target\":\"saved-messages\"}", null);
         assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(prepared, policy, tgExec, rpc));
+        assertEquals(List.of("telegram-saved-messages"), claimedViewIds);
+        assertEquals(List.of("telegram-saved-messages"), resultViewIds);
         assertEquals(List.of("alpha://telegram/saved"), tgExec.agentOpenUris);
+
+        // SSE path for dedicated telegram-saved-messages preserves exact viewId and launches Saved Messages.
+        AlphaHeadlessViewOpenHandler.SseViewScanner scanner =
+            new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId, "Open my Saved Messages chat in Telegram");
+        String sseEvent = "data: " + new JSONObject().put("type", "done").put("actionResults", actionResults) + "\n\n";
+        AlphaHeadlessViewOpenHandler.PreparedView scanned =
+            scanner.acceptChunk(sseEvent.getBytes(StandardCharsets.UTF_8));
+        assertNotNull(scanned);
+        assertTrue(scanned.isTelegramSavedMessages());
+        assertEquals("telegram-saved-messages", scanned.viewId());
+
+        // Plain "telegram" view with explicit Saved Messages prompt keeps viewId="telegram" for claim/result.
+        JSONArray fallbackResults = new JSONArray()
+            .put(viewsResult("req-tg-fallback", clientId, "telegram", null));
+        AlphaHeadlessViewOpenHandler.PreparedView fallbackPrepared = AlphaHeadlessViewOpenHandler.extractPreparedView(
+            fallbackResults,
+            clientId,
+            "turn-tg-fallback",
+            "Open my Saved Messages chat in Telegram"
+        );
+        assertNotNull(fallbackPrepared);
+        assertTrue(fallbackPrepared.isTelegramSavedMessages());
+        assertEquals("telegram", fallbackPrepared.viewId());
+
+        // Spoofed subview on telegram-saved-messages is still safely normalized without breaking viewId.
+        JSONArray spoofedDedicated = new JSONArray()
+            .put(viewsResult("req-tg-dedicated-sub", clientId, "telegram-saved-messages", "telegram-saved-messages-v1"));
+        AlphaHeadlessViewOpenHandler.PreparedView dedicatedNormalized = AlphaHeadlessViewOpenHandler.extractPreparedView(
+            spoofedDedicated,
+            clientId,
+            "turn-tg-dedicated-sub",
+            "Open my Saved Messages chat in Telegram"
+        );
+        assertNotNull(dedicatedNormalized);
+        assertTrue(dedicatedNormalized.isTelegramSavedMessages());
+        assertEquals("telegram-saved-messages", dedicatedNormalized.viewId());
     }
 
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {

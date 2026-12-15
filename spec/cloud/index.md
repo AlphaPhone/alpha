@@ -220,12 +220,14 @@ eliza's sign-in plugin.
 
 ### Each route of Alpha's cloud table is one of eliza's device routes by method and path, buffered, outside sign-in, and needs no fresh or stepped-up session
 
-The phone attaches what each route's class asks for, and the page never
-holds it (`spec/os/signIn/cloudRequests.md`): the device key; for Google
-status and accounts and the Gmail, calendar and Drive reads (`Mail`), the device
-lease, never the key; and for connecting or disconnecting Google and the
-managed Gmail client's operations (`Session`), the account session the
-phone holds after the owner signs in again. A missing mail lease prompts
+The phone attaches the credential for each route. The page never holds
+it (`spec/os/signIn/cloudRequests.md`). Google status, accounts, browser
+consent initiation and the Gmail, calendar and Drive reads use the device
+lease (`Mail`). Disconnect and native Google connection accept a device
+key or an account session (`KeyOrSession`). The phone sends the device
+key on disconnect. Managed Gmail operations use the account session
+(`Session`) the phone holds after the owner signs in again.
+A missing mail lease prompts
 another sign-in for mail without ending the current account session. The
 phone distinguishes that refusal from a missing session and from a billing
 request that needs reauthentication (`spec/app/platform/index.md`).

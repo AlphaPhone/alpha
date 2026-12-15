@@ -96,4 +96,80 @@ describe("Native screen controls", () => {
     ]);
     expect(search).toBe("Alpha Fixture");
   }, 120_000);
+
+  it('Works native Camera photo flash and lens controls with public selection state (069-072)', async () => {
+    const mine = nativeOwner();
+    let lease: string = crypto.randomUUID();
+    let lens: "back" | "front" = "back";
+    let flash: "Flash off" | "Flash auto" | "Flash on" = "Flash auto";
+    let revision = 1;
+    const pressed: string[] = [];
+
+    const host = await mountCoreScreen(mine, {
+      askFirst: false,
+      isCurrent: (asked) => asked === lease,
+      getNativeScreen: () => {
+        const controls: Array<{ role: "button" | "option"; label: string; value?: string; consequence?: "outward" }> = [
+          { role: "button", label: "Video", consequence: "outward" },
+          { role: "button", label: lens === "back" ? "Switch to front camera" : "Switch to back camera" },
+        ];
+        const actionable = [0, 1];
+        if (lens === "back") {
+          for (const option of ["Flash off", "Flash auto", "Flash on"] as const) {
+            const index = controls.length;
+            controls.push(option === flash ? { role: "option", label: option, value: "selected" } : { role: "option", label: option });
+            if (option !== flash) actionable.push(index);
+          }
+        }
+        return { view: "camera", layer: "camera-photo", revision, lease, actionable, requiresOwnerReview: [0], controls };
+      },
+      performNativeScreenAction: (asked) => {
+        if (asked.lease !== lease || asked.role !== "button" || asked.value !== undefined) return { applied: false };
+        if (asked.label === "Flash on" && lens === "back" && flash !== "Flash on") flash = "Flash on";
+        else if (asked.label === "Flash off" && lens === "back" && flash !== "Flash off") flash = "Flash off";
+        else if (asked.label === "Switch to front camera" && lens === "back") lens = "front";
+        else if (asked.label === "Switch to back camera" && lens === "front") lens = "back";
+        else return { applied: false };
+        pressed.push(asked.label);
+        revision += 1;
+        lease = "";
+        return { applied: true };
+      },
+    });
+    try {
+      host.turn("camera-photo-wrong-lens", "Press Switch to back camera");
+      await onScreen(() => expect(host.replies.find(({ id }) => id === "camera-photo-wrong-lens")).toMatchObject({
+        kind: "finished", text: "That control isn’t available to Ask Alpha on this screen.",
+      }));
+      expect(host.exchanges.some(({ path }) => path.endsWith("/messages/stream"))).toBe(false);
+
+      const sequence = [
+        { id: "cam-069", text: "Turn on the flash", label: "Flash on", expectedSelected: '"label":"Flash auto","value":"selected"' },
+        { id: "cam-070", text: "Turn off the flash", label: "Flash off", expectedSelected: '"label":"Flash on","value":"selected"' },
+        { id: "cam-071", text: "Swap the camera to front view", label: "Switch to front camera", expectedSelected: '"label":"Flash off","value":"selected"' },
+        { id: "cam-072", text: "Swap the camera to back view", label: "Switch to back camera", expectedSelected: undefined },
+      ] as const;
+
+      for (const [idx, step] of sequence.entries()) {
+        lease = crypto.randomUUID();
+        await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation: { type: "screen_press", label: step.label } } }, step.text);
+        await mine.script({ kind: "text", parts: ["[answer] Done."] }, step.text);
+        host.turn(step.id, step.text);
+        const terminal = () => host.replies.find((reply) => reply.id === step.id && reply.kind !== "preview");
+        await onScreen(() => expect(terminal() ?? host.card()).toBeDefined(), 60_000);
+        expect(host.card()).toBeUndefined();
+        expect(terminal()).toEqual({ id: step.id, kind: "finished", text: "Done." });
+        const stream = host.exchanges.findLast(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(step.text));
+        expect(stream).toMatchObject({ status: 200 });
+        if (step.expectedSelected !== undefined) expect(stream?.asked).toContain(step.expectedSelected);
+        expect(host.exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(idx + 1);
+      }
+
+      expect(pressed).toEqual(["Flash on", "Flash off", "Switch to front camera", "Switch to back camera"]);
+      expect(lens).toBe("back");
+      expect(flash).toBe("Flash off");
+    } finally {
+      host.unplug();
+    }
+  }, 120_000);
 });
