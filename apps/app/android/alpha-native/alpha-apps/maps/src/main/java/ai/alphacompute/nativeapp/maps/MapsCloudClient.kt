@@ -644,7 +644,7 @@ class HybridMapsRemoteService(
         return null
     }
 
-    // spec/app/maps/credits.md, "On Google's map the Google Maps badge is the only credit; tapping it opens the full copyright of the view"
+    // spec/app/maps/credits.md, "When the camera settles outside the area the shown copyright covers, the copyright is asked for that view, and within it nothing changes"
     internal suspend fun fetchViewportCopyright(
         zoom: Int,
         north: Double,
