@@ -272,30 +272,20 @@ public final class AlphaRecognitionService extends RecognitionService {
         return Math.max(-2f, Math.min(10f, (float) (20d * Math.log10(rms / 0.01d)) - 2f));
     }
 
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
     private void transcribe(CaptureSession session, float[] audio) {
         try {
-            String transcript = null;
-            if (session.partials != null) {
-                try (var stream = session.partials) {
-                    transcript = stream.finish(audio);
-                }
-            }
-            if (transcript == null && session.current()) {
+            Callable<String> wholeClip = () -> {
+                if (!session.current()) return null;
                 InferenceSession.Client client = VoiceAssets.sharedInference(getApplicationContext()).client();
-                transcript = session.recognize(() -> client.transcribe(audio), client::cancel, client::release);
-            }
-            String cleaned = transcript == null ? "" : SpokenDomainNormalizer.normalize(transcript.trim());
-            if (!session.current()) {
-                session.error(SpeechRecognizer.ERROR_CLIENT);
-                return;
-            }
-            if (cleaned.isEmpty()) {
-                deliverError(session.listener, SpeechRecognizer.ERROR_NO_MATCH);
-            } else {
-                synchronized (session) {
-                    if (session.current()) deliverResults(session.listener, words(cleaned));
-                    else session.error(SpeechRecognizer.ERROR_CLIENT);
-                }
+                return session.recognize(() -> client.transcribe(audio), client::cancel, client::release);
+            };
+            String transcript = session.partials == null ? wholeClip.call() : session.partials.finishOrBatch(audio, wholeClip);
+            String cleaned = transcript == null || transcript.isBlank() ? "" : SpokenDomainNormalizer.normalize(transcript.trim());
+            synchronized (session) {
+                if (!session.current()) session.error(SpeechRecognizer.ERROR_CLIENT);
+                else if (cleaned.isEmpty()) session.error(session.unresolvedSignalError());
+                else deliverResults(session.listener, words(cleaned));
             }
         } catch (Exception | LinkageError failed) {
             session.error(SpeechRecognizer.ERROR_CLIENT);
@@ -428,17 +418,22 @@ public final class AlphaRecognitionService extends RecognitionService {
         String recognize(Callable<String> decode, Runnable cancel, Runnable release) throws Exception {
             try {
                 synchronized (this) {
-                    if (cancelled) return null;
+                    if (!current()) return null;
                     cancelInference = cancel;
                 }
                 String transcript = decode.call();
-                return cancelled ? null : transcript;
+                return current() ? transcript : null;
             } finally {
                 synchronized (this) {
                     cancelInference = null;
                 }
                 release.run();
             }
+        }
+
+        // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+        int unresolvedSignalError() {
+            return owner == null ? SpeechRecognizer.ERROR_NO_MATCH : SpeechRecognizer.ERROR_CLIENT;
         }
 
         synchronized void error(int code) {

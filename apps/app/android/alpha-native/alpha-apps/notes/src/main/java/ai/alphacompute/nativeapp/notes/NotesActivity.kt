@@ -108,6 +108,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
     private var transcriptionJob: Job? = null
+    private var dictation by mutableStateOf<NoteBodyDictation?>(null)
     private var pendingRecordVisit: NotesEditorVisit? = null
     private var waitingForRecordGrant = false
     private val recordingWindow = RecordingWindow()
@@ -180,6 +181,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         if (savedInstanceState == null) acceptVisit(intent)
         lifecycleScope.launch {
             transport.ownerSession.collect { session ->
+                dictation?.checkVisit()
                 if (activeSession === session) return@collect
                 if (activeSession != null) openStorage(null)
                 if (session != null && preferAccount && store.uiState.value.editor == null) {
@@ -229,6 +231,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     private fun closeStorage(detach: Boolean = false) {
+        dictation?.cancel()
         retireTranscription()
         store.forgetDeferredDelete()
         if (!detach) stopActiveRecordingIfAny()
@@ -261,7 +264,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             val uiState = store.uiState.collectAsState().value
             val contextSnapshot = remember(uiState) { NotesContextBuilder.fromState(uiState) }
 
-            PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+            PublishScreenContext(contextPublisher, isActivityResumed && dictation == null, contextSnapshot) {
                 session != null && session === transport.ownerSession.value
             }
 
@@ -351,6 +354,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onCoverControlPlaced = ::coverControlPlaced,
                 onUpdateTitle = store::updateNoteTitle,
                 onUpdateBody = store::updateNoteBody,
+                onDictateBody = NoteBodyTarget.from(uiState, available)?.let { target ->
+                    {
+                        if (currentStore() && available === transport.ownerSession.value) openBodyDictation(uiState, target)
+                    }
+                },
                 onTogglePin = { id ->
                     if (currentStore() && uiState.editingNoteId == id && uiState.editingNote == store.uiState.value.editingNote) {
                         store.togglePin(id)
@@ -408,7 +416,9 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 onDeleteFolder = store::deleteFolder,
                 onMoveNoteToFolder = store::moveNoteToFolder,
             )
+            dictation?.let { NoteBodyDialog(it) }
             SideEffect {
+                dictation?.checkVisit()
                 displayedNotes = uiState
                 currentScreen()
             }
@@ -416,6 +426,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        dictation?.cancel()
         super.onNewIntent(intent)
         pendingRecordVisit = null
         setIntent(intent)
@@ -461,6 +472,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun onPause() {
+        dictation?.cancel()
         retireTranscription()
         isActivityResumed = false
         recordingWindow.front = false
@@ -506,6 +518,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        if (!topResumed) dictation?.cancel()
         if (!topResumed && ::store.isInitialized) retireTranscription()
         foregroundVisit.value = if (topResumed) foregroundVisit.value ?: Any() else null
         recordingWindow.front = topResumed && isActivityResumed
@@ -516,7 +529,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun currentScreen(): NotesScreenFrame? {
         val state = displayedNotes?.takeIf {
-            foregroundVisit.value != null && it === store.uiState.value &&
+            dictation == null && foregroundVisit.value != null && it === store.uiState.value &&
                  (activeSession == null || activeSession === transport.ownerSession.value)
         }
         placedControls.entries.removeAll { (control, placed) ->
@@ -554,6 +567,31 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     }
 
     override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
+
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+    private fun openBodyDictation(shown: NotesUiState, target: NoteBodyTarget) {
+        val front = foregroundVisit.value ?: return
+        val source = store
+        if (dictation != null || shown !== source.uiState.value || shown.editor?.menuOpen != true ||
+            pendingRecordVisit != null || waitingForRecordGrant || !AlphaCrossAppIntents.isUnlocked(this)
+        ) return
+        source.setEditorMenuOpen(false)
+        val current = {
+            val live = transport.ownerSession.value
+            isActivityResumed && foregroundVisit.value === front && source === store &&
+                (activeSession == null || activeSession === live) && target.matches(source.uiState.value, live) &&
+                AlphaCrossAppIntents.isUnlocked(this)
+        }
+        if (!current()) return
+        contextPublisher.clear()
+        dictation = NoteBodyDictation(
+            input = { CoreNoteInput(this, it) },
+            current = current,
+            append = { words -> target.append(source, transport.ownerSession.value, words) },
+            dismissed = { if (dictation === it) dictation = null },
+        )
+        currentScreen()
+    }
 
     private fun hasRecordAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==

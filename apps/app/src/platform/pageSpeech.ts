@@ -1,6 +1,6 @@
 // spec/app/voice/index.md, "What voice asks the phone and the voice service to do"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
 import type { CloudSpeechListenerHandle, CloudSpeechStarted, CloudStreamEvent, CloudStreamPort, SpeechSessionId } from "@elizaos/os-bridges";
-import { relaysPageSpeech } from "../../gen/app__voice.ts";
+import { pageCanResumeListening, relaysPageSpeech } from "../../gen/app__voice.ts";
 import {
   BARGE_IN_PREROLL_BYTES,
   PcmFrameAssembler,
@@ -40,6 +40,8 @@ interface Live {
   readonly sessionId: SpeechSessionId;
   socket: WebSocket | undefined;
   readonly microphone: MediaStream;
+  readonly input: MediaStreamTrack;
+  readonly connectionLost: () => void;
   readonly capture: AudioContext;
   output: AudioContext | undefined;
   gain: GainNode | undefined;
@@ -79,6 +81,7 @@ export interface PageSpeechOptions {
   readonly onUplinkFrame?: (frame: Uint8Array<ArrayBuffer>) => boolean;
   readonly onBargeIn?: (sessionId: SpeechSessionId) => void;
   readonly onLevel?: (peak: number) => void;
+  readonly onInputLost?: () => void;
 }
 
 /** Page Cloud speech relay port extended with ring-buffer inspection and zero-latency playback stop. */
@@ -94,7 +97,7 @@ export interface PageSpeechRelay extends CloudStreamPort {
   /** @throws {never} */
   stopAllPlayback(): void;
   /** @throws {never} */
-  ensureLegacySocket(): void;
+  recoverSocket(interrupted: boolean): void;
   /** @throws {never} */
   muteCaptureOnly(muted: boolean): void;
 }
@@ -158,11 +161,11 @@ function ensureLegacyOutput(own: Live): { readonly output: AudioContext; readonl
     return { output: own.output, gain: own.gain };
   }
   const output = new AudioContext();
+  own.output = output;
   const gain = output.createGain();
   gain.gain.value = own.outputMuted ? 0 : 1;
   gain.connect(output.destination);
   void output.resume().catch(() => undefined);
-  own.output = output;
   own.gain = gain;
   return { output, gain };
 }
@@ -187,26 +190,27 @@ function stopLivePlayback(own: Live): void {
   own.vad.reset();
 }
 
+function sendRelayFrame(own: Live, payload: string | Uint8Array<ArrayBuffer>): void {
+  if (own.ended) return;
+  if (own.socket?.readyState !== WebSocket.OPEN) return own.connectionLost();
+  try {
+    own.socket.send(payload);
+  } catch {
+    own.connectionLost();
+  }
+}
+
 function sendOrQueueFrame(own: Live, payload: string): void {
   if (own.ended) return;
-  if (own.ready && own.socket !== undefined && own.socket.readyState === WebSocket.OPEN) {
-    own.socket.send(payload);
-    return;
-  }
+  if (own.ready) return sendRelayFrame(own, payload);
   own.pendingOutgoing.push(payload);
 }
 
 function flushLiveSocket(own: Live): void {
-  if (own.ended || !own.ready || own.socket === undefined || own.socket.readyState !== WebSocket.OPEN) return;
-  const socket = own.socket;
-  own.ring.drainFrames(VOICE_FRAME_BYTES, (frame) => {
-    if (!own.ended && socket.readyState === WebSocket.OPEN) socket.send(frame);
-  });
+  if (own.ended || !own.ready) return;
+  own.ring.drainFrames(VOICE_FRAME_BYTES, (frame) => sendRelayFrame(own, frame));
   if (own.pendingOutgoing.length > 0) {
-    const queued = own.pendingOutgoing.splice(0);
-    for (const frame of queued) {
-      if (!own.ended && socket.readyState === WebSocket.OPEN) socket.send(frame);
-    }
+    for (const frame of own.pendingOutgoing.splice(0)) sendRelayFrame(own, frame);
   }
 }
 
@@ -266,9 +270,19 @@ function handleLiveHeard(own: Live, type: string, transcript: string, emit: Emit
   }
 }
 
+function revokeSession(base: string, serverId: string): void {
+  void fetch(`${base}${speechPath}/session/${encodeURIComponent(serverId)}/revoke`, { method: "POST" }).catch(() => undefined);
+}
+
+function microphoneFailure(cause?: unknown): Error {
+  if (cause instanceof Error && "code" in cause && cause.code === "session-changed") return cause;
+  return Object.assign(new Error("Microphone unavailable"), { code: "microphone-unavailable" });
+}
+
 function closeLiveSession(own: Live, base: string, clearLive: () => void, emit: EmitEvent, code?: string): void {
   if (own.ended) return;
   own.ended = true;
+  own.input.onended = null;
   clearLive();
   stopLivePlayback(own);
   own.utterances.clear();
@@ -302,21 +316,19 @@ function closeLiveSession(own: Live, base: string, clearLive: () => void, emit: 
   }
   void own.capture.close().catch(() => undefined);
   if (own.output !== undefined) void own.output.close().catch(() => undefined);
-  if (own.serverId !== undefined) {
-    void fetch(`${base}${speechPath}/session/${encodeURIComponent(own.serverId)}/revoke`, { method: "POST" }).catch(() => undefined);
-  }
+  if (own.serverId !== undefined) revokeSession(base, own.serverId);
   if (code !== undefined) emit(own.sessionId, { type: "error", code });
 }
 
 async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<void> {
   await own.capture.audioWorklet.addModule(UPLINK_WORKLET_PATH);
-  if (own.ended) return;
+  if (own.ended || own.input.readyState !== "live") return;
   const source = own.capture.createMediaStreamSource(own.microphone);
   const node = new AudioWorkletNode(own.capture, "eliza-voice-session-uplink");
   own.sourceNode = source;
   own.workletNode = node;
   node.port.onmessage = (message: MessageEvent<{ pcm: Float32Array; sampleRate: number }>) => {
-    if (own.ended) return;
+    if (own.ended || own.input.readyState !== "live") return;
     if (own.muted) {
       options.onLevel?.(0);
       return;
@@ -352,6 +364,7 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
               for (let offset = 0; offset < preRoll.byteLength; offset += VOICE_FRAME_BYTES) {
                 const slice = preRoll.slice(offset, Math.min(offset + VOICE_FRAME_BYTES, preRoll.byteLength));
                 if (!options.onUplinkFrame(slice)) {
+                  if (own.ended) return;
                   own.turnRing.push(slice);
                   allSent = false;
                 }
@@ -372,13 +385,11 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
       if (peak >= SPEECH_ENERGY_PEAK_THRESHOLD) own.hasSpeechEnergy = true;
       if (options.onUplinkFrame?.(frame) === true) {
         own.streamedToUnified = true;
-      } else {
+      } else if (!own.ended) {
         own.turnRing.push(frame);
         if (own.legacyStarted) {
           own.ring.push(frame);
-          if (own.ready && own.socket !== undefined && own.socket.readyState === WebSocket.OPEN) {
-            flushLiveSocket(own);
-          }
+          flushLiveSocket(own);
         }
       }
     });
@@ -389,33 +400,42 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
 function connectLegacySpeechSocket(
   own: Live,
   base: string,
-  post: (route: string, body: unknown) => Promise<{ readonly body: Record<string, unknown>; readonly extend: boolean }>,
   received: (own: Live, data: unknown) => void,
   close: (own: Live, code?: string) => void,
   onFailure?: (error: Error) => void,
 ): Promise<void> {
   if (own.legacyStarted || own.ended) return Promise.resolve();
   own.legacyStarted = true;
+  const post = async (route: string, body: unknown) => {
+    const answer = await fetch(`${base}${speechPath}/${route}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!answer.ok) throw Object.assign(new Error(`voice-http-${answer.status}`), { code: `voice-http-${answer.status}` });
+    return { body: await answer.json() as Record<string, unknown>, extend: answer.headers.get("X-Eliza-Speech-Extend") === "1" };
+  };
+
   const buffered = own.turnRing.readAll();
   if (buffered.byteLength > 0) own.ring.push(buffered);
   return (async () => {
     const consent = await post("consent", {});
+    if (own.ended) return;
     const minted = await post("session", { consentNonce: consent.body.consentNonce });
     const session = minted.body as unknown as Minted;
     if (session.version !== 1 || typeof session.token !== "string" || typeof session.sessionId !== "string" || !identity.test(session.sessionId)) {
       throw Object.assign(new Error("Cloud speech minted no session"), { code: "connect" });
     }
-    if (own.ended) return;
+    if (own.ended) return revokeSession(base, session.sessionId);
     own.serverId = session.sessionId;
     const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${base}${speechPath}/ws?sessionId=${encodeURIComponent(session.sessionId)}`);
     socket.binaryType = "arraybuffer";
     own.socket = socket;
     const hello = JSON.stringify({ t: "hello", token: session.token, errorReasons: true, ...(minted.extend ? { extend: true } : {}) });
     socket.addEventListener("message", (message: MessageEvent) => received(own, message.data));
-    socket.addEventListener("open", () => {
-      if (!own.ended && socket.readyState === WebSocket.OPEN) socket.send(hello);
-    }, { once: true });
-    socket.addEventListener("close", () => close(own, "connection-lost"), { once: true });
+    socket.addEventListener("open", () => sendRelayFrame(own, hello), { once: true });
+    socket.addEventListener("error", own.connectionLost, { once: true });
+    socket.addEventListener("close", own.connectionLost, { once: true });
   })().catch((failure: unknown) => {
     const err = failure instanceof Error ? failure : Object.assign(new Error(String(failure)), { code: "connect" });
     onFailure?.(err);
@@ -438,22 +458,13 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
   const listeners = new Set<Listener>();
   const stoppedSessions = new Set<SpeechSessionId>();
   let live: Live | undefined;
+  let acquiring: { readonly sessionId: SpeechSessionId } | undefined;
 
   const emit: EmitEvent = (session, event) => {
     for (const listener of listeners) listener({ ...event, sessionId: session });
   };
 
   const close = (own: Live, code?: string) => closeLiveSession(own, base, () => { if (live === own) live = undefined; }, emit, code);
-
-  const post = async (route: string, body: unknown) => {
-    const answer = await fetch(`${base}${speechPath}/${route}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!answer.ok) throw Object.assign(new Error(`voice-http-${answer.status}`), { code: `voice-http-${answer.status}` });
-    return { body: await answer.json() as Record<string, unknown>, extend: answer.headers.get("X-Eliza-Speech-Extend") === "1" };
-  };
 
   const received = (own: Live, data: unknown) => {
     if (own.ended) return;
@@ -488,27 +499,42 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
   };
 
   const connectLegacySocket = (own: Live, onFailure?: (error: Error) => void): Promise<void> =>
-    connectLegacySpeechSocket(own, base, post, received, close, onFailure);
+    connectLegacySpeechSocket(own, base, received, close, onFailure);
 
   return {
     async startCloudSpeech({ sessionId, muted }): Promise<CloudSpeechStarted> {
+      if (stoppedSessions.delete(sessionId)) {
+        throw Object.assign(new Error("Cloud speech stopped"), { code: "session-changed" });
+      }
       if (live !== undefined) close(live);
-      if (stoppedSessions.delete(sessionId)) {
-        throw Object.assign(new Error("Cloud speech stopped"), { code: "session-changed" });
+      const request = { sessionId };
+      acquiring = request;
+      let microphone: MediaStream | undefined;
+      let input: MediaStreamTrack | undefined;
+      let capture: AudioContext;
+      try {
+        microphone = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        });
+        if (acquiring !== request || stoppedSessions.delete(sessionId)) {
+          throw Object.assign(new Error("Cloud speech stopped"), { code: "session-changed" });
+        }
+        input = microphone.getAudioTracks()[0];
+        if (input?.readyState !== "live") throw new Error("Microphone unavailable");
+        capture = new AudioContext();
+      } catch (failure) {
+        for (const track of microphone?.getTracks() ?? []) track.stop();
+        throw microphoneFailure(failure);
+      } finally {
+        if (acquiring === request) acquiring = undefined;
       }
-      const microphone = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      });
-      if (stoppedSessions.delete(sessionId)) {
-        for (const track of microphone.getTracks()) track.stop();
-        throw Object.assign(new Error("Cloud speech stopped"), { code: "session-changed" });
-      }
-      const capture = new AudioContext();
       const unifiedPreferred = options.preferUnifiedTransport?.() === true;
       const own: Live = {
         sessionId,
         socket: undefined,
         microphone,
+        input,
+        connectionLost: () => close(own, own.input.readyState === "live" ? "connection-lost" : "microphone-ended"),
         capture,
         output: undefined,
         gain: undefined,
@@ -534,31 +560,36 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         ended: false,
       };
       live = own;
+      input.onended = () => {
+        if (own.ended) return;
+        try { options.onInputLost?.(); } finally { close(own, "microphone-ended"); }
+      };
 
-      if (!unifiedPreferred) ensureLegacyOutput(own);
-      const micReady = attachLiveUplink(own, options);
       let socketFailure: Error | undefined;
-      const socketConnect = unifiedPreferred
-        ? Promise.resolve()
-        : connectLegacySocket(own, (err) => { socketFailure = err; });
-
       try {
+        if (!unifiedPreferred) ensureLegacyOutput(own);
+        const micReady = attachLiveUplink(own, options);
+        if (!unifiedPreferred) void connectLegacySocket(own, (err) => { socketFailure = err; });
         await micReady;
       } catch (failure) {
         close(own);
-        throw failure;
+        throw microphoneFailure(failure);
       }
       if (!unifiedPreferred) {
         for (let step = 0; step < 6 && own.socket === undefined && !own.ended; step += 1) {
           await Promise.resolve();
         }
       }
-      void socketConnect;
       if (socketFailure !== undefined) throw socketFailure;
       if (own.ended) throw Object.assign(new Error("Cloud speech stopped"), { code: "session-changed" });
-      return { sessionId, sampleRate: VOICE_SAMPLE_RATE, echoCancelled: microphone.getAudioTracks()[0]?.getSettings().echoCancellation === true };
+      if (own.input.readyState !== "live") {
+        close(own);
+        throw microphoneFailure();
+      }
+      return { sessionId, sampleRate: VOICE_SAMPLE_RATE, echoCancelled: input.getSettings().echoCancellation === true };
     },
     stopCloudSpeech({ sessionId }) {
+      if (acquiring?.sessionId === sessionId) acquiring = undefined;
       if (live?.sessionId === sessionId) {
         close(live);
       } else {
@@ -648,11 +679,20 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
     stopAllPlayback(): void {
       if (live !== undefined && !live.ended) stopLivePlayback(live);
     },
-    ensureLegacySocket(): void {
-      if (live !== undefined && !live.ended && !live.legacyStarted) {
-        ensureLegacyOutput(live);
-        void connectLegacySocket(live);
+    recoverSocket(interrupted: boolean): void {
+      if (live === undefined || live.ended) return;
+      if (!pageCanResumeListening(live.input.readyState === "live", interrupted, live.streamedToUnified && live.hasSpeechEnergy)) {
+        live.connectionLost();
+        return;
       }
+      if (live.legacyStarted) return;
+      try {
+        ensureLegacyOutput(live);
+      } catch {
+        close(live, "connect");
+        return;
+      }
+      void connectLegacySocket(live);
     },
     muteCaptureOnly(muted: boolean): void {
       if (live !== undefined && !live.ended) {

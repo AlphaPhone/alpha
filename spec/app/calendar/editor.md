@@ -318,6 +318,94 @@ pure def saveReminder(s: Editor): Composed =
   sent(if (s.form == EditReminder) UpdateReminder else CreateReminder, s.target, { ...s, draft: D::save(s.draft) })
 ```
 
+### A private quick reminder is sent once, then checked by its own identity
+
+On the day screen of native Calendar I can add a timed reminder to my
+default Reminders list. This quick form offers a title, date, time, a
+repeat choice and an alert. I can add notes later in Reminders. I review
+the exact fields, including my phone time zone, before I create it. Both
+the reminder and its alert must still be ahead of me. A missing or repeated
+wall time needs another choice.
+
+Only I can use the form. No draft goes to the assistant, event provider
+or day feed. An edit is kept encrypted on this phone under its owner.
+Back sets it aside, and the day screen offers the kept form again.
+Discard needs my confirmation and removes only that exact draft. A changed
+or unreadable slot cannot be overwritten. A change of owner or leaving
+the foreground retires review and any answer for that visit.
+
+Before sending, Calendar marks this form pending on the phone. If it
+cannot keep that marker it cannot send. Only the signed Reminders app
+can create the item or check the result. If a receipt is lost, Check
+looks up the same identity and fields without sending again. A missing,
+changed or incomplete item remains unconfirmed. An error alongside a
+matching row cannot confirm it or schedule its alert. Discarding a pending
+form never deletes a reminder. Calendar reports success only after the
+saved row and its creation identity have been verified.
+
+The first check only lets Calendar try to mark the exact kept draft.
+If I leave before dispatch, any saved marker stays and nothing is sent.
+Check can run after the due time. It still needs the same kept fields
+and a current visit. The reply must name this request, its creation
+identity and whether it was a check or a creation.
+
+```quint
+pure def quickReminderMaySend(ownerHere: bool, reviewed: bool, kept: bool, pending: bool, available: bool): bool =
+  ownerHere and reviewed and kept and not(pending) and available
+
+pure def lawQuickReminderNeverResendsInDoubt(ownerHere: bool, reviewed: bool, kept: bool, available: bool): bool =
+  not(quickReminderMaySend(ownerHere, reviewed, kept, true, available))
+
+pure def lawQuickReminderNeedsOwnerAndReview(kept: bool, pending: bool, available: bool): bool =
+  not(quickReminderMaySend(false, true, kept, pending, available)) and
+  not(quickReminderMaySend(true, false, kept, pending, available))
+
+type QuickCommand = HoldQuick | SendOnce | LookupOnly
+type QuickDispatch = { pending: bool, command: QuickCommand }
+type QuickReview = {
+  ownerHere: bool, reviewed: bool, kept: bool, available: bool,
+  uniqueTime: bool, due: int, alert: int, now: int
+}
+
+pure val rValues = Set(
+  { ownerHere: true, reviewed: true, kept: true, available: true, uniqueTime: true, due: 2, alert: 1, now: 0 },
+  { ownerHere: true, reviewed: false, kept: true, available: true, uniqueTime: true, due: 1, alert: 1, now: 2 },
+  { ownerHere: false, reviewed: true, kept: true, available: true, uniqueTime: true, due: 2, alert: 1, now: 0 })
+pure val decisionValues = Set({ pending: true, command: SendOnce }, { pending: true, command: LookupOnly },
+  { pending: false, command: HoldQuick }, { pending: true, command: HoldQuick })
+
+pure def quickDispatch(r: QuickReview, pending: bool, markerSaved: bool, stillHere: bool): QuickDispatch =
+  val ready = r.available and r.uniqueTime and r.due >= r.alert and r.alert > r.now
+  val marked = quickReminderMaySend(r.ownerHere, r.reviewed, r.kept, pending, ready) and markerSaved
+  val lookup = pending and r.ownerHere and r.kept and r.available and r.uniqueTime
+  { pending: pending or marked,
+    command: if (not(stillHere)) HoldQuick else if (lookup) LookupOnly else if (marked) SendOnce else HoldQuick }
+
+pure def lawPendingQuickDraftCanOnlyBeChecked(r: QuickReview, pending: bool, markerSaved: bool, stillHere: bool): bool =
+  val decision = quickDispatch(r, pending, markerSaved, stillHere)
+  val retryCheck = quickDispatch(r, decision.pending, true, true)
+  (pending implies (decision.pending and decision.command != SendOnce)) and
+    (decision.command == SendOnce implies (not(pending) and markerSaved and decision.pending and stillHere and
+      r.ownerHere and r.reviewed and r.kept and r.available and r.uniqueTime and r.due > r.now and r.alert > r.now and
+      retryCheck.command == LookupOnly))
+
+type QuickResult = { pending: bool, confirmed: bool }
+
+pure def quickResult(
+  decision: QuickDispatch, sameVisit: bool, sameReceipt: bool, exactRow: bool, failed: bool, committed: bool
+): QuickResult =
+  val verified = decision.pending and decision.command != HoldQuick and sameVisit and
+    sameReceipt and exactRow and not(failed) and committed
+  { pending: decision.pending and not(verified), confirmed: verified }
+
+pure def lawQuickDoubtKeepsThePendingMarker(
+  decision: QuickDispatch, sameVisit: bool, sameReceipt: bool, exactRow: bool, failed: bool, committed: bool
+): bool =
+  val result = quickResult(decision, sameVisit, sameReceipt, exactRow, failed, committed)
+  (not(sameVisit) or not(sameReceipt) or not(exactRow) or failed or not(committed)) implies
+    (not(result.confirmed) and result.pending == decision.pending)
+```
+
 ### Moving a completed reminder keeps its edited draft on screen until the owner approves rescheduling
 
 Cancel leaves the draft and the completed reminder as they were. Approval

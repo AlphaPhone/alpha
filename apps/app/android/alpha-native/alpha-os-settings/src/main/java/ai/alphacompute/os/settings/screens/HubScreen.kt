@@ -84,6 +84,7 @@ internal fun HubScreen(
     onNavigate: (SettingsHubLink) -> Unit,
     onLinkPlaced: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
     onLinkRemoved: (MountedSettingsHubLink) -> Unit,
+    onOpenCarrierSetup: () -> Unit,
     onOpenWelcomeSetup: () -> Unit = {},
     onOpenAndroidSettings: () -> Unit = {},
 ) {
@@ -319,6 +320,15 @@ internal fun HubScreen(
                         leadingIcon = Icons.Rounded.Settings,
                         showChevron = true,
                         onClick = onOpenAndroidSettings,
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = "Carrier & SIM setup",
+                        summary = "Find the IMEI or SIM details your carrier needs",
+                        leadingIcon = Icons.Rounded.PhonelinkSetup,
+                        showChevron = true,
+                        onClick = onOpenCarrierSetup,
                     )
                 }
                 item {

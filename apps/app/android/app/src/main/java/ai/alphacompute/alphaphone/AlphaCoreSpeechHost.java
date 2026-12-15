@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin.Storage;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -216,6 +217,15 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
         @Override protected ResidentRoute residentRoute(String ownerId) {
             if (!overlay) return super.residentRoute(ownerId);
             return () -> AlphaTalkTransport.openOverlay(appContext, ownerId);
+        }
+
+        @Override @PluginMethod public void startRecording(PluginCall call) {
+            if (overlay && (!AlphaIpcContract.isInteractiveAndUnlocked(appContext)
+                || microphoneState(appContext) != PermissionState.GRANTED)) {
+                call.reject("Microphone unavailable", "permission-denied");
+                return;
+            }
+            super.startRecording(call);
         }
 
         @PluginMethod public void discardRecording(PluginCall call) {

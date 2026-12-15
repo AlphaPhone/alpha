@@ -3,9 +3,11 @@ package ai.alphacompute.ipc;
 import android.os.ParcelFileDescriptor;
 import ai.alphacompute.ipc.IAlphaBrowserDraftSource;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
+import ai.alphacompute.ipc.IAlphaCarrierVisit;
 import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaSavedNoteVisit;
+import ai.alphacompute.ipc.IAlphaWorkflowNoticeVisit;
 
 interface IAlphaPlatformBroker {
     void cloudRequest(
@@ -37,4 +39,6 @@ interface IAlphaPlatformBroker {
     String beginBrowserDraft(String ownerScope, long epoch);
     boolean commitBrowserDraft(String ticket, IAlphaBrowserDraftSource source);
     boolean setAgentGoogleConsentForAccount(String expectedCredentialId, boolean gmailChanges, boolean calendarEdits, boolean driveChanges);
+    String workflowNoticeCall(String method, String argsJson, long expectedEpoch, IAlphaWorkflowNoticeVisit visit);
+    String readCarrierSetup(boolean eidOnly, IAlphaCarrierVisit visit);
 }

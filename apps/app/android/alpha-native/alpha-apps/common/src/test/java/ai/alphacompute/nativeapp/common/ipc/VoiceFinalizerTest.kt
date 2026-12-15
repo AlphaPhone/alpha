@@ -262,6 +262,26 @@ class VoiceFinalizerTest {
         }
     }
 
+    // spec/app/voice/index.md, "Story: Go where the conversation takes me"
+    @Test
+    fun unresolvedAudioWithoutOnsetStaysUnverifiedOnEitherSideOfTheClaim() {
+        for (claimed in listOf(true, false)) {
+            val capture = Capture()
+            if (claimed) {
+                capture.receive()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            capture.listener.onEndOfSpeech()
+            capture.listener.onError(SpeechRecognizer.ERROR_CLIENT)
+            if (!claimed) capture.receive()
+            capture.transcript("late words")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf(null), capture.words)
+            assertTrue(capture.unclaimed.isEmpty())
+            assertEquals(1, capture.releases)
+        }
+    }
+
     @Test
     fun emptySpeechAndAnActualRecognizerFailureStayDistinct() {
         for (error in listOf(SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_AUDIO)) {

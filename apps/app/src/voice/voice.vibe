@@ -34,7 +34,7 @@ import { AI_MODE_KEY, LLM_MODE_KEY, SystemSettings, classifyVoiceFault, interrup
 import { fresh } from "../runtime/index.vibe"
 import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed, withoutFields } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
-import { signedIn } from "./account.vibe"
+import { settingsVoice, signedIn } from "./account.vibe"
 import { replyBlocks } from "../assistant/words.ts"
 import { replyWords } from "@repo/ui"
 import { dictationClock } from "./dictation-clock.vibe"
@@ -1947,8 +1947,8 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
         if (interruptedByCall(failure.cause)) {
           return { type: "callInterrupted", session, foreground: try (try Device).showing() } as Voice.Event
         }
-        if (refusedForFunds(failure.cause)) return try stopForFunds(session, (try (try Voice.Machine).get()).turn, chargedTo)
         if (!network) return { type: "micFailed", session } as Voice.Event
+        if (refusedForFunds(failure.cause)) return try stopForFunds(session, (try (try Voice.Machine).get()).turn, chargedTo)
         const { fault, waitMs } = classifyVoiceFault(failure, true)
         if (fault === "NotTheNetwork") return { type: "micFailed", session } as Voice.Event
         const status = try bridge.probeStatus(false)
@@ -2280,11 +2280,14 @@ const bridgeEvents = hearing(
       if (event.kind === "ended") {
         if (event.reason === "ended") return undefined
         if (event.reason === "call-active") return { type: "callInterrupted", session: event.session, foreground: try (try Device).showing() }
-        if (event.reason === "insufficient_credits") return try stopForFunds(event.session, (try voice.get()).turn, relayOwner(memory, event.session))
+        const live = try voice.get()
+        if (event.session !== live.session) return undefined
+        if (!live.network && (event.reason === "insufficient_credits" || (event.fault !== undefined && event.fault !== "NotTheNetwork"))) return undefined
+        if (event.reason === "insufficient_credits") return try stopForFunds(event.session, live.turn, relayOwner(memory, event.session))
         // spec/app/voice/route.md, "Story: Keep talking when the network fails"
         const classified = event.fault !== undefined
           ? { fault: event.fault, waitMs: event.waitMs ?? 0 }
-          : classifyVoiceFault(event.cause ?? event.reason, (try voice.get()).network)
+          : classifyVoiceFault(event.cause ?? event.reason, live.network)
         const status = try bridge.probeStatus(false)
         return { type: "speechFailed", session: event.session, fault: classified.fault, wait: classified.waitMs, deviceReady: status.ready && status.liveCapture, now: untimed }
       }
@@ -2404,6 +2407,7 @@ export const voicing = Layer.provideMerge(
     permissions,
     bridgeEvents,
     signedIn,
+    settingsVoice,
     llmModeSync,
     contextArming,
     quietly,

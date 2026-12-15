@@ -27,6 +27,204 @@ class NotesVoiceLogicTest {
         override fun unbind() = Unit
     }
 
+    private fun session(owner: String, epoch: Long) = requireNotNull(
+        ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""),
+    )
+
+    private class TestNoteInput : NoteInput {
+        var allowedNow = true
+        var opens = 0
+        var stops = 0
+        var held = false
+        var closed = false
+        var focusGranted = true
+        var interruptOnRequest = false
+        var focusLoss: (() -> Unit)? = null
+        override fun allowed() = allowedNow && !closed
+        override fun requestFocus(interrupted: () -> Unit): Boolean {
+            focusLoss = interrupted
+            if (interruptOnRequest) interrupted()
+            return focusGranted
+        }
+        override fun releaseFocus() { focusLoss = null }
+        override fun start() { check(focusLoss != null); opens++; held = true }
+        override fun stop() { stops++ }
+        override fun releaseMic() { held = false; releaseFocus() }
+        override fun close() { releaseMic(); closed = true }
+    }
+
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+    @Test fun refusedOrInterruptedFocusCannotOpenOrDeliverADictation() {
+        for (whenLost in listOf("refused", "opening", "listening", "stopping")) {
+            val mic = TestNoteInput().apply {
+                focusGranted = whenLost != "refused"
+                interruptOnRequest = whenLost == "opening"
+            }
+            val visit = NoteBodyDictation({ mic }, { true }, { error("Unexpected insertion") }, {})
+            visit.start()
+            val started = whenLost == "listening" || whenLost == "stopping"
+            if (started) {
+                visit.ready()
+                if (whenLost == "stopping") visit.stop()
+                checkNotNull(mic.focusLoss).invoke()
+            }
+            visit.ended()
+            visit.result("Do not keep")
+            assertEquals(if (started) 1 else 0, mic.opens)
+            assertTrue(mic.closed)
+            assertNull(mic.focusLoss)
+            assertTrue(visit.stage === BodyStage.Closed || visit.stage === BodyStage.Unavailable)
+        }
+    }
+
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+    @Test fun speechEndReleasesFocusButPermissionLossStillDropsTheReview() {
+        for (manual in listOf(true, false)) {
+            val mic = TestNoteInput()
+            val visit = NoteBodyDictation({ mic }, { true }, { error("Unexpected insertion") }, {})
+            visit.start()
+            visit.ready()
+            if (manual) visit.stop()
+            assertNotNull(mic.focusLoss)
+            visit.ended()
+            assertEquals(BodyStage.Decoding, visit.stage)
+            assertNull(mic.focusLoss)
+            assertFalse(mic.closed)
+            visit.result("Review only")
+            val review = visit.stage as BodyStage.Review
+            mic.allowedNow = false
+            visit.add(review)
+            assertEquals(BodyStage.Closed, visit.stage)
+            assertTrue(mic.closed)
+        }
+    }
+
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+    @Test fun nativeBodyDictationNeedsAnExactReviewAndDoesNotCreateOrChangeARecording() {
+        val store = NotesStore(ResilientAlphaAgentTransport(probe = createOfflineProbe()))
+        store.createNote(initialTitle = "Original", initialBody = "Previous text")
+        val before = store.uiState.value
+        val owner = session("a", 1)
+        val target = checkNotNull(NoteBodyTarget.from(before, owner))
+        val mic = TestNoteInput()
+        val visit = NoteBodyDictation({ mic }, { target.matches(store.uiState.value, owner) }, { target.append(store, owner, it) }, {})
+        visit.result("Before start")
+        visit.start()
+        visit.start()
+        visit.ready()
+        visit.stop()
+        visit.stop()
+        assertEquals(1, mic.opens)
+        assertEquals(1, mic.stops)
+        val words = "Keep the full transcript. ".repeat(50)
+        visit.result(words)
+        val review = visit.stage as BodyStage.Review
+        assertFalse(mic.held)
+        assertFalse(mic.closed)
+        visit.result("Late words")
+        visit.failed()
+        visit.add(BodyStage.Review(words))
+        assertTrue(before === store.uiState.value)
+        visit.add(review)
+        visit.add(review)
+        assertTrue(mic.closed)
+        assertEquals(BodyStage.Closed, visit.stage)
+        val written = checkNotNull(store.uiState.value.editingNote)
+        assertEquals("Original", written.title)
+        assertEquals("Previous text\n" + words, written.body)
+        assertTrue(written.voiceClips.isEmpty())
+        assertNull(store.uiState.value.voiceRecording)
+    }
+
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+    @Test fun leavingLosingAccessAndCancellingNeverAcceptEvenACompletedTranscript() {
+        for (stage in listOf("listening", "decoding", "review", "revoked", "cancel", "blank", "failed")) {
+            val mic = TestNoteInput()
+            var current = true
+            val visit = NoteBodyDictation({ mic }, { current }, { error("Unexpected insertion") }, {})
+            visit.start()
+            visit.ready()
+            if (stage == "listening") current = false
+            visit.ended()
+            when (stage) {
+                "decoding" -> current = false
+                "cancel" -> visit.cancel()
+                "blank" -> visit.result("   ")
+                "failed" -> visit.failed()
+            }
+            visit.result("Unsent")
+            val review = visit.stage as? BodyStage.Review
+            if (stage == "review") current = false
+            if (stage == "revoked") mic.allowedNow = false
+            if (review != null) visit.add(review)
+            assertTrue(mic.closed)
+            assertFalse(mic.held)
+            assertTrue(visit.stage === BodyStage.Closed || visit.stage === BodyStage.Unavailable)
+            visit.cancel()
+            visit.result("Too late")
+            assertEquals(BodyStage.Closed, visit.stage)
+        }
+    }
+
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+    @Test fun privateOrChangedEditorsAndAudioVisitsNeverAcquireTheBodyTarget() {
+        val store = NotesStore(ResilientAlphaAgentTransport(probe = createOfflineProbe()))
+        val id = store.createNote(initialBody = "Text")
+        val state = store.uiState.value
+        val note = checkNotNull(state.editingNote)
+        val owner = session("a", 1)
+        val target = checkNotNull(NoteBodyTarget.from(state, owner))
+        assertFalse(target.matches(state.copy(notes = listOf(note.copy())), owner))
+        assertNull(NoteBodyTarget.from(state.copy(editor = NotesEditor(id, visit = NotesEditorVisit(false))), owner))
+        assertNull(NoteBodyTarget.from(state.copy(transcribingClipId = "clip"), owner))
+        assertNull(NoteBodyTarget.from(state.copy(voicePlayback = VoicePlaybackUiState(clipId = "clip")), owner))
+        for (other in listOf(
+            note.copy(sourceKind = NoteSourceKind.LINK),
+            note.copy(sourceKind = NoteSourceKind.UNVERIFIED),
+            note.copy(sourceKind = NoteSourceKind.VOICE),
+            note.copy(checklist = listOf(ChecklistItem("first", "Item"))),
+            note.copy(voiceClips = listOf(VoiceNoteClip("clip", "path", 500L, 0L))),
+        )) assertNull(NoteBodyTarget.from(state.copy(notes = listOf(other)), owner))
+        store.closeEditor()
+        store.openNote(id)
+        target.append(store, owner, "Must not be inserted")
+        assertEquals("Text", store.uiState.value.editingNote?.body)
+        val next = checkNotNull(NoteBodyTarget.from(store.uiState.value, owner))
+        store.updateNoteBody(id, "Edited")
+        next.append(store, owner, "Must not replace the edit")
+        assertEquals("Edited", store.uiState.value.editingNote?.body)
+    }
+
+    // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"
+    @Test fun deviceNotesStayEditableButDictationRequiresTheOriginalResidentVisit() {
+        val store = NotesStore(ResilientAlphaAgentTransport(probe = createOfflineProbe()))
+        val id = store.createNote(initialBody = "Original")
+        val state = store.uiState.value
+        assertNull(NoteBodyTarget.from(state, null))
+        val owner = session("a", 1)
+        val target = checkNotNull(NoteBodyTarget.from(state, owner))
+        for (replacement in listOf(null, session("a", 1), session("a", 2), session("b", 1))) {
+            var live: ResidentSession? = owner
+            val mic = TestNoteInput()
+            val visit = NoteBodyDictation(
+                { mic }, { target.matches(store.uiState.value, live) },
+                { target.append(store, live, it) }, {},
+            )
+            visit.start()
+            visit.ready()
+            visit.result("Private words")
+            val review = visit.stage as BodyStage.Review
+            live = replacement
+            visit.add(review)
+            assertEquals(BodyStage.Closed, visit.stage)
+            assertTrue(mic.closed)
+            target.append(store, live, "Late words")
+            assertTrue(store.uiState.value === state)
+        }
+        store.updateNoteBody(id, "Typed while offline")
+        assertEquals("Typed while offline", store.uiState.value.editingNote?.body)
+    }
+
     private fun buildSyntheticWavBytes(
         sampleRate: Int,
         channels: Int,
@@ -483,9 +681,6 @@ class NotesVoiceLogicTest {
 
     @Test
     fun interruptedVoiceSaveSurvivesRotationOnlyForItsOriginalSessionNoteAndRevision() {
-        fun session(owner: String, epoch: Long) = requireNotNull(
-            ResidentSession.read("""{"state":"running","epoch":$epoch,"ownerScope":"${owner.repeat(64)}"}"""),
-        )
         val source = File.createTempFile("notes-test-", ".m4a")
         try {
             val transport = ResilientAlphaAgentTransport(probe = createOfflineProbe())

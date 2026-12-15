@@ -294,6 +294,7 @@ internal fun NotesScreen(
     onCoverControlPlaced: (NotesScreenCover, LayoutCoordinates) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
     onUpdateBody: (String, String) -> Unit,
+    onDictateBody: (() -> Unit)? = null,
     onTogglePin: (String) -> Unit,
     onPrepareShare: (NoteEntry) -> NoteEntry? = { it },
     onSetTint: (String, NoteTint) -> Unit,
@@ -384,6 +385,7 @@ internal fun NotesScreen(
                 onBack = onCloseEditor,
                 onUpdateTitle = { onUpdateTitle(editingNote.id, it) },
                 onUpdateBody = { onUpdateBody(editingNote.id, it) },
+                onDictateBody = onDictateBody,
                 onTogglePin = { onTogglePin(editingNote.id) },
                 onPrepareShare = onPrepareShare,
                 onSetTint = { onSetTint(editingNote.id, it) },
@@ -1867,6 +1869,7 @@ private fun NoteEditorScreen(
     onBack: () -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateBody: (String) -> Unit,
+    onDictateBody: (() -> Unit)?,
     onTogglePin: () -> Unit,
     onPrepareShare: (NoteEntry) -> NoteEntry?,
     onSetTint: (NoteTint) -> Unit,
@@ -2008,6 +2011,12 @@ private fun NoteEditorScreen(
                                         onOverflowChange(false)
                                         onTogglePin()
                                     },
+                                )
+                                if (onDictateBody != null) NotesOverflowMenuItem(
+                                    label = "Dictate text",
+                                    icon = Icons.Outlined.Mic,
+                                    palette = palette,
+                                    onClick = onDictateBody,
                                 )
                                 if (voiceRecording?.damaged != true) NotesOverflowMenuItem(
                                     label = if (isRecordingThisNote) "Stop recording" else "Record voice",

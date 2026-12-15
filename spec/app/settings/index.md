@@ -159,6 +159,7 @@ In standalone Settings on a phone, the visible Carrier & SIM setup row
 opens the same [guidance](./carrier.md). The phone confirms the new visit
 before reporting it open. Back to General restores focus to that row.
 Only the owner can request, refresh or copy identifiers, which stay private.
+In native Settings this row is under System. Only the owner can open it.
 
 The native Settings header draws its actions with the same foreground
 color as Back so that Refresh is visible in light and dark themes.
@@ -348,7 +349,9 @@ The launcher's assistant context reports the sensitive screen without a
 selection or action. In standalone Settings the separate [navigation
 controls](../assistant/context.md) offer only the fixed title and Back
 on the [untouched setup guidance](./carrier.md). As soon as the owner
-requests identifiers the whole page is withheld for that visit.
+requests identifiers the whole page is withheld for that visit. Native
+Settings withholds the entire setup page from the start and prevents
+screen capture and task previews.
 
 ```quint
 pure def sensitive(s: Settings): bool = s.page == CarrierPage or s.page == PhonePage or (s.phone and passwordPage(s.page))

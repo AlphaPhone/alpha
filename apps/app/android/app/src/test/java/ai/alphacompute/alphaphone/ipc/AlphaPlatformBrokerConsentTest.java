@@ -462,6 +462,41 @@ public final class AlphaPlatformBrokerConsentTest {
         assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> false, id, null));
     }
 
+    // spec/app/account/google.md, "The accounts are read again on the owner's request, one read at a time, and only the newest read is taken"
+    @Test
+    public void settingsGoogleReadsCheckTheReviewedCredentialWithoutSendingItsKey() {
+        var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        String settings = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        var mail = CloudRequestPolicy.Auth.MAIL;
+        for (String path : new String[] {"/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status"}) {
+            var cloud = emptyCloud();
+            String id = activate(cloud, "first");
+            var unbound = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, null);
+            var session = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, null, id);
+            var reviewed = new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, id, null);
+            assertThrows(SecurityException.class, () -> unbound.requestBinding(settings, "GET", path, mail));
+            assertThrows(SecurityException.class, () -> unbound.requestBinding(settings, "GET", path + "?side=owner", mail));
+            assertThrows(SecurityException.class, () -> session.requestBinding(settings, "GET", path, mail));
+            assertThrows(SecurityException.class, () -> reviewed.requestBinding(settings, "GET", path, CloudRequestPolicy.Auth.KEY_OR_SESSION));
+            assertEquals(new AlphaPlatformBrokerService.CloudBinding(null, false), reviewed.requestBinding(settings, "GET", path, mail));
+            assertEquals(new AlphaPlatformBrokerService.CloudBinding(id, false),
+                reviewed.requestBinding(settings, "POST", "/api/v1/eliza/google/disconnect", CloudRequestPolicy.Auth.KEY_OR_SESSION));
+            var delayed = new CloudReply();
+            broker.executeCloud("list", "GET", path, null, null, reviewed, delayed, body -> {
+                cloud.credentials().signOut();
+                activate(cloud, "first");
+                return reply("old account links");
+            });
+            delayed.assertRejected();
+            assertThrows(SecurityException.class, () -> new AlphaPlatformBrokerService.CloudScope(cloud, () -> true, id, null));
+            var queued = new CloudReply();
+            broker.executeCloud("stale", "GET", path, null, null, reviewed, queued, body -> {
+                throw new AssertionError("Queued read crossed a new sign-in");
+            });
+            queued.assertRejected();
+        }
+    }
+
     @Test
     public void signedOutPublicCallWorksButCannotAcquireANewOwnerWhileQueued() {
         var broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
