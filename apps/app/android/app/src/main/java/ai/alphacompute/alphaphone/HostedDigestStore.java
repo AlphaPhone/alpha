@@ -11,6 +11,7 @@ final class HostedDigestStore {
  private static final String LEGACY = "hosted-digests:v1:";
  private static final String CURRENT = "hosted-digests:v2:";
  private static final String ACTIVATION = CURRENT + "activation";
+ private static final String PRESENTATION = CURRENT + "presentation";
  private static final Set<String> NOTICE_KEYS = Set.of(
   "hosted-notices:v1", "hosted-notices:pending:v1", "hosted-notices:owner:v1"
  );
@@ -73,6 +74,16 @@ final class HostedDigestStore {
 
  void setEnabled(ResidentDigestChannel.Scope scope, boolean enabled) throws Exception {
   write(bind(scope).preference(), new JSONObject().put("enabled", enabled).toString());
+ }
+
+ // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+ String presentation() throws Exception {
+  String raw = read(PRESENTATION);
+  return raw == null ? null : scopeDigest(new JSONObject(raw).getString("visit"));
+ }
+
+ void setPresentation(String visit) throws Exception {
+  write(PRESENTATION, visit == null ? null : new JSONObject().put("visit", scopeDigest(visit)).toString());
  }
 
  Activation activation() throws HostedStorageFault {

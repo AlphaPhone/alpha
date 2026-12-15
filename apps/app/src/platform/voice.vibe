@@ -479,14 +479,14 @@ export function interruptedByCall(cause: unknown): boolean {
   return data?.code === "call-active" || data?.reason === "call-active"
 }
 
-const fundsCodes = new Set(["insufficient_credits", "allowance_exhausted", "out_of_funds", "credit_exhausted"])
+// spec/app/voice/index.md, "Cloud's plan and rate limits are recorded on the route"
+const fundsCodes = new Set(["voice-http-402", "insufficient_credits", "allowance_exhausted", "out_of_funds", "credit_exhausted"])
 
 /** Whether a Cloud speech startup or stream failure is a credit/allowance refusal from Cloud. */
 export function refusedForFunds(cause: unknown, depth = 0): boolean {
   if (depth > 4 || cause === undefined || cause === null) return false
   if (typeof cause === "string") {
-    const lower = cause.toLowerCase()
-    return lower.includes("insufficient_credits") || lower.includes("allowance_exhausted") || lower.includes("out_of_funds") || lower.includes("credit_exhausted")
+    return fundsCodes.has(cause.trim().toLowerCase())
   }
   const data = asRecord(cause)
   if (data === undefined) return false
@@ -507,12 +507,14 @@ function asString(value: unknown): string {
 export function classifyVoiceFault(cause: unknown, network: boolean): { readonly fault: Fault; readonly waitMs: number } {
   const inner = cause instanceof VoiceBridgeFailed ? cause.cause : cause
   const record = asRecord(inner)
-  const status = typeof record?.status === "number" ? record.status : undefined
   const code = asString(record?.code).toLowerCase()
+  const status = typeof record?.status === "number" ? record.status
+    : /^voice-http-[45][0-9]{2}$/.test(code) ? Number(code.slice(-3)) : undefined
   const message = (inner instanceof Error ? inner.message : typeof inner === "string" ? inner : asString(record?.message)).toLowerCase()
   const detail = `${code} ${message}`
-  const rawWaitMs = typeof record?.retryAfterMs === "number" && Number.isFinite(record.retryAfterMs)
-    ? Math.max(0, Math.round(record.retryAfterMs))
+  const retryMs = record?.retryAfterMs ?? (status === 429 ? asRecord(record?.data)?.retryAfterMs : undefined)
+  const rawWaitMs = typeof retryMs === "number" && Number.isFinite(retryMs)
+    ? Math.max(0, Math.round(retryMs))
     : typeof record?.retryAfter === "number" && Number.isFinite(record.retryAfter)
       ? Math.max(0, Math.round(record.retryAfter * 1000))
       : 0
@@ -520,7 +522,7 @@ export function classifyVoiceFault(cause: unknown, network: boolean): { readonly
     || detail.includes("no-voice-plugin") || detail.includes("resident-speech") || detail.includes("not-closed")) {
     return { fault: "NotTheNetwork", waitMs: 0 }
   }
-  if (!network) return { fault: "NotTheNetwork", waitMs: 0 }
+  if (!network || code === "microphone-ended" || code === "microphone-unavailable") return { fault: "NotTheNetwork", waitMs: 0 }
   if (status === 401 || code === "signed-out" || detail.includes("signed-out") || detail.includes("unauthorized") || detail.includes("sign_in") || detail.includes("sign-in")) {
     return { fault: "SignInNeeded", waitMs: 0 }
   }
@@ -730,20 +732,26 @@ effect function readLocalVoiceMode(): boolean!! {
 /** Scoped, preference-invalidated cache for `alpha.voiceMode` / `alpha.aiMode` avoiding repeated Capacitor IPC on hot voice paths. */
 effect function createLocalVoiceModeCache() {
   let cached: boolean | undefined
+  let revision = 0
+  const invalidate = () => {
+    revision += 1
+    cached = undefined
+  }
   const unsubscribe = subscribeSharedPreferences((change) => {
-    if (change.key === null || change.key === "alpha.voiceMode" || change.key === "alpha.aiMode") {
-      cached = undefined
-    }
+    if (change.key === null || change.key === "alpha.voiceMode" || change.key === "alpha.aiMode") invalidate()
   })
   try addFinalizer(() => sync(unsubscribe))
   return {
     active: effect {
-      if (cached !== undefined) return cached
-      const resolved = try readLocalVoiceMode()
-      cached = resolved
-      return resolved
+      while (cached === undefined) {
+        const started = revision
+        const resolved = try readLocalVoiceMode()
+        if (revision === started) cached = resolved
+      }
+      return cached
     },
-    invalidate: () => { cached = undefined },
+    revision: () => revision,
+    invalidate,
   }
 }
 
@@ -1420,6 +1428,7 @@ function cloudMicController(config: CloudMicConfig) {
     credentialId: CredentialId,
     relay: CloudStreamPort,
     preview?: VoicePreview,
+    admitted: () => boolean = () => true,
   ): boolean!VoiceBridgeFailed {
     const existing = config.getSpeech()
     const reusable = existing?.session === session && !existing.failed ? existing : undefined
@@ -1452,10 +1461,13 @@ function cloudMicController(config: CloudMicConfig) {
         },
       }, countedRelay(relay, () => owner)),
     }
-    if (config.currentSession() !== session) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
+    if (!admitted() || config.currentSession() !== session) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
     if (existing !== undefined && existing !== owner && existing.relayStarts > 0) {
       abortCloudSession(existing)
       try ignore(tryPromise(() => existing.stream.stop()))
+      if (!admitted() || config.currentSession() !== session || config.getSpeech() !== existing) {
+        throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
+      }
     }
     config.setSpeech(owner)
     const { gap, previewOwner } = try attachCloudTurnGap(owner, gapConfig, preview, config.turnGapMs ?? CLOUD_TURN_GAP_MS)
@@ -1483,6 +1495,7 @@ function cloudMicController(config: CloudMicConfig) {
           },
           onEnd: (cause) => {
             gap.cancel()
+            if (config.getSpeech() !== owner || config.currentSession() !== session) return
             if (config.getPreview() === previewOwner) clearPreview(session)
             owner.failed = cause !== undefined
             if (cause === undefined) {
@@ -1511,7 +1524,7 @@ function cloudMicController(config: CloudMicConfig) {
       }
       throw failure
     }
-    if (config.getSpeech() !== owner || config.currentSession() !== session) {
+    if (!admitted() || config.getSpeech() !== owner || config.currentSession() !== session) {
       owner.abort.abort()
       try ignore(tryPromise(() => capture.cancel()))
       throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
@@ -2373,12 +2386,15 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
 
   const attachGap = (owner: UnifiedAndroidSession, preview?: VoicePreview) => attachUnifiedAndroidGap(owner, config, preview)
 
-  effect function open(session: number, credentialId: CredentialId, relay: CloudRelay, preview?: VoicePreview): boolean!VoiceBridgeFailed {
+  effect function open(session: number, credentialId: CredentialId, relay: CloudRelay, admitted: () => boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed {
+    const retired = new VoiceBridgeFailed({ method: "startUnifiedVoice", cause: "session-changed" })
+    if (!admitted()) throw retired
     const startUnified = relay.startUnifiedVoice
     if (startUnified === undefined) throw new VoiceBridgeFailed({ method: "startUnifiedVoice", cause: "unavailable" })
     if (active?.session === session && !active.failed && !active.stopped) {
       const existing = active
       try attachGap(existing, preview)
+      if (!admitted() || active !== existing || existing.stopped) throw retired
       try setAndroidUnifiedMuted(existing, false)
       return existing.duplex
     }
@@ -2390,6 +2406,7 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
       failUnifiedAndroidTurn(previous, "session-changed")
       try ignore(tryPromise(() => previous.listenerHandle?.remove() ?? Promise.resolve()))
       try ignore(tryPromise(() => previous.relay.stopUnifiedVoice?.({ sessionId: previous.sessionId }) ?? Promise.resolve()))
+      if (!admitted() || active !== undefined) throw retired
     }
     const sessionId = fresh()
     const owner: UnifiedAndroidSession = {
@@ -2414,10 +2431,29 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
     }
     active = owner
     try attachGap(owner, preview)
-    const handle = try tryPromise({
-      try: () => relay.addListener("unifiedVoiceEvent", (event) => handleEvent(owner, event)),
+    const retire = () => {
+      owner.stopped = true
+      owner.gap?.cancel()
+      if (active === owner) {
+        active = undefined
+        config.clearPreview(session)
+      }
+    }
+    const handle = onInterrupt(tryPromise({
+      try: (signal) => relay.addListener("unifiedVoiceEvent", (event) => handleEvent(owner, event)).then((registered) => {
+        if (signal.aborted) void registered.remove().catch(() => undefined)
+        return registered
+      }),
       catch: (cause) => new VoiceBridgeFailed({ method: "addListener", cause }),
-    })
+    }), () => sync(retire)) catch effect (failure) => {
+      retire()
+      throw failure
+    }
+    if (!admitted() || active !== owner || owner.stopped) {
+      retire()
+      try ignore(tryPromise(() => handle.remove()))
+      throw retired
+    }
     owner.listenerHandle = handle
     const started = onInterrupt(
       tryPromise({
@@ -2430,18 +2466,15 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
         }),
         catch: (cause) => new VoiceBridgeFailed({ method: "startUnifiedVoice", cause }),
       }),
-      () => abortUnifiedOpen(owner, handle, () => { if (active === owner) active = undefined }),
+      () => abortUnifiedOpen(owner, handle, retire),
     ) catch effect (failure) => {
-      owner.stopped = true
-      owner.gap?.cancel()
-      config.clearPreview(session)
+      retire()
       try ignore(tryPromise(() => handle.remove()))
-      if (active === owner) active = undefined
       throw failure
     }
-    if (active !== owner || config.currentSession() !== session) {
-      try abortUnifiedOpen(owner, handle)
-      throw new VoiceBridgeFailed({ method: "startUnifiedVoice", cause: "session-changed" })
+    if (!admitted() || active !== owner || owner.stopped) {
+      try abortUnifiedOpen(owner, handle, retire)
+      throw retired
     }
     owner.duplex = started.echoCancelled === true
     return owner.duplex
@@ -2745,7 +2778,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const lifetime = try Effect.scope
   const { probeStatus, warmDevice, invalidateStatus, awaitWarmup } = phoneSpeechStatus()
   const localVoiceMode = try createLocalVoiceModeCache()
-  let prewarmFlight: Deferred.Deferred<void> | undefined
+  let prewarmFlight: { readonly ready: Deferred.Deferred<void>; readonly current: () => boolean; readonly network: boolean } | undefined
   let activeSession = 0
   let cloudSpeech: CloudVoiceSession | undefined
   let cloudKey: CredentialId | undefined
@@ -2766,28 +2799,31 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   }
 
   effect function prewarm(network: boolean): void!! {
-    if (prewarmFlight !== undefined) {
-      try Deferred.await(prewarmFlight)
+    const prior = prewarmFlight
+    if (prior !== undefined && prior.current() && (!network || prior.network)) {
+      try Deferred.await(prior.ready)
       return
     }
+    const epoch = accountEpoch
+    const choice = localVoiceMode.revision()
+    const current = () => epoch === accountEpoch && choice === localVoiceMode.revision()
     const flight = try Deferred.make<void>()
-    prewarmFlight = flight
+    prewarmFlight = { ready: flight, current, network }
     try ensuring(effect {
       if (network && registered(CLOUD_STREAM_PLUGIN)) {
         const localVoice = try localVoiceMode.active
         const relay = relayPlugin()
         const accounts = signInAccounts()
-        const epoch = accountEpoch
-        if (!localVoice) {
+        if (!localVoice && current()) {
           try Effect.forkIn(ignore(timeout(Effect.all([
-            effect { const read = signedInKey(accounts) catch () => undefined; if (epoch === accountEpoch) cloudKey = read },
-            ignore(tryPromise(() => relay.prewarmCloudSpeech({ environment: CLOUD_ENVIRONMENT }))),
+            effect { if (!current()) return; const read = signedInKey(accounts) catch () => undefined; if (current()) cloudKey = read },
+            effect { if (current()) try ignore(tryPromise(() => relay.prewarmCloudSpeech({ environment: CLOUD_ENVIRONMENT }))) },
           ], { concurrency: "unbounded" }), RELAY_WARMUP_BOUND)), lifetime)
         }
       }
       try warmDevice()
     }, effect {
-      if (prewarmFlight === flight) prewarmFlight = undefined
+      if (prewarmFlight?.ready === flight) prewarmFlight = undefined
       try Deferred.succeed(flight, undefined)
     })
   }
@@ -2816,19 +2852,22 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   effect function openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed!Agent {
     const reopen = activeSession === session
     activeSession = session
+    const epoch = accountEpoch
+    const admitted = () => activeSession === session && epoch === accountEpoch
     if (network && registered(CLOUD_STREAM_PLUGIN) && !(try localVoiceMode.active)) {
       const relay = relayPlugin()
       const hasExisting = (cloudSpeech?.session === session && !cloudSpeech.failed) || unifiedAndroid.activeSession() === session
       const credentialId = hasExisting ? PAGE_CREDENTIAL : (cloudKey ?? (try signedInKey(signInAccounts())))
       if (hasPluginMethod(CLOUD_STREAM_PLUGIN, "startUnifiedVoice")) {
-        return unifiedAndroid.open(session, credentialId, relay, preview) catch effect (failure) => {
+        return unifiedAndroid.open(session, credentialId, relay, admitted, preview) catch effect (failure) => {
           const code = asString(asRecord(failure.cause)?.code).toUpperCase()
-          if (code === "UNIMPLEMENTED") return try cloudMic.listen(session, credentialId, relay, preview)
+          if (code === "UNIMPLEMENTED") return try cloudMic.listen(session, credentialId, relay, preview, admitted)
           throw failure
         }
       }
-      return try cloudMic.listen(session, credentialId, relay, preview)
+      return try cloudMic.listen(session, credentialId, relay, preview, admitted)
     }
+    if (!admitted()) throw new VoiceBridgeFailed({ method: "startLiveCapture", cause: "session-changed" })
     return try nativeCap.openLocal(session, reopen, preview)
   }
 
@@ -2993,6 +3032,32 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   }
 })
 
+function browserTurnRequest(input: UnifiedTurnInput, echo: UnifiedEchoTracker, signal: AbortSignal, bufferedAudio: () => Uint8Array<ArrayBuffer>) {
+  return {
+    turnId: input.turnId,
+    text: input.text,
+    messages: input.messages,
+    tts: input.tts,
+    voiceId: input.voiceId,
+    maxTokens: input.maxTokens,
+    signal,
+    bufferedAudio,
+    onTranscript: input.onTranscript,
+    onTextDelta: (delta: string) => {
+      echo.pushDelta(delta)
+      input.onTextDelta(delta)
+    },
+    onAudioStart: () => {
+      echo.audioStart()
+      input.onAudioStart?.()
+    },
+    onAudioEnd: () => {
+      echo.finish()
+      input.onAudioEnd?.()
+    },
+  }
+}
+
 interface BrowserUnifiedCallbacksHost {
   readonly currentSession: () => number
   readonly getSpeech: () => CloudVoiceSession | undefined
@@ -3071,8 +3136,10 @@ function browserUnifiedCallbacks(host: BrowserUnifiedCallbacksHost) {
       const reason = refusedForFunds(error) ? "insufficient_credits" : "error"
       host.publish({ kind: "ended", session, reason, fault, waitMs, cause: error })
     },
-    onSocketFallback: () => {
-      host.getRelay()?.ensureLegacySocket()
+    onSocketFallback: (interrupted: boolean) => {
+      const owner = host.getSpeech()
+      const hearing = owner?.startedAt !== undefined || (owner?.gap?.held ?? "") !== ""
+      host.getRelay()?.recoverSocket(interrupted || hearing)
     },
   }
 }
@@ -3117,11 +3184,8 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     isExternalPlaybackActive: () => unified?.player.playing ?? false,
     isExternalTurnActive: () => activeUnifiedTurn !== undefined,
     preferUnifiedTransport: () => unified !== undefined && !unified.isUnavailable(),
-    onUplinkFrame: (frame) => {
-      if (unified === undefined || !unified.isSocketReady()) return false
-      unified.pushUplinkFrame(frame)
-      return true
-    },
+    onInputLost: () => { unified?.retireSession() },
+    onUplinkFrame: (frame) => unified?.pushUplinkFrame(frame) ?? false,
     onBargeIn: () => {
       cloudSpeech?.gap?.cancel()
       if (cloudSpeech !== undefined) cloudSpeech.pendingAutoMeta = undefined
@@ -3152,6 +3216,10 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   effect function openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed {
     const activeRelay = relay
     if (activeRelay === undefined || !network) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "browser-no-speech-relay" })
+    if (activeSession !== 0 && activeSession !== session) {
+      if (!(try shut(activeSession))) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "not-closed" })
+      if (activeSession !== 0) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
+    }
     activeSession = session
     unified?.player.unlock()
     unified?.connectSocket()
@@ -3159,6 +3227,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   }
 
   effect function closeMic(session: number, keep: boolean, immediate = false, forTurnEnd = false): (CloseMicDrain | void)!VoiceBridgeFailed {
+    if (activeSession !== session) return undefined
     clearCloudPreview(session)
     const owner = cloudSpeech
     if (forTurnEnd && owner?.session === session && owner.duplex) {
@@ -3199,6 +3268,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
 
   effect function streamUnifiedTurn(input: UnifiedTurnInput): UnifiedTurnOutcome!VoiceBridgeFailed {
     if (unified === undefined) return { transcript: input.text ?? "", text: "", playedAudio: false, fallbackToAgent: true }
+    if (activeSession === 0 || activeSession !== input.session) throw new VoiceBridgeFailed({ method: "streamUnifiedTurn", cause: "session-changed" })
     if (input.turn !== undefined) reference.track(input.turn)
     const abort = makeAbort()
     const tracking = { turn: input.turn ?? 0, turnId: input.turnId, abort }
@@ -3207,34 +3277,14 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     return try ensuring(
       onInterrupt(
         tryPromise({
-          try: () => unified.streamTurn({
-            turnId: input.turnId,
-            text: input.text,
-            messages: input.messages,
-            tts: input.tts,
-            voiceId: input.voiceId,
-            maxTokens: input.maxTokens,
-            signal: abort.signal,
-            bufferedAudio: () => relay?.consumeBufferedAudio() ?? new Uint8Array(0),
-            onTranscript: input.onTranscript,
-            onTextDelta: (delta) => {
-              echo.pushDelta(delta)
-              input.onTextDelta(delta)
-            },
-            onAudioStart: () => {
-              echo.audioStart()
-              input.onAudioStart?.()
-            },
-            onAudioEnd: () => {
-              echo.finish()
-              input.onAudioEnd?.()
-            },
-          }),
+          try: () => unified.streamTurn(browserTurnRequest(
+            input, echo, abort.signal, () => relay?.consumeBufferedAudio() ?? new Uint8Array(0),
+          )),
           catch: (cause) => new VoiceBridgeFailed({ method: "streamUnifiedTurn", cause }),
         }),
         () => sync(() => {
           abort.abort()
-          unified.cancelActiveTurn(input.turnId)
+          if (activeUnifiedTurn === tracking) unified.cancelActiveTurn(input.turnId)
           echo.finish()
         }),
       ),
@@ -3281,10 +3331,11 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     if (activeSession === session) {
       activeSession = 0
       speech.reset()
-      try hush(0)
+      unified?.retireSession()
       relay?.stopAllPlayback()
       relay?.discardBufferedAudio()
       reference.clear()
+      try hush(0)
     }
     const owner = cloudSpeech
     if (owner?.session !== session) return true
@@ -3292,6 +3343,11 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     abortCloudSession(owner)
     return try unconfirmed.settle(cloudStops(owner))
   }
+
+  try addFinalizer(() => effect {
+    if (activeSession !== 0) try shut(activeSession)
+    try unconfirmed.release()
+  })
 
   return {
     available: () => succeed(relay !== undefined),
@@ -3305,7 +3361,12 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     streamTimings: () => succeed<unknown>(undefined),
     probeStatus: () => succeed<SpeechStatus>({ ready: false, ttsReady: false, liveCapture: false }),
     invalidateCache: () => Effect.void,
-    forgetAccount: () => sync(() => { if (activeSession === 0) cloudSpeech = undefined }),
+    forgetAccount: () => sync(() => {
+      if (activeSession === 0) {
+        cloudSpeech = undefined
+        unified?.retireSession()
+      }
+    }),
     holdEngine: () => succeed(false),
     releaseEngineHold: () => Effect.void,
     openMic,

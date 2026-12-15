@@ -1144,6 +1144,12 @@ public final class AlphaFloatingOverlayController implements
                 + " handoffConfirmed=" + chatClient.handoffConfirmed() + " voiceGeneration=" + chatClient.voiceGeneration()
                 + " handoffHasWords=" + chatClient.handoffHasWords()
                 + " handoffPending=" + chatClient.handoffPending() + " turnGeneration=" + uiTurnEpoch.get());
+            if (BuildConfig.ALPHA_CORE_HEADLESS) {
+                var tag = pillCancelButton == null ? null : pillCancelButton.getTag(R.id.alpha_overlay_cancel_control);
+                out.println("dockStopPending=" + (tag instanceof DockVoiceStop stop
+                    && stop.voice() == chatClient.voiceGeneration() && stop.interaction() == interactionGeneration.get()
+                    ? Boolean.toString(stop.pending()) : "none"));
+            }
             var visit = coreAssistVisit;
             var target = new ComponentName(foregroundPackage, foregroundActivity);
             var flags = AlphaOverlayChatClient.contextFlags(
@@ -5229,7 +5235,7 @@ public final class AlphaFloatingOverlayController implements
         cancelWrap.setMinimumHeight(dp(42));
         cancelWrap.setPadding(dp(10), dp(8), dp(10), dp(8));
         cancelWrap.setVisibility(View.GONE);
-        cancelWrap.setOnClickListener(view -> handleDockStopClicked());
+        cancelWrap.setOnClickListener(this::handleDockStopClicked);
 
         ImageView cancelIcon = new ImageView(hostContext);
         cancelIcon.setImageResource(R.drawable.ic_alpha_lucide_square);
@@ -7245,7 +7251,7 @@ public final class AlphaFloatingOverlayController implements
         stopBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         stopBtn.setPadding(dp(11), dp(11), dp(11), dp(11));
         stopBtn.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(21)));
-        stopBtn.setOnClickListener(view -> handleDockStopClicked());
+        stopBtn.setOnClickListener(this::handleDockStopClicked);
         LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(dp(42), dp(42));
         stopLp.setMarginStart(dp(6));
         bar.addView(stopBtn, stopLp);
@@ -8952,7 +8958,9 @@ public final class AlphaFloatingOverlayController implements
         updateComposerActionButton();
     }
 
-    private void handleDockStopClicked() {
+    private record DockVoiceStop(long voice, long interaction, boolean pending) {}
+
+    private void handleDockStopClicked(View button) {
         if (controlActive) {
             if (stoppingControl) return;
             stoppingControl = true;
@@ -8978,6 +8986,11 @@ public final class AlphaFloatingOverlayController implements
             stopBreathingRingAnimator();
             updateMessageReadAloudUi();
             clearVoiceInterimBubble();
+            if (BuildConfig.DEBUG && BuildConfig.ALPHA_CORE_HEADLESS && button == pillCancelButton
+                && mode == Mode.VOICE_ACTIVE && chatClient.recorderStarted()) {
+                button.setTag(R.id.alpha_overlay_cancel_control,
+                    new DockVoiceStop(chatClient.voiceGeneration(), interactionGeneration.get(), chatClient.handoffPending()));
+            }
             chatClient.stopActiveVoiceSession();
             AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, false, false);
             updateSheetComposerMode();

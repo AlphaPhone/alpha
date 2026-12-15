@@ -292,6 +292,9 @@ export function withBackNavigationView(plugin: AgentPlugin): AgentPlugin {
 /** @public main.vibe imports it by name in the generated host entry. */
 export { makeNativeNotesCleanup } from "./notes-cleanup.vibe";
 
+/** @public The generated host entry binds the workflow notice identity to the signed-in launch. */
+export { workflowNoticeIdentityRoute } from "./workflow-notice.vibe";
+
 /** @public Used by the generated host entry with the local inference engine. */
 export { notesTranscriptionRoutes } from "./notes-transcription.ts";
 

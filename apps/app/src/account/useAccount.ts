@@ -131,7 +131,8 @@ export function setAccountAiMode(runtime: AccountRuntime, mode: AiMode, localMod
 
 /** Switches the persisted independent Voice provider (`local` Paradee or `cloud` Alpha Cloud) via AccountShelf. */
 export function setAccountVoiceMode(runtime: AccountRuntime, mode: VoiceMode): Promise<boolean> {
-  return runtime.runPromise(AccountShelf.use((service) => service.setVoiceMode(mode))).catch(() => false);
+  // spec/app/voice/index.md, "The owner can agree to network speech, or withdraw, in Settings while no conversation runs"
+  return runtime.runPromise(AccountShelf.use((service) => service.setVoiceMode(mode, true))).catch(() => false);
 }
 
 interface LocalLlmActions {

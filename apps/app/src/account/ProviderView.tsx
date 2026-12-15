@@ -3094,6 +3094,10 @@ function VoiceModeCard({
   readonly onBeginSignIn: () => void;
 }) {
   const localSpeechReady = nativeReadingAvailable();
+  // spec/app/voice/index.md, "The owner can agree to network speech, or withdraw, in Settings while no conversation runs"
+  const choice = runtime.cachedContext === undefined ? undefined : runtime.runSync(AccountShelf).voiceChoice;
+  const busy = () => choice?.get()?.busy() ?? false;
+  const locked = useSyncExternalStore(choice?.subscribe ?? noopSubscribe, busy, busy);
   const voiceCloudFallback = voiceMode === "cloud" && !signedIn;
   const voiceDotStatus: "ok" | "warn" = voiceCloudFallback ? "warn" : "ok";
   const voiceDotLabel = voiceMode === "local"
@@ -3107,13 +3111,15 @@ function VoiceModeCard({
         <CardTitle>Voice</CardTitle>
         <StatusDot status={voiceDotStatus} label={voiceDotLabel} showLabel />
       </div>
+      {locked ? <p className="text-caption text-muted-foreground">Finish Talk or dictation before changing voice.</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button
           variant={voiceMode === "local" ? "primary" : "secondary"}
           size="sm"
           aria-label="Local voice: On-Device (Paradee)"
           aria-pressed={voiceMode === "local"}
-          onClick={() => { void setAccountVoiceMode(runtime, "local"); }}
+          disabled={locked}
+          onClick={() => { if (!busy()) void setAccountVoiceMode(runtime, "local"); }}
         >
           On-Device (Paradee)
         </Button>
@@ -3122,7 +3128,8 @@ function VoiceModeCard({
           size="sm"
           aria-label="Cloud voice: Alpha Cloud"
           aria-pressed={voiceMode === "cloud"}
-          onClick={() => { void setAccountVoiceMode(runtime, "cloud"); }}
+          disabled={locked}
+          onClick={() => { if (!busy()) void setAccountVoiceMode(runtime, "cloud"); }}
         >
           Alpha Cloud
         </Button>

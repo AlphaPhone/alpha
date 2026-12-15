@@ -83,7 +83,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -195,6 +197,7 @@ internal fun WorkflowsScreen(
     onUpdateDraft: ((ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) -> Unit,
     onCloseEditor: () -> Unit,
     onClearNotice: () -> Unit,
+    onNoticeReview: (ApprovalReview?) -> Unit = {},
 ) {
     val palette = rememberOgWorkflowsPalette()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -330,7 +333,24 @@ internal fun WorkflowsScreen(
             val busy = item.id in uiState.busyItemIds
             AlertDialog(
                 onDismissRequest = onDismissReview,
-                title = { Text(item.title.ifBlank { "Review request" }) },
+                title = {
+                    if (review.noticeToken != null) {
+                        val dialog = LocalView.current
+                        DisposableEffect(dialog, review) {
+                            val observer = dialog.viewTreeObserver
+                            val focus = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                                onNoticeReview(if (focused) review else null)
+                            }
+                            observer.addOnWindowFocusChangeListener(focus)
+                            if (dialog.hasWindowFocus()) onNoticeReview(review)
+                            onDispose {
+                                if (observer.isAlive) observer.removeOnWindowFocusChangeListener(focus)
+                                onNoticeReview(null)
+                            }
+                        }
+                    }
+                    Text(item.title.ifBlank { "Review request" })
+                },
                 text = {
                     Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()),

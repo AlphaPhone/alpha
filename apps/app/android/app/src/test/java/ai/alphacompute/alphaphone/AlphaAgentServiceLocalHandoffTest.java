@@ -80,6 +80,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BiConsumer;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -508,7 +509,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
             var startup = new AlphaApplication.CredentialStartup(() -> {
                 if (unavailable.getAndSet(false)) throw new IllegalStateException("Journal unavailable");
                 return store;
-            }, reader -> assertEquals("alice", reader.current().account().userId()),
+            }, (reader, initial) -> assertEquals("alice", reader.current().account().userId()),
                 () -> AlphaApplication.resumeAfterCredentialRecovery(context, true));
             startup.run();
             assertEquals(0, context.starts);
@@ -1160,8 +1161,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
         String saved = journal.values.put(record, "{broken");
         var installed = new AtomicLong();
         var resumed = new AtomicLong();
-        var startup = new AlphaApplication.CredentialStartup(() -> journal.open(System::currentTimeMillis), reader -> {
+        var startup = new AlphaApplication.CredentialStartup(() -> journal.open(System::currentTimeMillis), (reader, initial) -> {
             assertEquals("alice", reader.current().account().userId());
+            assertEquals(reader.current().keyExpiresAt(), initial.at());
+            assertEquals(AlphaAgentNoticesPlugin.presentationOf(reader.current().account(), reader.current().ownerGeneration()), initial.visit());
             installed.incrementAndGet();
         }, resumed::incrementAndGet);
         startup.run();
@@ -1193,7 +1196,8 @@ public final class AlphaAgentServiceLocalHandoffTest {
         var startup = new AlphaApplication.CredentialStartup(() -> {
             reads.incrementAndGet();
             return journal.open(System::currentTimeMillis);
-        }, reader -> {
+        }, (reader, initial) -> {
+            assertNull(initial);
             assertEquals(null, reader.current());
             installed.incrementAndGet();
         }, resumed::incrementAndGet);
@@ -1242,30 +1246,269 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(AlphaLocalAgentRunner.shared(app).isActive());
     }
 
+    // Robolectric can reuse the process across different Application and credential journals.
+    private void resetNoticeFixture() throws Exception {
+        ExecutorService settling = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "SETTLING");
+        settling.submit(() -> {
+            synchronized (ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "LOCK")) {
+                AlphaAgentNoticesPlugin.Retry retries = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "retries");
+                retries.recovered();
+                ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "shade", null);
+                ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", null);
+            }
+        }).get(5, TimeUnit.SECONDS);
+    }
+
+    private void observeNotices(DeviceCredentialStore store) throws Exception {
+        AlphaAgentNoticesPlugin.observe(app, store, null, null);
+        ExecutorService settling = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "SETTLING");
+        settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+    }
+
     // spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
     @Test
     @Config(application = Application.class, manifest = Config.NONE)
-    public void pendingAgentTapChecksTheLiveAccountEvenBeforeTheSignOutCallbackRuns() {
+    public void pendingAgentTapChecksTheLiveAccountEvenBeforeTheSignOutCallbackRuns() throws Exception {
+        resetNoticeFixture();
         var store = (DeviceCredentialStore) DeviceCustody.reader(app, BuildConfig.CLOUD_API_ORIGIN);
         signIn(store, "alice", "first");
-        String owner = AlphaAgentNoticesPlugin.ownerOf(store.current().account());
+        String owner = AlphaAgentNoticesPlugin.presentation(store);
         var tap = new AlphaAgentNoticesPlugin.Tap("token", "alpha://chat", owner);
+        ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", tap);
+        assertNull(AlphaAgentNoticesPlugin.waiting(app));
+        observeNotices(store);
         ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", tap);
         try {
             assertEquals(tap, AlphaAgentNoticesPlugin.waiting(app));
             assertFalse(AlphaAgentNoticesPlugin.consume(app, "other"));
             store.signOut();
             assertNull(AlphaAgentNoticesPlugin.waiting(app));
+            signIn(store, "alice", "first");
+            assertFalse(owner.equals(AlphaAgentNoticesPlugin.presentation(store)));
+            assertFalse(owner.equals(AlphaAgentNoticesPlugin.ownerOf(store.current().account())));
+            assertNull(AlphaAgentNoticesPlugin.waiting(app));
+            assertFalse(AlphaAgentNoticesPlugin.consume(app, tap.token()));
+            store.signOut();
             signIn(store, "bob", "second");
             assertNull(AlphaAgentNoticesPlugin.waiting(app));
             assertFalse(AlphaAgentNoticesPlugin.consume(app, tap.token()));
-            var next = new AlphaAgentNoticesPlugin.Tap("next", "alpha://chat", AlphaAgentNoticesPlugin.ownerOf(store.current().account()));
+            var next = new AlphaAgentNoticesPlugin.Tap("next", "alpha://chat", AlphaAgentNoticesPlugin.presentation(store));
+            ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", next);
+            assertFalse(AlphaAgentNoticesPlugin.consume(app, next.token()));
+            observeNotices(store);
             ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", next);
             assertTrue(AlphaAgentNoticesPlugin.consume(app, next.token()));
             assertFalse(AlphaAgentNoticesPlugin.consume(app, next.token()));
         } finally {
-            ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", null);
             store.signOut();
+            observeNotices(store);
+            resetNoticeFixture();
+        }
+    }
+
+    // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE)
+    public void aLapsedCredentialDutyCannotTurnAStorageFaultIntoSignOut() throws Exception {
+        resetNoticeFixture();
+        var now = new AtomicLong(System.currentTimeMillis());
+        var journal = new Journal();
+        var store = journal.open(now::get);
+        int attempt = store.beginSignIn();
+        var old = new DeviceCredentialStore.Token("old", "fixture", new CredentialPolicy.Account("bob", "second"), now.get() + 1000);
+        assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, old));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, "old", old.keyExpiresAt()));
+        signIn(store, "alice", "first");
+        String owner = AlphaAgentNoticesPlugin.presentation(store);
+        var shown = app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE);
+        assertTrue(shown.edit().putString("owner", owner).commit());
+        ExecutorService settling = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "SETTLING");
+        AlphaAgentNoticesPlugin.observe(app, store, null, null);
+        settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        var tap = new AlphaAgentNoticesPlugin.Tap("waiting", "alpha://chat", owner);
+        ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", tap);
+        journal.full = true;
+        now.addAndGet(1000);
+        assertThrows(DeviceCredentialStore.StorageFailure.class, () -> AlphaAgentNoticesPlugin.presentation(store));
+        try {
+            AlphaAgentNoticesPlugin.observe(app, store, null, null);
+            settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(owner, shown.getString("owner", null));
+            assertNull(AlphaAgentNoticesPlugin.waiting(app));
+            assertEquals(tap, ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "tapped"));
+            journal.full = false;
+            assertEquals(owner, AlphaAgentNoticesPlugin.presentation(store));
+            ReflectionHelpers.callStaticMethod(AlphaLocalAgentRunner.class, "notifyReadyObservers");
+            ExecutorService ready = ReflectionHelpers.getStaticField(AlphaLocalAgentRunner.class, "NOTICES");
+            ready.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(owner, shown.getString("owner", null));
+            AlphaAgentNoticeMount shade = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "shade");
+            org.junit.Assert.assertNotNull(shade.admitted());
+            assertEquals(owner, shade.admitted().owner());
+            assertEquals(tap, ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "tapped"));
+            AlphaAgentNoticesPlugin.observe(app, store, new CredentialPolicy.Notice.SignedOutNotice(), null);
+            settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            assertEquals(owner, shown.getString("owner", null));
+        } finally {
+            journal.full = false;
+            store.signOut();
+            AlphaAgentNoticesPlugin.observe(app, store, new CredentialPolicy.Notice.SignedOutNotice(), null);
+            settling.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            ReflectionHelpers.setStaticField(AlphaAgentNoticesPlugin.class, "tapped", null);
+        }
+    }
+
+    // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE)
+    public void anExpiryWaitsForEachNoticeSurfaceAndAStaleWithdrawalCannotClearAnotherVisit() throws Exception {
+        var agent = AlphaAgentNoticesPlugin.PendingExpiry.AGENT;
+        var workflow = AlphaAgentNoticesPlugin.PendingExpiry.WORKFLOW;
+        var digest = AlphaAgentNoticesPlugin.PendingExpiry.DIGEST;
+        String old = "a".repeat(64), current = "b".repeat(64);
+        var writes = new java.util.ArrayDeque<Runnable>();
+        AlphaAgentNoticesPlugin.PendingExpiry.remember(app, old, writes::add);
+        assertEquals(old, agent.stored(app));
+        assertEquals(old, digest.stored(app));
+        assertFalse(app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE).contains("DIGEST"));
+        writes.remove().run();
+        assertEquals(old, app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE).getString("DIGEST", null));
+        var unavailable = new ContextWrapper(app) {
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                throw new IllegalStateException("Preferences unavailable");
+            }
+        };
+        AlphaAgentNoticesPlugin.PendingExpiry.remember(unavailable, current);
+        assertEquals(current, agent.stored(app));
+        assertEquals(old, app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE).getString("AGENT", null));
+        AlphaAgentNoticesPlugin.PendingExpiry.persist(app);
+        assertEquals(current, app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE).getString("AGENT", null));
+        agent.withdrawn(app, old);
+        workflow.withdrawn(app, old);
+        digest.withdrawn(app, old);
+        assertEquals(current, agent.stored(app));
+        agent.withdrawn(app, current);
+        assertNull(agent.stored(app));
+        assertEquals(BuildConfig.ALPHA_CORE_HEADLESS ? current : null, workflow.stored(app));
+        workflow.withdrawn(app, current);
+        assertNull(workflow.stored(app));
+        assertEquals(current, digest.stored(app));
+        digest.withdrawn(app, current);
+        assertNull(digest.stored(app));
+    }
+
+    // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE)
+    public void delayedSignOutCannotEraseTheNewOwnersNotificationConsent() {
+        var store = new Journal().open(System::currentTimeMillis);
+        signIn(store, "alice", "first");
+        store.signOut();
+        signIn(store, "bob", "second");
+        AlphaNotificationOwner.observe(app, store, null, null);
+        String owner = AlphaNotificationOwner.admitted(app);
+        assertTrue(owner != null && !owner.isEmpty());
+        var prefs = AlphaNotificationsPlugin.MIRROR.prefs(app);
+        String policy = prefs.getString("policy", null);
+        assertTrue(policy != null && !policy.isEmpty());
+        AlphaNotificationOwner.observe(app, store, new CredentialPolicy.Notice.SignedOutNotice(), null);
+        assertEquals(owner, AlphaNotificationOwner.admitted(app));
+        assertEquals(policy, prefs.getString("policy", null));
+        store.signOut();
+        AlphaNotificationOwner.observe(app, store, new CredentialPolicy.Notice.SignedOutNotice(), null);
+        assertNull(AlphaNotificationOwner.admitted(app));
+        assertNotEquals(policy, prefs.getString("policy", null));
+    }
+
+    // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+    @Test
+    public void expiryRetriesTheSameFailedJournalReadWithBoundedBackoff() {
+        var main = Shadows.shadowOf(android.os.Looper.getMainLooper());
+        var reads = new AtomicLong();
+        var now = new AtomicLong(System.currentTimeMillis());
+        var journal = new Journal();
+        var store = journal.open(() -> { reads.incrementAndGet(); return now.get(); });
+        int attempt = store.beginSignIn();
+        var old = new DeviceCredentialStore.Token("old", "fixture", new CredentialPolicy.Account("bob", "second"), now.get() + 1000);
+        assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, old));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, "old", old.keyExpiresAt()));
+        signIn(store, "alice", "first");
+        String owner = AlphaAgentNoticesPlugin.presentation(store);
+        var expired = new AtomicReference<String>();
+        var expiry = new AlphaApplication.Expiry(store, null, (notice, visit) -> expired.set(visit), now::get, Runnable::run);
+        journal.full = true;
+        now.addAndGet(1000);
+        assertThrows(DeviceCredentialStore.StorageFailure.class, store::state);
+        expiry.run();
+        long first = reads.get();
+        main.idleFor(java.time.Duration.ofSeconds(29));
+        assertEquals(first, reads.get());
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        long second = reads.get();
+        assertTrue(second > first);
+        journal.full = false;
+        main.idleFor(java.time.Duration.ofSeconds(59));
+        assertEquals(second, reads.get());
+        main.idleFor(java.time.Duration.ofSeconds(1));
+        assertTrue(reads.get() > second);
+        assertNull(expired.get());
+        now.addAndGet(TimeUnit.DAYS.toMillis(31));
+        expiry.refresh();
+        main.idle();
+        assertEquals(owner, expired.get());
+    }
+
+    // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE)
+    public void aTimelyAnnouncementSurvivesADelayedTimerAndOldCallbacksCannotDisarmTheReplacement() throws Exception {
+        var now = new AtomicLong(System.currentTimeMillis());
+        var journal = new Journal();
+        var store = journal.open(now::get);
+        var account = new CredentialPolicy.Account("alice", "first");
+        long deadline = now.get() + 1000;
+        int attempt = store.beginSignIn();
+        var initial = new DeviceCredentialStore.Token("initial", "fixture-key", account, deadline,
+            new DeviceCredentialStore.LeaseSecret("fixture-lease", deadline + 60000));
+        assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, initial));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, "initial", deadline));
+        var first = store.current();
+        String visit = AlphaAgentNoticesPlugin.presentation(store);
+        var worker = new java.util.ArrayDeque<Runnable>();
+        var ended = new java.util.ArrayList<String>();
+        BiConsumer<CredentialPolicy.Notice, String> observe = (notice, owner) -> {
+            if (owner != null) ended.add(owner);
+        };
+        var timer = new AlphaApplication.Expiry(store, AlphaApplication.Expiry.Deadline.from(first),
+            observe, now::get, worker::add);
+        var main = Shadows.shadowOf(android.os.Looper.getMainLooper());
+        timer.refresh();
+        try (var listener = store.listen(notice -> observe.accept(notice, timer.notice(notice)))) {
+            var renewal = store.beginRenewal();
+            org.junit.Assert.assertNotNull(renewal);
+            now.set(deadline - 1);
+            long replacementDeadline = deadline + 5000;
+            var token = new DeviceCredentialStore.Token("next", "fixture-renewed", account, replacementDeadline);
+            assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(renewal.attempt(), token));
+            assertEquals(DeviceCredentialStore.Outcome.ACCEPTED,
+                store.acknowledged(renewal.attempt(), "next", replacementDeadline));
+            now.set(deadline + 1);
+            main.idle();
+            worker.remove().run();
+            assertTrue(ended.isEmpty());
+            assertEquals(visit, AlphaAgentNoticesPlugin.presentation(store));
+            var next = store.current();
+            now.set(replacementDeadline + 1);
+            assertNull(timer.notice(new CredentialPolicy.Notice.Announce(first.version(), account)));
+            assertNull(timer.notice(new CredentialPolicy.Notice.Announce(next.version(), account)));
+            signIn(store, "bob", "second");
+            assertEquals(java.util.List.of(visit), ended);
+            assertNotEquals(visit, AlphaAgentNoticesPlugin.presentation(store));
+            main.idle();
+            worker.remove().run();
+            assertTrue(worker.isEmpty());
+            assertEquals(java.util.List.of(visit), ended);
         }
     }
 
@@ -1275,7 +1518,11 @@ public final class AlphaAgentServiceLocalHandoffTest {
         AtomicLong now = new AtomicLong(System.currentTimeMillis());
         var store = new Journal().open(now::get);
         var retired = new AtomicLong();
-        var expiry = new AlphaApplication.Expiry(store, retired::incrementAndGet);
+        var expired = new AtomicReference<String>();
+        var expiry = new AlphaApplication.Expiry(store, null, (notice, owner) -> {
+            expired.set(owner);
+            retired.incrementAndGet();
+        }, now::get, Runnable::run);
         signIn(store, "alice", "first");
         expiry.run();
         assertEquals(0L, retired.get());
@@ -1288,12 +1535,14 @@ public final class AlphaAgentServiceLocalHandoffTest {
         var token = new DeviceCredentialStore.Token("second", "fixture", new CredentialPolicy.Account("bob", "second"), now.get() + 1000L);
         assertEquals(DeviceCredentialStore.Kept.KEPT, store.tokenAnswered(attempt, token));
         assertEquals(DeviceCredentialStore.Outcome.ACCEPTED, store.acknowledged(attempt, "second", token.keyExpiresAt()));
+        String signedIn = AlphaAgentNoticesPlugin.presentation(store);
         expiry.run();
         assertEquals(0L, retired.get());
         now.addAndGet(1000L);
         expiry.onReceive(app, new Intent(Intent.ACTION_USER_PRESENT));
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1L, retired.get());
+        assertEquals(signedIn, expired.get());
         expiry.onReceive(app, new Intent(Intent.ACTION_TIME_CHANGED));
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(1L, retired.get());
@@ -1908,17 +2157,30 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @Implements(value = JsonCredentialSlots.class, isInAndroidSdk = false)
     public static final class DigestSlots {
-        private final Map<String, String> values = new LinkedHashMap<>();
+        private final SharedPreferences values = RuntimeEnvironment.getApplication()
+            .getSharedPreferences("digest-test-slots", Context.MODE_PRIVATE);
 
         boolean failActivationRetirement;
+        boolean failTapRetirement;
+        boolean failDigestVisitRead;
 
-        @Implementation protected String read(String key) { return values.get(key); }
-        @Implementation protected void write(String key, String value) { values.put(key, value); }
+        @Implementation protected String read(String key) {
+            if (failDigestVisitRead && key.equals("hosted-digests:v2:presentation")) {
+                throw new IllegalStateException("Test visit unavailable");
+            }
+            return values.getString(key, null);
+        }
+        @Implementation protected void write(String key, String value) {
+            if (failTapRetirement && key.equals("hosted-notices:pending:v1")) {
+                throw new IllegalStateException("Test notice storage unavailable");
+            }
+            assertTrue(values.edit().putString(key, value).commit());
+        }
         @Implementation protected void remove(String key) {
             if (failActivationRetirement && key.equals("hosted-digests:v2:activation")) {
                 throw new IllegalStateException("Test storage unavailable");
             }
-            values.remove(key);
+            assertTrue(values.edit().remove(key).commit());
         }
     }
 
@@ -1931,6 +2193,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         var credentials = new Journal().open(System::currentTimeMillis);
         signIn(credentials, "alice", "first");
         var delivery = HostedDigestDelivery.start(app, credentials);
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
         HostedDigestStore store = ReflectionHelpers.getField(delivery, "store");
         HostedDigestNotices notices = ReflectionHelpers.getField(delivery, "notices");
         String digest = ResidentDigestChannel.scopeDigest("alice", "agent");
@@ -1949,6 +2212,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         store.writeNotice(ledger, new JSONObject().put(key, entry).toString());
         store.writeNotice(pending, new JSONObject().put("key", key).toString());
         var current = credentials.current();
+        String firstVisit = AlphaAgentNoticesPlugin.presentation(credentials);
         delivery.custodyChanged(new CredentialPolicy.Notice.Announce(current.version(), current.account()));
         delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
         assertEquals(activation, store.activation());
@@ -2011,7 +2275,30 @@ public final class AlphaAgentServiceLocalHandoffTest {
         store.writeNotice(pending, new JSONObject().put("key", key).toString());
         JsonCredentialSlots raw = ReflectionHelpers.getField(store, "slots");
         DigestSlots slots = org.robolectric.shadow.api.Shadow.extract(raw);
+        store.writeNotice(ledger, new JSONObject().put(key, entry).toString());
+        String secondVisit = AlphaAgentNoticesPlugin.presentation(credentials);
+        assertNotEquals(firstVisit, secondVisit);
+        assertEquals(secondVisit, store.presentation());
+        slots.failDigestVisitRead = true;
+        delivery.custodyChanged(new CredentialPolicy.Notice.SignedOutNotice());
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertThrows(SecurityException.class, delivery.visit()::check);
+        assertEquals(activation, store.activation());
+        assertEquals(key, new JSONObject(store.readNotice(pending)).getString("key"));
+        slots.failDigestVisitRead = false;
+        delivery.custodyChanged(new CredentialPolicy.Notice.SignedOutNotice());
+        AlphaAgentNoticesPlugin.PendingExpiry.remember(app, firstVisit);
+        delivery.custodyChanged(new CredentialPolicy.Notice.ExpiredNotice());
+        delivery.custodyChanged(new CredentialPolicy.Notice.Announce(current.version(),
+            new CredentialPolicy.Account("previous", "elsewhere")));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        delivery.visit().check();
+        assertEquals(activation, store.activation());
+        assertEquals(secondVisit, store.presentation());
+        assertEquals(key, new JSONObject(store.readNotice(pending)).getString("key"));
+        assertEquals("posted", new JSONObject(store.readNotice(ledger)).getJSONObject(key).getString("phase"));
         slots.failActivationRetirement = true;
+        AlphaAgentNoticesPlugin.PendingExpiry.remember(app, secondVisit);
         delivery.custodyChanged(new CredentialPolicy.Notice.ExpiredNotice());
         delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
         assertEquals(activation, store.activation());
@@ -2022,14 +2309,161 @@ public final class AlphaAgentServiceLocalHandoffTest {
         delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
         assertNull(store.activation());
         assertTrue(store.enabled(scope));
+
+        store.setActivation(activation);
+        store.writeNotice(ledger, new JSONObject().put(key, entry).toString());
+        store.writeNotice(pending, new JSONObject().put("key", key).toString());
+        signIn(credentials, "alice", "another");
+        var replacement = credentials.current();
+        delivery.custodyChanged(new CredentialPolicy.Notice.Announce(replacement.version(), replacement.account()));
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        assertNull(store.activation());
+        assertEquals(0, new JSONObject(store.readNotice(pending)).length());
+        assertEquals(AlphaAgentNoticesPlugin.presentation(credentials), store.presentation());
+    }
+
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
+    @Test
+    @Config(application = Application.class, manifest = Config.NONE, shadows = DigestSlots.class, instrumentedPackages = "ai.eliza.plugins.securestore.nativeonly")
+    public void aDigestExpirySurvivesFailedWithdrawalAndRestartButCannotRetireTheNextOwner() throws Exception {
+        WorkManagerTestInitHelper.initializeTestWorkManager(app,
+            new Configuration.Builder().setExecutor(new SynchronousExecutor()).build());
+        var journal = new Journal();
+        var now = new AtomicLong(System.currentTimeMillis());
+        var credentials = journal.open(now::get);
+        var account = new CredentialPolicy.Account("alice", "first");
+        long until = now.get() + TimeUnit.DAYS.toMillis(30);
+        var initial = new DeviceCredentialStore.Token("initial", "fixture-key", account, now.get() + 1000,
+            new DeviceCredentialStore.LeaseSecret("fixture-lease", until));
+        int attempt = credentials.beginSignIn();
+        assertEquals(DeviceCredentialStore.Kept.KEPT, credentials.tokenAnswered(attempt, initial));
+        assertEquals(DeviceCredentialStore.Outcome.ACCEPTED,
+            credentials.acknowledged(attempt, initial.credentialId(), initial.keyExpiresAt()));
+        String visit = AlphaAgentNoticesPlugin.presentation(credentials);
+        var expiry = AlphaAgentNoticesPlugin.PendingExpiry.DIGEST;
+        Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
+        Shadows.shadowOf(app.getSystemService(UserManager.class)).setUserUnlocked(true);
+        var lock = Shadows.shadowOf(app.getSystemService(KeyguardManager.class));
+        lock.setIsDeviceLocked(false);
+        lock.setKeyguardLocked(false);
+        try (var process = new DigestProcess()) {
+            var running = process.open(credentials);
+            running.visit().check();
+            HostedDigestStore store = ReflectionHelpers.getField(running, "store");
+            assertEquals(visit, store.presentation());
+            String digest = ResidentDigestChannel.scopeDigest("alice", "agent");
+            var scope = new ResidentDigestChannel.Scope("alice", "agent", digest);
+            var activation = new HostedDigestStore.Activation("d7babf55-dcee-4691-a1b3-07d87575b415", digest);
+            String pending = "hosted-notices:pending:v1";
+            String key = "a".repeat(64);
+            String ledger = "hosted-notices:v1";
+            var entry = new JSONObject().put("origin", ResidentDigestChannel.ORIGIN).put("ownerId", "alice")
+                .put("agentId", "agent").put("scope", digest).put("key", key).put("opaqueVersion", 2)
+                .put("createdAt", System.currentTimeMillis()).put("phase", "posted")
+                .put("dispatchId", "b76db9b0-57a3-44d3-8718-40a5ecb043e5");
+            String tap = new JSONObject().put("key", key).toString();
+            store.writeNotice(ledger, new JSONObject().put(key, entry).toString());
+            store.setEnabled(scope, true);
+            store.setActivation(activation);
+            store.writeNotice(pending, tap);
+            JsonCredentialSlots raw = ReflectionHelpers.getField(store, "slots");
+            DigestSlots slots = org.robolectric.shadow.api.Shadow.extract(raw);
+            slots.failActivationRetirement = slots.failTapRetirement = true;
+            BiConsumer<CredentialPolicy.Notice, String> observe = (notice, ended) -> {
+                if (ended != null) AlphaAgentNoticesPlugin.PendingExpiry.remember(app, ended);
+                running.custodyChanged(notice);
+            };
+            var timer = new AlphaApplication.Expiry(credentials, null, observe, now::get, Runnable::run);
+            timer.run();
+            try (var listener = credentials.listen(notice -> observe.accept(notice, timer.notice(notice)))) {
+                var renewal = credentials.beginRenewal();
+                org.junit.Assert.assertNotNull(renewal);
+                now.set(initial.keyExpiresAt());
+                var renewed = new DeviceCredentialStore.Token("renewed", "fixture-renewed", account, until);
+                assertEquals(DeviceCredentialStore.Kept.KEPT, credentials.tokenAnswered(renewal.attempt(), renewed));
+                assertEquals(DeviceCredentialStore.Outcome.ACCEPTED,
+                    credentials.acknowledged(renewal.attempt(), renewed.credentialId(), until));
+                assertEquals(visit, AlphaAgentNoticesPlugin.presentation(credentials));
+            }
+            running.submit(() -> null).get(5, TimeUnit.SECONDS);
+            assertThrows(SecurityException.class, running.visit()::check);
+            assertEquals(activation, store.activation());
+            assertEquals(tap, store.readNotice(pending));
+            assertEquals(visit, app.getSharedPreferences("alpha-agent-notices", Context.MODE_PRIVATE).getString("DIGEST", null));
+
+            var restored = journal.open(now::get);
+            assertEquals(visit, AlphaAgentNoticesPlugin.presentation(restored));
+            var resumed = process.open(restored);
+            resumed.visit().check();
+            store = ReflectionHelpers.getField(resumed, "store");
+            assertEquals(visit, store.presentation());
+            assertNull(store.activation());
+            assertEquals(0, new JSONObject(store.readNotice(pending)).length());
+            assertEquals("owner-withdrawn", new JSONObject(store.readNotice(ledger)).getJSONObject(key).getString("phase"));
+            assertTrue(store.enabled(scope));
+            assertNull(expiry.stored(app));
+
+            signIn(restored, "bob", "second");
+            var replacement = restored.current();
+            resumed.custodyChanged(new CredentialPolicy.Notice.Announce(replacement.version(), replacement.account()));
+            resumed.submit(() -> null).get(5, TimeUnit.SECONDS);
+            String next = AlphaAgentNoticesPlugin.presentation(restored);
+            assertNotEquals(visit, next);
+            assertEquals(next, store.presentation());
+            var fresh = new HostedDigestStore.Activation("6253c8f0-da60-40b9-b864-6ff0acfcd13f",
+                ResidentDigestChannel.scopeDigest("bob", "agent"));
+            String nextKey = "b".repeat(64);
+            String waiting = new JSONObject().put("key", nextKey).toString();
+            var freshRow = new JSONObject(entry.toString()).put("key", nextKey).put("ownerId", "bob")
+                .put("scope", fresh.scopeDigest()).put("dispatchId", "03ec5167-2c7a-4e72-9519-990566df7a7a");
+            store.writeNotice(ledger, new JSONObject().put(nextKey, freshRow).toString());
+            store.setActivation(fresh);
+            store.writeNotice(pending, waiting);
+            AlphaAgentNoticesPlugin.PendingExpiry.remember(app, visit);
+            var nextProcess = process.open(journal.open(now::get));
+            nextProcess.visit().check();
+            store = ReflectionHelpers.getField(nextProcess, "store");
+            assertEquals(next, store.presentation());
+            assertEquals(fresh, store.activation());
+            assertEquals(waiting, store.readNotice(pending));
+            assertEquals("posted", new JSONObject(store.readNotice(ledger)).getJSONObject(nextKey).getString("phase"));
+            assertNull(expiry.stored(app));
+        }
+    }
+
+    private final class DigestProcess implements AutoCloseable {
+        private HostedDigestDelivery delivery;
+
+        HostedDigestDelivery open(DeviceCredentialStore credentials) throws Exception {
+            close();
+            delivery = ReflectionHelpers.callConstructor(HostedDigestDelivery.class,
+                ReflectionHelpers.ClassParameter.from(Context.class, app),
+                ReflectionHelpers.ClassParameter.from(ai.eliza.plugins.signin.CredentialReader.class, credentials));
+            ReflectionHelpers.callInstanceMethod(delivery, "refresh", ReflectionHelpers.ClassParameter.from(boolean.class, false));
+            delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+            return delivery;
+        }
+
+        @Override public void close() {
+            if (delivery == null) return;
+            AlphaAgentNoticesPlugin.Retry retries = ReflectionHelpers.getField(delivery, "retries");
+            retries.recovered();
+            for (String field : new String[] {"io", "reads"}) {
+                ExecutorService executor = ReflectionHelpers.getField(delivery, field);
+                executor.shutdownNow();
+            }
+            delivery = null;
+        }
     }
 
     @Test
     @Config(application = Application.class, manifest = Config.NONE)
     public void localReadinessAndRestartReconcileTheShadeAndInvalidateUnavailableDigests() throws Exception {
+        resetNoticeFixture();
         var credentials = new Journal().open(System::currentTimeMillis);
         var delivery = HostedDigestDelivery.start(app, credentials);
-        AlphaAgentNoticesPlugin.observe(app, credentials, null);
+        delivery.submit(() -> null).get(5, TimeUnit.SECONDS);
+        AlphaAgentNoticesPlugin.observe(app, credentials, null, null);
         ExecutorService settling = ReflectionHelpers.getStaticField(AlphaAgentNoticesPlugin.class, "SETTLING");
         ExecutorService ready = ReflectionHelpers.getStaticField(AlphaLocalAgentRunner.class, "NOTICES");
         settling.submit(() -> {}).get(5, TimeUnit.SECONDS);

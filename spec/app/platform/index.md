@@ -553,12 +553,82 @@ nothing is shown. If the same account returns before the phone has taken
 its earlier notices down, those notices must still come down. Until that
 finishes the phone rejects taps and posts no new notices for that visit.
 
+The account's place in the agent's inbox survives a restart. What the
+phone may show belongs to one sign-in. Renewing the live key keeps that
+sign-in, as does a restart. Signing in again starts a different one, even
+for the same account. Before a cold tap can open, the sign-in the phone
+saved must match. If that proof is missing or belongs to an older visit,
+the phone takes the earlier notices down before publishing the next
+visit. Even when the saved marker is missing, old receipts for the
+current sign-in must come down before the phone can admit its taps.
+
+If the phone cannot read who is signed in, it refuses access. Unless
+that visit has expired, it keeps the marker and a waiting tap. A fresh
+read can restore that same visit.
+A sign-out callback asks for that read, so a late callback cannot clear
+the replacement account. When a new key is announced, the phone checks
+the deadline it armed for the previous version. A renewal announced
+before that deadline keeps the notices, even if the timer runs late.
+At or after the deadline, the phone retires the earlier visit's notices
+before admitting taps, even when the same sign-in has already renewed.
+An announcement for the same or an older version cannot end a newer one.
+The phone remembers an observed expiry across restarts until the old
+notices have come down. A broken notice feed reconnects even if the
+agent stays ready and no app comes to the front.
+A failed read, write or withdrawal is retried after 30 seconds, doubling
+the delay on repeated failure up to 15 minutes. Recovery resets the delay.
+
 ```quint
+pure val previousWaitValues = Set(0, 30, 60, 120, 240, 480, 900)
+
+pure def noticeRetrySeconds(previousWait: int, recovered: bool): int =
+  if (recovered) 0 else if (previousWait <= 0) 30 else if (previousWait >= 450) 900 else previousWait * 2
+
+pure def lawNoticeRecoveryResetsTheNextRetry(previousWait: int): bool =
+  noticeRetrySeconds(noticeRetrySeconds(previousWait, true), false) == 30
+
+pure def lawNoticeRetryDoublesUpToFifteenMinutes(previousWait: int): bool =
+  val seconds = noticeRetrySeconds(previousWait, false)
+  (seconds <= 900 and (previousWait > 0 implies (seconds >= previousWait or seconds == 900))) and
+    ((previousWait > 0 and previousWait * 2 <= 900) implies seconds == previousWait * 2)
+
 pure def agentNoticesShownFor(shown: int, signedIn: int, retired: bool): int =
   if (signedIn == shown) shown else if (retired) signedIn else 0
 
 pure def agentNoticeVisit(shown: int, signedIn: int, ended: bool, retired: bool): int =
   if (ended and not(retired)) 0 else agentNoticesShownFor(shown, signedIn, retired)
+
+pure def coldNoticeIsCurrent(shown: int, signedIn: int, savedVisit: int, visit: int): bool =
+  shown > 0 and shown == signedIn and savedVisit > 0 and savedVisit == visit
+
+type AgentNoticeCustody = { kept: int, admit: bool }
+
+pure def agentNoticeCustody(previous: int, observed: int, readable: bool, expired: int): AgentNoticeCustody =
+  { kept: if (previous == expired) 0 else if (readable) observed else previous,
+    admit: readable and observed > 0 and observed == previous and expired != observed }
+
+pure def lawUnreadableCustodyPreservesButBlocks(previous: int, observed: int, expired: int): bool =
+  previous != expired implies agentNoticeCustody(previous, observed, false, expired) == { kept: previous, admit: false }
+
+pure def lawLateCallbackCannotEndANewerVisit(visit: int, expired: int): bool =
+  visit > 0 and expired != visit implies agentNoticeCustody(visit, visit, true, expired).admit
+
+pure def announcedExpiry(visit: int, version: int, replacement: int, remaining: int): int =
+  if (replacement > version and remaining <= 0) visit else 0
+
+pure def lawExpiredRenewalBlocksThePreviousTap(visit: int, version: int, remaining: int): bool =
+  visit > 0 and remaining <= 0 implies
+    not(agentNoticeCustody(visit, visit, true, announcedExpiry(visit, version, version + 1, remaining)).admit)
+
+pure def lawEarlyRenewalOrStaleAnnouncementKeepsTheVisit(visit: int, version: int, replacement: int, remaining: int): bool =
+  visit > 0 and (replacement <= version or remaining > 0) implies
+    agentNoticeCustody(visit, visit, true, announcedExpiry(visit, version, replacement, remaining)).admit
+
+pure def lawRestartRejectsAPreviousSignIn(owner: int, savedVisit: int, visit: int): bool =
+  savedVisit != visit implies not(coldNoticeIsCurrent(owner, owner, savedVisit, visit))
+
+pure def lawRestartKeepsACurrentTap(owner: int, visit: int): bool =
+  owner > 0 and visit > 0 implies coldNoticeIsCurrent(owner, owner, visit, visit)
 
 pure def lawReturningToTheSameAccountWaitsForRetirement(owner: int): bool =
   agentNoticeVisit(owner, owner, true, false) == 0

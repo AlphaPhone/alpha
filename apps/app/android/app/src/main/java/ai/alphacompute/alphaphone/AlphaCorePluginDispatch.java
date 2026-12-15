@@ -65,6 +65,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -1222,7 +1223,6 @@ public final class AlphaCorePluginDispatch {
         }
         try {
             switch (method) {
-                case "workflowPresentationCapabilities" -> resolve.accept(jsonPair("protocol", 2));
                 case "status" -> {
                     JSONObject out = new JSONObject();
                     JSONArray channels = new JSONArray();
@@ -1284,7 +1284,6 @@ public final class AlphaCorePluginDispatch {
                     }
                     resolve.accept(jsonPair("opened", opened));
                 }
-                case "pendingWorkflowTap" -> resolve.accept(new JSONObject());
                 default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaNotifications method: " + method);
             }
         } catch (Exception failed) {
@@ -1615,29 +1614,15 @@ public final class AlphaCorePluginDispatch {
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
+        if ("read".equals(method) || "readEid".equals(method)) {
+            reject.accept("UNAUTHORIZED", "Carrier identifiers require the Settings visit.");
+            return;
+        }
         if (!AlphaAssistActivity.unlocked(context)) {
-            reject.accept("LOCKED", "Unlock Alpha before reading carrier setup.");
+            reject.accept("LOCKED", "Unlock Alpha before opening carrier settings.");
             return;
         }
         switch (method) {
-            case "read" -> {
-                try {
-                    resolve.accept(readCarrierSetup(context));
-                } catch (RuntimeException unavailable) {
-                    reject.accept("UNAVAILABLE", "Carrier setup is unavailable.");
-                }
-            }
-            case "readEid" -> {
-                try {
-                    EuiccManager esim = context.getSystemService(EuiccManager.class);
-                    JSObject result = esim == null
-                        ? AlphaCarrierSetupPlugin.field(() -> { throw new UnsupportedOperationException(); })
-                        : AlphaCarrierSetupPlugin.field(esim::getEid);
-                    resolve.accept(result);
-                } catch (RuntimeException unavailable) {
-                    reject.accept("UNAVAILABLE", "EID is unavailable.");
-                }
-            }
             case "openSettings" -> {
                 String page = options.optString("page", "");
                 String[] actions = AlphaCarrierSetupPlugin.settingsActions(page, Build.VERSION.SDK_INT);
@@ -1656,7 +1641,26 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
-    private static JSObject readCarrierSetup(Context context) {
+    // spec/app/settings/carrier.md, "Opening the page reads nothing; leaving it, the phone locking or Alpha going to the background forgets everything it read, and an answer that comes later is refused"
+    public static JSONObject readCarrierSetup(Context context, String caller, boolean eidOnly, BooleanSupplier current) {
+        if (!"ai.alphacompute.settings".equals(caller) && !AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(caller)) {
+            throw new SecurityException();
+        }
+        if (!current.getAsBoolean()) throw new SecurityException();
+        JSObject result;
+        if (eidOnly) {
+            EuiccManager esim = context.getSystemService(EuiccManager.class);
+            result = esim == null
+                ? AlphaCarrierSetupPlugin.field(() -> { throw new UnsupportedOperationException(); })
+                : AlphaCarrierSetupPlugin.field(esim::getEid);
+        } else {
+            result = readCarrierFields(context, current);
+        }
+        if (result == null || !current.getAsBoolean()) throw new SecurityException();
+        return result;
+    }
+
+    private static JSObject readCarrierFields(Context context, BooleanSupplier current) {
         JSObject out = new JSObject();
         out.put("status", "ready");
         out.put("aospImage", AlphaImageCapability.verified(context));
@@ -1692,6 +1696,7 @@ public final class AlphaCorePluginDispatch {
             final int slot = index;
             JSObject row = new JSObject();
             row.put("slotIndex", slot);
+            if (!current.getAsBoolean()) return null;
             row.put("imei", AlphaCarrierSetupPlugin.field(() -> phone.getImei(slot)));
             row.put("simState", AlphaCarrierSetupPlugin.field(() -> carrierSimState(phone.getSimState(slot))));
             slots.put(row);
@@ -1708,6 +1713,7 @@ public final class AlphaCorePluginDispatch {
             if (manager == null) {
                 subscriptions.put("status", "unavailable");
             } else {
+                if (!current.getAsBoolean()) return null;
                 List<SubscriptionInfo> active = manager.getActiveSubscriptionInfoList();
                 subscriptions.put("status", active == null ? "unavailable" : "available");
                 if (active != null) {
@@ -1719,6 +1725,7 @@ public final class AlphaCorePluginDispatch {
                         row.put("embedded", sub.isEmbedded());
                         row.put("carrier", AlphaCarrierSetupPlugin.field(sub::getCarrierName));
                         row.put("name", AlphaCarrierSetupPlugin.field(sub::getDisplayName));
+                        if (!current.getAsBoolean()) return null;
                         row.put("iccid", AlphaCarrierSetupPlugin.field(sub::getIccId));
                         TelephonyManager line = phone == null ? null : phone.createForSubscriptionId(id);
                         row.put("operator", line == null ? carrierUnavailable() : AlphaCarrierSetupPlugin.field(line::getNetworkOperatorName));
