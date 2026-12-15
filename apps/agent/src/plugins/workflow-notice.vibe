@@ -13,6 +13,7 @@ const request = Schema.Struct({
 })
 const decode = Schema.decodeUnknownOption(request, { onExcessProperty: "error" })
 
+/** @public The generated host entry binds the workflow notice identity to the signed-in launch. */
 export function workflowNoticeIdentityRoute(context: ModuleContext): LocalRoute {
   return {
     method: "POST", path: nativeWorkflowNotice, maxBodyBytes: nativeWorkflowNoticeLimit,

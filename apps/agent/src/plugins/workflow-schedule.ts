@@ -59,25 +59,21 @@ function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
 }
 
 function readZonedParts(formatter: Intl.DateTimeFormat, epochMs: number): ZonedParts {
-  let year = 0;
-  let month = 0;
-  let day = 0;
-  let hour = 0;
-  let minute = 0;
-  let second = 0;
-  for (const part of formatter.formatToParts(epochMs)) {
-    if (part.type === "year") year = Number(part.value);
-    else if (part.type === "month") month = Number(part.value);
-    else if (part.type === "day") day = Number(part.value);
-    else if (part.type === "hour") hour = Number(part.value) % 24;
-    else if (part.type === "minute") minute = Number(part.value);
-    else if (part.type === "second") second = Number(part.value);
+  const fields = new Map<Intl.DateTimeFormatPartTypes, number>();
+  for (const { type, value } of formatter.formatToParts(epochMs)) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      fields.set(type, type === "hour" ? parsed % 24 : parsed);
+    }
   }
+  const year = fields.get("year") ?? 0;
+  const month = fields.get("month") ?? 0;
+  const day = fields.get("day") ?? 0;
   return {
     year,
     month,
     day,
-    wallUtc: Date.UTC(year, month - 1, day, hour, minute, second),
+    wallUtc: Date.UTC(year, month - 1, day, fields.get("hour") ?? 0, fields.get("minute") ?? 0, fields.get("second") ?? 0),
   };
 }
 

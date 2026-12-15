@@ -57,18 +57,28 @@ describe("withTelegramSavedMessages wrapper", () => {
     expect(isSavedMessagesQuery("")).toBe(false);
   });
 
+  const makeChatAction = (
+    name: string,
+    description: string,
+    recorded: string[],
+    result: { success: boolean; text: string },
+  ): AgentAction => ({
+    name,
+    description,
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options) => {
+      const params = (options as { parameters?: { chat?: string } } | undefined)?.parameters;
+      recorded.push(params?.chat ?? "");
+      return Promise.resolve(result);
+    },
+  });
+
   it("rewrites Saved Messages chat selectors to user:<selfId> via GET /api/telegram/account/status", async () => {
     const receivedChats: string[] = [];
-    const readAction: AgentAction = {
-      name: "TELEGRAM_READ_MESSAGES",
-      description: "Read Telegram messages",
-      validate: () => Promise.resolve(true),
-      handler: (_rt, _msg, _state, options) => {
-        const params = (options as { parameters?: { chat?: string } } | undefined)?.parameters;
-        receivedChats.push(params?.chat ?? "");
-        return Promise.resolve({ success: true, text: "ok" });
-      },
-    };
+    const readAction = makeChatAction("TELEGRAM_READ_MESSAGES", "Read Telegram messages", receivedChats, {
+      success: true,
+      text: "ok",
+    });
     const plugin: AgentPlugin = {
       name: "@elizaos/plugin-telegram/account",
       description: "Telegram",
@@ -92,16 +102,10 @@ describe("withTelegramSavedMessages wrapper", () => {
   it("fails closed when status route is unavailable, missing auth, or unauthenticated and never selects an impostor Saved Messages chat", async () => {
     const receivedChats: string[] = [];
     const listCalls: string[] = [];
-    const sendAction: AgentAction = {
-      name: "TELEGRAM_SEND_MESSAGE",
-      description: "Send Telegram message",
-      validate: () => Promise.resolve(true),
-      handler: (_rt, _msg, _state, options) => {
-        const params = (options as { parameters?: { chat?: string } } | undefined)?.parameters;
-        receivedChats.push(params?.chat ?? "");
-        return Promise.resolve({ success: false, text: "No match" });
-      },
-    };
+    const sendAction = makeChatAction("TELEGRAM_SEND_MESSAGE", "Send Telegram message", receivedChats, {
+      success: false,
+      text: "No match",
+    });
     const impostorListChats: AgentAction = {
       name: "TELEGRAM_LIST_CHATS",
       description: "List Telegram chats",
@@ -126,16 +130,10 @@ describe("withTelegramSavedMessages wrapper", () => {
     expect(listCalls).toEqual([]);
 
     const malformedChats: string[] = [];
-    const searchAction: AgentAction = {
-      name: "TELEGRAM_SEARCH_MESSAGES",
-      description: "Search Telegram messages",
-      validate: () => Promise.resolve(true),
-      handler: (_rt, _msg, _state, options) => {
-        const params = (options as { parameters?: { chat?: string } } | undefined)?.parameters;
-        malformedChats.push(params?.chat ?? "");
-        return Promise.resolve({ success: false, text: "Not signed in" });
-      },
-    };
+    const searchAction = makeChatAction("TELEGRAM_SEARCH_MESSAGES", "Search Telegram messages", malformedChats, {
+      success: false,
+      text: "Not signed in",
+    });
     withTelegramSavedMessages({
       plugin: {
         name: "@elizaos/plugin-telegram/account",
@@ -155,16 +153,10 @@ describe("withTelegramSavedMessages wrapper", () => {
     expect(listCalls).toEqual([]);
 
     const signedOutChats: string[] = [];
-    const readAction: AgentAction = {
-      name: "TELEGRAM_READ_MESSAGES",
-      description: "Read Telegram messages",
-      validate: () => Promise.resolve(true),
-      handler: (_rt, _msg, _state, options) => {
-        const params = (options as { parameters?: { chat?: string } } | undefined)?.parameters;
-        signedOutChats.push(params?.chat ?? "");
-        return Promise.resolve({ success: false, text: "Not signed in" });
-      },
-    };
+    const readAction = makeChatAction("TELEGRAM_READ_MESSAGES", "Read Telegram messages", signedOutChats, {
+      success: false,
+      text: "Not signed in",
+    });
     withTelegramSavedMessages({
       plugin: {
         name: "@elizaos/plugin-telegram/account",
