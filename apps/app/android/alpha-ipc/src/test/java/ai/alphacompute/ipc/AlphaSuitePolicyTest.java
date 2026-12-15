@@ -3836,6 +3836,34 @@ public final class AlphaSuitePolicyTest {
         var overview = ThinNotesObservation.offer(reminders, lists);
         assertNotNull(overview);
         assertTrue(ThinNotesObservation.opensReminderPosition(reminders, overview.layer(), "button", "Open list in position 32"));
+        String picker = lists.replace("reminders-lists", "reminders-task-list")
+            .replace("\"label\":\"Open list", "\"consequence\":\"destructive\",\"label\":\"Select list");
+        var choices = ThinNotesObservation.offer(reminders, picker);
+        assertNotNull(choices);
+        assertEquals("List", choices.publicTitle());
+        String firstChoice = "Select list in position 1";
+        String lastChoice = "Select list in position 32";
+        assertEquals(List.of(new ThinNotesObservation.Control(backId, "button", "Back", null, false),
+            new ThinNotesObservation.Control(id, "button", firstChoice, "destructive", false),
+            new ThinNotesObservation.Control(lastId, "button", lastChoice, "destructive", false)), choices.controls());
+        assertTrue(ThinNotesObservation.opensReminderPosition(reminders, choices.layer(), "button", lastChoice));
+        assertEquals("destructive", ThinNotesObservation.ownerReviewConsequence(reminders, choices.layer(), "button", firstChoice));
+        assertNull(ThinNotesObservation.ownerReviewConsequence(reminders, choices.layer(), "button", "Back"));
+        assertNull(ThinNotesObservation.offer(otherCarrier, picker));
+        assertNull(ThinNotesObservation.offer(mislabeled, picker));
+        assertNull(ThinNotesObservation.offer(otherApp, picker.replace("\"reminders\"", "\"browser\"")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("reminders-task-list", "reminders-lists")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("\"consequence\":\"destructive\",", "")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("destructive", "outward")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("Back", "Save")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace(lastId, id)));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("\"id\":\"" + id + "\"", "\"value\":\"Private\"")));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace("\"id\":\"" + id, "\"value\":\"Private\",\"id\":\"" + id)));
+        assertNull(ThinNotesObservation.offer(reminders, picker.replace(lastChoice, "Select list in position 2").replace(firstChoice, "Select list in position 3")));
+        for (String invalid : List.of("Private", "Select list in position 0", "Select list in position 01", "Select list in position 33",
+            "Select list in position 32 Private", "Select list in position 32 ", "Open list in position 2", firstChoice)) {
+            assertNull(ThinNotesObservation.offer(reminders, picker.replace(lastChoice, invalid)));
+        }
         assertNull(ThinNotesObservation.offer(otherCarrier, lists));
         assertNull(ThinNotesObservation.offer(mislabeled, lists));
         assertNull(ThinNotesObservation.offer(reminders, lists.replace("reminders-lists", "reminders-items")));

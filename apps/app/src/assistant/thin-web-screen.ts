@@ -245,6 +245,8 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
 }
 
 function ownerDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view === "reminders" && layer === "reminders-task-list" && role === "button"
+    && /^Select list in position (?:[1-9]|[12][0-9]|3[0-2])$/u.test(label)) return "destructive";
   if (view === "clock" && layer === "clock-alarm-edit" && role === "field" && label === "Alarm label") return "destructive";
   if (view === "workflows" && layer === workflowRenameEditedLayer
     && ((role === "field" && label === "Workflow name") || (role === "button" && label === "Cancel"))) return "destructive";

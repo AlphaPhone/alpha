@@ -203,6 +203,42 @@ public final class ThinScreenResultTest {
         }
     }
 
+    // spec/app/clock/world.md, "Story: Track times around the world"
+    @Test public void waitsForTheOriginalAddCitySheetWithoutRepeatingThePress() {
+        var clock = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Clock"), ThinNotesObservation.APP_ACTION);
+        var offer = ThinNotesObservation.offer(clock, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"clock","layer":"clock-world","revision":1,
+             "controls":[{"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2","role":"button","label":"Add city"},
+                         {"id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3","role":"button","label":"City options in position 1"}]}
+            """);
+        var add = offer.controls().getFirst();
+        long expiry = AlphaBaseActivity.screenReadbackDuration(clock, offer, add, false, false);
+        assertEquals(ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS, expiry);
+        assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(clock, offer, offer.controls().getLast(), false, false));
+        var otherCarrier = new ThinNotesObservation.Profile(clock.app(), ThinNotesObservation.ACTION);
+        var otherApp = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Browser"), clock.carrier());
+        for (var other : List.of(otherCarrier, otherApp)) {
+            assertEquals(DEADLINE, AlphaBaseActivity.screenReadbackDuration(other, offer, add, false, false));
+        }
+        assertFalse(ThinNotesObservation.opensClockCityPicker(clock, "clock-add-city", "button", "Add city"));
+        assertFalse(ThinNotesObservation.opensClockCityPicker(clock, "clock-world", "field", "Add city"));
+        for (boolean current : List.of(true, false)) {
+            var pending = new WebViewBoundary();
+            pending.start(expiry);
+            pending.respond(0, "\"pending\"");
+            while (pending.scheduled != null && pending.now < 1_800) pending.nextPoll();
+            pending.current = current;
+            pending.respond(pending.calls.size() - 1, "\"applied\"");
+            assertEquals(List.of(current ? "applied" : "uncertain"), pending.replies);
+            assertEquals(1, pending.scripts().stream().filter(DISPATCH::equals).count());
+        }
+        var late = new WebViewBoundary();
+        late.start(expiry);
+        late.now = expiry;
+        late.respond(0, "\"applied\"");
+        assertEquals(List.of("uncertain"), late.replies);
+    }
+
     // spec/app/maps/index.md, "The sheet can be raised or lowered in search, on a place and on directions"
     @Test public void mapsSearchAndResizeWaitForTheDestinationWithoutRepeatingThePress() {
         var maps = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Maps"), ThinNotesObservation.APP_ACTION);

@@ -1493,7 +1493,8 @@ final class AlphaNativeScreen {
                     return "Reminders\n\nChanging “" + control.label()
                         + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
                 }
-                if (REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches()) {
+                if ((REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches())
+                    || ThinNotesObservation.selectsReminderList(layer, control.role(), control.label())) {
                     return "Reminders\n\n" + control.label() + " for this draft. The reminder stays unsaved.";
                 }
                 if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {

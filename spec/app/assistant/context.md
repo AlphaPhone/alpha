@@ -1033,10 +1033,14 @@ In the native quick reminder card, the visible **Today** and **Tomorrow**
 switches report which override is on. After review a press switches the
 override or clears it. The title stays private and only the owner can add
 the reminder.
-In a native reminder's List picker, **Select list in position N** uses the
-fully visible row's position in the displayed order. After review it
-selects that list on the same draft without sharing names or identifiers
-or saving the reminder. A change of order or visit cancels the offer.
+In a reminder's List picker in the launcher, standalone app or native
+editor, **Select list in position N** uses the fully visible row's
+position in the displayed order, counting from the first row even
+after scrolling. After review it selects that list on the same draft
+without sharing names or identifiers or saving the reminder. A change
+of order, draft or visit cancels the offer. The standalone WebView can
+offer the first 32 positions and Back. A selection succeeds only when
+the same draft returns to the form with that list selected.
 Reminders can open a new-list draft and fill its name or choose its color or icon.
 Creating or saving the list is consequential.
 In the native app only the new list's name is editable by Ask Alpha.

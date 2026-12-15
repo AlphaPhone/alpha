@@ -143,6 +143,9 @@ public final class ThinNotesObservation {
     private static final String SEARCH_REMINDERS = "Search reminders";
     private static final String REMINDER_POSITION = "Open reminder in position";
     private static final String REMINDER_LIST_POSITION = "Open list in position";
+    private static final String REMINDERS_TASK_LIST = "reminders-task-list";
+    private static final String SELECT_REMINDER_LIST = "Select list in position";
+    private static final Pattern REMINDER_CHOICE = Pattern.compile(SELECT_REMINDER_LIST + " (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Pattern REMINDER_LIST_LABEL = Pattern.compile(REMINDER_LIST_POSITION + " (?:[1-9]|[12][0-9]|3[0-2])");
     private static final Pattern REMINDER_POSITION_LABEL = Pattern.compile(REMINDER_POSITION + " [1-9][0-9]{0,8}");
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
@@ -456,6 +459,12 @@ public final class ThinNotesObservation {
         return "files-scan-document".equals(layer) && label != null && READ_SCANNER_PAGE.matcher(label).matches();
     }
 
+    public static boolean opensClockCityPicker(Profile profile, String layer, String role, String label) {
+        return APP_ACTION.equals(profile.carrier()) && "clock".equals(profile.app().id())
+            && "ai.alphacompute.clock".equals(profile.app().applicationId()) && "clock-world".equals(layer)
+            && "button".equals(role) && "Add city".equals(label);
+    }
+
     public static boolean addsClockCity(String layer, String role, String label) {
         return "clock-add-city".equals(layer) && "button".equals(role)
             && label != null && CLOCK_CITY_RESULT_LABEL.matcher(label).matches();
@@ -552,10 +561,15 @@ public final class ThinNotesObservation {
 
     public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
         if (!signedRemindersApp(profile)) return false;
+        if (REMINDERS_TASK_LIST.equals(layer)) return selectsReminderList(layer, role, label);
         if ("reminders-lists".equals(layer)) {
             return "button".equals(role) && label != null && REMINDER_LIST_LABEL.matcher(label).matches();
         }
         return ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer)) && isReminderPosition(role, label);
+    }
+
+    public static boolean selectsReminderList(String layer, String role, String label) {
+        return REMINDERS_TASK_LIST.equals(layer) && "button".equals(role) && label != null && REMINDER_CHOICE.matcher(label).matches();
     }
 
     public static boolean isCalendarEventPosition(String role, String label) {
@@ -796,6 +810,8 @@ public final class ThinNotesObservation {
             boolean browserLibrary = "browser-library".equals(layer);
             boolean calendarNewEvent = "calendar-new-event".equals(layer);
             boolean remindersOverview = "reminders-lists".equals(layer);
+            boolean pickingList = REMINDERS_TASK_LIST.equals(layer);
+            if (pickingList && !signedRemindersApp(profile)) return null;
             boolean remindersSortFilter = REMINDERS_SORT_FILTER.equals(layer);
             boolean remindersSearch = REMINDERS_SEARCH.equals(layer);
             boolean voicemailPlayback = "phone-voicemail-playback".equals(layer);
@@ -1084,6 +1100,7 @@ public final class ThinNotesObservation {
                 case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
                 case REMINDERS_SORT_FILTER -> "Sort and filter";
+                case REMINDERS_TASK_LIST -> "List";
                 case REMINDERS_SEARCH -> SEARCH_REMINDERS;
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
@@ -1107,6 +1124,7 @@ public final class ThinNotesObservation {
             int browserTabPositions = 0;
             int lastMapResult = 0;
             int lastEvent = 0;
+            int lastListChoice = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -1192,6 +1210,14 @@ public final class ThinNotesObservation {
                 if (label.stripLeading().regionMatches(true, 0, RESUME_EVENT_DRAFT, 0, RESUME_EVENT_DRAFT.length())
                     && (!resumesCalendarEventDraft(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
+                if (pickingList) {
+                    if (reminderPosition) {
+                        if (control.length() != 4 || id == null || !"destructive".equals(consequence)) return null;
+                        int position = Integer.parseInt(label.substring(SELECT_REMINDER_LIST.length() + 1));
+                        if (position <= lastListChoice) return null;
+                        lastListChoice = position;
+                    } else if (!namedButton || !"Back".equals(label)) return null;
+                } else if (label.stripLeading().regionMatches(true, 0, SELECT_REMINDER_LIST, 0, SELECT_REMINDER_LIST.length())) return null;
                 if ((label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
                     || label.stripLeading().regionMatches(true, 0, REMINDER_LIST_POSITION, 0, REMINDER_LIST_POSITION.length()))
                     && (!reminderPosition || control.length() != 3 || id == null)) return null;
@@ -1542,6 +1568,7 @@ public final class ThinNotesObservation {
             }
             if (lastEvent > 0 && "calendar-search".equals(layer) && !labels.contains("field Search events")) return null;
             if (labels.contains("field " + VIDEO_POSITION) && labels.contains("press Pause video")) return null;
+            if (pickingList && !labels.contains("press Back")) return null;
             if (photoSections) {
                 boolean opensAlbum = allowed.stream().anyMatch(control -> PHOTO_BUILT_IN_ALBUMS.contains(control.label()));
                 if (opensAlbum ? !activePhotoAlbums(allowed) : allowed.size() > 4) return null;
@@ -1594,6 +1621,7 @@ public final class ThinNotesObservation {
     }
 
     public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (selectsReminderList(layer, role, label) && signedRemindersApp(profile)) return "destructive";
         if (savedAlarmLabel(profile, layer, role, label)) return "destructive";
         if (WORKFLOWS_RENAME_EDITED.equals(layer)) {
             return signedWorkflowsApp(profile) && workflowRenameControl(role, label) ? "destructive" : null;

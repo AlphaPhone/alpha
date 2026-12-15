@@ -1280,7 +1280,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     return (
       <ReminderEditorPage
         runtime={runtime}
-        lists={snapshot.lists}
+        desk={state}
+        storeView={storeView}
+        standalone={standalone}
         returnLayer={!drilledIn && searching ? remindersSearch : listLayer}
         returnMark={retainedSearch?.mark ?? (rowVisit === undefined ? undefined : readiness)}
         returnDrawn={retainedSearch === undefined ? undefined : (root) => drawnReminderSearch(root, retainedSearch.draft) !== undefined}

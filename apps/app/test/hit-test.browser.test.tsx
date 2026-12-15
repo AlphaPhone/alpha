@@ -961,11 +961,19 @@ describe("Browser hit-test", () => {
     expect(worldButtons()).toEqual(["Rome options", "Paris options"]);
     await expect.element(add).toBeVisible();
     await expect.poll(() => thinOffer()?.layer).toBe("clock-world");
-    await actThin("Add city");
-
     const sheet = page.getByRole("dialog", { name: "Add city", exact: true });
     const close = sheet.getByRole("button", { name: "Close add city", exact: true });
     const search = sheet.getByRole("searchbox", { name: "Search cities", exact: true });
+    const staleAdd = thinOffer()?.controls.find(({ label }) => label === "Add city")?.id ?? "";
+    expect(staleAdd).not.toBe("");
+    await add.click();
+    await expect.element(search).toBeVisible();
+    await close.click();
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect(thinBridge()?.perform(staleAdd)).toBe("refused");
+    const opened = await actThin("Add city");
+    await expect.element(search).toHaveValue("");
+    expect(thinBridge()?.perform(opened)).toBe("refused");
     const london = sheet.getByRole("button", { name: /^London\b/ });
     const firstCity = sheet.getByRole("button", { name: /^New York\b/ });
     const resultLabel = (position: number) => `Add city in result position ${position}`;
@@ -1177,6 +1185,27 @@ describe("Browser hit-test", () => {
     expect(worldClock.element()).toBe(retainedWorld);
     expect(cards()).toEqual([]);
     await expect.poll(persisted).toEqual([]);
+
+    const pendingAdd = thinOffer()?.controls.find(({ label }) => label === "Add city")?.id ?? "";
+    expect(bridge.perform(pendingAdd)).toBe("pending");
+    await expect.element(search).toBeVisible();
+    await search.fill("London");
+    await search.fill("");
+    await expect.element(firstCity).toBeVisible();
+    expect(bridge.status(pendingAdd)).not.toBe("applied");
+    await close.click();
+    await expect.element(sheet).not.toBeInTheDocument();
+    await add.click();
+    await expect.element(search).toHaveValue("");
+    expect(bridge.status(pendingAdd)).not.toBe("applied");
+    await close.click();
+    await expect.element(sheet).not.toBeInTheDocument();
+    await actThin("Add city");
+    await expect.element(search).toHaveValue("");
+    await expect.element(firstCity).toBeEnabled();
+    await actThin("Close add city");
+    await expect.element(sheet).not.toBeInTheDocument();
+    expect([worldClock.element() === retainedWorld, persisted()]).toEqual([true, []]);
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -4983,9 +5012,40 @@ describe("Browser hit-test", () => {
     await expect.element(form.getByText("High", { exact: true })).toBeVisible();
     await actThin("List");
     const lists = page.getByRole("main", { name: "List", exact: true });
-    await expect.element(lists.getByRole("button", { name: privateList, exact: true })).toBeVisible();
-    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back"]);
+    const privateChoice = lists.getByRole("button", { name: privateList, exact: true });
+    await expect.element(privateChoice).toBeVisible();
+    const picker = thinBridge()?.read();
+    const listControls = [
+      { role: "button", label: "Back", id: expect.any(String) as unknown },
+      ...[1, 2].map((position) => ({
+        role: "button", label: `Select list in position ${position}`, consequence: "destructive", id: expect.any(String) as unknown,
+      })),
+    ];
+    expect(picker?.offer?.layer).toBe("reminders-task-list");
+    expect(picker?.offer?.controls).toEqual(listControls);
+    expect(JSON.stringify(picker)).not.toMatch(/private|Confidential packing|Pack before the train|front pocket/u);
+    const clippedChoice = picker?.offer?.controls[2]?.id ?? "";
+    await page.viewport(412, Math.floor(privateChoice.element().getBoundingClientRect().bottom - 2));
+    expect(thinBridge()?.perform(clippedChoice, undefined, true)).toBe("refused");
+    await expect.poll(() => thinOffer()?.controls).toEqual(listControls.slice(0, 2));
+    await page.viewport(412, 915);
+    await actThin("Select list in position 1", undefined, true);
+    await expect.element(form.getByText("Reminders", { exact: true })).toBeVisible();
+    await actThin("List");
+    const staleChoice = thinOffer()?.controls[2]?.id ?? "";
+    expect(staleChoice).not.toBe("");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await form.getByRole("button", { name: /^List/u }).click();
+    await expect.element(privateChoice).toBeVisible();
+    expect(thinBridge()?.perform(staleChoice, undefined, true)).toBe("refused");
+    await actThin("Select list in position 2", undefined, true);
+    await expect.element(form.getByText(privateList, { exact: true })).toBeVisible();
+    await expect.element(notesField).toHaveValue(notes);
+    await actThin("List");
+    expect(thinOffer()?.controls).toEqual(listControls);
     await actThin("Back");
+    await expect.element(form.getByText(privateList, { exact: true })).toBeVisible();
+    expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
     await expect.element(titleField).toHaveValue(title);
     const capture = thinBridge()?.read();
     expect(JSON.stringify(capture)).not.toMatch(/Confidential packing|Pack before the train|front pocket/u);

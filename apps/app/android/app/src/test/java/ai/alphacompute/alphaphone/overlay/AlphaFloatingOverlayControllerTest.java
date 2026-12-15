@@ -2823,6 +2823,27 @@ public final class AlphaFloatingOverlayControllerTest {
         var pickerControls = pickerContext.getJSONObject("screen").getJSONArray("controls");
         assertFalse(pickerControls.getJSONObject(0).has("consequence"));
         assertEquals("destructive", pickerControls.getJSONObject(1).getString("consequence"));
+        var standalone = new ComponentName("ai.alphacompute.reminders", AlphaSuitePolicy.THIN_ACTIVITY);
+        var pickerExtras = new Bundle();
+        pickerExtras.putString(ThinNotesObservation.OFFER, """
+            {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-task-list","revision":7,"controls":[
+              {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
+              {"role":"button","label":"Select list in position 2","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
+            """);
+        var pickerAction = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(pickerExtras).build();
+        var standaloneChoice = AlphaNativeScreen.Offer.parse(standalone, List.of(pickerAction), 4);
+        assertNotNull(standaloneChoice);
+        var listScreen = AlphaNativeScreen.metadata(standaloneChoice, null, null, 0L).getJSONObject("screen");
+        assertEquals("List", listScreen.getString("text"));
+        var secondList = listScreen.getJSONArray("controls").getJSONObject(1);
+        assertEquals("destructive", secondList.getString("consequence"));
+        assertFalse(secondList.has("value"));
+        assertFalse(secondList.has("id"));
+        var selectList = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
+            .put("role", "button").put("label", "Select list in position 2"));
+        assertNotNull(standaloneChoice.measured(selectList));
+        assertEquals("Reminders\n\nSelect list in position 2 for this draft. The reminder stays unsaved.",
+            selectList.draftReviewDetail(standaloneChoice.view(), standaloneChoice.layer()));
         assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(listChoice), 4));
         for (String invalid : List.of("Private list", "Select list in position 01", "Select list in position 0", "Select list in position 1234567890", "Save")) {
             assertNull(AlphaNativeScreen.Offer.parse(reminders, List.of(pickerBack, nativeAction("reminders", picker, "button", invalid)), 4));
