@@ -501,6 +501,7 @@ object FilesOrganizer {
 sealed interface ParsedFilesIntent {
     data class ViewDocument(val uriString: String, val mimeType: String?) : ParsedFilesIntent
     data object OpenDocumentPicker : ParsedFilesIntent
+    data object ViewDownloads : ParsedFilesIntent
 }
 
 object FilesScanContract {
@@ -511,10 +512,12 @@ object FilesScanContract {
 object FilesIntentParser {
     const val ACTION_VIEW = "android.intent.action.VIEW"
     const val ACTION_OPEN_DOCUMENT = "android.intent.action.OPEN_DOCUMENT"
+    const val ACTION_VIEW_DOWNLOADS = "android.intent.action.VIEW_DOWNLOADS"
 
     fun parse(action: String?, dataUri: String?, mimeType: String?): ParsedFilesIntent? {
         return when (action) {
             ACTION_OPEN_DOCUMENT -> ParsedFilesIntent.OpenDocumentPicker
+            ACTION_VIEW_DOWNLOADS -> ParsedFilesIntent.ViewDownloads
             ACTION_VIEW -> {
                 val uri = dataUri?.trim().orEmpty()
                 if (uri.isEmpty()) null else ParsedFilesIntent.ViewDocument(uri, mimeType)

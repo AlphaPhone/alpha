@@ -352,6 +352,9 @@ class FilesLogicTest {
         val openDoc = FilesIntentParser.parse(FilesIntentParser.ACTION_OPEN_DOCUMENT, null, "*/*")
         assertTrue(openDoc is ParsedFilesIntent.OpenDocumentPicker)
 
+        val viewDownloads = FilesIntentParser.parse(FilesIntentParser.ACTION_VIEW_DOWNLOADS, null, null)
+        assertTrue(viewDownloads is ParsedFilesIntent.ViewDownloads)
+
         val store = FilesStore()
         store.replaceEntries(sampleEntries)
         val renamed = sampleEntries[2].copy(id = "file:guide", name = "guide.md")
@@ -1666,6 +1669,104 @@ class FilesLogicTest {
         assertFalse(original.matches(FilesReviewedEntry(path, entry, identity.copy(size = 211))))
         assertFalse(original.matches(FilesReviewedEntry(path + "1", entry, identity)))
         assertFalse(filesReceipt("open").contains("report.pdf"))
+    }
+
+    @Test
+    fun bareFilenameResolvesUniquelyForReviewedOpenWhileExplicitPathsAndAmbiguitiesFailClosed() {
+        val owner = owner()
+        val root = java.nio.file.Files.createTempDirectory("alpha-files-d34").toFile().canonicalFile
+        try {
+            val docs = java.io.File(root, "Documents").apply { mkdirs() }
+            val docsSub = java.io.File(docs, "Sub").apply { mkdirs() }
+            val download = java.io.File(root, "Download").apply { mkdirs() }
+            val hidden = java.io.File(root, ".Trash").apply { mkdirs() }
+            val androidDir = java.io.File(root, "Android").apply { mkdirs() }
+
+            val uniqueDoc = java.io.File(docs, "alpha_qa_demo_v1612.txt").apply { writeText("hello") }
+            val nestedDoc = java.io.File(docsSub, "nested.txt").apply { writeText("nested") }
+            val ambiguousDocs = java.io.File(docs, "dup.txt").apply { writeText("one") }
+            val ambiguousDown = java.io.File(download, "dup.txt").apply { writeText("two") }
+            val hiddenOnly = java.io.File(hidden, "trashed.txt").apply { writeText("hidden") }
+            val androidOnly = java.io.File(androidDir, "private.txt").apply { writeText("android") }
+            val dotfile = java.io.File(docs, ".secret.txt").apply { writeText("secret") }
+            val rootFile = java.io.File(root, "at_root.txt").apply { writeText("root") }
+
+            // Bare filename in Documents/ resolves cleanly when Files is showing Internal storage root.
+            val rootState = FilesUiState(
+                hasAllFilesAccess = true,
+                section = FilesSection.BROWSE,
+                rootPath = root.path,
+                currentDirectoryPath = root.path,
+                isHomeScreen = false,
+            )
+            val rootFrame = FilesScreenFrame(rootState, setOf("Files tools"))
+            val resolvedDoc = resolveOpenTargetPath(root.path, rootState.currentDirectoryPath, "alpha_qa_demo_v1612.txt")
+            assertEquals(uniqueDoc.path, resolvedDoc)
+
+            val docEntry = sampleEntries.first().copy(id = "file:${uniqueDoc.path}", name = uniqueDoc.name, path = uniqueDoc.path)
+            val identity = FilesEntryIdentity(8, 51, 5, 17, 4, 17, 4)
+            val pinnedDoc = FilesReviewedEntry(uniqueDoc.path, docEntry, identity)
+            val prepared = requireNotNull(
+                FilesActionReview.prepare("id-d34", owner, rootFrame, "alpha_qa_demo_v1612.txt", null, 0, 100, pinnedDoc)
+            )
+            assertEquals(docEntry, prepared.entry)
+
+            // Deeper subfolder file resolves only when browsing that subfolder, never from root.
+            assertNull(resolveOpenTargetPath(root.path, root.path, "nested.txt"))
+            assertEquals(nestedDoc.path, resolveOpenTargetPath(root.path, docsSub.path, "nested.txt"))
+            val nestedEntry = docEntry.copy(id = "file:${nestedDoc.path}", name = nestedDoc.name, path = nestedDoc.path)
+            val pinnedNested = FilesReviewedEntry(nestedDoc.path, nestedEntry, identity)
+            assertNull(FilesActionReview.prepare("id-nested-root", owner, rootFrame, "nested.txt", null, 0, 100, pinnedNested))
+            val subFrame = FilesScreenFrame(rootState.copy(currentDirectoryPath = docsSub.path), setOf("Files tools"))
+            assertNotNull(FilesActionReview.prepare("id-nested-sub", owner, subFrame, "nested.txt", null, 0, 100, pinnedNested))
+            val categoryFrame = FilesScreenFrame(
+                rootState.copy(section = FilesSection.DOCUMENTS, currentDirectoryPath = docsSub.path),
+                setOf("Files tools"),
+            )
+            assertNull(FilesActionReview.prepare("id-nested-cat", owner, categoryFrame, "nested.txt", null, 0, 100, pinnedNested))
+
+            // Exact root match wins when file exists at root.
+            assertEquals(rootFile.path, resolveOpenTargetPath(root.path, rootState.currentDirectoryPath, "at_root.txt"))
+
+            // Ambiguous bare filename across two user folders fails closed at root or category views,
+            // but resolves to the active folder's file when browsing that folder.
+            assertNull(resolveOpenTargetPath(root.path, root.path, "dup.txt"))
+            assertNull(resolveOpenTargetPath(root.path, null, "dup.txt"))
+            assertEquals(ambiguousDocs.path, resolveOpenTargetPath(root.path, docs.path, "dup.txt"))
+            assertEquals(ambiguousDown.path, resolveOpenTargetPath(root.path, download.path, "dup.txt"))
+
+            // Multi-segment explicit paths NEVER fall back to another folder.
+            assertEquals(uniqueDoc.path, resolveOpenTargetPath(root.path, root.path, "Documents/alpha_qa_demo_v1612.txt"))
+            assertNull(resolveOpenTargetPath(root.path, root.path, "Download/alpha_qa_demo_v1612.txt"))
+            assertNull(FilesActionReview.prepare("id-wrong-dir", owner, rootFrame, "Download/alpha_qa_demo_v1612.txt", null, 0, 100, pinnedDoc))
+
+            // Hidden folders, Android/, dotfiles, symlinks (file or dir), and traversal fail closed.
+            val symlinkTarget = java.io.File(root, "outside_link_target.txt").apply { writeText("target") }
+            val symlinkInDocs = java.io.File(docs, "linked.txt")
+            java.nio.file.Files.createSymbolicLink(symlinkInDocs.toPath(), symlinkTarget.toPath())
+            val symlinkDir = java.io.File(root, "LinkedDocs")
+            java.nio.file.Files.createSymbolicLink(symlinkDir.toPath(), docsSub.toPath())
+            assertNull(resolveOpenTargetPath(root.path, root.path, "linked.txt"))
+            assertNull(resolveOpenTargetPath(root.path, root.path, "nested.txt"))
+            assertNull(resolveOpenTargetPath(root.path, symlinkDir.path, "nested.txt"))
+            val symlinkAtRoot = java.io.File(root, "alpha_qa_demo_v1612.txt")
+            java.nio.file.Files.createSymbolicLink(symlinkAtRoot.toPath(), uniqueDoc.toPath())
+            assertNull(resolveOpenTargetPath(root.path, root.path, "alpha_qa_demo_v1612.txt"))
+            symlinkAtRoot.delete()
+
+            assertNull(resolveOpenTargetPath(root.path, root.path, "trashed.txt"))
+            assertNull(resolveOpenTargetPath(root.path, root.path, "private.txt"))
+            assertNull(resolveOpenTargetPath(root.path, root.path, ".secret.txt"))
+            assertNull(resolveOpenTargetPath(root.path, root.path, "../alpha_qa_demo_v1612.txt"))
+            val hiddenPin = FilesReviewedEntry(hiddenOnly.path, docEntry.copy(name = hiddenOnly.name, path = hiddenOnly.path), identity)
+            val androidPin = FilesReviewedEntry(androidOnly.path, docEntry.copy(name = androidOnly.name, path = androidOnly.path), identity)
+            val dotPin = FilesReviewedEntry(dotfile.path, docEntry.copy(name = dotfile.name, path = dotfile.path), identity)
+            assertNull(FilesActionReview.prepare("id-hid", owner, rootFrame, "trashed.txt", null, 0, 100, hiddenPin))
+            assertNull(FilesActionReview.prepare("id-and", owner, rootFrame, "private.txt", null, 0, 100, androidPin))
+            assertNull(FilesActionReview.prepare("id-dot", owner, rootFrame, ".secret.txt", null, 0, 100, dotPin))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

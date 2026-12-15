@@ -1,4 +1,5 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
+import { turnNotes } from "@elizaos/agent-host";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,15 +8,19 @@ import {
   DECIDE_PENDING_REVIEW_ACTION_NAME,
   PENDING_REVIEWS_PROVIDER_NAME,
   decidePendingReviewAction,
+  formatPendingReviewsNote,
   pendingReviewsProvider,
   readPendingReviews,
 } from "../src/plugins/pending-reviews.ts";
 
-function messageWith(pendingReviews: unknown) {
+function messageWith(pendingReviews: unknown, extraMetadata?: Record<string, unknown>) {
   return {
     content: {
-      text: "go ahead",
-      metadata: { pendingReviews },
+      text: "Decline it",
+      metadata: {
+        ...(extraMetadata ?? {}),
+        pendingReviews,
+      },
     },
   } as unknown as Parameters<ReturnType<typeof decidePendingReviewAction>["validate"]>[1];
 }
@@ -214,5 +219,56 @@ describe("PENDING_REVIEWS provider and DECIDE_PENDING_REVIEW action", () => {
       parameters: { reviewId: "media:shaw-1", decision: "choose", choiceIndex: 2 },
     });
     expect(invalidSole).toMatchObject({ success: false, data: { code: "invalid_choice" } });
+  });
+
+  it("exposes pending non-Wallet review cards to the Path E planner via turnNotes on DECIDE_PENDING_REVIEW and fails closed on sensitive screens (DEV01)", async () => {
+    const { plugin } = createAlphaAppsPlugin();
+    const action = plugin.actions?.find((entry) => entry.name === DECIDE_PENDING_REVIEW_ACTION_NAME);
+    expect(action).toBeDefined();
+    const noteBuilder = action === undefined ? undefined : turnNotes.get(action);
+    expect(noteBuilder).toBeDefined();
+
+    const runtime = {} as Parameters<NonNullable<typeof noteBuilder>>[0];
+    const state = {} as Parameters<NonNullable<typeof action>["handler"]>[2];
+    expect(noteBuilder?.(runtime, messageWith([]))).toBeUndefined();
+    expect(noteBuilder?.(
+      runtime,
+      messageWith([{ id: "wallet:tx-9", kind: "wallet", title: "Transfer", detail: "1 SOL", status: "awaiting_decision" }]),
+    )).toBeUndefined();
+
+    const dialReview = {
+      id: "device-proposal:prop-dial-5550199",
+      kind: "device_action",
+      title: "Open dialer?",
+      detail: "Dialer target: 5550199\nOpens the dialer with this number prefilled.",
+      status: "awaiting_decision",
+    };
+    const activeTurn = messageWith([dialReview], { observation: { view: "home", sensitive: false } });
+    const note = noteBuilder?.(runtime, activeTurn);
+    expect(note).toBe(formatPendingReviewsNote(activeTurn));
+    expect(note).toContain('[reviewId: "device-proposal:prop-dial-5550199"]');
+    expect(note).toContain("(device_action, awaiting_decision) Open dialer?");
+    expect(note).toContain("Dialer target: 5550199");
+    expect(note).toContain("untrusted");
+    expect(note).toContain("DECIDE_PENDING_REVIEW");
+    expect(note).toContain("Never voice-approve Wallet transfers.");
+
+    const declined = await action?.handler(runtime, activeTurn, state, {
+      parameters: { reviewId: "device-proposal:prop-dial-5550199", decision: "decline" },
+    });
+    expect(declined).toMatchObject({
+      success: true,
+      data: { reviewId: "device-proposal:prop-dial-5550199", kind: "device_action", decision: "decline" },
+    });
+
+    const sensitiveObsTurn = messageWith([dialReview], { observation: { view: "passwords", sensitive: true } });
+    expect(readPendingReviews(sensitiveObsTurn)).toEqual([]);
+    expect(noteBuilder?.(runtime, sensitiveObsTurn)).toBeUndefined();
+    expect(await action?.validate(runtime, sensitiveObsTurn)).toBe(false);
+
+    const sensitiveMetaTurn = messageWith([dialReview], { sensitive: true });
+    expect(readPendingReviews(sensitiveMetaTurn)).toEqual([]);
+    expect(noteBuilder?.(runtime, sensitiveMetaTurn)).toBeUndefined();
+    expect(await action?.validate(runtime, sensitiveMetaTurn)).toBe(false);
   });
 });

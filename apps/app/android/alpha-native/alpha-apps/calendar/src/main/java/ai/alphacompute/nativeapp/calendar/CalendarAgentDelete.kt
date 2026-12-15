@@ -117,7 +117,7 @@ internal object CalendarAgentDelete {
                 ?: return refuse()
             if (!current() || !store.canReadCalendar(state)) return refuse()
 
-            // spec/app/calendar/sharing.md, "An event already open is used as it is, and only when its title is that name"
+            // spec/app/calendar/sharing.md, "A change or deletion of an event the owner named is asked only for the open event, and only when its title is that name"
             val openEvent = state.selectedEvent
             val target = if (openEvent != null) {
                 if (!matchesEvent(openEvent, request, today, zone)) return refuse()

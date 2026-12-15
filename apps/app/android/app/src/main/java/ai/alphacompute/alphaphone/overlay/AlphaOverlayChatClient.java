@@ -457,6 +457,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Height of the floating chat. A protected or unmounted surface supplies no value. */
     public enum ChatHeight { HIDDEN, BAR, SHEET, FULL }
 
+    interface VerifiedBridgeCapture {
+        boolean isInstalled();
+        byte[] captureDisplay(int maxWidth, int jpegQuality);
+    }
+
     private final Context appContext;
     private final Listener listener;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
@@ -465,6 +470,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return thread;
     });
     private final AlphaControlBridgeClient bridgeClient;
+    private volatile VerifiedBridgeCapture verifiedBridgeCapture;
     private final AtomicReference<CompletableFuture<AgentChannel.Call>> activeCall = new AtomicReference<>();
     private final AtomicReference<AlphaCoreScreenTurn> activeCoreTurn = new AtomicReference<>();
     private final AtomicReference<CountDownLatch> activeReadyLatch = new AtomicReference<>();
@@ -579,6 +585,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         this.servingSession = servingSession != null ? servingSession : () -> AlphaAgentService.servingSession(appContext);
         this.listener = listener;
         this.bridgeClient = new AlphaControlBridgeClient(this.appContext);
+        this.verifiedBridgeCapture = new VerifiedBridgeCapture() {
+            @Override public boolean isInstalled() {
+                return AlphaControlBridgeClient.isVerifiedPlatformBridgeInstalled(appContext.getPackageManager());
+            }
+
+            @Override public byte[] captureDisplay(int maxWidth, int jpegQuality) {
+                if (!bridgeClient.connect(500L) || !bridgeClient.supportsCaptureDisplay()) {
+                    return null;
+                }
+                return bridgeClient.captureDisplayBytes(Display.DEFAULT_DISPLAY, maxWidth, jpegQuality);
+            }
+        };
         this.speechDispatchOverride = speechDispatchOverride;
         this.screenObservation = screenObservation != null ? screenObservation : () -> {
             AlphaAccessibilityService active = AlphaAccessibilityService.live();
@@ -1578,6 +1596,47 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             callback.accept(item);
         });
+    }
+
+    boolean isVerifiedControlBridgeInstalled() {
+        VerifiedBridgeCapture bridge = verifiedBridgeCapture;
+        return bridge != null && bridge.isInstalled();
+    }
+
+    /**
+     * Captures a bounded JPEG screenshot via the verified platform-signed control bridge off the UI
+     * thread, strictly requiring live target and consent verification both before and after capture.
+     */
+    void captureVerifiedBridgeScreenshotAttachment(
+        BooleanSupplier current,
+        BooleanSupplier targetClear,
+        Consumer<AlphaOverlayAttachments.AttachmentItem> callback
+    ) {
+        if (callback == null) return;
+        VerifiedBridgeCapture bridge = verifiedBridgeCapture;
+        if (closed.get() || bridge == null || current == null || targetClear == null
+            || !current.getAsBoolean() || !targetClear.getAsBoolean()) {
+            callback.accept(null);
+            return;
+        }
+        try {
+            worker.execute(() -> {
+                AlphaOverlayAttachments.AttachmentItem item = null;
+                try {
+                    if (!closed.get() && current.getAsBoolean() && targetClear.getAsBoolean()) {
+                        byte[] jpeg = bridge.captureDisplay(720, 70);
+                        if (jpeg != null && jpeg.length > 0 && jpeg.length <= MAX_SCREEN_JPEG_BYTES
+                            && !closed.get() && current.getAsBoolean() && targetClear.getAsBoolean()) {
+                            item = AlphaOverlayAttachments.fromJpegBytes(jpeg, "screenshot.jpg");
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                }
+                callback.accept(item);
+            });
+        } catch (RuntimeException rejected) {
+            callback.accept(null);
+        }
     }
 
     /** Scales and encodes an explicitly captured software screenshot {@link Bitmap} off the UI thread, recycling it when done. */

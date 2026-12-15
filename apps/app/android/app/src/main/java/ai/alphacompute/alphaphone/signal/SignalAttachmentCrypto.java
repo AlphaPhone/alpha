@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -25,6 +26,13 @@ public final class SignalAttachmentCrypto {
     public static final int MAC_BYTES = 32;
     public static final int DIGEST_BYTES = 32;
     public static final int AES_BLOCK_BYTES = 16;
+    public static final int PROFILE_KEY_BYTES = 32;
+    public static final int PROFILE_AVATAR_IV_BYTES = 12;
+    public static final int PROFILE_AVATAR_TAG_BYTES = 16;
+    public static final int PROFILE_AVATAR_TAG_BITS = PROFILE_AVATAR_TAG_BYTES * 8;
+    public static final int MAX_PROFILE_AVATAR_PLAINTEXT_BYTES = 2 * 1024 * 1024;
+    public static final int MAX_PROFILE_AVATAR_CIPHERTEXT_BYTES =
+        PROFILE_AVATAR_IV_BYTES + MAX_PROFILE_AVATAR_PLAINTEXT_BYTES + PROFILE_AVATAR_TAG_BYTES;
 
     /** Maximum raw plaintext bytes of all attachments together in one outbound message. */
     public static final int MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES = 4 * 1024 * 1024;
@@ -226,6 +234,72 @@ public final class SignalAttachmentCrypto {
             throw new GeneralSecurityException("Decrypted attachment exceeds maximum allowed size");
         }
         return decrypted;
+    }
+
+    /**
+     * Encrypts a Signal profile avatar using Signal's {@code ProfileCipherOutputStream} wire format:
+     * {@code IV (12B) || AES-256-GCM(plaintext, key=profileKey[32], iv=IV[12], aad=empty) || GCM-Tag (16B)}.
+     */
+    public static byte[] encryptProfileAvatar(byte[] plaintext, byte[] profileKey32, byte[] iv12)
+        throws GeneralSecurityException {
+        if (plaintext == null || plaintext.length == 0) {
+            throw new IllegalArgumentException("Profile avatar plaintext must not be empty");
+        }
+        if (plaintext.length > MAX_PROFILE_AVATAR_PLAINTEXT_BYTES) {
+            throw new IllegalArgumentException("Profile avatar exceeds maximum size");
+        }
+        if (profileKey32 == null || profileKey32.length != PROFILE_KEY_BYTES) {
+            throw new IllegalArgumentException("Profile key must be exactly 32 bytes");
+        }
+        if (iv12 == null || iv12.length != PROFILE_AVATAR_IV_BYTES) {
+            throw new IllegalArgumentException("Profile avatar IV must be exactly 12 bytes");
+        }
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(profileKey32, "AES"), new GCMParameterSpec(PROFILE_AVATAR_TAG_BITS, iv12));
+        byte[] encryptedAndTag = cipher.doFinal(plaintext);
+        byte[] out = new byte[PROFILE_AVATAR_IV_BYTES + encryptedAndTag.length];
+        System.arraycopy(iv12, 0, out, 0, PROFILE_AVATAR_IV_BYTES);
+        System.arraycopy(encryptedAndTag, 0, out, PROFILE_AVATAR_IV_BYTES, encryptedAndTag.length);
+        return out;
+    }
+
+    /**
+     * Authenticates and decrypts a Signal CDN profile avatar encrypted with Signal's
+     * {@code ProfileCipherOutputStream} ({@code 12-byte IV || ciphertext || 16-byte GCM tag}, key = 32-byte {@code profileKey}).
+     */
+    public static byte[] decryptProfileAvatar(byte[] ciphertext, byte[] profileKey32)
+        throws GeneralSecurityException {
+        return decryptProfileAvatar(ciphertext, profileKey32, MAX_PROFILE_AVATAR_PLAINTEXT_BYTES);
+    }
+
+    /**
+     * Authenticates and decrypts a Signal CDN profile avatar, failing closed on invalid key length,
+     * truncated/oversized payloads, or GCM authentication tag failure.
+     */
+    public static byte[] decryptProfileAvatar(byte[] ciphertext, byte[] profileKey32, int maxPlaintextBytes)
+        throws GeneralSecurityException {
+        if (maxPlaintextBytes <= 0 || maxPlaintextBytes > MAX_PROFILE_AVATAR_PLAINTEXT_BYTES) {
+            throw new IllegalArgumentException("Invalid profile avatar size cap");
+        }
+        if (profileKey32 == null || profileKey32.length != PROFILE_KEY_BYTES) {
+            throw new GeneralSecurityException("Profile key must be exactly 32 bytes");
+        }
+        int minLen = PROFILE_AVATAR_IV_BYTES + PROFILE_AVATAR_TAG_BYTES + 1;
+        int maxLen = PROFILE_AVATAR_IV_BYTES + maxPlaintextBytes + PROFILE_AVATAR_TAG_BYTES;
+        if (ciphertext == null || ciphertext.length < minLen) {
+            throw new GeneralSecurityException("Encrypted profile avatar payload is truncated");
+        }
+        if (ciphertext.length > maxLen) {
+            throw new GeneralSecurityException("Encrypted profile avatar payload exceeds size cap");
+        }
+        byte[] iv = Arrays.copyOfRange(ciphertext, 0, PROFILE_AVATAR_IV_BYTES);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(profileKey32, "AES"), new GCMParameterSpec(PROFILE_AVATAR_TAG_BITS, iv));
+        byte[] plaintext = cipher.doFinal(ciphertext, PROFILE_AVATAR_IV_BYTES, ciphertext.length - PROFILE_AVATAR_IV_BYTES);
+        if (plaintext.length == 0 || plaintext.length > maxPlaintextBytes) {
+            throw new GeneralSecurityException("Decrypted profile avatar length out of bounds");
+        }
+        return plaintext;
     }
 
     /** Computes SHA-256 digest of {@code data}. */
