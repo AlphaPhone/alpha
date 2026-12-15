@@ -2603,7 +2603,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   expect(() => checkBridgeProof("partial-bridge", partitions.slice(1))).toThrow("partition identities differ");
   const withExtents = (extents: Record<string, { start: number; blocks: number }>) => partitions.map(p => ({ ...p, extents }));
   const vabcExtents = { hash_tree_data_extent: { start: 0, blocks: 1 }, hash_tree_extent: { start: 1, blocks: 1 } };
-  expect(checkBridgeProof("vabc-bridge", withExtents(vabcExtents)).historical?.objects).toHaveLength(4);
+  expect(() => checkBridgeProof("vabc-bridge", withExtents(vabcExtents))).toThrow("bounded canonical verity");
   expect(() => checkBridgeProof("half-fec-data", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 } }))).toThrow("bounded canonical verity");
   expect(() => checkBridgeProof("half-fec-only", withExtents({ ...vabcExtents, fec_extent: { start: 2, blocks: 1 } }))).toThrow("bounded canonical verity");
   expect(() => checkBridgeProof("oob-fec", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 }, fec_extent: { start: 2, blocks: 1_000_000 } }))).toThrow("bounded canonical verity");

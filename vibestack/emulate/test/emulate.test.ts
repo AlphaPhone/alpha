@@ -19,7 +19,9 @@ import {
   createPngFixture,
   createVoiceTranscriptMap,
   createWavFixture,
+  createWebsiteTwinServer,
   diffShapes,
+  discoverWebsiteTwins,
   extractShape,
   extractWavTranscriptTag,
   FaultArmory,
@@ -27,6 +29,7 @@ import {
   loadManifest,
   matchesPathGlob,
   paginateSlice,
+  parseWebsiteTwinCatalog,
   pcm16Tone,
   REDACTED,
   redactHeaders,
@@ -48,6 +51,7 @@ import {
   verifyPkceS256,
   wrapEmulateService,
   type RunningEmulator,
+  type WebsiteTwinDiscovery,
 } from "../index.ts";
 
 const cleanupDirs: string[] = [];
@@ -923,6 +927,255 @@ describe("emulate/registry", () => {
 // ---------------------------------------------------------------------------
 // 5. cli.ts: audit, status (--strict-verified), capture, verify (--json)
 // ---------------------------------------------------------------------------
+
+describe("emulate/twins", () => {
+  const inbox = { id: "inbox", title: "Inbox", path: "/sites/inbox/", apiPath: "/api/inbox/", actions: ["read", "reply"] };
+  const archive = {
+    id: "archive", title: "Archive", path: "/archive", apiPath: "/v1/archive",
+    actions: ["search"], search: { label: "Search the archive", field: "search_query" },
+  };
+
+  it("discovers a site's HTML and API in one run and leaves parity status untouched", async () => {
+    const root = makeTempDir("vs-twins-");
+    const server = await createEmulatorServer({
+      createInitial: () => ({ messages: 0 }),
+      onRequest: (req, res, ctx) => {
+        if (req.pathname === "/api/catalog") {
+          const view = req.headers["x-vibestack-namespace"] === "inspect"
+            ? { ...inbox, readOnly: true, actions: ["read"] } : inbox;
+          return sendJson(res, 200, { version: 1, sites: [view, archive] });
+        }
+        const run = req.query.run;
+        const state = ctx.getState(run);
+        if (req.pathname === inbox.path) return sendHtml(res, 200, `<main>${state.messages} replies</main>`);
+        if (req.method === "POST" && req.pathname === "/api/inbox/actions") state.messages++;
+        if (req.method === "POST" && req.pathname === "/api/inbox/reset") ctx.reset(run);
+        sendJson(res, 200, ctx.getState(run));
+      },
+    });
+    runningServers.push(server);
+    const entry = {
+      service: "web",
+      kind: "website",
+      provider: "vibestack-custom",
+      baseUrlEnv: "TEST_WEB_TWINS_BASE_URL",
+      files: [],
+      status: "unverified",
+      contractHash: "",
+      port: server.port,
+    } as const;
+    saveManifest(root, { version: 1, entries: [entry] });
+
+    const result = await runCliAt(root, ["twins", "inbox", "--run", "qa_1-A", "--json"]);
+    expect(result.code, result.stdout).toBe(0);
+    const parsed = JSON.parse(result.stdout) as WebsiteTwinDiscovery;
+    expect(parsed).toEqual({
+      ok: true, version: 1, run: "qa_1-A", origin: server.origin,
+      sites: [{
+        ...inbox,
+        url: `${server.origin}/sites/inbox/?run=qa_1-A`,
+        stateUrl: `${server.origin}/api/inbox/state?run=qa_1-A`,
+        actionsUrl: `${server.origin}/api/inbox/actions?run=qa_1-A`,
+        resetUrl: `${server.origin}/api/inbox/reset?run=qa_1-A`,
+      }],
+    });
+    const target = parsed.sites[0]!;
+    const post = async (url: string, body: object) => fetch(url, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    expect(await (await fetch(target.url)).text()).toBe("<main>0 replies</main>");
+    expect((await post(target.actionsUrl, { action: "reply" })).ok).toBe(true);
+    expect(await (await fetch(target.stateUrl)).json()).toEqual({ messages: 1 });
+    expect(await (await fetch(target.url)).text()).toBe("<main>1 replies</main>");
+    const all = await discoverWebsiteTwins({ baseUrl: server.origin });
+    expect(all.sites.map((site) => site.id)).toEqual(["inbox", "archive"]);
+    expect(all.sites[0]).not.toHaveProperty("readOnly");
+    expect(all.sites[0]).not.toHaveProperty("search");
+    expect(all.sites[1]?.search).toEqual(archive.search);
+    const restricted = await discoverWebsiteTwins({ baseUrl: server.origin, run: "inspect", site: "inbox" });
+    expect(restricted.sites[0]).toMatchObject({ readOnly: true, actions: ["read"] });
+    expect(server.requests.list({ path: "/api/catalog" }).map((item) => item.headers["x-vibestack-namespace"]))
+      .toEqual(["qa_1-A", undefined, "inspect"]);
+    const text = await runCliAt(root, ["twins", "inbox", "--run", "inspect"]);
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain("Inbox) [read-only]");
+    expect(text.stdout).not.toContain("reply");
+    expect(await (await fetch(all.sites[0]!.url)).text()).toBe("<main>0 replies</main>");
+    expect((await post(target.resetUrl, {})).ok).toBe(true);
+    expect(await (await fetch(target.url)).text()).toBe("<main>0 replies</main>");
+    expect(loadManifest(root).entries).toEqual([entry]);
+
+    saveManifest(root, { version: 1, entries: [entry, { ...entry, service: "other" }] });
+    expect((await runCliAt(root, ["twins"])).code).toBe(2);
+    expect((await runCliAt(root, ["twins", "--service", "web"])).stdout).toContain(all.sites[1]!.url);
+    expect((await runCliAt(root, ["twins", "--service", "missing"])).code).toBe(1);
+    expect((await runCliAt(root, ["twins", "--url", server.origin, "--service", "web"])).code).toBe(2);
+    expect((await runCliAt(root, ["twins", "unknown", "--url", server.origin])).stderr).toContain("Unknown twin site");
+    const search = await runCliAt(root, ["twins", "archive", "--url", server.origin]);
+    expect(search.stdout).toContain("Search the archive (name=search_query)");
+  });
+
+  it("serves scoped native forms and JSON transitions under the managed emulator controls", async () => {
+    const server = await createWebsiteTwinServer({
+      sites: [inbox, archive],
+      assets: { "/assets/style.css": "main { color: black }" },
+      initial: () => ({ count: 0 }),
+      render: (state, page) => `<main>${state.count}</main><form action="${page.url}" method="post"><button name="operation" value="reply">Reply</button></form>`,
+      apply: (state, action) => action === "reply" ? { count: state.count + 1 } : undefined,
+    });
+    runningServers.push(server);
+    const baseUrl = server.origin;
+    const json = async (url: string, data: object) => fetch(url, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
+    });
+    const [mail, other] = (await discoverWebsiteTwins({ baseUrl, run: "case1" })).sites;
+    expect(other?.search).toEqual(archive.search);
+    const invalidScope = { headers: { "x-vibestack-namespace": "not-a-site", cookie: "vibestack-ns=other" } };
+    expect(await (await fetch(`${baseUrl}/health`, invalidScope)).json()).toEqual({ ok: true, version: 1 });
+    for (const path of ["/", "/api/catalog", "/assets/style.css"]) {
+      expect((await fetch(baseUrl + path, invalidScope)).status).toBe(200);
+    }
+    expect(server.requests.list().every((req) => req.namespace === server.defaultNamespace)).toBe(true);
+    expect(server.listNamespaces()).toEqual([server.defaultNamespace]);
+    expect(await (await fetch(`${baseUrl}/?run=case1`)).text()).toContain('/sites/inbox/?run=case1');
+    expect(await (await fetch(`${baseUrl}/assets/style.css`)).text()).toBe("main { color: black }");
+    expect((await fetch(`${baseUrl}/assets/unknown.css`)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/assets/../package.json`)).status).toBe(404);
+    const html = await fetch(mail.url);
+    expect(html.headers.get("referrer-policy")).toBe("same-origin");
+    expect(html.headers.get("content-security-policy")).toContain("form-action 'self'");
+    expect(await html.text()).toContain('action="/sites/inbox/?run=case1"');
+    const res = await fetch(mail.url, {
+      method: "POST",
+      redirect: "manual",
+      headers: { origin: baseUrl, cookie: "vibestack-ns=other" },
+      body: new URLSearchParams({ operation: "reply", text: "private fixture" }),
+    });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/sites/inbox/?run=case1");
+    expect(await (await fetch(mail.stateUrl)).json()).toEqual({ count: 1, run: "case1", site: "inbox" });
+    expect((await json(mail.actionsUrl, { action: "reply" })).status).toBe(200);
+    expect((await json(mail.actionsUrl, { operation: "reply" })).status).toBe(400);
+    expect((await json(mail.actionsUrl, { operation: "read", action: "reply" })).status).toBe(400);
+    for (const fields of ["operation=reply&action=reply", "operation=reply&operation=read", "action=read&action=reply"]) {
+      const invalid = await fetch(mail.url, { method: "POST", body: new URLSearchParams(fields), redirect: "manual" });
+      expect(invalid.status).toBe(400);
+    }
+    expect((await json(mail.actionsUrl, { action: "read" })).status).toBe(409);
+    expect((await json(mail.actionsUrl, { action: "unknown" })).status).toBe(400);
+    expect((await json(mail.url, { action: "reply" })).status).toBe(415);
+    expect((await fetch(mail.resetUrl)).status).toBe(405);
+    expect(await (await fetch(mail.url)).text()).toContain("<main>2</main>");
+    expect(await (await fetch(other.stateUrl)).json()).toMatchObject({ count: 0 });
+    const separate = (await discoverWebsiteTwins({ baseUrl, run: "case2", site: "inbox" })).sites[0]!;
+    const legacy = await fetch(separate.url, { method: "POST", body: new URLSearchParams({ action: "reply" }), redirect: "manual" });
+    expect(legacy.status).toBe(303);
+    const control = createEmulatorControlClient(baseUrl, "inbox:case1");
+    expect(await control.state()).toEqual({ count: 2 });
+    const requests = await control.requests();
+    expect(requests.some((req) => req.method === "POST")).toBe(true);
+    expect(JSON.stringify(requests)).not.toContain("private fixture");
+    expect(requests.every((req) => !Object.keys(req.headers).length && req.body === undefined)).toBe(true);
+    await control.armFault({ path: "/api/inbox/state", status: 503 });
+    expect((await fetch(separate.stateUrl)).status).toBe(200);
+    expect((await fetch(mail.stateUrl)).status).toBe(503);
+    await json(mail.resetUrl, {});
+    expect(await (await fetch(mail.stateUrl)).json()).toMatchObject({ count: 0 });
+    expect(await (await fetch(separate.stateUrl)).json()).toMatchObject({ count: 1 });
+  });
+
+  it("rejects off-origin browser traffic before reading a body, including preflight and control requests", async () => {
+    const config = {
+      sites: [inbox],
+      initial: () => ({ count: 0 }),
+      render: () => "<main>Inbox</main>",
+      apply: () => ({ count: 1 }),
+    };
+    await expect(createWebsiteTwinServer({ ...config, assets: { "/assets/../bad.css": "" } })).rejects.toThrow("explicit filename");
+    const server = await createWebsiteTwinServer(config);
+    runningServers.push(server);
+    const baseUrl = server.origin;
+    const [site] = (await discoverWebsiteTwins({ baseUrl })).sites;
+    for (const origin of ["null", "http://localhost:1", "https://example.invalid"]) {
+      const headers = { origin, "content-type": "application/json" };
+      expect((await fetch(site.url, { headers })).status).toBe(403);
+      expect((await fetch(site.actionsUrl, { method: "POST", headers, body: '{"action":"reply"}' })).status).toBe(403);
+      expect((await fetch(site.actionsUrl, { method: "OPTIONS", headers })).status).toBe(403);
+      expect((await fetch(`${baseUrl}/__control/reset`, { method: "POST", headers })).status).toBe(403);
+    }
+    const { get } = await import("node:http");
+    const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
+      get(site.url, { headers: { host: `outside.invalid:${server.port}` } }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }).on("error", reject);
+    });
+    expect(wrongHost).toBe(403);
+    expect((await fetch(site.url + "&run=other")).status).toBe(403);
+    expect((await fetch(site.url + "!", { method: "POST" })).status).toBe(403);
+    expect((await fetch(site.stateUrl, { headers: { referer: "https://example.invalid/" } })).status).toBe(403);
+    expect((await fetch(`${baseUrl}/__control/state`, { headers: { origin: baseUrl } })).status).toBe(403);
+    expect(server.requests.list()).toHaveLength(1);
+    expect(await (await fetch(site.stateUrl)).json()).toMatchObject({ count: 0 });
+  });
+
+  it("rejects malformed, ambiguous and off-origin catalogs", () => {
+    const writable = parseWebsiteTwinCatalog({ version: 1, sites: [{ ...inbox, readOnly: false }] });
+    expect(writable.sites[0]?.readOnly).toBe(false);
+    expect(() => parseWebsiteTwinCatalog({ version: 2, sites: [inbox] })).toThrow("version 1");
+    expect(() => parseWebsiteTwinCatalog({ version: 1, sites: [] })).toThrow("non-empty");
+    expect(() => parseWebsiteTwinCatalog({ version: 1, sites: [inbox, inbox] })).toThrow("unique site");
+    for (const override of [
+      { readOnly: "false" }, { readOnly: null }, { readOnly: 1 },
+      { search: null }, { search: "q" }, { search: {} }, { search: { field: "q" } },
+      { search: { label: "", field: "q" } }, { search: { label: "line\nbreak", field: "q" } },
+      { search: { label: "Search" } }, { search: { label: "Search", field: "q\"]" } },
+      { id: "template /1" }, { title: " " }, { title: "line\nbreak" }, { actions: ["a", "a"] },
+      { actions: [1] }, { path: "https://outside.invalid" }, { path: "//outside.invalid/path" },
+      { path: "/\\outside.invalid" }, { path: "/foo/../bar" }, { path: "/%2fother" },
+      { apiPath: null }, { apiPath: "relative" }, { apiPath: "/api?run=other" }, { apiPath: "/api#fragment" },
+    ]) {
+      expect(() => parseWebsiteTwinCatalog({ version: 1, sites: [{ ...inbox, ...override }] })).toThrow("sites[0]");
+    }
+  });
+
+  it("refuses remote servers, userinfo, invalid runs, redirects, non-JSON and oversized catalogs", async () => {
+    for (const baseUrl of [
+      "https://example.invalid", "http://127.0.0.1.example.invalid", "http://user:secret@localhost:4319",
+      "file:///tmp/local", "http://localhost/#fragment", "http://localhost/?q=value", "http://localhost/folder",
+    ]) {
+      await expect(discoverWebsiteTwins({ baseUrl })).rejects.toThrow("loopback");
+    }
+    let mode = "redirect";
+    const server = await createEmulatorServer({
+      createInitial: () => ({}),
+      onRequest: (req, res) => {
+        if (req.pathname !== "/api/catalog") return sendJson(res, 200, { version: 1, sites: [archive] });
+        if (mode === "redirect") return sendRedirect(res, "/other");
+        if (mode === "html") return sendHtml(res, 200, "<html></html>");
+        if (mode === "error") return sendJson(res, 503, {});
+        if (mode === "broken") return sendBytes(res, 200, Buffer.from("{"), "application/json");
+        sendJson(res, 200, { size: "x".repeat(1024 * 1024) });
+      },
+    });
+    runningServers.push(server);
+    const baseUrl = server.origin;
+    for (const run of ["", "a".repeat(65), "other&run=name", "x/y"]) {
+      await expect(discoverWebsiteTwins({ baseUrl, run })).rejects.toThrow("Twin run");
+    }
+    expect(server.requests.list()).toHaveLength(0);
+    await expect(discoverWebsiteTwins({ baseUrl })).rejects.toThrow("Cannot load");
+    expect(server.requests.list().map((item) => item.path)).toEqual(["/api/catalog"]);
+    mode = "html";
+    await expect(discoverWebsiteTwins({ baseUrl })).rejects.toThrow("Expected JSON");
+    mode = "error";
+    await expect(discoverWebsiteTwins({ baseUrl })).rejects.toThrow("HTTP 503");
+    mode = "broken";
+    await expect(discoverWebsiteTwins({ baseUrl })).rejects.toThrow("Invalid JSON");
+    mode = "large";
+    await expect(discoverWebsiteTwins({ baseUrl })).rejects.toThrow("exceeds maximum size");
+  });
+});
 
 describe("emulate/cli", () => {
   it("runs audit, status, capture, and verify subcommands with --json and stamps manifest on pass", async () => {

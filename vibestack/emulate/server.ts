@@ -124,6 +124,8 @@ export interface EmulatorContext<S> {
 /** Emulator server specification consumed by {@link createEmulatorServer}. */
 export interface EmulatorServerConfig<S> {
   readonly options?: EmulatorOptions;
+  readonly scopeRequest?: (req: IncomingMessage, res: ServerResponse) =>
+    false | { readonly namespace?: string; readonly log?: "metadata" };
   readonly createInitial: (namespace: string) => S;
   readonly serializeState?: (state: S) => unknown;
   readonly deserializeState?: (raw: unknown, namespace: string) => S;
@@ -1620,12 +1622,20 @@ export async function createEmulatorServer<S>(config: EmulatorServerConfig<S>): 
 
   const server = http.createServer((incoming, outgoing) => {
     void (async () => {
+      const scope = config.scopeRequest?.(incoming, outgoing);
+      if (scope === false) {
+        outgoing.writeHead(403, { connection: "close" });
+        outgoing.end();
+        return;
+      }
       if ((incoming.method ?? "GET").toUpperCase() === "OPTIONS") {
         outgoing.writeHead(204, buildPreflightHeaders(incoming, config));
         outgoing.end();
         return;
       }
-      const parsed = await parseRequest(incoming, { maxBodyBytes, defaultNamespace });
+      const request = await parseRequest(incoming, { maxBodyBytes, defaultNamespace });
+      const namespace = sanitizeNamespace(scope?.namespace);
+      const parsed = namespace ? { ...request, namespace, explicitNamespace: namespace } : request;
       const ctx = makeContext(parsed.namespace);
       if (parsed.pathname.startsWith("/__control/")) {
         const handled = await handleSharedControl(
@@ -1641,7 +1651,7 @@ export async function createEmulatorServer<S>(config: EmulatorServerConfig<S>): 
         if (!handled) sendJson(outgoing, 404, { ok: false, error: "unknown_control_route" });
         return;
       }
-      requests.record(parsed);
+      requests.record(scope?.log === "metadata" ? { ...parsed, headers: {}, query: {}, body: undefined } : parsed);
       const fault = faults.consume(parsed.method, parsed.pathname, parsed.namespace);
       if (fault) {
         if (fault.delayMs !== undefined && fault.delayMs > 0) {
