@@ -6,7 +6,6 @@ import android.content.Context;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -50,7 +49,7 @@ final class AssistantPartials implements AutoCloseable {
     private final Consumer<String> publish;
     private final AtomicReference<Decoder> decoder = new AtomicReference<>();
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final CompletableFuture<Void> cancellation = new CompletableFuture<>();
+    private final AtomicBoolean cancelled = new AtomicBoolean();
     private volatile boolean failed;
     private int fed;
     private String previous = "";
@@ -65,26 +64,26 @@ final class AssistantPartials implements AutoCloseable {
 
     /** Schedule at most one decode and retain the unread offset for a slow worker. */
     void offer(float[] samples, int count) {
-        if (cancellation.isDone() || closed.get() || !pending.isDone() || failed || count - fed < 12_000) return;
+        if (retired() || !pending.isDone() || failed || count - fed < 12_000) return;
         float[] block = Arrays.copyOfRange(samples, fed, count);
         fed = count;
         try {
             pending = CompletableFuture.runAsync(() -> {
                 try {
-                    if (cancellation.isDone() || closed.get() || !current.getAsBoolean()) return;
+                    if (retired() || !current.getAsBoolean()) return;
                     Decoder active = decoder.get();
                     if (active == null) {
                         active = factory.call();
                         decoder.set(active);
-                        if (cancellation.isDone() || closed.get() || !current.getAsBoolean()) {
+                        if (retired() || !current.getAsBoolean()) {
                             try { active.cancel(); } catch (RuntimeException | LinkageError ignored) {}
                             return;
                         }
                     }
-                    if (cancellation.isDone() || closed.get() || !current.getAsBoolean()) return;
+                    if (retired() || !current.getAsBoolean()) return;
                     String text = active.decode(block, false);
-                    if (!cancellation.isDone() && !closed.get() && text != null && !text.isBlank()
-                        && !text.equals(previous) && current.getAsBoolean()) {
+                    if (text != null && !text.isBlank() && !text.equals(previous)
+                        && !retired() && current.getAsBoolean() && !retired()) {
                         previous = text;
                         publish.accept(text.trim());
                     }
@@ -101,16 +100,32 @@ final class AssistantPartials implements AutoCloseable {
         }
     }
 
+    // spec/app/voice/index.md, "What the owner says is shown as it is heard"
+    String finishOrBatch(float[] audio, Callable<String> wholeClip) throws Exception {
+        String finalWords;
+        try {
+            finalWords = finish(audio);
+            if (retired()) return null;
+        } finally {
+            close();
+        }
+        if (Thread.currentThread().isInterrupted() || !current.getAsBoolean()) return null;
+        if (finalWords != null) return finalWords;
+        String words = wholeClip.call();
+        return current.getAsBoolean() ? words : null;
+    }
+
     /** After microphone release, return the final words or null to use the whole recording. */
     String finish(float[] audio) {
-        if (cancellation.isDone() || closed.get() || failed || !current.getAsBoolean()) return null;
-        if (!awaitPending()) return null;
+        if (retired() || !current.getAsBoolean() || Thread.currentThread().isInterrupted()) return null;
+        if (!pending.isDone() || pending.isCompletedExceptionally() || failed) return null;
         Decoder active = decoder.get();
-        if (cancellation.isDone() || closed.get() || failed || active == null || !current.getAsBoolean()) return null;
+        if (active == null || retired()) return null;
         float[] tail = Arrays.copyOfRange(audio, fed, audio.length);
         try {
             String result = active.decode(tail, true);
-            return cancellation.isDone() || closed.get() || !current.getAsBoolean() ? null : result;
+            if (retired() || !current.getAsBoolean()) return null;
+            return result == null || result.isBlank() ? null : result;
         } catch (RuntimeException | LinkageError unavailable) {
             return null;
         } finally {
@@ -118,22 +133,12 @@ final class AssistantPartials implements AutoCloseable {
         }
     }
 
-    private boolean awaitPending() {
-        try {
-            CompletableFuture.anyOf(pending, cancellation).get();
-            return true;
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            cancel();
-            return false;
-        } catch (ExecutionException ignored) {
-            failed = true;
-            return false;
-        }
+    private boolean retired() {
+        return closed.get() || cancelled.get();
     }
 
     void cancel() {
-        if (!cancellation.complete(null)) return;
+        if (!cancelled.compareAndSet(false, true)) return;
         Decoder active = decoder.get();
         if (active != null) {
             try { active.cancel(); } catch (RuntimeException | LinkageError ignored) {}

@@ -64,6 +64,17 @@ const calls = (capture: Capture, live: boolean) => capture.onPhone((phone, one) 
   telephony.report();
 }, live);
 
+async function expectSpeechRoute(capture: Capture, expected: "local" | "cloud") {
+  await capture.onPhone(({ voice }, route) => {
+    if (!voice.activeMicSession || !voice.engineHeld) throw new Error("Talk is not listening");
+    const local = voice.startLiveCaptureCalls > voice.stopLiveCaptureCalls;
+    if (local !== (route === "local")) throw new Error("Talk opened the wrong speech route");
+    if (!local && voice.cloudStarts.at(-1)?.credentialId !== voice.credentialId && voice.unifiedStarts.at(-1)?.credentialId !== voice.credentialId) {
+      throw new Error("Talk did not use the current Cloud account");
+    }
+  }, expected);
+}
+
 async function stoppedOnPhone(capture: Capture) {
   const { page } = capture;
   await talkOnPhone(capture);
@@ -473,10 +484,12 @@ export const voice: AreaFlows = {
         const { page } = capture;
         await stoppedOnPhone(capture);
         await talking(capture);
+        await expectSpeechRoute(capture, "local");
         await capture.shot("while the hold lasts Talk stays on the bar, on the phone's own speech");
         await control(page, "Stop voice conversation").click();
         await page.waitForTimeout(64_000);
         await talking(capture);
+        await expectSpeechRoute(capture, "cloud");
         await capture.shot("the hold lapsed: Talk goes over Cloud again, but no sheet came up");
       },
     },
@@ -498,15 +511,22 @@ export const voice: AreaFlows = {
         await signsIn("cred-2");
         await page.waitForTimeout(1500);
         await talking(capture);
+        await expectSpeechRoute(capture, "cloud");
         await capture.shot("another account holds nothing: Talk goes over Cloud, in the sheet");
         await signsIn("cred-3");
         await page.waitForTimeout(2500);
+        const talk = control(page, "Talk");
+        await talk.waitFor();
+        if (!(await talk.isEnabled())) throw new Error("Talk did not become available after the account switch");
+        await capture.onPhone(({ voice }) => {
+          if (voice.activeMicSession !== undefined || voice.engineHeld) throw new Error("A replaced account still owns the microphone or speech engine");
+        });
         await capture.shot("a third account signed in while talking: Talk ended and is offered again");
       },
     },
     {
       id: "own-key-disclosure",
-      title: "The owner's own key, asked before speech leaves the phone",
+      title: "A provider choice stays on the phone while direct speech is unavailable",
       stories: [
         'spec/app/voice/index.md, "Story: Hold a spoken conversation"',
         'spec/app/voice/index.md, "Story: Choose where my speech goes"',
@@ -529,8 +549,8 @@ export const voice: AreaFlows = {
         await ownKey(false, false);
         await reloaded();
         await control(page, "Talk").click();
-        await page.getByRole("button", { name: "Use cloud speech", exact: true }).waitFor();
-        await capture.shot("Use cloud speech? asked before any audio leaves the phone");
+        await page.getByRole("button", { name: "Cancel Talk", exact: true }).waitFor();
+        await capture.shot("Direct speech is unavailable. The owner can use on-device speech or cancel Talk.");
         await seen(capture, false);
         await seen(capture, true);
         await page.waitForTimeout(1500);
@@ -538,42 +558,34 @@ export const voice: AreaFlows = {
         await capture.press("home");
         await page.waitForTimeout(1500);
         await control(page, "Talk").click();
-        await page.getByRole("button", { name: "Use cloud speech", exact: true }).waitFor();
+        await page.getByRole("button", { name: "Cancel Talk", exact: true }).waitFor();
         await capture.shot("Talk again: asked again, nothing was agreed");
         await page.getByRole("button", { name: "Use on-device speech", exact: true }).click();
         await control(page, "Stop voice conversation").waitFor();
         await page.waitForTimeout(1500);
+        await expectSpeechRoute(capture, "local");
         await capture.shot("declined: Talk goes on on the phone");
         await control(page, "Stop voice conversation").click();
         await control(page, "Talk").waitFor();
         await control(page, "Minimize chat").click().catch(() => undefined);
         await page.waitForTimeout(1500);
         await talking(capture);
+        await expectSpeechRoute(capture, "local");
         await capture.shot("not asked again: Talk stays on the bar, on the phone");
         await control(page, "Stop voice conversation").click();
         await control(page, "Talk").waitFor();
         await privacy(capture);
-        await capture.shot("declined: Privacy names the phone");
-        await ownKey(false, false);
-        await reloaded();
-        await control(page, "Talk").click();
-        await page.getByRole("button", { name: "Use cloud speech", exact: true }).click();
-        await control(page, "Stop voice conversation").waitFor();
-        await page.waitForTimeout(1500);
-        await capture.shot("agreed: listening over my own key, but no sheet came up");
-        await control(page, "Stop voice conversation").click();
-        await control(page, "Talk").waitFor();
-        await capture.press("home");
-        await page.waitForTimeout(1500);
-        await privacy(capture);
-        await capture.shot("agreed: Privacy names my own key");
+        await capture.shot("Privacy names the phone after the owner chooses on-device speech");
+        await ownKey(true, false);
         await reloaded();
         await privacy(capture);
-        await capture.shot("after a restart: Privacy still names my own key");
+        await page.getByText("On this phone (direct speech unavailable)", { exact: true }).waitFor();
+        await capture.shot("Privacy identifies the local fallback for a restored provider grant");
         await capture.press("home");
         await page.waitForTimeout(1500);
         await talking(capture);
-        await capture.shot("after a restart: Talk listens over my own key, not asked again");
+        await expectSpeechRoute(capture, "local");
+        await capture.shot("Talk can listen on this phone after restoring the provider choice");
       },
     },
     {
@@ -1308,8 +1320,8 @@ export const voice: AreaFlows = {
         const { page } = capture;
         await capture.open("Settings");
         await control(page, "Privacy").click();
-        await page.waitForTimeout(1500);
-        await capture.shot("signed in: Privacy names Cloud as where speech goes");
+        await page.getByText("Talk uses Alpha Cloud. Dictation stays on this phone.", { exact: true }).waitFor();
+        await capture.shot("Privacy distinguishes Cloud Talk from local dictation");
       },
     },
     {

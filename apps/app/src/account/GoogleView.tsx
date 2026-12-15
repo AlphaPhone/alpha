@@ -39,7 +39,8 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   const switches = shown(accState);
   const signedIn = signIn > 0 && shelf.identity !== undefined && shelf.identity.id === sesState.account;
   const existingDrive = gooState.links.some((link) => link.driveWrite) ? "manage" : gooState.links.some((link) => link.driveRead) ? "read" : undefined;
-  const existingMail = gooState.links.some((link) => link.read || link.modify || link.send);
+  const existingMail = gooState.links.some((link) => link.read || link.modify || link.send)
+    || shelf.googleAccounts.some((link) => (link.mailCapabilities?.length ?? 0) > 0);
   const noteText = googleNotes[gooState.note];
   const connectEvent = { type: "connect", read: true, modify: true, send: true, driveRead: false, driveWrite: false, signIn, origin: "ByOwner", now: untimed } as const;
   const readDrive = { ...connectEvent, read: false, modify: false, send: false, driveRead: true };

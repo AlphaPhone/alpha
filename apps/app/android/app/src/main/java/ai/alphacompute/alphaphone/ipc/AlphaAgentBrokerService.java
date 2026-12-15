@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaRecordsRecovery;
 import ai.alphacompute.alphaphone.AlphaLocalPiiChoice;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync;
@@ -26,6 +27,7 @@ import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
 import ai.eliza.os.agent.ChannelPolicy.Topic;
+import ai.eliza.os.agent.RouteGate;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -34,6 +36,7 @@ import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.util.Log;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
@@ -338,6 +341,7 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public String lifecycleCommand(String command) {
             String callingPkg = requireAuthorizedPackage();
+            requireLive();
             if ("evictLocalLlm".equals(command)) {
                 if (!isLocalLlmEvictAllowed(policy, callingPkg)) {
                     throw new SecurityException("Local LLM eviction not permitted for " + callingPkg);
@@ -384,8 +388,7 @@ public final class AlphaAgentBrokerService extends Service {
             }
             if (command.startsWith(ARCHIVE_RECOVERY_PREFIX)) {
                 String token = command.substring(ARCHIVE_RECOVERY_PREFIX.length());
-                int archived = AgentService.archiveRecovery(AlphaAgentBrokerService.this, token);
-                return recoveryArchiveJson(archived);
+                return AlphaRecordsRecovery.archiveForApp(token).toString();
             }
             return switch (command) {
                 case "start" -> {
@@ -393,14 +396,16 @@ public final class AlphaAgentBrokerService extends Service {
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "stop" -> {
-                    AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this);
+                    if (!AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this)) {
+                        throw new IllegalStateException("Could not save the agent stop");
+                    }
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "restart" -> {
                     AlphaAgentService.restartAgent(AlphaAgentBrokerService.this);
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
-                case "reviewRecovery" -> recoveryReviewJson(AgentService.reviewRecovery(AlphaAgentBrokerService.this));
+                case "reviewRecovery" -> AlphaRecordsRecovery.reviewForApp(AlphaAgentBrokerService.this).toString();
                 default -> throw new IllegalArgumentException("Unsupported lifecycle command: " + command);
             };
         }
@@ -486,6 +491,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public void retireChatTurn(String callId, boolean leavePage) {
+            if (destroyed) return;
             String pkg = verifyPackageOrNull();
             var bridge = turnBridge;
             if (pkg != null && bridge != null) bridge.retireChatTurn(ownerKey(pkg, Binder.getCallingPid()), callId, leavePage);
@@ -493,6 +499,10 @@ public final class AlphaAgentBrokerService extends Service {
 
         @Override public void pullCalendarCompletion(String callId, String requestJson, IAlphaRequestCallback cb) {
             if (cb == null) return;
+            if (destroyed) {
+                notifyRequestError(cb, callId, AlphaIpcContract.FAIL_BROKEN, null);
+                return;
+            }
             String pkg = verifyPackageOrNull();
             int pid = Binder.getCallingPid();
             String[] packages = getPackageManager().getPackagesForUid(Binder.getCallingUid());
@@ -519,6 +529,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public boolean abort(String callId) {
+            if (destroyed) return false;
             String callingPkg = requireAuthorizedPackage();
             if (callId == null || callId.isEmpty()) return false;
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
@@ -605,6 +616,7 @@ public final class AlphaAgentBrokerService extends Service {
         }
 
         @Override public void unsubscribeEvents(String subId) {
+            if (destroyed) return;
             String callingPkg = requireAuthorizedPackage();
             if (subId == null || subId.isEmpty()) return;
             cancel(ownerKey(callingPkg, Binder.getCallingPid()), subId, false);
@@ -625,6 +637,11 @@ public final class AlphaAgentBrokerService extends Service {
     @Override public IBinder onBind(Intent intent) {
         Log.i(TAG, "onBind action=" + (intent == null ? "" : intent.getAction()));
         return binder;
+    }
+
+    /** Admission is per service instance. A retained Binder cannot act for its successor. */
+    public void requireLive() {
+        if (destroyed) throw new SecurityException("Agent broker retired");
     }
 
     @Override public void onDestroy() {
@@ -678,6 +695,19 @@ public final class AlphaAgentBrokerService extends Service {
         submit(owner, owner, callId, method, path, inlineBody, null, headersJson, cb, null);
     }
 
+    void executeRequestForPackageForTest(
+        String callingPkg,
+        String owner,
+        String callId,
+        String method,
+        String path,
+        byte[] inlineBody,
+        String headersJson,
+        IAlphaRequestCallback cb
+    ) {
+        submit(callingPkg, owner, callId, method, path, inlineBody, null, headersJson, cb, null);
+    }
+
     void executeStreamForTest(
         String owner,
         String callId,
@@ -724,9 +754,14 @@ public final class AlphaAgentBrokerService extends Service {
         return statusAndEnsureStarted(null);
     }
 
+    private static final String RETIRED_STATUS =
+        "{\"available\":false,\"state\":\"unavailable\",\"epoch\":0,\"requestBodyLimit\":0}";
+
     private String statusAndEnsureStarted(String verifiedPackage) {
+        if (destroyed) return RETIRED_STATUS;
         triggerAgentStartIfStopped(ioWorkers);
-        return AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
+        String status = AlphaAgentService.suiteStatus(this, verifiedPackage).toString();
+        return destroyed ? RETIRED_STATUS : status;
     }
 
     void subscribeStatusForTest(String owner, String subId, IAlphaEventCallback cb) {
@@ -833,7 +868,8 @@ public final class AlphaAgentBrokerService extends Service {
             else notifyStreamEnd(stream, id, "failed", failCodeName(code));
         };
         String guardedPath = AlphaSuitePolicy.normalizePath(path);
-        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath))
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(guardedPath) || AlphaSuitePolicy.CALENDAR_REOPEN.equals(guardedPath)
+            || AlphaSuitePolicy.settingsCalendarSync(callingPkg, guardedPath))
             && (stream != null || !policy.isAgentUnaryRequestAllowed(callingPkg, method, path, inlineBody, bodyFd != null)
                 || !AlphaIpcContract.isInteractiveAndUnlocked(this))) {
             closeQuietly(bodyFd);
@@ -900,7 +936,8 @@ public final class AlphaAgentBrokerService extends Service {
         var headers = parsed.headers();
         byte[] body = normalizeRequestBody(PfdStreams.unpack(inlineBody, handle.bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES));
         if (handle.ended || !handle.current()) return FailCode.NOT_READY;
-        if (AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
+        if ((AlphaSuitePolicy.LOCAL_PII_PATH.equals(path) || AlphaSuitePolicy.settingsCalendarSync(callingPkg, path))
+            && !AlphaIpcContract.isInteractiveAndUnlocked(this)) {
             return FailCode.ROUTE_REFUSED;
         }
         if (request != null) return dispatchSignalSync(handle, unary, request, started);
@@ -912,21 +949,38 @@ public final class AlphaAgentBrokerService extends Service {
         if (!AlphaAgentService.verifyInference(handle.session.epoch(), method, path)) return FailCode.NOT_READY;
         var requestHeaders = alignClientIdHeader(headers, turn.clientId());
         AlphaBrokerTurnBridge bridge = turnBridge;
-        AlphaBrokerTurnBridge.PreparedTurn brokerTurn = bridge != null && handle.chatTurn != null
+        AlphaBrokerTurnBridge.TurnScope turnScope = bridge != null && handle.chatTurn != null
+            ? new AlphaBrokerTurnBridge.TurnScope(handle.owner, handle.session, parsed.calendarPackage(callingPkg),
+                parsed.calendarOwner(callingPkg))
+            : null;
+        boolean assistantUnaryTurn = unary != null && ASSISTANT.equals(callingPkg) && bridge != null
+            && handle.chatTurn != null && isUnaryConversationTurnRoute(method, path)
+            && routeAdmitted(handle.channel, CallerKind.RENDERER, method, appendStreamSuffix(path), true, turn.body());
+        if (assistantUnaryTurn) {
+            populateConversationRoomsIfMissing(
+                handle, bridge, turnScope, AlphaMapsNavigationRelay.extractTurnConversationId(method, path)
+            );
+            if (handle.ended || !handle.current()) return FailCode.NOT_READY;
+        }
+        boolean bridgeUnaryToStream = assistantUnaryTurn
+            && bridge.canOfferDriveReview(turnScope, handle.channel, method, path, turn.body());
+        AlphaBrokerTurnBridge.PreparedTurn brokerTurn = turnScope != null
             ? bridge.prepareTurn(
-                new AlphaBrokerTurnBridge.TurnScope(handle.owner, handle.session, parsed.calendarPackage(callingPkg),
-                    parsed.calendarOwner(callingPkg)),
+                turnScope,
                 handle.channel,
                 method,
                 path,
                 turn.body(),
                 requestHeaders,
                 turn.clientId(),
-                stream != null,
+                stream != null || bridgeUnaryToStream,
                 handle::actionCurrent,
                 handle.chatTurn
             )
             : null;
+        boolean useBridgedStream = bridgeUnaryToStream && brokerTurn != null && brokerTurn.hasDriveReview();
+        String dispatchPath = useBridgedStream ? appendStreamSuffix(path) : path;
+        boolean dispatchStream = stream != null || useBridgedStream;
         byte[] outgoingBody = brokerTurn != null ? brokerTurn.body() : turn.body();
         Map<String, Object> outgoingHeaders = brokerTurn != null ? brokerTurn.headers() : requestHeaders;
         if (brokerTurn != null && !handle.attach(brokerTurn)) return FailCode.BROKEN;
@@ -945,15 +999,17 @@ public final class AlphaAgentBrokerService extends Service {
         UnaryOperator<byte[]> nativeList = unary != null && nativeSignalList(callingPkg, method, path)
             ? AlphaAgentService.prepareSignalChatList(handle.session) : null;
         AgentChannel.Listener listener = unary != null
-            ? requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList,
-                widgetRefresh(method, path))
+            ? (useBridgedStream
+                ? bridgedUnaryStreamListener(handle, unary, turn.clientId(), turnPrompt, brokerTurn, widgetRefresh(method, path))
+                : requestListener(handle, unary, turn.clientId(), turnPrompt, signalWipe, brokerTurn, recordRooms, privacy, nativeList,
+                    widgetRefresh(method, path)))
             : streamListener(handle, stream, turn.clientId(), turnPrompt, brokerTurn);
         // spec/app/account/provider.md, "The agent answers with the owner's key, with Cloud while the plan allows, or not at all"
         return handle.dispatch(() -> {
             if (privacy != null && privacy.superseded()) return FailCode.NOT_READY;
             return AlphaAgentService.dispatchChecked(handle.channel.policy(), handle.session.epoch(),
-                method, path, FailCode.NOT_READY, listener, watched -> handle.channel.ask(handle.owner, handle.id,
-                    method, path, stream != null, outgoingBody, outgoingHeaders, watched));
+                method, dispatchPath, FailCode.NOT_READY, listener, watched -> handle.channel.ask(handle.owner, handle.id,
+                    method, dispatchPath, dispatchStream, outgoingBody, outgoingHeaders, watched));
         });
     }
 
@@ -1066,6 +1122,179 @@ public final class AlphaAgentBrokerService extends Service {
         if (!"GET".equals(method) && !"POST".equals(method)) return false;
         String route = AlphaSuitePolicy.normalizePath(path);
         return "/api/conversations".equals(route) || "/api/conversations/".equals(route);
+    }
+
+    static boolean isUnaryConversationTurnRoute(String method, String path) {
+        if (!"POST".equals(method) || path == null) return false;
+        String route = AlphaSuitePolicy.normalizePath(path);
+        if (route == null) return false;
+        return route.startsWith("/api/conversations/") && route.endsWith("/messages")
+            && AlphaMapsNavigationRelay.extractTurnConversationId(method, path) != null;
+    }
+
+    private static boolean routeAdmitted(
+        AgentChannel channel, CallerKind kind, String method, String target, boolean streamed, byte[] body
+    ) {
+        if (channel == null) return false;
+        RouteGate gate = channel.policy().gate(kind);
+        return gate.admit(gate.request(method, target, streamed, body)).verdict() == RouteGate.Verdict.ADMITTED;
+    }
+
+    private void populateConversationRoomsIfMissing(
+        ActiveHandle handle,
+        AlphaBrokerTurnBridge bridge,
+        AlphaBrokerTurnBridge.TurnScope scope,
+        String convId
+    ) {
+        if (bridge == null || scope == null || convId == null || convId.isBlank()
+            || bridge.hasCachedRoom(scope, convId) || handle.ended || !handle.current()
+            || !routeAdmitted(handle.channel, CallerKind.RENDERER, "GET", "/api/conversations", false, null)) {
+            return;
+        }
+        CompletableFuture<AgentChannel.Response> listing;
+        synchronized (handle.channel.policy()) {
+            if (handle.ended || !handle.current()) return;
+            listing = AlphaAgentService.requestChecked(
+                handle.channel, handle.session.epoch(), CallerKind.RENDERER, "GET", "/api/conversations", null, Map.of()
+            );
+        }
+        if (!handle.attach(() -> listing.cancel(false))) return;
+        try {
+            AgentChannel.Response resp = listing.get(3, TimeUnit.SECONDS);
+            if (resp != null && resp.status() >= 200 && resp.status() < 300 && !handle.ended && handle.current()) {
+                bridge.recordConversationRooms(scope, resp.body());
+            }
+        } catch (Exception ignored) {
+        } finally {
+            listing.cancel(false);
+        }
+    }
+
+    static String appendStreamSuffix(String path) {
+        int query = path.indexOf('?');
+        return query < 0 ? path + "/stream" : path.substring(0, query) + "/stream" + path.substring(query);
+    }
+
+    static byte[] unaryBodyFromStreamTerminal(JSONObject terminal) {
+        if (terminal == null) return null;
+        try {
+            JSONObject normalized = new JSONObject(terminal.toString());
+            if ("done".equals(normalized.optString("type"))) {
+                normalized.remove("type");
+            }
+            return normalized.toString().getBytes(StandardCharsets.UTF_8);
+        } catch (JSONException ignored) {
+            return terminal.toString().getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    private AgentChannel.Listener bridgedUnaryStreamListener(
+        ActiveHandle handle,
+        IAlphaRequestCallback cb,
+        String clientId,
+        String turnPrompt,
+        AlphaBrokerTurnBridge.PreparedTurn brokerTurn,
+        LongConsumer refreshWidgets
+    ) {
+        return new AgentChannel.Listener() {
+            private int responseStatus;
+            private int successfulStatus;
+            private final ByteArrayOutputStream rawErrorBody = new ByteArrayOutputStream();
+            private boolean rawErrorOverflow;
+
+            @Override public void head(String id, long index, int status, Map<String, String> headers) {
+                if (handle.ended) return;
+                responseStatus = status;
+                successfulStatus = status >= 200 && status < 300 ? status : 0;
+            }
+
+            @Override public void chunk(String id, long index, byte[] data) {
+                if (handle.ended || data == null || data.length == 0) return;
+                if (successfulStatus != 0) {
+                    brokerTurn.onSseChunk(data);
+                    return;
+                }
+                if (rawErrorOverflow) return;
+                if (rawErrorBody.size() + data.length > AlphaIpcContract.MAX_PFD_BODY_BYTES) {
+                    rawErrorOverflow = true;
+                    rawErrorBody.reset();
+                    return;
+                }
+                rawErrorBody.write(data, 0, data.length);
+            }
+
+            @Override public void event(String id, long index, JSONObject event) {}
+
+            @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
+                if (handle.ended) return;
+                if (outcome.kind() == OutcomeKind.RESPONSE) {
+                    deliverUnaryReply(id, outcome.status(), replyBody);
+                    return;
+                }
+                if (outcome.kind() != OutcomeKind.END) {
+                    if (handle.finish(false)) notifyRequestError(cb, id, failCodeWire(outcome), outcome.kind().name());
+                    return;
+                }
+                if (successfulStatus != 0) {
+                    byte[] synthesized = unaryBodyFromStreamTerminal(brokerTurn.terminalEvent());
+                    if (synthesized == null) {
+                        if (handle.finish(false)) {
+                            notifyRequestError(cb, id, AlphaIpcContract.FAIL_BROKEN, "Stream ended without terminal reply");
+                        }
+                        return;
+                    }
+                    deliverUnaryReply(id, successfulStatus, synthesized);
+                    return;
+                }
+                if (rawErrorOverflow) {
+                    if (handle.finish(false)) {
+                        notifyRequestError(cb, id, AlphaIpcContract.FAIL_TOO_LARGE, "Response exceeds IPC limit");
+                    }
+                    return;
+                }
+                int errStatus = responseStatus > 0 ? responseStatus : 500;
+                byte[] errBytes = rawErrorBody.size() > 0 ? rawErrorBody.toByteArray() : (replyBody != null ? replyBody : new byte[0]);
+                deliverUnaryReply(id, errStatus, errBytes);
+            }
+
+            private void deliverUnaryReply(String id, long status, byte[] body) {
+                try {
+                    ioWorkers.execute(() -> {
+                        if (handle.ended) return;
+                        try (PfdStreams.Payload packed = PfdStreams.pack(body, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
+                            if (!handle.finish(false)) return;
+                            if (!handle.current()) {
+                                notifyRequestError(cb, id, AlphaIpcContract.FAIL_NOT_READY, "Resident changed");
+                                return;
+                            }
+                            if (status >= 200 && status < 300) {
+                                if (refreshWidgets != null) refreshWidgets.accept(handle.session.epoch());
+                                if (clientId != null) {
+                                    AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                                        AlphaAgentBrokerService.this,
+                                        handle.viewOrigin(),
+                                        body,
+                                        clientId,
+                                        brokerTurn.browserReviewer(),
+                                        turnPrompt
+                                    );
+                                }
+                                brokerTurn.onTurnComplete(handle.channel, status, body, handle::actionCurrent);
+                            }
+                            cb.onResponse(id, (int) status, packed.inlineBody(), packed.bodyFd());
+                        } catch (IOException failed) {
+                            String code = failed instanceof PfdStreams.PayloadTooLargeException
+                                ? AlphaIpcContract.FAIL_TOO_LARGE : AlphaIpcContract.FAIL_BROKEN;
+                            if (handle.finish(false)) notifyRequestError(cb, id, code, failed.getMessage());
+                        } catch (RemoteException dead) {
+                            handle.finish(false);
+                        }
+                    });
+                } catch (RejectedExecutionException shuttingDown) {
+                    if (handle.finish(false)) notifyRequestError(cb, id, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down");
+                }
+            }
+        };
     }
 
     private AgentChannel.Listener requestListener(ActiveHandle handle, IAlphaRequestCallback cb, String clientId,
@@ -1422,36 +1651,6 @@ public final class AlphaAgentBrokerService extends Service {
             }
         }
         return obj.toString();
-    }
-
-    private static String recoveryReviewJson(AgentService.Review review) {
-        JSONObject out = new JSONObject();
-        try {
-            if (review == null) {
-                out.put("kind", "unavailable");
-            } else {
-                out.put("kind", "reviewable")
-                    .put("reviewToken", review.token())
-                    .put("retainedCount", review.retainedCount());
-            }
-        } catch (JSONException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-        return out.toString();
-    }
-
-    private static String recoveryArchiveJson(int archived) {
-        JSONObject out = new JSONObject();
-        try {
-            if (archived < 0) {
-                out.put("kind", "unavailable");
-            } else {
-                out.put("kind", "archived").put("archivedCount", archived);
-            }
-        } catch (JSONException impossible) {
-            throw new IllegalStateException(impossible);
-        }
-        return out.toString();
     }
 
     private static String outcomeKindWire(Outcome outcome) {

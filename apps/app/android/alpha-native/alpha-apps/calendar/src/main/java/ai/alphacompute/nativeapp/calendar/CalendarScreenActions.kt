@@ -97,7 +97,7 @@ internal fun CalendarStore.calendarScreenSurface(
                 confirm { rendered -> rendered.state.draft === expected && step in rendered.visibleDraftControls }
             }
         }
-        val allDay = CalendarDraftControl.AllDay.takeIf { it in frame.visibleDraftControls }?.let { control ->
+        val allDay = CalendarDraftControl.AllDay.takeIf { !draft.timingLocked && it in frame.visibleDraftControls }?.let { control ->
             ScreenControl.Button(control.label) {
                 if (uiState.value !== state || !setDraftAllDay(draft.visit, !draft.isAllDay)) return@Button false
                 val expected = uiState.value.draft ?: return@Button null

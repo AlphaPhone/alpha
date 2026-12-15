@@ -4,6 +4,8 @@ import { ConversationRecord, TurnController, createRuntimeJsonClient, defineRout
 import { describe, expect, it } from "@effect/vitest"
 import { CleanupReceipt } from "@elizaos/plugin-notes-client"
 import { verifyWorkerArtifact } from "@elizaos/plugin-workflow-worker"
+import { noticeOwnerOf } from "@elizaos/os-bridges"
+import { workflowApprovalNoticeIdentity, workflowApprovalProposalId, workflowSha } from "@elizaos/plugin-workflow-client"
 import { type RecordedRequest, type Reply, consentToSlack, packagedWorkflowWorker, said, slackNetwork, startSlackProvider } from "@repo/eliza-harness"
 import {
   calendarEdits, configurationExit, coreActions, driveChanges, entryCarried, gmailChanges, googleAdmitted, launchViews, loadList, packedPlugins, productPluginName, proposalsAdmitted, refusedActions,
@@ -155,6 +157,7 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "POST", path: "/api/alpha-control/interrupt", stream: false, maxBodyBytes: 2048 },
       { method: "POST", path: "/api/alpha-control/named", stream: false, maxBodyBytes: 32768 },
       { method: "POST", path: "/api/alpha-runtime/drive-review", stream: false, maxBodyBytes: 1024 },
+      { method: "POST", path: "/api/alpha-runtime/workflow-notice", stream: false, maxBodyBytes: 2048 },
       { method: "POST", path: "/api/client-devices/upgrade", stream: false, maxBodyBytes: 1024 },
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
@@ -169,6 +172,10 @@ describe("Build the pack only from the pinned eliza", () => {
     expect(listed().some(({ path }) => path === upgrade.target)).toBe(false)
     expect([gate.admit(upgrade).tag, nativeGate.admit(upgrade).tag,
       nativeGate.admit({ ...upgrade, body: encoder.encode(JSON.stringify({ padding: "x".repeat(1025 - emptyBody) })) }).tag])
+      .toEqual(["RouteRefused", "Admitted", "TooLarge"])
+    const workflowNotice = { ...namedControl, target: "/api/alpha-runtime/workflow-notice" }
+    expect([gate.admit(workflowNotice).tag, nativeGate.admit(workflowNotice).tag,
+      nativeGate.admit({ ...workflowNotice, body: encoder.encode(JSON.stringify({ padding: "x".repeat(2049 - emptyBody) })) }).tag])
       .toEqual(["RouteRefused", "Admitted", "TooLarge"])
     const driveReview = { ...namedControl, target: "/api/alpha-runtime/drive-review" }
     expect([gate.admit(driveReview).tag, nativeGate.admit(driveReview).tag,
@@ -239,6 +246,20 @@ describe("Run Alpha's agent on the phone", () => {
         const speech = try promise(() => call(agent, "GET", "/api/alpha-speech/scope"))
         try Effect.try(() => expect([scope.status, speech.status]).toEqual([200, 503]))
         const identity = try Schema.decodeUnknownEffect(Schema.fromJsonString(ResidentScope))(scope.body)
+        // spec/agent/index.md, "Only the signed-in native launch can derive a workflow approval notice identity"
+        const request = { workflowId: "workflow", versionId: "version", runId: "run", nodeId: "ask", iteration: 4, epoch: identity.epoch }
+        const notice = (body: unknown) => call(agent, "POST", "/api/alpha-runtime/workflow-notice", body)
+        const response = try promise(() => notice(request))
+        const wrong = try promise(() => notice({ ...request, epoch: identity.epoch + 1 }))
+        const injected = try promise(() => notice({ ...request, ownerId: "someone" }))
+        try Effect.try(() => expect([response.status, wrong.status, injected.status]).toEqual([signedIn ? 200 : 403, 403, 400]))
+        const owner = noticeOwnerOf(identity, identity.agentId)
+        if (signedIn && owner !== null) {
+          const scopeKey = try workflowSha(["alpha-phone/workflow-notices", owner.origin, owner.ownerId, owner.agentId])
+          const receipt = try workflowApprovalNoticeIdentity({ ...owner, scope: scopeKey, workflowId: request.workflowId,
+            versionId: request.versionId, runId: request.runId }, workflowApprovalProposalId(request))
+          try Effect.try(() => expect(answerOf(response.status, response.body).body).toEqual({ scope: scopeKey, ...receipt }))
+        }
         try Effect.try(() => expect([identity.userId, identity.organizationId]).toEqual(signedIn
           ? [run.key.accountId, run.key.organizationId] : ["local", "device"]))
       })
@@ -730,7 +751,7 @@ describe("Give the plugins the phone's device services, and say plainly which it
 })
 
 it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agent/index.md, "Inbox reads today's incoming mail or important reply candidates through the connected account")`, () => scoped(effect {
-  const zone = "America/New_York"
+  const zone = new Date().getUTCHours() < 12 ? "Asia/Tokyo" : "America/New_York"
   const broker = try acquireRelease(promise(() => startInboxBroker(zone)), (started) => promise(() => started.stop()))
   const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
   const state = try Effect.try(() => run.place("inbox-asks"))

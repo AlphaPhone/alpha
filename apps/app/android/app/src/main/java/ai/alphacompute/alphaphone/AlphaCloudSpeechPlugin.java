@@ -358,6 +358,13 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   retireSpeechAuthority();
  }
 
+ // spec/app/voice/index.md, "Cloud's plan and rate limits are recorded on the route"
+ @Override protected JSObject limitData(int status, String retryAfter, String body) {
+  if (status != 429) return null;
+  long wait = AlphaUnifiedVoiceBridge.parseRetryAfterMs(retryAfter);
+  return wait > 0 ? new JSObject().put("retryAfterMs", (int) wait) : null;
+ }
+
  @Override protected String diagnosticFormat() { return "alpha-cloud-stream-timing-v1"; }
 
  void onOverlayResume() { handleOnResume(); }

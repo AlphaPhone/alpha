@@ -43,8 +43,7 @@ const accountConnecting = started(effect {
 export const accountResident = together(
   accountClock,
   residentMachine,
-  Layer.provideMerge(sessionMachine, together(accountShelfLive, signInMachine)),
-  providerMachine,
+  Layer.provideMerge(sessionMachine, together(accountShelfLive, signInMachine, providerMachine)),
   bindingMachine,
   planMachine,
   googleMachine,

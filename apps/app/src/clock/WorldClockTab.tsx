@@ -25,6 +25,7 @@ export interface WorldClockTabProps {
 const noCities: ReadonlyArray<number> = [];
 const secondOf = (now: number) => Math.floor(now / 1000) * 1000;
 const dayTone = { day: "bg-warn/15 text-warn", night: "bg-info/15 text-info" } as const;
+const openCityPicker = { type: "openSheet", sheet: { tag: "AddCity" } } as const;
 const closeAddCity = { type: "closeSheet" } as const;
 const cityMenuLayer = "clock-city-options";
 const worldLayer = "clock-world";
@@ -38,6 +39,10 @@ function visibleWorld(doc: Document) {
   return screen?.layer === undefined ? screen?.root?.querySelector(`[data-alpha-thin-layer='${worldLayer}']`) : undefined;
 }
 
+type CityPickerOpening = {
+  accepted?: ClockView;
+  mounted?: { readonly sheet: HTMLDivElement; readonly visit: number };
+};
 type CityResult = { readonly cityId: number; readonly index: number };
 type CityResultPress = {
   readonly button: HTMLButtonElement;
@@ -73,13 +78,14 @@ function readingsIn(zones: Iterable<string>, minuteNow: number, hour24: boolean,
 }
 
 /** The Add city sheet: its search and the cities that match, each with its time now; a key typed redraws only this, and it unmounts on close so the search starts empty. */
-function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, returnWorld }: WorldClockTabProps & {
+function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, returnWorld, openingRef }: WorldClockTabProps & {
   readonly cities: ReadonlyArray<number>;
   readonly minuteNow: number;
   readonly hour24: boolean;
   readonly hostZone: string;
   readonly hostRef: HostClockReference | undefined;
   readonly returnWorld: RefObject<HTMLElement | null>;
+  readonly openingRef: RefObject<CityPickerOpening | undefined>;
 }) {
   const world = useWorld(runtime);
   const view = useClockView(runtime);
@@ -95,6 +101,13 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   const closeReady = query === asked && view.state?.tab === "World" && view.state.sheet.tag === "AddCity" && view.can(closeAddCity);
   const guardedCloseRef = useRef<((current: ClockView) => boolean) | undefined>(undefined);
+  const bindSheet = (sheet: HTMLDivElement | null) => {
+    sheetRef.current = sheet;
+    const opening = openingRef.current;
+    if (!sheet || !opening || opening.mounted) return;
+    const visit = layerVisit(sheet);
+    if (visit !== undefined) opening.mounted = { sheet, visit };
+  };
   const closePicker = (button?: HTMLButtonElement) => {
     const receipt = !standalone && closeReady && button !== undefined ? captureClose(button) : undefined;
     const current = guardedCloseRef.current ?? receipt?.current;
@@ -204,7 +217,7 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
   };
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : closePicker(closeRef.current ?? undefined))}>
-      <SheetContent ref={sheetRef} data-alpha-clock-sheet="" title="Add city" closeLabel="Close add city" data-alpha-thin-layer="clock-add-city" withAskAlpha
+      <SheetContent ref={bindSheet} data-alpha-clock-sheet="" title="Add city" closeLabel="Close add city" data-alpha-thin-layer="clock-add-city" withAskAlpha
         onOpenAutoFocus={(event) => {
           const search = searchRef.current;
           if (!search) return;
@@ -215,7 +228,8 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, ret
           "data-alpha-thin-control": standalone && closeReady ? "clock-world" : undefined,
           "data-screen-press-receipt": standalone ? undefined : "" }}>
         <div className="flex flex-col gap-3 py-1">
-          <SearchField ref={searchRef} aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query} onValueChange={setQuery}
+          <SearchField ref={searchRef} aria-label="Search cities" placeholder="Search cities" data-alpha-thin-control="" value={query}
+            onValueChange={(value) => { openingRef.current = undefined; setQuery(value); }}
             clearButtonProps={query !== "" && query === asked
               ? { ref: bindClear, "data-alpha-thin-control": "clock-add-city", "data-consequence": "none" } : undefined} />
           {matches.length === 0 ? (
@@ -436,9 +450,11 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
 export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const world = useWorld(runtime);
   const view = useClockView(runtime);
+  const standalone = use(StandaloneView) === "Clock";
   const meta = useClockMeta(runtime);
   const minuteNow = useClockMinute(runtime);
   const worldRef = useRef<HTMLElement>(null);
+  const openingRef = useRef<CityPickerOpening | undefined>(undefined);
 
   const hostZone = localTimeZone();
   const cities = world.state?.cities ?? noCities;
@@ -448,14 +464,48 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   );
 
   const pickerOpen = view.state?.sheet.tag === "AddCity";
-  const canOpenAddCity = view.can({ type: "openSheet", sheet: { tag: "AddCity" } });
+  const canOpenAddCity = view.can(openCityPicker);
+  const source = useMemo(() => ({ clock: view.state, cities }), [view.state, cities]);
   const pinnedReadings = useMemo(
     () => readingsIn(cities.flatMap((cityId) => cityById(cityId)?.timeZone ?? []), minuteNow, meta.hour24, hostZone, hostRef),
     [cities, minuteNow, meta.hour24, hostZone, hostRef],
   );
 
+  let prepared: (() => void) | undefined;
+  const bindAddCity = (button: HTMLButtonElement | null) => {
+    if (!standalone || !button) return;
+    return thinScreenDestination(button, () => {
+      const pane = worldRef.current;
+      const tabs = worldAnchor(pane);
+      const { clock } = source;
+      if (!pane || !tabs || clock?.tab !== "World" || clock.sheet.tag !== "NoSheet" || clock.ringingAlarm || clock.ringingTimer) return undefined;
+      const readClock = () => runtime.runSync(Effect.flatMap(ClockViewMachine, (machine) => machine.get()));
+      const sameWorld = () => worldRef.current === pane && worldAnchor(pane) === tabs && pane.contains(button)
+        && sameCities(runtime.runSync(Effect.flatMap(WorldMachine, (machine) => machine.get())).cities, source.cities);
+      const current = (live: ClockView) => live === clock && sameWorld() && !button.disabled && screenFullyVisible(button);
+      if (!current(readClock())) return undefined;
+      const opening: CityPickerOpening = {};
+      prepared = () => {
+        openingRef.current = opening;
+        void runtime.runPromiseExit(Effect.flatMap(ClockViewMachine, (machine) => machine.send(openCityPicker, current))).then((result) => {
+          if (Exit.isSuccess(result)) opening.accepted = result.value;
+        });
+      };
+      return (sheet) => {
+        if (openingRef.current !== opening || opening.accepted !== readClock() || opening.mounted?.sheet !== sheet
+          || layerVisit(sheet) !== opening.mounted.visit || !sameWorld() || !screenFullyVisible(sheet)) return false;
+        const search = sheet.querySelector<HTMLInputElement>("input[type='search'][aria-label='Search cities']");
+        return search?.value === "" && screenFullyVisible(search) && sheet.querySelector("[data-alpha-clock-city-catalog]") !== null
+          && sheet.querySelector("button[aria-label='Close add city'][data-alpha-thin-control='clock-world']") !== null;
+      };
+    }, source, "layout");
+  };
   const openAddCity = () => {
-    if (canOpenAddCity) void view.send({ type: "openSheet", sheet: { tag: "AddCity" } });
+    const press = prepared;
+    prepared = undefined;
+    openingRef.current = undefined;
+    if (press) press();
+    else if (canOpenAddCity) void view.send(openCityPicker);
   };
 
   return (
@@ -465,6 +515,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
       {cities.length > 0 ? (
         <div className="flex justify-end">
           <Button
+            ref={bindAddCity}
             size="sm"
             className="min-h-11 rounded-full px-4"
             aria-label="Add city"
@@ -480,7 +531,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
 
       {cities.length === 0 ? (
         <EmptyState icon={<Globe aria-hidden />} title="No cities" data-alpha-clock-no-cities="">
-          <Button className="rounded-full px-5" data-alpha-thin-control="clock-add-city" disabled={!canOpenAddCity} onClick={openAddCity}>
+          <Button ref={bindAddCity} className="rounded-full px-5" data-alpha-thin-control="clock-add-city" disabled={!canOpenAddCity} onClick={openAddCity}>
             <Plus aria-hidden className="size-4.5" />
             Add city
           </Button>
@@ -533,7 +584,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
 
       {pickerOpen && (
         <CityPicker runtime={runtime} cities={cities} minuteNow={minuteNow} hour24={meta.hour24} hostZone={hostZone} hostRef={hostRef}
-          returnWorld={worldRef} />
+          returnWorld={worldRef} openingRef={openingRef} />
       )}
     </section>
   );

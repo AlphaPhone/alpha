@@ -3,9 +3,11 @@ import { telegramMediaMaxBytes, type TelegramChat, type TelegramMediaData, type 
 import { Effect } from "effect";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { mounts } from "../src/areas.ts";
-import { screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
+import assistant from "../src/assistant/index.tsx";
+import { screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
@@ -241,7 +243,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
       const url = new URL(request.url);
       if (url.pathname === "/api/telegram/account/resolve") lookups.push(url.searchParams.get("name") ?? "");
       return agent(request);
-    } }), only("home", "view:Telegram"), world);
+    } }), only("home", "assistant", "view:Telegram"), world);
     const person = () => document.querySelector<HTMLInputElement>("#telegram-person");
     await enterTelegram(alpha);
     await vi.waitFor(() => expect(shownText()).toContain("No chats"));
@@ -265,6 +267,32 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await fill("Username or phone number", "@newer");
     expect(finderActions(offered)).toEqual(["ControlNotRun", "ControlNotRun"]);
     expect(finderActions(screenShown("telegram", 3, false, true, false))).toEqual(["ControlRunsNow", "ControlRunsNow"]);
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    const asking = assistant.runtime(alpha);
+    await until(alpha, asking, Conversation, ({ context, observing }) => observing && context.showing.tag === "App" && context.showing.view === "Telegram");
+    const readConversation = Conversation.use((machine) => machine.get());
+    const fillPerson = async (value: string, interrupt?: () => Promise<void>) => {
+      const { context, observing } = await asking.runPromise(readConversation);
+      const label = "Username or phone number";
+      const words = `Fill ${label} with ${value}`;
+      const visit = screenVisit(screenShown("telegram", context.revision, context.sensitive, observing, false, words), words);
+      const perform = () => asking.runPromise(screenAction({ type: "screen_fill", label, value }, () => Promise.resolve(true), false, visit));
+      let receipt: ReturnType<typeof perform> | undefined;
+      await drawn(() => { receipt = perform(); });
+      await vi.waitFor(() => expect(person()?.value).toBe(value));
+      await interrupt?.();
+      await later(alpha, 150);
+      return receipt;
+    };
+    expect(await fillPerson("@sample")).toEqual({ kind: "applied" });
+    expect(await fillPerson("@corrected", async () => {
+      await fill("Username or phone number", "@owner");
+      await fill("Username or phone number", "@corrected");
+    })).toBeUndefined();
+    expect(person()?.value).toBe("@corrected");
+    expect(JSON.stringify(screenShown("telegram", 3, false, true, false)?.description)).not.toMatch(/@sample|@owner|@corrected|"Open"/);
+    expect(lookups).toEqual([]);
 
     await pressOnTop("Close new chat");
     await vi.waitFor(() => {
@@ -718,6 +746,38 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
       replyTo: 10,
     });
     await vi.waitFor(() => expect(shownText()).toContain("Updated layout shot"));
+
+    const grant = Promise.withResolvers<{ getTracks: () => { stop: () => void }[] }>();
+    const microphone = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    const tracks = [{ stop: vi.fn() }, { stop: vi.fn() }];
+    const activeTrack = { stop: vi.fn() };
+    const start = vi.fn();
+    const getUserMedia = vi.fn().mockReturnValueOnce(grant.promise).mockResolvedValue({ getTracks: () => [activeTrack] });
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+    vi.stubGlobal("MediaRecorder", class extends EventTarget {
+      static isTypeSupported = () => true;
+      start = start;
+      stop() { this.dispatchEvent(new Event("stop")); }
+    });
+    try {
+      await press("Attach media");
+      await pressOnTop("Voice note");
+      await pressOnTop("Close attachments");
+      await press("Attach media");
+      await drawn(() => grant.resolve({ getTracks: () => [...tracks] }));
+      for (const track of tracks) expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+      await pressOnTop("Voice note");
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      expect(activeTrack.stop).not.toHaveBeenCalled();
+      await pressOnTop("Close attachments");
+      expect(activeTrack.stop).toHaveBeenCalledTimes(1);
+      expect(world.telegram.sentMedia).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      if (microphone) Object.defineProperty(navigator, "mediaDevices", microphone);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
 
     await press("Attach media");
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());

@@ -58,6 +58,25 @@ public class AlphaOverlayEightPolishFixesTest {
         ShadowLooper.shadowMainLooper().runToEndOfTasks();
     }
 
+    private static void focusExpandedSheet(AlphaFloatingOverlayController controller) {
+        // Robolectric does not focus overlay windows. Deliver Android's initial focus
+        // before draining the queue past the deadline for an invisible sheet.
+        for (int frame = 0; frame < 60; frame++) {
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+            var pending = controller.debugSheetWindowRoot();
+            if (pending != null && pending.isAttachedToWindow()) break;
+        }
+        assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+        var sheet = controller.debugSheetWindowRoot();
+        assertNotNull(sheet);
+        assertTrue(sheet.isAttachedToWindow());
+        Object root = org.robolectric.util.ReflectionHelpers.callInstanceMethod(sheet, "getViewRootImpl");
+        org.robolectric.shadows.ShadowViewRootImpl window = org.robolectric.shadow.api.Shadow.extract(root);
+        window.callWindowFocusChanged(true);
+        settleMainLooper();
+        assertTrue(sheet.hasWindowFocus());
+    }
+
     private void runWithExpandedSheet(Consumer<AlphaFloatingOverlayController> scenario) {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);
@@ -71,7 +90,7 @@ public class AlphaOverlayEightPolishFixesTest {
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             settleMainLooper();
             controller.expandFromAssist("launcher", "", false);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             scenario.accept(controller);
         } finally {
             controller.setImeBottomInsetForTest(0);
@@ -130,7 +149,7 @@ public class AlphaOverlayEightPolishFixesTest {
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
 
             controller.expandFromAssist("launcher", "", false);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             View expandBtn = controller.debugRootView().findViewById(R.id.alpha_overlay_expand);
             assertNotNull(expandBtn);
             expandBtn.performClick();
@@ -142,7 +161,7 @@ public class AlphaOverlayEightPolishFixesTest {
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
 
             controller.expandFromAssist("launcher", "", false);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             expandBtn.performClick();
             settleMainLooper();
             controller.onForegroundWindowChanged("com.android.systemui", "Recents", false, false);
@@ -547,7 +566,7 @@ public class AlphaOverlayEightPolishFixesTest {
             )));
             assertFalse(controller.collapseToPillForBackSync(400L));
             controller.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
-            settleMainLooper();
+            focusExpandedSheet(controller);
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
             assertFalse(controller.debugRootView().findViewById(R.id.alpha_overlay_input).isFocused());
         });

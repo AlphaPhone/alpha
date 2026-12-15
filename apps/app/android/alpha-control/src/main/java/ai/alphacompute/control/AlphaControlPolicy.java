@@ -45,6 +45,8 @@ public final class AlphaControlPolicy {
 
     /** Activity substring markers blocked inside packages such as Play Store and GMS. */
     public static final Map<String, List<String>> BLOCKED_ACTIVITY_SUBSTRINGS;
+    public static final String FILES_PACKAGE = "ai.alphacompute.native.files";
+    static final String FILES_ACTIVITY = "ai.alphacompute.nativeapp.files.FilesActivity";
 
     /** Allowlisted keycode names mapped to Android KeyEvent constants. */
     public static final Map<String, Integer> ALLOWLISTED_KEY_CODES;
@@ -107,6 +109,7 @@ public final class AlphaControlPolicy {
         BLOCKED_PACKAGES = Collections.unmodifiableSet(blocked);
 
         Map<String, List<String>> activities = new HashMap<>();
+        activities.put(FILES_PACKAGE, List.of("DriveActivity"));
         activities.put("com.android.vending", List.of("PurchaseActivity", "BillingActivity", "FinskyBilling", "AuthActivity", "VerifyApps"));
         activities.put("com.google.android.gms", List.of("Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"));
         BLOCKED_ACTIVITY_SUBSTRINGS = Collections.unmodifiableMap(activities);
@@ -257,6 +260,20 @@ public final class AlphaControlPolicy {
             if (activity.contains(marker.toLowerCase(Locale.ROOT))) return true;
         }
         return false;
+    }
+
+    /** An activity-specific exclusion cannot be checked from a package or widget alone. */
+    public static boolean isBlockedObservation(String packageName, String activityName) {
+        if (isBlockedTarget(packageName, activityName)) return true;
+        String pkg = packageName.trim();
+        if (FILES_PACKAGE.equals(pkg)) return !FILES_ACTIVITY.equals(activityName);
+        return BLOCKED_ACTIVITY_SUBSTRINGS.containsKey(pkg)
+            && (activityName == null || activityName.isBlank() || activityName.trim().startsWith("android."));
+    }
+
+    /** A known activity is part of the original source even when Android reuses the window ID. */
+    public static boolean matchesObservedActivity(String expected, String actual) {
+        return expected == null || expected.isBlank() || expected.equals(actual);
     }
 
     public static boolean isEmergencySurface(String packageName, String activityName) {

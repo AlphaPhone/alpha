@@ -433,7 +433,8 @@ object WorkflowsJsonCodec {
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: id
         val active = obj.bool("active") ?: return null
-        val removed = obj.bool("removed") ?: false
+        val removed = if ("removed" in obj.entries) obj.bool("removed") ?: return null else false
+        if (removed && obj.str("triggerCleanup") !in setOf("pending", "complete")) return null
         val steps = obj.arr("steps").mapNotNull { elem ->
             val label = (elem as? WJson.Obj)?.str("label")?.takeIf { it.isNotBlank() }
                 ?: (elem as? WJson.Str)?.value?.takeIf { it.isNotBlank() }

@@ -222,7 +222,101 @@ resident launch, and opens the exact workflow, run and version only after
 the agent confirms the notice still names a pending approval. Android takes
 the tap after the review opens. The tap sends no decision.
 
+Core verifies the caller is the sole signed package for its caller ID,
+either standalone Workflows or native Workflows for the current Android user. Only that app in a
+focused visit on the unlocked phone can request, read or settle an
+approval notice. The generic plugin bridge grants none of these
+operations. Core checks that focus and the resident epoch again when
+posting or returning a tap. A notice names the local agent origin, the
+organization and user together as ownerId, and the agentId. The scope is
+the digest of that identity in the workflow notice namespace.
+
+The shade opens the signed Workflows activity with an opaque token.
+Core keeps the route and delivery receipt. A change of account takes the
+old notices down. A still pending approval may return quietly only after
+the original owner returns and the agent confirms it again. Its old
+token cannot open the replacement. Another review, sheet or draft
+stays in place until the Workflows list can handle a pending tap.
+
+Native Workflows and standalone Workflows share one receipt. Native
+Workflows offers only waiting workflow approvals, never other agent
+proposals. Core derives the notice identity through the signed-in
+resident. A tap returns only the token, run, workflow and version.
+Before offering a notice or opening a review, Workflows reads the current
+workflow, then the exact running execution, then its pending approvals.
+Removal, completion or cancellation ends the request. A new offer or
+quiet return requires the same definition version. A tap names the
+execution's own version even after an edit. Only the same node, iteration,
+request digest and unexpired deadline can open the review. An unreadable
+request or missing deadline cannot spend a tap. The
+focused review can settle it. When the agent confirms the request
+ended, Workflows dismisses the obsolete notice and tells the owner.
+
 ```quint
+type NoticeSession = { origin: str, ownerId: str, agentId: str, scope: str, epoch: int }
+
+pure val activeNoticeVisit: NoticeSession = {
+  origin: "agent:local", ownerId: "owner", agentId: "agent", scope: "scope", epoch: 1,
+}
+pure val visitValues = Set(
+  activeNoticeVisit,
+  { ...activeNoticeVisit, origin: "remote" },
+  { ...activeNoticeVisit, ownerId: "replacement" },
+  { ...activeNoticeVisit, agentId: "" },
+  { ...activeNoticeVisit, scope: "" },
+  { ...activeNoticeVisit, epoch: 0 },
+  { ...activeNoticeVisit, epoch: 2 },
+)
+pure val askedValues = visitValues
+pure val observedValues = visitValues
+pure val callerValues = Set("ai.alphacompute.workflows", "ai.alphacompute.native.workflows", "ai.alphacompute.native.notes", "")
+
+pure def sameNoticeVisit(asked: NoticeSession, observed: NoticeSession): bool =
+  asked.origin == "agent:local" and asked.ownerId != "" and asked.agentId != "" and
+    asked.scope != "" and asked.epoch > 0 and asked == observed
+
+pure def splitNoticeAdmitted(caller: str, signedAlone: bool, sameUser: bool, focused: bool,
+    unlocked: bool, asked: NoticeSession, observed: NoticeSession): bool =
+  (caller == "ai.alphacompute.workflows" or caller == "ai.alphacompute.native.workflows") and signedAlone and sameUser and focused and unlocked and
+    sameNoticeVisit(asked, observed)
+
+pure def lawSplitNoticesNeedTheCurrentUnlockedOwner(caller: str, signedAlone: bool, sameUser: bool, focused: bool,
+    unlocked: bool, asked: NoticeSession, observed: NoticeSession): bool =
+  splitNoticeAdmitted(caller, signedAlone, sameUser, focused, unlocked, asked, observed) implies
+    ((caller == "ai.alphacompute.workflows" or caller == "ai.alphacompute.native.workflows") and signedAlone and sameUser and focused and unlocked and
+      observed.epoch == asked.epoch and observed.ownerId == asked.ownerId and observed.agentId == asked.agentId and
+      observed.scope == asked.scope and observed.origin == "agent:local")
+
+pure def lawSplitNoticesRemainAvailableToTheVerifiedVisit(visit: NoticeSession): bool =
+  sameNoticeVisit(visit, visit) implies
+    (splitNoticeAdmitted("ai.alphacompute.workflows", true, true, true, true, visit, visit) and
+      splitNoticeAdmitted("ai.alphacompute.native.workflows", true, true, true, true, visit, visit))
+
+type NoticeRequest = {
+  workflowId: str, versionId: str, runId: str, nodeId: str, iteration: int, requestDigest: str, expiresAt: int,
+}
+pure val listedRequest: NoticeRequest = {
+  workflowId: "workflow", versionId: "version", runId: "run", nodeId: "approval", iteration: 0,
+  requestDigest: "request", expiresAt: 5,
+}
+pure val listedValues = Set(listedRequest, { ...listedRequest, expiresAt: 1 })
+pure val reloadedValues = listedValues.union(Set(
+  { ...listedRequest, requestDigest: "changed" }, { ...listedRequest, iteration: 1 },
+  { ...listedRequest, versionId: "new" }, { ...listedRequest, nodeId: "replacement" },
+))
+
+pure def nativeApprovalReview(listed: NoticeRequest, reloaded: NoticeRequest, now: int,
+    sameVisit: bool, exactReceipt: bool, clearList: bool, liveRun: bool): bool =
+  sameVisit and exactReceipt and clearList and liveRun and listed == reloaded and now < reloaded.expiresAt
+
+pure def lawNoStaleTapCanOpenAReview(listed: NoticeRequest, reloaded: NoticeRequest, now: int,
+    sameVisit: bool, exactReceipt: bool, clearList: bool, liveRun: bool): bool =
+  nativeApprovalReview(listed, reloaded, now, sameVisit, exactReceipt, clearList, liveRun) implies
+    (sameVisit and exactReceipt and clearList and liveRun and listed.requestDigest == reloaded.requestDigest and
+      listed.expiresAt == reloaded.expiresAt and listed.expiresAt > now and
+      listed.workflowId == reloaded.workflowId and listed.versionId == reloaded.versionId and
+      listed.runId == reloaded.runId and listed.nodeId == reloaded.nodeId and listed.iteration == reloaded.iteration)
+
 pure def canNoticeOpened(a: Approvals, runId: int, digest: int): bool =
   runId >= 1 and digest >= 1 and a.owner >= 1 and a.check.status != R::Loading
 
@@ -318,7 +412,37 @@ pure def restart(a: Approvals): Approvals = {
 
 ### When another owner signs in, the previous owner's approval and its notice are gone
 
+On a split phone Core checks the saved notices at startup even when
+Workflows stays closed. A new sign-in ends the last visit. Renewing a
+live key or restarting during that visit leaves its pending work intact.
+An earlier build's route without a saved visit can stay only for the
+same signed-in account. Opening still needs the exact agent and receipt.
+If retirement or its record fails, the phone retries before it accepts
+new notice work. It suspends a visible approval for a later fresh check
+and removes the earlier step text. Neither action answers the approval.
+A delayed sign-out asks Core to read the current owner again. Only the
+expiry of the current sign-in can force that same visit to retire. An
+expiry from an earlier visit leaves the current notice alone.
+
 ```quint
+pure def keepWorkflowPresentation(previous: int, activeOwner: int, savedVisit: int, signedVisit: int, ended: bool): bool =
+  not(ended) and activeOwner > 0 and previous == activeOwner and signedVisit > 0 and
+    (savedVisit == 0 or savedVisit == signedVisit)
+
+pure def lawWorkflowRestartDropsAnEarlierVisit(previous: int, activeOwner: int, savedVisit: int, signedVisit: int, ended: bool): bool =
+  (ended or previous != activeOwner or (savedVisit > 0 and savedVisit != signedVisit)) implies
+    not(keepWorkflowPresentation(previous, activeOwner, savedVisit, signedVisit, ended))
+
+pure def lawWorkflowRestartKeepsTheCurrentVisit(activeOwner: int, signedVisit: int): bool =
+  activeOwner > 0 and signedVisit > 0 implies keepWorkflowPresentation(activeOwner, activeOwner, signedVisit, signedVisit, false)
+
+pure def expiredWorkflowVisit(signedVisit: int, expiredVisit: int): bool =
+  signedVisit > 0 and signedVisit == expiredVisit
+
+pure def lawEarlierExpiryKeepsANewerWorkflowVisit(activeOwner: int, signedVisit: int, expiredVisit: int): bool =
+  activeOwner > 0 and signedVisit > 0 and expiredVisit != signedVisit implies
+    keepWorkflowPresentation(activeOwner, activeOwner, signedVisit, signedVisit, expiredWorkflowVisit(signedVisit, expiredVisit))
+
 pure def canOwnerChanged(a: Approvals, owner: int): bool = owner != a.owner and owner >= 0
 
 pure def ownerChanged(a: Approvals, owner: int): Moved =

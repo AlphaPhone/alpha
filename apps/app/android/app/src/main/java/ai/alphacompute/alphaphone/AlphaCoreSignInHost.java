@@ -169,10 +169,16 @@ public final class AlphaCoreSignInHost {
         }
         PluginCall call = new PluginCall(null, "ElizaSignIn", "core-signin-" + UUID.randomUUID(), methodName, data) {
             @Override public void resolve(JSObject result) {
+                if ("signOut".equals(methodName)) {
+                    AlphaHeadlessPhoneStatus.clearAccountContact(appContext);
+                }
                 resolve.accept(result == null ? new JSONObject() : result);
             }
 
             @Override public void resolve() {
+                if ("signOut".equals(methodName)) {
+                    AlphaHeadlessPhoneStatus.clearAccountContact(appContext);
+                }
                 resolve.accept(new JSONObject());
             }
 

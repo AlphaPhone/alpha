@@ -1,0 +1,52 @@
+// spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/provider.md, "Story: Choose Cloud or my key"
+import { plugin } from "./capacitor.ts"
+import { registered } from "./device.vibe"
+
+type Kind = "TextKey" | "VoiceKey"
+
+export type ProviderRequest =
+  | { readonly action: "use", readonly ticket: number, readonly expected: number, readonly kind: Kind, readonly mode?: "OwnKey" }
+  | { readonly action: "select", readonly ticket: number, readonly expected: number, readonly mode: "OwnKey" | "CloudAi" }
+  | { readonly action: "remove", readonly ticket: number, readonly expected: number, readonly kind: Kind }
+
+interface ProviderKeys {
+  status(input: { readonly ticket: number }): Promise<unknown>
+  check(input: { readonly ticket: number, readonly expected: number, readonly kind: Kind, readonly key: string }): Promise<unknown>
+  drop(input: { readonly ticket: number }): Promise<void>
+  apply(input: ProviderRequest): Promise<unknown>
+}
+
+const name = "AlphaProviderKeys"
+const report = Schema.Struct({
+  mode: Schema.Literals(["Undecided", "OwnKey", "CloudAi"]),
+  text: Schema.Boolean,
+  voice: Schema.Boolean,
+  otherText: Schema.optional(Schema.Boolean),
+  otherVoice: Schema.optional(Schema.Boolean),
+  revision: Schema.Int,
+  ticket: Schema.Int,
+})
+
+export function providerKeys(): ProviderKeys | undefined {
+  return registered(name) ? plugin<ProviderKeys>(name) : undefined
+}
+
+export effect function readKeys(request: ProviderRequest | number): (typeof report.Type | undefined)!! {
+  const native = providerKeys()
+  if (!native) return undefined
+  const raw = timeout(tryPromise(() => typeof request === "number" ? native.status({ ticket: request }) : native.apply(request)), "10 seconds") catch () => undefined
+  const result = Option.getOrUndefined(Schema.decodeUnknownOption(report)(raw))
+  if (!result || result.revision < 1 || result.mode === "OwnKey" && !result.text) return undefined
+  if (result.otherText && result.text || result.otherVoice && result.voice) return undefined
+  if (typeof request === "number") return result.ticket === request ? result : undefined
+  if (result.ticket !== request.ticket || result.revision !== request.expected + 1) return undefined
+  if (request.action === "select") return result.mode === request.mode ? result : undefined
+  const saved = request.kind === "TextKey" ? result.text : result.voice
+  if (request.action === "remove") return saved ? undefined : result
+  return saved && (request.mode === undefined || request.mode === result.mode) ? result : undefined
+}
+
+export effect function dropKey(ticket: number): void!! {
+  const native = providerKeys()
+  if (native) try ignore(timeout(tryPromise(() => native.drop({ ticket })), "5 seconds"))
+}

@@ -415,8 +415,10 @@ answer a local question about visible controls. If Android requires a
 permission, Alpha shows the steps to grant it. A locked, private or
 outdated screen gives no further detail.
 If an action took effect before the reply was cut off, the owner sees
-that it took effect. If the outcome is uncertain, Alpha asks the owner
-to check the conversation and offers no immediate replay.
+that it took effect. If a press or fill was dispatched and its outcome is
+uncertain, Alpha asks the owner to check the app. An unconfirmed message
+asks the owner to check the conversation. Neither offers immediate replay.
+A screen read, proposal or approval alone never counts as dispatch.
 
 ```quint
 type Fix = NoFix | SignInFix | FundingFix | RetryFix

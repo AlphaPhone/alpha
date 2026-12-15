@@ -20,7 +20,7 @@ export type InboxMessageScreenProps = InboxMessageHeaderProps &
     /** The mounted reader retained while a message attachment is open. */
     readerRef?: Ref<HTMLDivElement>;
     /** Grounds this message's real Back button in its retained standalone list. */
-    thinBack?: RefCallback<HTMLButtonElement>;
+    thinBack?: { readonly to: "inbox-list" | "inbox-search"; readonly bind: RefCallback<HTMLButtonElement> };
     /** The body is being read from Gmail: placeholders stand in for it. */
     reading?: boolean;
     /** Why the body could not be read; shown in place of it. */
@@ -76,8 +76,8 @@ export function InboxMessageScreen({
       data-alpha-thin-layer={thinBack ? "inbox-message" : undefined}
       title={subject}
       titleControl={<span className="flex-1" />}
-      leading={<Button ref={thinBack} variant="ghost" size="icon" aria-label="Back to the list"
-        data-alpha-thin-control={thinBack ? "inbox-list" : undefined} onClick={onClose}><ChevronLeft /></Button>}
+      leading={<Button ref={thinBack?.bind} variant="ghost" size="icon" aria-label="Back to the list"
+        data-alpha-thin-control={thinBack?.to} onClick={onClose}><ChevronLeft /></Button>}
       actions={reading || fault ? null : <InboxMessageActions {...actions} compact />}
       className="motion-safe:animate-rise [&>header]:max-w-none [&_main>div]:gap-0 [&_main>div]:max-w-192"
     >

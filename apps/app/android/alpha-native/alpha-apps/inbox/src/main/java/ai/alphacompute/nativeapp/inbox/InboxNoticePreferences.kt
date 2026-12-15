@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 internal val GoogleMailAccount.supportsMailWatch: Boolean
-    get() = connected && "google.gmail.triage" in capabilities
+    get() = canRead
 
 internal data class MailWatch(
     val selected: Boolean,

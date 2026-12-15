@@ -41,7 +41,6 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -66,12 +65,6 @@ public final class AlphaHeadlessWidgetSync {
     private static final String CAPACITOR_CONFIG = "capacitor.config.json";
     private static final String CLOUD_ACCOUNTS_PATH = "/api/v1/eliza/google/accounts?side=owner";
     private static final String CLOUD_GMAIL_SEARCH_PATH = "/api/v1/eliza/google/gmail/search";
-    private static final Set<String> GMAIL_READ_CAPABILITIES = Set.of(
-        "google.gmail.triage",
-        "google.gmail.mailbox",
-        "google.gmail.manage",
-        "google.gmail.drafts"
-    );
     private static final int MAX_SLACK_ACCOUNTS = 5;
     private static final int UNREAD_LIMIT = 999;
     private static final long SYNC_INTERVAL_MS = 5L * 60L * 1000L;
@@ -873,10 +866,7 @@ public final class AlphaHeadlessWidgetSync {
         JSONArray caps = account.optJSONArray("grantedCapabilities");
         if (caps == null) return null;
         for (int i = 0; i < caps.length(); i++) {
-            String cap = caps.optString(i, "").trim();
-            if (GMAIL_READ_CAPABILITIES.contains(cap)) {
-                return grantId;
-            }
+            if ("google.gmail.triage".equals(caps.opt(i))) return grantId;
         }
         return null;
     }

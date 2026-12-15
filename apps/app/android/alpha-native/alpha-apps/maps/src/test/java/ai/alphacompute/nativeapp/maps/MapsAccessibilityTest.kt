@@ -4,6 +4,7 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
@@ -28,7 +29,9 @@ class MapsAccessibilityTest {
     private fun SemanticsNode.walk(): List<SemanticsNode> = listOf(this) + children.flatMap { it.walk() }
     private fun SemanticsNode.labels() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
 
-    private fun render(content: @Composable () -> Unit, check: (List<SemanticsNode>) -> Unit) {
+    private fun render(
+        content: @Composable () -> Unit, focused: Boolean = false, check: (List<SemanticsNode>) -> Unit,
+    ) {
         Robolectric.buildActivity(ComponentActivity::class.java).setup().use { controller ->
             val view = ComposeView(controller.get())
             controller.get().setContentView(view)
@@ -38,7 +41,54 @@ class MapsAccessibilityTest {
                 View.MeasureSpec.makeMeasureSpec(740, View.MeasureSpec.EXACTLY),
             )
             view.layout(0, 0, 360, 740)
+            if (focused) view.dispatchWindowFocusChanged(true)
             check((view.getChildAt(0) as ViewRootForTest).semanticsOwner.rootSemanticsNode.walk())
+        }
+    }
+
+    // spec/app/maps/credits.md, "The credits panel opens from the badge or the information button of a drawn surface"
+    @Test
+    fun creditsCloseButtonNamesItsActionWithoutTheAttribution() {
+        var closed = false
+        render({ CloseMapCredits(Modifier) { closed = true } }) { nodes ->
+            val button = nodes.single { it.config.getOrNull(SemanticsProperties.Role) == Role.Button }
+            assertEquals(listOf("Close map credits"), button.config[SemanticsProperties.ContentDescription])
+            assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+        }
+        assertTrue(closed)
+    }
+
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works"
+    @Test
+    fun refocusingReopensSearchAndOnlyAnAcceptedCategoryReleasesTheKeyboard() {
+        val placements = MapsPlacements {}
+        val pane = MapsSearchPane()
+        var opened = 0
+        var accepted = false
+        var attempts = 0
+        render({
+            Column {
+                FloatingSearchBar("", false, Color.White, {}, {}, {}, { _, _ -> }, placements) { opened++ }
+                MapsSearchSheet(MapsUiState(searchPane = pane), pane, placements, true, {}) {
+                    attempts++
+                    accepted
+                }
+            }
+        }, focused = true) { nodes ->
+            val field = nodes.single { it.config.contains(SemanticsActions.SetText) }
+            val focus = requireNotNull(field.config[SemanticsActions.RequestFocus].action)
+            val coffee = nodes.single { "Coffee" in it.labels() }
+            val press = requireNotNull(coffee.config[SemanticsActions.OnClick].action)
+            assertTrue(focus())
+            assertEquals(1, opened)
+            assertTrue(press())
+            focus()
+            assertEquals(1, opened)
+            accepted = true
+            assertTrue(press())
+            assertTrue(focus())
+            assertEquals(2, opened)
+            assertEquals(2, attempts)
         }
     }
 
@@ -78,6 +128,22 @@ class MapsAccessibilityTest {
             }
         }
         assertEquals(listOf(TravelMode.DRIVE), chosen)
+    }
+
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
+    @Test
+    fun aCloudWaitAnnouncesOnlyItsGenericNoticeInFront() {
+        val wait = MapsCloudWait(60_000L, "Limit reached · retry later")
+        render({
+            Column {
+                MapsStatusCard(wait.notice, true, false, Color.White, null, null, wait)
+                MapsStatusCard(wait.notice, false, false, Color.White, null, null, wait)
+            }
+        }) { nodes ->
+            val status = nodes.single { it.config.contains(SemanticsProperties.LiveRegion) }
+            assertEquals(LiveRegionMode.Polite, status.config[SemanticsProperties.LiveRegion])
+            assertEquals(listOf(wait.notice), status.labels())
+        }
     }
 
     // spec/app/maps/index.md, "A fix goes to whoever holds the location"

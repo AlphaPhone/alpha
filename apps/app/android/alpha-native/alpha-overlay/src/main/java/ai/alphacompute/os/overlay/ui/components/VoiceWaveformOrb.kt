@@ -110,10 +110,10 @@ object AlphaWaveformGeometry {
 @Composable
 fun AlphaVoiceWaveform(
     phase: OverlayVoiceUiPhase,
+    modifier: Modifier = Modifier,
     voiceLevel: Float = 0.5f,
     barCount: Int = 15,
     reducedMotion: Boolean = rememberReducedMotion(),
-    modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
     val cycleMs = AlphaWaveformGeometry.cycleDurationMs(phase)

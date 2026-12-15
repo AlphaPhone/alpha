@@ -111,11 +111,11 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   }
   if (operation.type === "calendar_create_local") {
     const [{ default: calendar }, { draftEvent }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/editor.vibe")]);
-    return calendar.runtime(alpha).runPromise(draftEvent(operation, authority.current));
+    return calendar.runtime(alpha).runPromise(draftEvent(operation, authority.current, authority.continueDraft ?? authority.current));
   }
   if (operation.type === "calendar_edit_local") {
     const [{ default: calendar }, { draftChange }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/editor.vibe")]);
-    return calendar.runtime(alpha).runPromise(draftChange(operation, authority.current));
+    return calendar.runtime(alpha).runPromise(draftChange(operation, authority.current, authority.continueDraft ?? authority.current));
   }
   if (operation.type === "calendar_read_day") {
     const { readDays } = await import("../calendar/day-read.vibe");

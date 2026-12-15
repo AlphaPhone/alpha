@@ -55,6 +55,7 @@ const FolderFile = Schema.Struct({
 /** What the phone has read for this owner, with the wire records indexed by the same numbers as the machines. */
 export interface Collection {
   readonly owner: string
+  readonly ownerUnavailable?: true
   readonly version: number
   readonly shelf: number
   readonly readAt: number
@@ -208,7 +209,7 @@ export const noteContent = Layer.effect(NoteContent, effect {
   const vault = try Vault
   const time = try Time
   let state = { collection: empty(), draft: undefined as DraftWords | undefined }
-  let session = { owner: "" }
+  let session: { owner: string } | undefined
   const browserFolders = new Map<string, typeof FolderFile.Type>()
   const fallbackDraft = new Map<string, DraftWords>()
   const saves = new Map<number, DraftWords>()
@@ -247,7 +248,7 @@ export const noteContent = Layer.effect(NoteContent, effect {
     },
     effect publish(owner: string, reply: NotesSnapshot) {
       const active = session
-      if (owner === "" || owner !== active.owner) throw new UnreadableNotes({ kind: "collection" })
+      if (owner === "" || owner !== active?.owner) throw new UnreadableNotes({ kind: "collection" })
       const version = reply.revision + 1
       const document = try folders(owner)
       const readAt = try time.now()
@@ -270,9 +271,9 @@ export const noteContent = Layer.effect(NoteContent, effect {
       return collection
     },
     bindOwner: (owner: string) => sync(() => {
-      if (session.owner === owner) return
+      if (session?.owner === owner) return
       session = { owner }
-      state = { collection: empty(), draft: undefined }
+      state = { collection: owner === "" ? { ...empty(), ownerUnavailable: true } : empty(), draft: undefined }
       saves.clear()
       written = undefined
       emit()

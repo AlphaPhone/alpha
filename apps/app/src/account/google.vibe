@@ -22,9 +22,10 @@ const GoogleAccountEntry = Schema.Struct({
 
 const GoogleAccountsList = Schema.Array(GoogleAccountEntry)
 
-function linkFromCaps(id: number, caps: ReadonlyArray<string>): Google.Link {
-  const modify = caps.includes("google.gmail.manage") || caps.includes("google.gmail.drafts")
-  const read = modify || caps.includes("google.gmail.triage") || caps.includes("google.gmail.mailbox")
+// spec/app/inbox/access.md, "Story: Do only what the grant allows"
+function linkFromCaps(id: number, grantId: string, caps: ReadonlyArray<string>): Google.Link {
+  const read = grantId !== "" && grantId === grantId.trim() && caps.includes("google.gmail.triage")
+  const modify = read && (caps.includes("google.gmail.manage") || caps.includes("google.gmail.mailbox"))
   const send = caps.includes("google.gmail.send")
   const driveWrite = caps.includes("google.drive.write")
   const driveRead = driveWrite || caps.includes("google.drive.read")
@@ -45,9 +46,12 @@ function mappedAccounts(entries: ReadonlyArray<{ readonly connected: boolean; re
     if (key.trim() === "") return undefined
     const id = accountIdNumber(key)
     if (links.some((link) => link.id === id)) return undefined
-    const link = linkFromCaps(id, item.grantedCapabilities)
+    const link = linkFromCaps(id, grantId, item.grantedCapabilities)
     links.push(link)
-    display.push({ id, grantId, email, linkedAt: item.linkedAt ?? "", read: link.read, modify: link.modify, send: link.send, driveRead: link.driveRead, driveWrite: link.driveWrite })
+    display.push({ ...link, grantId, email, linkedAt: item.linkedAt ?? "",
+      mailCapabilities: ["google.gmail.triage", "google.gmail.send", "google.gmail.mailbox", "google.gmail.manage", "google.gmail.drafts"]
+        .filter((scope) => item.grantedCapabilities.includes(scope)),
+    })
   }
   return { links, display }
 }
@@ -154,8 +158,15 @@ effect function readGoogleAccounts(check: number, requestedBy: number | undefine
   try consent.setLeaseNeeded(heldForLease)
   const mapped = entries === undefined ? undefined : mappedAccounts(entries)
   if (mapped === undefined) return refused
+  // spec/app/account/google.md, "A readback replaces the accounts, says when one allows less than before, and forgets the mail of every account no longer listed or no longer readable"
+  const readable = new Set(mapped.links.filter((link) => link.read).map((link) => link.id))
+  const linked = new Set(mapped.links.map((link) => link.id))
   try shelf.update((now) => now.identity !== undefined && authorityOf(now.identity) === authorityOf(owner)
-    ? { ...now, googleAccounts: mapped.display } : now)
+    ? {
+        ...now, googleAccounts: mapped.display,
+        forgottenMailAccounts: now.forgottenMailAccounts.filter((id) => !readable.has(id)),
+        pausedSyncAccounts: now.pausedSyncAccounts.filter((id) => !linked.has(id)),
+      } : now)
   return { type: "listed", ticket: check, ok: true, links: mapped.links }
 }
 
@@ -167,10 +178,13 @@ effect function openGoogleConsent(tab: number, read: boolean, modify: boolean, s
     return
   }
   const capabilities: GoogleCapability[] = ["google.basic_identity"]
-  if (read || modify || send) capabilities.push("google.calendar.read", "google.calendar.write")
-  if (read || modify) capabilities.push("google.gmail.triage", "google.gmail.mailbox")
-  if (modify) capabilities.push("google.gmail.manage", "google.gmail.drafts")
-  if (send) capabilities.push("google.gmail.send")
+  const held = new Set(shelf.snapshot().googleAccounts.flatMap((row) => row.mailCapabilities ?? []))
+  if (read || modify || send || held.size > 0) capabilities.push("google.calendar.read", "google.calendar.write")
+  if (read || modify || held.has("google.gmail.triage")) capabilities.push("google.gmail.triage")
+  if (modify || held.has("google.gmail.mailbox")) capabilities.push("google.gmail.mailbox")
+  if (modify || held.has("google.gmail.manage")) capabilities.push("google.gmail.manage")
+  if (modify || held.has("google.gmail.drafts")) capabilities.push("google.gmail.drafts")
+  if (send || held.has("google.gmail.send")) capabilities.push("google.gmail.send")
   if (driveRead || driveWrite) capabilities.push("google.drive.read")
   if (driveWrite) capabilities.push("google.drive.write")
   const authUrl = try initiateGoogleConnect(capabilities)

@@ -12,16 +12,19 @@ import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeapp.common.ui.alphaSheetInsets
 import ai.alphacompute.nativeapp.common.ui.ownerComposerPadding
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.net.Uri
 import ai.alphacompute.ipc.AlphaIpcContract
 import android.os.PersistableBundle
 import android.view.View
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -117,6 +120,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -126,7 +130,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// Clears both the Ask Alpha wide bar (88dp above nav) and the stowed white pill's 44dp touch target
+// (64 + 10 + 2 + 44 = 120dp above nav) once combined with the composer row's 10dp bottom padding.
+internal val MESSAGES_COMPOSER_ROW_VERTICAL_PADDING = 10.dp
+internal val MESSAGES_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE = 112.dp
 
 @Composable
 internal fun MessagesScreen(
@@ -595,7 +606,42 @@ private fun ConversationThreadScreen(
         }
         SideEffect { reportReadThread() }
     }
-    val actionsAllowed = visible && attachmentVisit == null && LocalWindowInfo.current.isWindowFocused
+    val recipients = remember(thread.phoneNumber) { conversationRecipients(thread.phoneNumber) }
+    val isGroup = recipients.size > 1
+    val singleRecipient = recipients.singleOrNull()
+    var showPeopleSheet by remember(thread.id, visit) { mutableStateOf(false) }
+    var openingContact by remember(thread.id, visit) { mutableStateOf(false) }
+    var contactLookupDone by remember(
+        thread.id, thread.phoneNumber, pageState.permissions.readContacts, pageState.pageRevision,
+    ) { mutableStateOf(false) }
+    var singleContactMatch by remember(
+        thread.id, thread.phoneNumber, pageState.permissions.readContacts, pageState.pageRevision,
+    ) { mutableStateOf<ResolvedContactMatch?>(null) }
+    LaunchedEffect(thread.id, singleRecipient, pageState.permissions.readContacts, pageState.pageRevision) {
+        if (singleRecipient != null && pageState.permissions.readContacts) {
+            singleContactMatch = withContext(Dispatchers.IO) { lookupContactByPhone(context, singleRecipient) }
+            contactLookupDone = true
+        } else {
+            singleContactMatch = null
+            contactLookupDone = false
+        }
+    }
+    val contactScope = rememberCoroutineScope()
+    fun openRecipient(number: String) {
+        if (openingContact) return
+        openingContact = true
+        contactScope.launch {
+            try {
+                val hasRead = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+                    PackageManager.PERMISSION_GRANTED
+                val match = if (hasRead) withContext(Dispatchers.IO) { lookupContactByPhone(context, number) } else null
+                openPersonInContacts(context, number, preResolved = match, lookupAlreadyDone = true)
+            } finally {
+                openingContact = false
+            }
+        }
+    }
+    val actionsAllowed = visible && attachmentVisit == null && !showPeopleSheet && LocalWindowInfo.current.isWindowFocused
     var selected by remember(thread.id, visit, actionsAllowed) { mutableStateOf<MessageBubble?>(null) }
     val lastId = thread.messages.lastOrNull()?.id
     val anchor = pageState.noticeAnchor
@@ -608,7 +654,7 @@ private fun ConversationThreadScreen(
         positioned = true
     }
     val report by rememberUpdatedState(onShown)
-    val acknowledge = visible && positioned && readVisit == null && attachmentVisit == null &&
+    val acknowledge = visible && positioned && readVisit == null && attachmentVisit == null && !showPeopleSheet &&
         LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(acknowledge, thread, visit, anchor?.pending) {
         if (!acknowledge) return@LaunchedEffect
@@ -646,7 +692,45 @@ private fun ConversationThreadScreen(
                     }
                 },
                 title = {
+                    val offerAddContact = singleRecipient != null &&
+                        pageState.permissions.readContacts &&
+                        contactLookupDone &&
+                        singleContactMatch == null &&
+                        !isShortCodeNumber(singleRecipient)
+                    val subtitle = formatThreadSubtitle(
+                        transport = thread.transport,
+                        senderName = thread.senderName,
+                        phoneNumber = thread.phoneNumber,
+                        recipientCount = recipients.size,
+                        hasPictures = carrier.pictures.isNotEmpty(),
+                        offerAddContact = offerAddContact,
+                    )
                     Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .then(
+                                if (recipients.isNotEmpty()) {
+                                    Modifier.clickable(
+                                        role = Role.Button,
+                                        onClickLabel = if (isGroup) {
+                                            "Show conversation people"
+                                        } else {
+                                            "Open contact for ${thread.senderName}"
+                                        },
+                                        onClick = {
+                                            if (isGroup) {
+                                                showPeopleSheet = true
+                                            } else {
+                                                openRecipient(recipients.single())
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -655,7 +739,7 @@ private fun ConversationThreadScreen(
                             size = 36.dp,
                             phoneNumber = thread.phoneNumber,
                         )
-                        Column {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = thread.senderName,
                                 style = MaterialTheme.typography.titleMedium,
@@ -663,16 +747,11 @@ private fun ConversationThreadScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (thread.transport == MessageTransportKind.RCS) {
-                                    "RCS - End-to-end encrypted"
-                                } else {
-                                    val mode = if (carrier.pictures.isNotEmpty() ||
-                                        (CarrierSend.recipients(thread.phoneNumber)?.size ?: 0) > 1) "MMS" else "SMS"
-                                    "$mode · ${thread.phoneNumber}"
-                                },
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -869,6 +948,87 @@ private fun ConversationThreadScreen(
                     groupedWithNext = groupedWithNext,
                     showDeliveryMeta = !groupedWithNext,
                 )
+            }
+        }
+    }
+
+    if (showPeopleSheet && isGroup) {
+        var groupMatches by remember(recipients, pageState.permissions.readContacts, pageState.pageRevision) {
+            mutableStateOf<Map<String, ResolvedContactMatch?>>(emptyMap())
+        }
+        LaunchedEffect(showPeopleSheet, recipients, pageState.permissions.readContacts, pageState.pageRevision) {
+            if (!pageState.permissions.readContacts) {
+                groupMatches = emptyMap()
+                return@LaunchedEffect
+            }
+            groupMatches = withContext(Dispatchers.IO) {
+                recipients.associateWith { lookupContactByPhone(context, it) }
+            }
+        }
+        ModalBottomSheet(
+            contentWindowInsets = { alphaSheetInsets() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            onDismissRequest = { showPeopleSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("People", style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = { showPeopleSheet = false }) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close people")
+                    }
+                }
+                recipients.forEach { number ->
+                    val match = groupMatches[number]
+                    val display = match?.displayName ?: number
+                    val supporting = when {
+                        match?.displayName != null -> number
+                        pageState.permissions.readContacts && !isShortCodeNumber(number) -> "Add contact"
+                        else -> null
+                    }
+                    ListItem(
+                        leadingContent = {
+                            ContactPhotoAvatar(
+                                name = display,
+                                size = 40.dp,
+                                phoneNumber = number,
+                            )
+                        },
+                        headlineContent = {
+                            Text(
+                                text = display,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        supportingContent = supporting?.let { text ->
+                            {
+                                Text(
+                                    text = text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        modifier = Modifier.clickable(
+                            role = Role.Button,
+                            onClickLabel = "Open contact for $display",
+                        ) {
+                            showPeopleSheet = false
+                            openRecipient(number)
+                        },
+                    )
+                }
             }
         }
     }
@@ -1171,12 +1331,12 @@ private fun MessageComposerBar(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier
             .fillMaxWidth()
-            .ownerComposerPadding(visit, 152.dp),
+            .ownerComposerPadding(visit, MESSAGES_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = MESSAGES_COMPOSER_ROW_VERTICAL_PADDING),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

@@ -127,17 +127,46 @@ describe("Updates", () => {
     // spec/app/update/index.md, "Settings shows Install update with the offered version while an offer applies, and its label says when it is downloading"
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.installing);
     expect([document.body.textContent?.includes("Downloading update"), button("Check for updates")]).toEqual([true, undefined]);
+    const activation = { activationId: "manual", bridgeId: "settings" };
+    world.update.state = { ...activation, pending: true, phase: "preparing" };
+    tell(world.update, "alphaUpdateReady");
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.reply === "Readied");
     letGo();
     await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.installing);
-    expect(world.update.installs).toEqual([{ apkUrl: "https://releases.alphacompute.cc/alpha-121.apk", sha256: apk, sizeBytes: 4096, versionCode: 121 }]);
+    const requested = { apkUrl: "https://releases.alphacompute.cc/alpha-121.apk", sha256: apk, sizeBytes: 4096, versionCode: 121 };
+    expect(world.update.installs).toEqual([requested]);
     // spec/app/update/index.md, "After Install update, Settings says whether Android took the update, the offer is gone, Android's permission is missing, or it could not start"
-    expect(document.body.textContent).toContain("Android is installing the update.");
+    expect(document.body.textContent).toContain("Update requested.");
+    // spec/app/update/page.md, "The update settles for this page when nothing is pending, or with the outcome of its own activation"
+    world.update.state = { ...activation, outcome: "canceled", resume: true, idle: true };
+    tell(world.update, "alphaUpdateSettled");
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.activation === 0 && !s.frozen);
+    await until(alpha, alpha.runtime, Layers, (s) => !s.holds.includes("update"));
+    expect(await updatesOf(alpha)).toMatchObject({ installed: 120, offer: { release: { version: 121 } } });
+    expect(rowButton("Install update")).toBeDefined();
+    expect(document.body.textContent).not.toContain("Android is installing the update.");
     // spec/app/update/index.md, "An install Android took is not started again automatically before a new check": back at rest on Home, Alpha hands Android nothing more.
     await alpha.back();
     await alpha.back();
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.activity.home && !s.activity.open);
     await later(alpha, 60_000);
     expect(world.update.installs.length).toBe(1);
+    await general(alpha);
+    const retry = Promise.withResolvers<void>();
+    world.update.installHeld = retry.promise;
+    try {
+      await pressRow("Install update");
+      await until(alpha, alpha.runtime, Updates.Machine, (s) => s.installing);
+      expect((await updatesOf(alpha)).note).toBe("Silent");
+      expect(document.body.textContent).toContain("Downloading update");
+      expect(document.body.textContent).not.toContain("Update requested.");
+    } finally {
+      retry.resolve();
+    }
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.installing);
+    expect(world.update.installs).toEqual([requested, requested]);
+    expect((await updatesOf(alpha)).installed).toBe(120);
+    expect(document.body.textContent).toContain("Update requested.");
   });
 
   it('Ask Alpha checks for updates on Settings → General (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/update/index.md, "Check for updates checks at once, takes over a check Alpha started on its own, and waits during an install or its own check"; spec/app/settings/index.md, "Ask Alpha\'s check for updates opens General with its place on the update rows")', async () => {

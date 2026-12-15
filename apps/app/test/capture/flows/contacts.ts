@@ -1,8 +1,8 @@
 import type { Page } from "playwright";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
-import type { AreaFlows, Capture } from "../flow.ts";
-import { onCall, report, respond } from "./phone.ts";
+import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import { addressText, onCall, report, respond } from "./phone.ts";
 import { awayAndBack, button, launch, standalone } from "../steps.ts";
 
 const browse = 'spec/app/contacts/index.md, "Story: Browse my contacts"' as const;
@@ -33,7 +33,7 @@ async function contact(capture: Capture, name: string) {
 const said = (page: Page, text: string | RegExp) => page.getByText(text).first().waitFor();
 
 /** The agent's reply to the owner's next turn: `chunks`, proposing the one device action `review` holds. */
-function proposing(world: Scene, review: ReturnType<typeof textReview>, chunks: readonly string[]) {
+export function proposing(world: Scene, review: ReturnType<typeof textReview>, chunks: readonly string[]) {
   world.telephony.textReview = review;
   world.ask.nextReplyChunks = chunks;
   world.ask.nextActions = () => [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
@@ -62,7 +62,7 @@ function reading(world: Scene, review: ReturnType<typeof textReview>) {
 }
 
 /** Ask Alpha opened from Home, and `text` sent to the agent. */
-async function askFromHome({ page }: Capture, text: string) {
+export async function askFromHome({ page }: Capture, text: string) {
   await button(page, "Open conversation").click();
   const field = page.getByRole("textbox", { name: "Message Alpha" });
   await field.fill(text);
@@ -70,31 +70,44 @@ async function askFromHome({ page }: Capture, text: string) {
 }
 
 
+const fromChat = {
+  requiresLauncher: "Reviews an agent proposal in the launcher conversation, outside the standalone Contacts surface.",
+  launcherRoute: ["Home"],
+} as const;
+
+function twoNumbers(world: PhoneWorld) {
+  for (const name of ["Maya Chen", "Priya Nair"]) {
+    const contact = world.telephony.people.find((one) => one.displayName === name);
+    if (!contact) throw new Error("Missing contact for number selection");
+    contact.phoneNumbers.push({ number: name === "Maya Chen" ? "+14155550183" : "+16505550184", type: "work" });
+  }
+}
+
 export const contacts: AreaFlows = {
   area: "contacts",
   flows: [
     {
       id: "browse",
-      title: "My contacts, searched and filtered",
+      title: "Browse contacts without a search field",
       stories: [browse],
       async run(capture) {
-        const { page, shot, press } = capture;
+        const { page, shot } = capture;
         await contactsList(capture);
-        await shot("contacts list");
-        await button(page, "Search contacts").click();
-        await shot("search open, empty");
-        await page.getByRole("searchbox", { name: "Search contacts" }).fill("Ma");
         await button(page, "Maya Chen").waitFor();
-        await shot("search matching Ma");
-        await page.getByRole("searchbox", { name: "Search contacts" }).fill("zebra");
-        await said(page, "No contacts found");
-        await shot("search matching nothing");
-        await press("back");
-        await button(page, "Search contacts").waitFor();
-        await shot("Back closed the search, all contacts");
-        await page.getByRole("textbox", { name: "Search or ask" }).fill("Priya");
-        await button(page, "Priya Nair").waitFor();
-        await shot("the bar filtering the list");
+        if (await button(page, "Search contacts").count() || await page.getByRole("searchbox").count()) throw new Error("Contacts exposed an owner search field");
+        await shot("contacts list without a search field");
+        if (standalone(page, "Contacts")) {
+          await contact(capture, "Maya Chen");
+          await shot("Maya's contact details");
+          await button(page, "Back to contacts").click();
+        } else {
+          const field = page.getByRole("textbox", { name: "Ask Alpha", exact: true });
+          await field.fill("Maya");
+          if (await page.getByRole("button", { name: /^Clear filter/ }).count()) throw new Error("An unsent question filtered Contacts");
+        }
+        await button(page, "Ana Torres").waitFor();
+        await button(page, "Maya Chen").waitFor();
+        await shot("both names still listed");
       },
     },
     {
@@ -138,12 +151,14 @@ export const contacts: AreaFlows = {
       async run(capture) {
         const { page, shot, onPhone, press } = capture;
         await launch(page, "Contacts");
-        await said(page, "No contacts yet");
+        await page.getByText("No contacts", { exact: true }).waitFor();
         await shot("no contacts yet");
-        await press("home");
+        const direct = standalone(page, "Contacts");
+        if (!direct) await press("home");
         await onPhone((world) => { (world.telephony as unknown as { people: null }).people = null; });
-        await launch(page, "Contacts");
-        await said(page, "Contacts could not be read");
+        if (direct) await awayAndBack(page, 600);
+        else await launch(page, "Contacts");
+        await page.getByRole("note").filter({ hasText: "Couldn’t load contacts" }).waitFor();
         await shot("contacts could not be read, Retry offered");
         await onPhone((world) => {
           world.telephony.people = [{ id: "1", displayName: "Ana Torres", givenName: "Ana", familyName: "Torres", phoneNumbers: [{ number: "+14155550171", type: "mobile" }], emailAddresses: [], revision: 1 }];
@@ -168,9 +183,11 @@ export const contacts: AreaFlows = {
         await button(page, "Allow").click();
         await button(page, "Maya Chen").waitFor();
         await shot("allowed, contacts listed");
-        await press("home");
+        const direct = standalone(page, "Contacts");
+        if (!direct) await press("home");
         await onPhone((world) => { world.telephony.contacts = false; });
-        await launch(page, "Contacts");
+        if (direct) await awayAndBack(page, 600);
+        else await launch(page, "Contacts");
         await button(page, "Open Settings").waitFor();
         await shot("access taken away, Settings offered");
       },
@@ -193,6 +210,9 @@ export const contacts: AreaFlows = {
         await contact(capture, "Dad");
         await shot("a card with one number and nothing else");
         if (standalone(page, "Contacts")) {
+          await addressText(capture, "Contacts", "+15035550110");
+          await button(page, "Message +15035550110").waitFor();
+          await shot("Dad’s number handed to Messages with his card retained");
           await press("back");
           await button(page, "Ana Torres").waitFor();
           await shot("Back from the card to the contacts list");
@@ -241,8 +261,8 @@ export const contacts: AreaFlows = {
         await page.getByRole("textbox", { name: "First name" }).fill("Rosa");
         await page.getByRole("textbox", { name: "Last name" }).fill("Delgado");
         await page.getByRole("textbox", { name: "Phone" }).fill("+14155550144");
-        await button(page, "Add another phone").click();
-        await page.getByRole("textbox", { name: "Mobile phone" }).last().fill("+14155550145");
+        await button(page, "Add phone").click();
+        await page.getByRole("textbox", { name: standalone(page, "Contacts") ? "Phone 2" : "Mobile phone", exact: true }).fill("+14155550145");
         await page.getByRole("textbox", { name: "Email" }).fill("rosa@delgado.example");
         await page.getByRole("textbox", { name: "Notes" }).fill("Met at the climbing gym");
         await shot("the form filled with two numbers");
@@ -326,7 +346,10 @@ export const contacts: AreaFlows = {
           if (olivia !== undefined) olivia.revision += 1;
         });
         await button(page, "Save").click();
-        await said(page, "This contact changed.");
+        await said(page, "Contact changed — reopen to edit.");
+        if (await button(page, "Save").isEnabled() || await page.getByRole("textbox", { name: "Last name" }).inputValue() !== "Brooks-Hart") {
+          throw new Error("The stale form must retain the edit and block Save");
+        }
         await shot("refused as changed on the phone, form kept");
         await button(page, "Cancel").click();
         await button(page, "Back to contacts").click();
@@ -334,7 +357,7 @@ export const contacts: AreaFlows = {
         await onPhone((world) => { world.telephony.holdContactDeletion = new Promise<void>(() => undefined); });
         await button(page, "Delete contact").click();
         await page.getByRole("group", { name: "Delete contact" }).getByRole("button", { name: "Delete", exact: true }).click();
-        await said(page, "Outcome unknown: refresh");
+        await said(page, "Change unconfirmed");
         await shot("Alpha cannot tell whether the deletion happened");
         await button(page, "Refresh").click();
         await page.waitForTimeout(1200);
@@ -343,6 +366,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-contact",
+      ...fromChat,
+      phone: twoNumbers,
       title: "The agent asks to text a contact, I pick the number and approve",
       stories: [ask, approve, ended],
       world(world) {
@@ -354,7 +379,7 @@ export const contacts: AreaFlows = {
         const choices = page.getByRole("group", { name: "Choose a phone number" }).or(page.locator('[aria-label="Choose a phone number"]')).first();
         await choices.waitFor();
         await shot("the agent asks to text Maya: pick the exact number");
-        await choices.getByRole("button").first().click();
+        await choices.getByRole("button", { name: /Maya Chen.*0132/ }).click();
         await button(page, "Send this text").waitFor();
         await shot("the text shown exactly, Send or Decline");
         await button(page, "Send this text").click();
@@ -364,6 +389,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-nobody",
+      ...fromChat,
       title: "The agent asks to text a name no contact has",
       stories: [ask, approve],
       world(world) {
@@ -381,6 +407,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-number",
+      ...fromChat,
       title: "The agent proposes a long text to a number I wrote, and I decline",
       stories: [ask, approve, ended],
       world(world) {
@@ -399,6 +426,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-lost",
+      ...fromChat,
       title: "An approved text whose answer was lost",
       stories: [ended, approve],
       world(world) {
@@ -422,6 +450,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-linked",
+      ...fromChat,
       title: "The agent proposes a text too long for one, and one with an emoji",
       stories: [ask, approve],
       world(world) {
@@ -445,6 +474,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-changed",
+      ...fromChat,
+      phone: twoNumbers,
       title: "The contact changes on the phone while the agent's call is shown",
       stories: [approve, ended],
       world(world) {
@@ -455,7 +486,7 @@ export const contacts: AreaFlows = {
         const choices = page.locator('[aria-label="Choose a phone number"]').first();
         await askFromHome(capture, "Call Maya");
         await choices.waitFor();
-        await choices.getByRole("button").first().click();
+        await choices.getByRole("button", { name: /Maya Chen.*0132/ }).click();
         await button(page, "Approve").waitFor();
         await onPhone((phone) => {
           const maya = phone.telephony.people.find((one) => one.displayName === "Maya Chen");
@@ -473,13 +504,14 @@ export const contacts: AreaFlows = {
           const priya = phone.telephony.people.find((one) => one.displayName === "Priya Nair");
           if (priya !== undefined) Object.assign(priya, { phoneNumbers: [{ number: "+16505550999", type: "mobile" }], revision: priya.revision + 1 });
         });
-        await choices.getByRole("button").first().click();
+        await choices.getByRole("button", { name: /Priya Nair.*0144/ }).click();
         await said(page, "This contact changed.");
         await shot("Priya changed before her number was picked: ask again");
       },
     },
     {
       id: "agent-call-lost",
+      ...fromChat,
       title: "An approved call whose answer never came",
       stories: [ended],
       world(world) {
@@ -499,6 +531,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-working",
+      ...fromChat,
       title: "An approved call while the phone has not answered",
       stories: [ended, approve],
       world(world) {
@@ -519,6 +552,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-maybe-emergency",
+      ...fromChat,
       title: "Approving the agent's call while a call may be an emergency call",
       stories: [approve],
       world(world) {
@@ -539,6 +573,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-contact-emergency",
+      ...fromChat,
       title: "The agent asks to call Grandpa, a contact whose number is 911 (a name the owner wrote: names.vibe, request.vibe)",
       stories: [approve, ask],
       world(world) {
@@ -550,15 +585,15 @@ export const contacts: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await askFromHome(capture, "Call Grandpa");
-        const choices = page.locator('[aria-label="Choose a phone number"]').first();
-        await choices.waitFor();
-        await choices.getByRole("button").first().click();
-        await page.waitForTimeout(2500);
-        await shot("the number picked is an emergency number: refused, with the reason");
+        await page.getByRole("status").filter({ hasText: "Alpha cannot act on an emergency number." }).waitFor();
+        if (await button(page, "Approve").count()) throw new Error("An emergency-number call was offered for approval");
+        await button(page, "Decline").waitFor();
+        await shot("the only number is an emergency number and only Decline is offered");
       },
     },
     {
       id: "agent-call-many",
+      ...fromChat,
       title: "The agent asks to call a name more contacts share than are shown",
       stories: [ask],
       world(world) {
@@ -580,6 +615,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-unsettled",
+      ...fromChat,
       title: "An approved text whose answer was lost and whose record never settles",
       stories: [ended],
       world(world) {
@@ -601,6 +637,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-failed",
+      ...fromChat,
       title: "An approved text the radio failed to send",
       stories: [ended],
       world(world) {
@@ -623,6 +660,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-withdrawn",
+      ...fromChat,
       title: "The agent's request withdrawn while it is shown",
       stories: [approve],
       world(world) {
@@ -648,6 +686,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-asked-unoffered",
+      ...fromChat,
+      launcherRoute: ["Home", "Contacts"],
       title: "The agent is asked for a contact change, a picture text, a contact shown and the open contact read: Alpha offers it none of them (families/telephony.vibe:145-174, media-review.vibe:153), so it answers in words",
       stories: [ask, approve, ended, reads],
       async run(capture) {
@@ -683,6 +723,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-lost-read-back",
+      ...fromChat,
       title: "Approved texts whose answers were lost: one read back as not sent, one as unknown",
       stories: [ended],
       world(world) {
@@ -714,7 +755,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-text-deciding",
-      title: "A text's review: locked under it, tapped anywhere on its rows, waiting on the decision, and an approval and a decline that could not be confirmed",
+      ...fromChat,
+      title: "A text's review after unlock, during a decision and after a lost answer",
       stories: [approve, ask],
       world(world) {
         proposing(world, textReview(world.notes.owner, "text-rows", { type: "sms_send", recipients: ["+12025550142"], body: "Meet at the front door", subscriptionId: 1 }), ["Review the text on your phone."]);
@@ -732,42 +774,41 @@ export const contacts: AreaFlows = {
         await button(page, "Send this text").waitFor();
         await awayAndBack(page, 1200);
         await shot("the phone locked and unlocked under the review: the request still shown");
-        let release: () => void = () => undefined;
-        await page.route(decisions, async (route) => {
-          await new Promise<void>((done) => { release = done; });
-          await route.continue();
-        });
-        const tapOn = async (words: ReturnType<Page["locator"]>) => {
-          await words.scrollIntoViewIfNeeded();
-          await page.waitForTimeout(600);
-          const box = await words.boundingBox();
-          if (box === null) throw new Error("The review's row is not drawn");
-          await page.touchscreen.tap(box.x + 24, box.y + box.height / 2);
+        const decide = async (action: "Send this text" | "Decline") => {
+          const review = page.locator("[data-alpha-sms-review]").last();
+          const send = review.getByRole("button", { name: "Send this text" });
+          const decline = review.getByRole("button", { name: "Decline", exact: true });
+          const body = review.locator("[data-alpha-telephony-review-body]");
+          await body.tap();
+          if (!await send.isEnabled() || !await decline.isEnabled()) throw new Error("Tapping the message decided the request");
+          const held = Promise.withResolvers<void>();
+          await page.route(decisions, async (route) => {
+            await held.promise;
+            await route.continue();
+          });
+          try {
+            await Promise.all([
+              page.waitForRequest(decisions),
+              review.getByRole("button", { name: action, exact: true }).tap(),
+            ]);
+            await review.locator("button:disabled").nth(1).waitFor();
+            if (!await send.isDisabled() || !await decline.isDisabled()) throw new Error("Another decision is available while one is pending");
+            await shot(action + " pending, both actions disabled");
+          } finally {
+            held.resolve();
+          }
+          await page.getByText(action === "Decline" ? "Declined" : "Android accepted the text request.").first().waitFor();
+          await shot(action + " confirmed");
+          await page.unroute(decisions);
         };
-        await tapOn(page.getByText("Keep things as they are.").last());
-        await page.waitForTimeout(1500);
-        await shot("a tap on the second row's words declined it: both rows stay, neither can be pressed while it is decided");
-        release();
-        await page.getByText("Declined").first().waitFor();
-        await shot("declined by a tap on its second row");
-        await page.unroute(decisions);
+        await decide("Decline");
         await again("text-rows-approved", "Text 202-555-0142 again: Meet at the front door");
-        await page.route(decisions, async (route) => {
-          await new Promise<void>((done) => { release = done; });
-          await route.continue();
-        });
-        await tapOn(page.locator("[data-alpha-telephony-review-body]").last());
-        await page.waitForTimeout(1500);
-        await shot("a tap on the text itself approved it: both rows stay, neither can be pressed while it is decided");
-        release();
-        await page.getByText("Android accepted the text request.").first().waitFor();
-        await shot("approved by a tap on its first row");
-        await page.unroute(decisions);
+        await decide("Send this text");
         await again("text-rows-unconfirmed", "Text 202-555-0142 once more: Meet at the front door");
         await page.route(decisions, (route) => route.abort());
         await button(page, "Send this text").click();
-        await page.waitForTimeout(5000);
-        await shot("the decision could not be confirmed: what the owner is told");
+        await page.getByText("Alpha couldn’t start that action.", { exact: true }).first().waitFor();
+        await shot("the approval could not be confirmed");
         await page.unroute(decisions);
         await again("text-rows-decline-unconfirmed", "Text 202-555-0142 one last time: Meet at the front door");
         await page.route(decisions, (route) => route.abort());
@@ -778,6 +819,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-asked-twice",
+      ...fromChat,
       title: "The agent asks for a second thing while the first is still open",
       stories: [ask, approve],
       world(world) {
@@ -803,6 +845,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-contact",
+      ...fromChat,
+      phone: twoNumbers,
       title: "The agent asks to call a contact, I pick the number and approve",
       stories: [ask, approve, ended],
       world(world) {
@@ -814,7 +858,7 @@ export const contacts: AreaFlows = {
         const choices = page.locator('[aria-label="Choose a phone number"]').first();
         await choices.waitFor();
         await shot("the agent asks to call Maya: pick the exact number");
-        await choices.getByRole("button").first().click();
+        await choices.getByRole("button", { name: /Maya Chen.*0132/ }).click();
         await button(page, "Approve").waitFor();
         await shot("the call shown exactly: Approve or Decline");
         await button(page, "Approve").click();
@@ -824,6 +868,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-choice",
+      ...fromChat,
       title: "The agent asks to call Sam, a name two contacts share (a name the owner wrote: names.vibe)",
       stories: [ask, approve],
       world(world) {
@@ -845,6 +890,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-emergency",
+      ...fromChat,
+      launcherRoute: ["Home", "Phone"],
       title: "Asked to call 911, the agent offers only the empty keypad (grounding.vibe:230, families/telephony.vibe:196, 347)",
       stories: [approve, ended],
       world(world) {
@@ -864,6 +911,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-call-failed",
+      ...fromChat,
       title: "An approved call the phone could not place",
       stories: [ended],
       world(world) {
@@ -882,6 +930,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-keypad",
+      ...fromChat,
+      launcherRoute: ["Home", "Phone"],
       title: "The agent opens the keypad with a number, and dials nothing",
       stories: [reads, approve],
       world(world) {
@@ -900,6 +950,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-search-failed",
+      ...fromChat,
       title: "The agent's search of my contacts fails",
       stories: [ask],
       world(world) {
@@ -916,6 +967,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-draft",
+      ...fromChat,
+      launcherRoute: ["Home", "Messages"],
       title: "The agent drafts a text to a contact; the draft waits in Messages",
       stories: [ask, approve, suggest],
       world(world) {
@@ -924,10 +977,9 @@ export const contacts: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await askFromHome(capture, "Draft a text for Maya: Meet at the front door");
-        const choices = page.locator('[aria-label="Choose a phone number"]').first();
-        await choices.waitFor();
-        await choices.getByRole("button").first().click();
         await button(page, "Open draft").waitFor();
+        await page.getByText(/Maya Chen.*0132/).waitFor();
+        if (await page.getByRole("group", { name: "Choose a phone number" }).count()) throw new Error("A single exact match was not resolved");
         await shot("an editable draft offered, Open draft");
         await button(page, "Open draft").click();
         await button(page, "Back to texting Maya Chen").waitFor();
@@ -939,6 +991,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-open",
+      ...fromChat,
+      launcherRoute: ["Messages"],
       title: "The agent reads the conversation I have open, once I approve",
       stories: [reads, approve],
       world(world) {
@@ -963,6 +1017,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-voicemail",
+      ...fromChat,
+      launcherRoute: ["Phone"],
       title: "The agent reads the voicemail I have open, once I approve",
       stories: [reads, approve],
       world(world) {
@@ -987,6 +1043,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-nothing",
+      ...fromChat,
       title: "The agent asks to read my open conversation when none is open",
       stories: [reads],
       world(world) {
@@ -1002,6 +1059,8 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-read-unread",
+      ...fromChat,
+      launcherRoute: ["Messages"],
       title: "The agent asks to read a conversation that is open and not yet read",
       stories: [reads],
       world(world) {
@@ -1024,6 +1083,7 @@ export const contacts: AreaFlows = {
     },
     {
       id: "agent-latest-sender",
+      ...fromChat,
       title: "The agent reads who texted me last, by number only",
       stories: [reads, approve],
       world(world) {
@@ -1048,6 +1108,7 @@ export const contacts: AreaFlows = {
       ["agent-sender-failed", "The agent asks who texted me last, and the phone cannot read it", "the read failed: what the owner is told", () => Promise.reject(new Error("The messages could not be read."))],
     ] as const).map(([id, title, ended, reply]) => ({
       id,
+      ...fromChat,
       title,
       stories: [reads] as const,
       world(world: Scene) {

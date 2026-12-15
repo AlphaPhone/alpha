@@ -26,6 +26,8 @@ export interface ClockProps {
 
 const decodeTab = Schema.decodeUnknownOption(Schemas.Tab);
 
+const pane = { "data-screen-scrollport": "", className: cn("min-h-0 touch-pan-y overflow-y-auto", dockClearance) };
+
 const TABS: ReadonlyArray<{ readonly value: Tab; readonly label: string; readonly icon: LucideIcon }> = [
   { value: "World", label: "World", icon: Globe },
   { value: "Alarms", label: "Alarms", icon: AlarmClock },
@@ -59,7 +61,7 @@ export function Clock({ runtime }: ClockProps) {
   if (state.sheet.tag === "NewTimer") return <NewTimerPage runtime={runtime} />;
 
   return (
-    <div data-screen-scrollport="" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}>
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2">
       {delivery ? (
         <Alert variant="warn" className="flex items-center justify-between gap-2">
           <span>{delivery === "notifications" ? "Notifications off" : delivery === "exact" ? "Exact alarms off" : "Background alerts unavailable"}</span>
@@ -72,6 +74,7 @@ export function Clock({ runtime }: ClockProps) {
       ) : null}
       <Tabs
         ref={tabsRef}
+        className="min-h-0 flex-1"
         value={state.tab}
         data-alpha-thin-layer={`clock-${state.tab.toLowerCase()}`}
         onValueChange={(next) => {
@@ -83,16 +86,16 @@ export function Clock({ runtime }: ClockProps) {
       >
         <ClockTabs activeTab={state.tab} isDisabled={(tab) => tab !== state.tab && !view.can({ type: "selectTab", tab })} />
 
-        <TabsContent value="World">
+        <TabsContent value="World" {...pane}>
           <WorldClockTab runtime={runtime} />
         </TabsContent>
-        <TabsContent value="Alarms">
+        <TabsContent value="Alarms" {...pane}>
           <AlarmsTab runtime={runtime} opening={alarmOpeningRef} />
         </TabsContent>
-        <TabsContent value="Timers">
+        <TabsContent value="Timers" {...pane}>
           <TimersTab runtime={runtime} />
         </TabsContent>
-        <TabsContent value="Stopwatch">
+        <TabsContent value="Stopwatch" {...pane}>
           <StopwatchTab runtime={runtime} />
         </TabsContent>
       </Tabs>
@@ -115,7 +118,7 @@ function scrollClockTabIntoView(node: HTMLElement | null) {
 /** The row of Clock's tabs, drawn from the first frame so Clock opens with its frame in place. */
 function ClockTabs({ activeTab, isDisabled }: { activeTab: Tab; isDisabled?: (tab: Tab) => boolean }) {
   return (
-    <TabsList aria-label="Clock sections" className="w-full flex-nowrap touch-pan-x overflow-x-auto [scrollbar-width:none]">
+    <TabsList aria-label="Clock sections" className="w-full shrink-0 flex-nowrap touch-pan-x overflow-x-auto [scrollbar-width:none]">
       {TABS.map((item) => {
         const Icon = item.icon;
         return (
