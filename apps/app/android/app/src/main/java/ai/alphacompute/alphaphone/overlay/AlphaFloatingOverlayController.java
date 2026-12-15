@@ -1134,6 +1134,7 @@ public final class AlphaFloatingOverlayController implements
             out.println("fixedControls=" + (fixedControls != null && foregroundPackage.equals(fixedControls.owner()))
                 + " dockMarginDp=" + (activePlacement != null ? activePlacement.yMarginDp() : -1));
             out.println("setupHidden=" + setupHidden + " keyguardHidden=" + keyguardHidden
+                + " systemSheetHidden=" + AlphaContextRegistryService.hasForegroundSystemSheet()
                 + " foregroundConfirmed=" + foregroundConfirmed
                 + " signedForeground=" + AlphaContextRegistryService.hasSignedForegroundVisit()
                 + " fallbackBound=" + (fallbackServiceHost != null)
@@ -1825,7 +1826,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean visibleCalendarSheet(Object presentation) {
         var answer = new CompletableFuture<Boolean>();
         runOnMain(() -> answer.complete(sheetPresentation == presentation && mode == Mode.SHEET &&
-            !sheetDismissing && !systemOverlayHidden && !pickerHidden && !screenConsentHidden && isRootVisible()));
+            !sheetDismissing && !isSystemOverlayHidden() && !pickerHidden && !screenConsentHidden && isRootVisible()));
         try {
             return answer.get(300L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
@@ -1928,7 +1929,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     boolean isSystemOverlayHidden() {
-        return systemOverlayHidden;
+        return systemOverlayHidden || AlphaContextRegistryService.hasForegroundSystemSheet();
     }
 
     boolean isExternalImeVisible() {
@@ -3275,6 +3276,9 @@ public final class AlphaFloatingOverlayController implements
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         if (unstowedAppBarVisit != AlphaContextRegistryService.currentForegroundAppBarVisit()) unstowedAppBarVisit = 0L;
+        if (AlphaContextRegistryService.hasForegroundSystemSheet() && mode == Mode.SHEET) {
+            collapseSheet();
+        }
         reconcileAssistantSheet();
         if (mode == Mode.SHEET && splitHidesFallback() && mainHandler.hasCallbacks(expireUnfocusedSheet)) {
             expireUnfocusedSheet.run();
@@ -10064,7 +10068,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean choicesAvailable(ReplyChoices offer) {
         return offer == replyChoices && newestReply(offer.entry()) && offer.entry().container.getParent() == messagesList
             && !composerBusy() && !controlActive && queuedReviews.isEmpty()
-            && !protectedForeground && !sheetDismissing && !systemOverlayHidden && externalScreenReveal == null && isRootVisible()
+            && !protectedForeground && !sheetDismissing && !isSystemOverlayHidden() && externalScreenReveal == null && isRootVisible()
             && currentComposer(offer.visit()) && offer.scope().equals(retryScope());
     }
 
@@ -11402,7 +11406,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean isWindowHiddenPassThrough() {
         return keyguardHidden
             || isSensitiveHidden()
-            || systemOverlayHidden
+            || isSystemOverlayHidden()
             || (mode == Mode.PILL && !controlActive && !isVoiceSessionActive()
                 && (isAssistantSurfaceActive() || (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                     && AlphaContextRegistryService.splitSheetOwnsRestingDock())))

@@ -121,9 +121,12 @@ public final class AlphaContextRegistryService extends Service {
     private long newestVisitNanos;
     private long activeCalendarVisitSerial;
     private final Object appBarLock = new Object();
+    private final Object systemSheetLock = new Object();
     private final Handler appBarEvents = new Handler(Looper.getMainLooper());
     private ForegroundAppBarOwner foregroundAppBarOwner;
     private long newestAppBarTopSinceNanos;
+    private ForegroundAppBarOwner foregroundSystemSheetOwner;
+    private long newestSystemSheetId;
 
     private final IAlphaContextRegistry.Stub binder = new IAlphaContextRegistry.Stub() {
         @Override public void publishContext(String view, String route, String snapshotJson, boolean sensitive, long leaseMs) {
@@ -237,6 +240,7 @@ public final class AlphaContextRegistryService extends Service {
                     || hadSignedForeground != hasSignedForegroundVisitLocked();
             }
             if (retired != null) retired.unlink();
+            boolean clearedSystemSheet = topSinceNanos > 0 && clearSystemSheetSupersededBy(topSinceNanos);
             if (stateChanged) {
                 notifyContextChangeWaiters();
                 if (BuildConfig.ALPHA_CORE_HEADLESS && isFilesListing(callingPkg, view, bounded, sensitive)) {
@@ -245,7 +249,7 @@ public final class AlphaContextRegistryService extends Service {
                 }
             }
             broadcastContext();
-            if (notifyOverlay) {
+            if (notifyOverlay || clearedSystemSheet) {
                 notifyForegroundAppBarChanged();
             }
             return true;
@@ -317,6 +321,17 @@ public final class AlphaContextRegistryService extends Service {
                 claimForegroundAppBar(callingPkg, clientToken, topSinceNanos);
             } else {
                 releaseForegroundAppBar(callingPkg, clientToken, topSinceNanos);
+            }
+        }
+
+        @Override public void setForegroundSystemSheet(IBinder clientToken, long sheetId, boolean visible) {
+            String callingPkg = requireAuthorizedPackage();
+            if (!AlphaCameraCaptureHandoff.signedOnlyPackage(AlphaContextRegistryService.this, Binder.getCallingUid(), callingPkg)
+                || clientToken == null || sheetId <= 0 || sheetId > SystemClock.elapsedRealtimeNanos()) return;
+            if (visible) {
+                claimForegroundSystemSheet(callingPkg, clientToken, sheetId);
+            } else {
+                releaseForegroundSystemSheet(callingPkg, clientToken, sheetId);
             }
         }
     };
@@ -429,11 +444,12 @@ public final class AlphaContextRegistryService extends Service {
                 || hadSignedForeground != hasSignedForegroundVisitLocked();
         }
         if (retired != null) retired.unlink();
+        boolean clearedSystemSheet = clearSystemSheetSupersededBy(resumedAtNanos);
         if (changed) {
             notifyContextChangeWaiters();
             broadcastContext();
         }
-        if (notifyOverlay) {
+        if (notifyOverlay || clearedSystemSheet) {
             notifyForegroundAppBarChanged();
         }
         return true;
@@ -753,6 +769,81 @@ public final class AlphaContextRegistryService extends Service {
         }
     }
 
+    /** Whether a signed Alpha activity currently reports an open system chooser/share sheet in front of it. */
+    public static boolean hasForegroundSystemSheet() {
+        AlphaContextRegistryService instance = liveInstance;
+        if (instance == null) return false;
+        ForegroundAppBarOwner dead = null;
+        boolean active;
+        synchronized (instance.systemSheetLock) {
+            ForegroundAppBarOwner owner = instance.foregroundSystemSheetOwner;
+            if (liveInstance != instance || owner == null) {
+                active = false;
+            } else if (!owner.token().isBinderAlive()) {
+                dead = owner;
+                instance.foregroundSystemSheetOwner = null;
+                active = false;
+            } else {
+                active = true;
+            }
+        }
+        if (dead != null) dead.unlink();
+        return active;
+    }
+
+    private void claimForegroundSystemSheet(String packageName, IBinder token, long sheetId) {
+        ForegroundAppBarOwner retired;
+        synchronized (systemSheetLock) {
+            if (liveInstance != this || sheetId <= newestSystemSheetId) return;
+            if (!token.isBinderAlive()) return;
+            IBinder.DeathRecipient death = () -> releaseForegroundSystemSheet(packageName, token, sheetId);
+            try {
+                token.linkToDeath(death, 0);
+            } catch (RemoteException alreadyDead) {
+                return;
+            }
+            retired = foregroundSystemSheetOwner;
+            foregroundSystemSheetOwner = new ForegroundAppBarOwner(packageName, token, sheetId, death);
+            newestSystemSheetId = sheetId;
+        }
+        if (retired != null) retired.unlink();
+        notifyForegroundAppBarChanged();
+    }
+
+    private void releaseForegroundSystemSheet(String packageName, IBinder token, long sheetId) {
+        ForegroundAppBarOwner retired;
+        synchronized (systemSheetLock) {
+            retired = foregroundSystemSheetOwner;
+            if (retired == null || !retired.matches(packageName, token, sheetId)) return;
+            foregroundSystemSheetOwner = null;
+        }
+        retired.unlink();
+        notifyForegroundAppBarChanged();
+    }
+
+    private boolean clearSystemSheetSupersededBy(long newerNanos) {
+        if (newerNanos <= 0L) return false;
+        ForegroundAppBarOwner retired;
+        synchronized (systemSheetLock) {
+            retired = foregroundSystemSheetOwner;
+            if (retired == null || newerNanos <= retired.topSinceNanos()) return false;
+            foregroundSystemSheetOwner = null;
+        }
+        retired.unlink();
+        return true;
+    }
+
+    private boolean clearSystemSheetMatching(String packageName) {
+        ForegroundAppBarOwner retired;
+        synchronized (systemSheetLock) {
+            retired = foregroundSystemSheetOwner;
+            if (retired == null || (packageName != null && !packageName.equals(retired.packageName()))) return false;
+            foregroundSystemSheetOwner = null;
+        }
+        retired.unlink();
+        return true;
+    }
+
     private void claimForegroundAppBar(String packageName, IBinder token, long topSinceNanos) {
         ForegroundAppBarOwner retired;
         synchronized (appBarLock) {
@@ -769,6 +860,7 @@ public final class AlphaContextRegistryService extends Service {
             newestAppBarTopSinceNanos = topSinceNanos;
         }
         if (retired != null) retired.unlink();
+        clearSystemSheetSupersededBy(topSinceNanos);
         notifyForegroundAppBarChanged();
     }
 
@@ -823,12 +915,15 @@ public final class AlphaContextRegistryService extends Service {
                 notifyService = current;
             }
         }
+        AlphaContextRegistryService currentService = liveInstance;
+        boolean clearedSystemSheet = currentService != null && currentService.clearSystemSheetMatching(packageName);
         if (changed) {
             notifyContextChangeWaiters();
             AlphaContextRegistryService instance = liveInstance;
             if (instance != null) instance.broadcastContext();
         }
         if (notifyService != null) notifyService.notifyForegroundAppBarChanged();
+        else if (clearedSystemSheet) currentService.notifyForegroundAppBarChanged();
     }
 
     @Override public void onCreate() {
@@ -869,7 +964,8 @@ public final class AlphaContextRegistryService extends Service {
         if (retired != null) {
             retired.unlink();
         }
-        if (retired != null || notifyVisitCleared) {
+        boolean clearedSystemSheet = clearSystemSheetMatching(null);
+        if (retired != null || notifyVisitCleared || clearedSystemSheet) {
             notifyForegroundAppBarChanged();
         }
         for (ClientRegistration registration : clientRegistrations.values()) {

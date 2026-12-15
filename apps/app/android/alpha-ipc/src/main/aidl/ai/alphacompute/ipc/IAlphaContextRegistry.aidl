@@ -16,4 +16,5 @@ interface IAlphaContextRegistry {
     boolean clearBrowserContext(IAlphaBrowserPageSource source, boolean release);
     boolean publishForegroundContext(IBinder token, long topSinceNanos, String view, String route, String snapshotJson, boolean sensitive, long leaseMs);
     boolean clearForegroundContext(IBinder token, long topSinceNanos, boolean release);
+    oneway void setForegroundSystemSheet(IBinder clientToken, long sheetId, boolean visible);
 }

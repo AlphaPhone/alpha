@@ -1290,6 +1290,142 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertFalse(controller.isSystemOverlayHidden());
     }
 
+    @Test public void fallbackDockWithoutAccessibilityHidesOnSignedSystemShareSheetAndRestoresOnReleaseSupersedeOrDeath()
+        throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.detachFallbackService(app);
+        advanceMs(32);
+        controller = null;
+
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        var shared = AlphaFloatingOverlayController.shared(app);
+        Signature coreSig = new Signature(new byte[] {0x41, 0x4C, 0x50, 0x48});
+        String browser = AlphaIpcContract.NATIVE_BROWSER_PACKAGE;
+        String notes = "ai.alphacompute.native.notes";
+        int browserUid = 23_201;
+        int notesUid = 23_202;
+        installSignedCaller(app.getPackageName(), coreSig, -1);
+        installSignedCaller(browser, coreSig, browserUid);
+        installSignedCaller(notes, coreSig, notesUid);
+
+        try {
+            IAlphaContextRegistry registry = bindRegistry(registryHost.get());
+            AlphaContextRegistryService.clearResident();
+            shared.onAccessibilityDisconnected();
+            shared.resetCustomPosition();
+            shared.attachFallbackService(app);
+            advanceMs(64);
+            layoutDockView(shared);
+
+            View root = shared.debugRootView();
+            assertNotNull(root);
+            android.view.WindowManager.LayoutParams lp = getField(shared, "layoutParams");
+            assertEquals(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, lp.type);
+
+            // Signed Browser foreground visit is active and dock is visible.
+            var browserVisit = new StubBrowserPageSource();
+            ShadowBinder.setCallingUid(browserUid);
+            long tBrowser = SystemClock.elapsedRealtimeNanos();
+            assertTrue(registry.registerBrowserVisit(browserVisit, tBrowser));
+            advanceMs(48);
+            assertEquals(View.VISIBLE, root.getVisibility());
+            assertFalse(shared.isSystemOverlayHidden());
+            assertEquals(0, lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            // Multi-package shared UID cannot hide the dock via setForegroundSystemSheet.
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            packages.setPackagesForUid(browserUid, browser, "com.example.spoof");
+            long tSpoof = SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundSystemSheet(new Binder(), tSpoof, true);
+            advanceMs(32);
+            assertFalse(AlphaContextRegistryService.hasForegroundSystemSheet());
+            assertEquals(View.VISIBLE, root.getVisibility());
+            packages.setPackagesForUid(browserUid, browser);
+
+            // Signed Browser opens Android Sharesheet (pausing Browser without Accessibility): dock hides pass-through.
+            advanceMs(2);
+            var sheetToken = new Binder();
+            long tSheet1 = SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundSystemSheet(sheetToken, tSheet1, true);
+            assertTrue(registry.clearBrowserContext(browserVisit, true));
+            advanceMs(48);
+            assertTrue(AlphaContextRegistryService.hasForegroundSystemSheet());
+            assertTrue(shared.isSystemOverlayHidden());
+            assertEquals(View.INVISIBLE, root.getVisibility());
+            assertTrue((lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+
+            // Wrong token / wrong package cannot release Browser's active Sharesheet hold.
+            ShadowBinder.setCallingUid(notesUid);
+            registry.setForegroundSystemSheet(sheetToken, tSheet1, false);
+            advanceMs(32);
+            assertTrue(AlphaContextRegistryService.hasForegroundSystemSheet());
+            assertEquals(View.INVISIBLE, root.getVisibility());
+
+            // Browser resumes after Sharesheet dismissal -> releases hold -> dock reappears cleanly.
+            ShadowBinder.setCallingUid(browserUid);
+            registry.setForegroundSystemSheet(sheetToken, tSheet1, false);
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasForegroundSystemSheet());
+            assertFalse(shared.isSystemOverlayHidden());
+            assertEquals(View.VISIBLE, root.getVisibility());
+            assertEquals(0, lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+
+            // Stale sheetId is rejected.
+            registry.setForegroundSystemSheet(new Binder(), tSheet1, true);
+            advanceMs(32);
+            assertFalse(AlphaContextRegistryService.hasForegroundSystemSheet());
+
+            // Picking another signed Alpha app from the Sharesheet supersedes and clears Browser's hold.
+            advanceMs(2);
+            var sheetToken2 = new Binder();
+            long tSheet2 = SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundSystemSheet(sheetToken2, tSheet2, true);
+            advanceMs(32);
+            assertEquals(View.INVISIBLE, root.getVisibility());
+
+            advanceMs(2);
+            ShadowBinder.setCallingUid(notesUid);
+            long tNotes = SystemClock.elapsedRealtimeNanos();
+            assertTrue(registry.publishForegroundContext(new Binder(), tNotes, "notes", "/share", "{}", false, 30_000L));
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasForegroundSystemSheet());
+            assertFalse(shared.isSystemOverlayHidden());
+            assertEquals(View.VISIBLE, root.getVisibility());
+
+            // Binder death on the sheet owner automatically releases the hold and restores the dock.
+            advanceMs(2);
+            ShadowBinder.setCallingUid(browserUid);
+            final boolean[] alive = {true};
+            final IBinder.DeathRecipient[] linked = {null};
+            var dyingToken = new Binder() {
+                @Override public boolean isBinderAlive() {
+                    return alive[0];
+                }
+
+                @Override public void linkToDeath(DeathRecipient recipient, int flags) {
+                    linked[0] = recipient;
+                }
+            };
+            long tSheet3 = SystemClock.elapsedRealtimeNanos();
+            registry.setForegroundSystemSheet(dyingToken, tSheet3, true);
+            advanceMs(32);
+            assertTrue(AlphaContextRegistryService.hasForegroundSystemSheet());
+            assertEquals(View.INVISIBLE, root.getVisibility());
+
+            alive[0] = false;
+            assertNotNull(linked[0]);
+            linked[0].binderDied();
+            advanceMs(48);
+            assertFalse(AlphaContextRegistryService.hasForegroundSystemSheet());
+            assertEquals(View.VISIBLE, root.getVisibility());
+        } finally {
+            AlphaContextRegistryService.clearResident();
+            shared.detachFallbackService(app);
+            registryHost.destroy();
+            advanceMs(32);
+        }
+    }
+
     private static final class StubBrowserPageSource extends IAlphaBrowserPageSource.Stub {
         @Override public void readPage(String owner, long epoch, String tab, String revision, String url,
             IAlphaBrowserPageReply reply) {}

@@ -1,10 +1,12 @@
 package ai.alphacompute.nativeapp.common.screen
 
-import android.app.DirectAction
 import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.ForegroundSystemSheet
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
+import android.app.DirectAction
 import android.app.VoiceInteractor
+import android.content.Intent
 import android.content.LocusId
 import android.content.res.Configuration
 import android.content.pm.PackageManager
@@ -87,6 +89,7 @@ internal class TopResumedContext(
 abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     private val screenActions = ScreenActions<VoiceInteractor, State>(::describeScreen)
     private val screenContext = TopResumedContext(::secureWindow, ::retireScreenOffer)
+    private val foregroundSystemSheet by lazy(LazyThreadSafetyMode.NONE) { ForegroundSystemSheet(this) }
     protected val foregroundVisitToken: Any? get() = screenContext.visit?.foreground
     private val topResumed get() = foregroundVisitToken != null
     private var ownerImeAtBlur: Int? = null
@@ -155,8 +158,31 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
         rendered = state
     }
 
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        val systemChooser = ForegroundSystemSheet.isSystemChooserIntent(intent) && !isFinishing && !isDestroyed
+        if (systemChooser) foregroundSystemSheet.onChooserLaunching()
+        try {
+            super.startActivity(intent, options)
+        } catch (failed: Throwable) {
+            if (systemChooser) foregroundSystemSheet.release()
+            throw failed
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foregroundSystemSheet.onActivityResumed()
+    }
+
+    override fun onPause() {
+        foregroundSystemSheet.onActivityPaused()
+        super.onPause()
+    }
+
     final override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
         super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (isTopResumedActivity) foregroundSystemSheet.onActivityResumed()
+        else foregroundSystemSheet.onActivityPaused()
         screenContext.setTopResumed(isTopResumedActivity, SystemClock.elapsedRealtimeNanos())
         if (!isTopResumedActivity) {
             ownerImeAtBlur = null
@@ -171,6 +197,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 
     override fun onStop() {
+        foregroundSystemSheet.release()
         screenContext.setTopResumed(false)
         ownerImeAtBlur = null
         retireScreenOffer()
@@ -179,6 +206,7 @@ abstract class ScreenActionActivity<State : Any> : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        foregroundSystemSheet.release()
         screenContext.setTopResumed(false)
         onAppBarForegroundChanged(false)
         super.onDestroy()
