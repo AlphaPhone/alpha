@@ -46,8 +46,6 @@ import "../src/main.css";
 
 afterEach(closeAll);
 
-const appliedOps = (...ids: readonly string[]): unknown[] => ids.map((operationId): unknown => expect.objectContaining({ outcome: "applied", operationId }));
-
 function thinBridge(): ThinWebScreenBridge | undefined {
   const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
   return host.alphaThinScreen;
@@ -872,6 +870,7 @@ describe("Browser hit-test", () => {
     Object.assign(review.proposal, { id: "portrait-close-add", state: "pending" });
     review.proposal.payload.operation = { type: "screen_press", label: "Close Add to Home" };
     await askFor("Close Add to Home", shelf.getByRole("region", { name: "Ask Alpha", exact: true }));
+    const appliedOps = (...ids: readonly string[]): unknown[] => ids.map((operationId): unknown => expect.objectContaining({ outcome: "applied", operationId }));
     await deviceReceipts(alpha, review).toEqual(appliedOps("portrait-open-add", "portrait-reopen-add", "portrait-close-add"));
     await expect.element(shelf).not.toBeInTheDocument();
     await expect.element(add).toBeEnabled();
@@ -7593,16 +7592,18 @@ describe("Browser hit-test", () => {
         expect(JSON.stringify(metadata)).not.toMatch(/OpenFreeMap|OpenMapTiles|OpenStreetMap|Map data from the test provider|Test search|receive searches and route points|Routes share selected points/u);
       };
       const activity = mapActivity();
+      const applied = (step: string): unknown => expect.objectContaining({ outcome: "applied", operationId: `launcher-${step}` });
+      const creditsReceipts = [applied("map-credits-close"), applied("map-credits-open")];
+      const resultReceipts = [...creditsReceipts, applied("map-current-result")];
       await request("launcher-map-credits-close");
       await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "maps", layer: "maps-credits", text: "Map credits",
         controls: [{ role: "button", label: "Map credits" }] } });
       expectPrivateCredits();
-      await deviceReceipts(alpha, review).toEqual(appliedOps("launcher-map-credits-close"));
+      await deviceReceipts(alpha, review).toEqual([applied("map-credits-close")]);
       expect(original.isConnected).toBe(false);
       await expect.element(credits).toHaveAttribute("aria-expanded", "false");
       await request("launcher-map-credits-open");
-      const mapCredits = ["launcher-map-credits-close", "launcher-map-credits-open"] as const;
-      await deviceReceipts(alpha, review).toEqual(appliedOps(...mapCredits));
+      await deviceReceipts(alpha, review).toEqual(creditsReceipts);
       await expect.element(panel).toBeVisible();
       expect(panel.element()).not.toBe(original);
       expectPrivateCredits();
@@ -7654,15 +7655,14 @@ describe("Browser hit-test", () => {
       await expect.element(place).not.toBeInTheDocument();
       await expect.element(mapsSearch).toHaveValue("harbour");
       await request("launcher-map-current-result", result);
-      const mapOperations = [...mapCredits, "launcher-map-current-result"] as const;
-      await deviceReceipts(alpha, review).toEqual(appliedOps(...mapOperations));
+      await deviceReceipts(alpha, review).toEqual(resultReceipts);
       expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
       await expect.element(place.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
       await expect.element(searchSheet).not.toBeInTheDocument();
       const card = place.element();
       await expect.element(credits).toBeEnabled();
       await request("launcher-place-credits-open");
-      await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "launcher-place-credits-open" }));
+      await deviceReceipts(alpha, review).toContainEqual(applied("place-credits-open"));
       expectPrivateCredits();
       expect(world.ask.metadata.at(-1)).toMatchObject({ screen: { controls: expect.arrayContaining([
         { role: "button", label: "Close place" },
@@ -7670,7 +7670,7 @@ describe("Browser hit-test", () => {
       expect(JSON.stringify(world.ask.metadata.at(-1))).not.toMatch(privateMapDetails);
       await expect.element(panel).toBeVisible();
       await request("launcher-place-credits-close");
-      await deviceReceipts(alpha, review).toEqual(appliedOps(...mapOperations, "launcher-place-credits-open", "launcher-place-credits-close"));
+      await deviceReceipts(alpha, review).toEqual([...resultReceipts, applied("place-credits-open"), applied("place-credits-close")]);
       await expect.element(panel).not.toBeInTheDocument();
       expect(place.element()).toBe(card);
       expect(drawn.querySelector("canvas.maplibregl-canvas")).toBe(canvas);

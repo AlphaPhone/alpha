@@ -529,7 +529,26 @@ public final class AlphaDirectConfigStore {
         }
     }
 
+    // spec/app/account/provider.md, "Erasing Alpha leaves no key and no provider, and refuses every answer still in flight"
+    static boolean resetPending(Context context) {
+        boolean pending;
+        try {
+            pending = AlphaResetPlugin.RESET.pending(context);
+        } catch (RuntimeException unavailable) {
+            pending = true;
+        }
+        if (pending) synchronized (LOCK) {
+            clearCacheLocked();
+        }
+        return pending;
+    }
+
+    private static void requireAvailable(Context context) throws IOException {
+        if (resetPending(context)) throw new IOException("Provider keys unavailable during reset.");
+    }
+
     private static StoredBundle loadBundleLocked(Context context) {
+        if (resetPending(context)) return new StoredBundle(null, null);
         File file = storeFile(context);
         if (!file.isFile()) {
             clearCacheLocked();
@@ -562,12 +581,14 @@ public final class AlphaDirectConfigStore {
         throws IOException, GeneralSecurityException, JSONException {
         byte[] plaintext = null;
         try {
+            requireAvailable(context);
             File file = storeFile(context);
             if (Files.notExists(file.toPath())) {
                 clearCacheLocked();
                 return new StoredBundle(null, null);
             }
             plaintext = cipherBackend.decrypt(Files.readAllBytes(file.toPath()));
+            requireAvailable(context);
             JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
             if (!root.has("llm") && !root.has("voice")) throw new JSONException("Invalid saved provider settings.");
             StoredBundle bundle = new StoredBundle(
@@ -590,6 +611,7 @@ public final class AlphaDirectConfigStore {
         throws IOException, GeneralSecurityException, JSONException {
         File file = storeFile(context);
         if (bundle.llm() == null && bundle.voice() == null) {
+            requireAvailable(context);
             Files.deleteIfExists(file.toPath());
             clearCacheLocked();
             return;
@@ -624,7 +646,9 @@ public final class AlphaDirectConfigStore {
         } finally {
             Arrays.fill(plaintext, (byte) 0);
         }
+        requireAvailable(context);
         writePrivateBytes(file.toPath(), encrypted);
+        requireAvailable(context);
         cachedPath = file.getAbsolutePath();
         cachedLastModified = file.lastModified();
         cachedBundle = bundle;

@@ -10,7 +10,6 @@ public final class RemoteNotificationsPlugin extends CorePluginProxy {
     @Override protected String corePluginName() { return "ElizaNotifications"; }
 
     @PluginMethod public void status(PluginCall call) { forwardToCore(call, "status"); }
-    @PluginMethod public void list(PluginCall call) { forwardToCore(call, "list"); }
     @PluginMethod public void dismiss(PluginCall call) { forwardToCore(call, "dismiss"); }
     @PluginMethod public void clear(PluginCall call) { forwardToCore(call, "clear"); }
     @PluginMethod public void open(PluginCall call) { forwardToCore(call, "open"); }

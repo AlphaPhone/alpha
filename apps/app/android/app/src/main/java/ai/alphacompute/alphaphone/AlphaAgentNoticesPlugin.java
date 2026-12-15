@@ -1,6 +1,7 @@
 // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"; spec/app/platform/index.md, "The phone shows only agent notices whose links the installed build can open"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.notifications.NotificationPrivacyFilter;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -138,6 +139,12 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   };
  }
 
+ static JSONObject shadeContent(JSONObject notification) throws org.json.JSONException {
+  String preview = notification.getString("title") + " " + notification.getString("body");
+  if (!NotificationPrivacyFilter.isSensitiveText(preview)) return notification;
+  return new JSONObject(notification.toString()).put("title", "Alpha").put("body", "Open Alpha to view this update.");
+ }
+
  private static AlphaAgentNoticeMount.Mounted project(Context app, DeviceCredentialStore store, String owner) throws IOException {
   var feed = new NoticeFeed(store, owner);
   NativeNotificationProjection projection = new NativeNotificationProjection(app.getNoBackupFilesDir().toPath().toRealPath(), owner,
@@ -150,7 +157,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
       feed.check();
       if (!AlphaNotificationChannels.prepareProjection(app, notification.getString("priority"))) return false;
       feed.check();
-      boolean posted = NativeNotificationProjector.post(app, tapActivityClass(), owner, notification);
+      boolean posted = NativeNotificationProjector.post(app, tapActivityClass(), owner, shadeContent(notification));
       if (posted && !feed.account().equals(signedIn(store))) {
        NativeNotificationProjector.withdraw(app, owner, notification.getString("id"));
        throw new SecurityException("Notice presentation owner changed");

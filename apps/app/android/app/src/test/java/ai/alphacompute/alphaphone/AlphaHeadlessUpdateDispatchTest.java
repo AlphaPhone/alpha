@@ -15,6 +15,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.Application;
 import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -312,10 +315,49 @@ public final class AlphaHeadlessUpdateDispatchTest {
         assertNull(Shadows.shadowOf(app).getNextStartedActivity());
     }
 
+    // spec/app/notices/collection.md, "The phone lists Alpha's own notices still out while their channel is on and the phone unlocked, whatever the listener consent"
+    @Test
+    public void signedCallersCannotReadTheAndroidShadeThroughTheCorePluginBridge() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
+        NotificationManager manager = app.getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("private", "Updates", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.notify("private-post-tag", 3, new Notification.Builder(app, "private")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Private appointment")
+            .setContentText("Only the previous owner should see this")
+            .build());
+        var posted = java.util.Arrays.stream(manager.getActiveNotifications())
+            .filter(row -> "private-post-tag".equals(row.getTag())).findFirst().orElseThrow();
+
+        for (boolean locked : new boolean[] {false, true}) {
+            configureInteractiveUnlockedDevice(app, true, locked, locked, true);
+            for (String caller : new String[] {"ai.alphacompute.native.notes", AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE,
+                    "ai.alphacompute.settings", AlphaIpcContract.CORE_PACKAGE}) {
+                JSONObject reply = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                    app, policy, caller, "ElizaNotifications", "list", "{}"
+                ));
+                assertFalse(reply.getBoolean("ok"));
+                assertEquals("UNIMPLEMENTED", reply.getString("error"));
+                assertFalse(reply.has("result"));
+                assertFalse(reply.toString().contains(posted.getKey()));
+                assertFalse(reply.toString().contains(posted.getTag()));
+                assertFalse(reply.toString().contains("Private appointment"));
+            }
+            JSONObject status = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", "status", "{}"
+            ));
+            assertTrue(status.getBoolean("ok"));
+            assertFalse(status.getJSONObject("result").has("items"));
+        }
+        assertTrue(java.util.Arrays.stream(manager.getActiveNotifications()).anyMatch(row -> row.getKey().equals(posted.getKey())));
+        manager.cancel(posted.getTag(), posted.getId());
+    }
+
     @Test
     public void notificationPolicyAndHistoryRequireTheUnlockedSettingsCaller() throws Exception {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
-        for (String method : new String[] {"notificationApps", "notificationHistory", "setNotificationPolicy",
+        for (String method : new String[] {"crossAppStatus", "notificationApps", "notificationHistory", "setNotificationPolicy",
                  "resumeCrossApp", "pauseCrossApp", "clearNotificationHistory"}) {
             JSONObject denied = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
                 app, policy, "ai.alphacompute.native.notes", "ElizaNotifications", method, "{}"
@@ -324,10 +366,12 @@ public final class AlphaHeadlessUpdateDispatchTest {
             assertEquals("UNAUTHORIZED", denied.getString("error"));
         }
         configureInteractiveUnlockedDevice(app, true, true, true, true);
-        JSONObject locked = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
-            app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", "notificationHistory", "{}"
-        ));
-        assertEquals("LOCKED", locked.getString("error"));
+        for (String method : new String[] {"crossAppStatus", "notificationHistory", "notificationApps"}) {
+            JSONObject locked = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", method, "{}"
+            ));
+            assertEquals("LOCKED", locked.getString("error"));
+        }
     }
 
     @Test
