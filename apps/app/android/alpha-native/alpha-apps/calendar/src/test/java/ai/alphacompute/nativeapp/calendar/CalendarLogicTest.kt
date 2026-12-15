@@ -855,6 +855,41 @@ class CalendarLogicTest {
         assertEquals(listOf("Open event in position 3"), labels().filter { it.startsWith("Open event in position ") })
     }
 
+    // spec/app/calendar/index.md, "Schedule and Search open an event in the loaded window without changing the selected day"
+    @Test
+    fun listRowsKeepTheDayAndMonthWhileADirectLinkFollowsTheEvent() = runTest {
+        val otherDay = fixedToday.plusMonths(1)
+        val event = standup(date = otherDay)
+        val store = CalendarStore(
+            systemProvider = FakeCalendarSystemProvider(events = mutableListOf(event)),
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+        store.selectViewMode(CalendarViewMode.AGENDA)
+        fun openAndReturn() {
+            val before = store.uiState.value
+            assertTrue(store.openEvent(event.id))
+            assertEquals(event.id, store.uiState.value.selectedEventId)
+            assertEquals(fixedToday, store.uiState.value.selectedDate)
+            store.closeEventDetail()
+            val after = store.uiState.value
+            assertEquals(fixedToday, after.selectedDate)
+            assertEquals(YearMonth.from(fixedToday), after.visibleMonth)
+            assertEquals(CalendarViewMode.AGENDA, after.viewMode)
+            assertEquals(before.panel, after.panel)
+        }
+        openAndReturn()
+        store.openCalendarSearch()
+        store.updateCalendarSearch("Standup")
+        openAndReturn()
+        assertEquals(CalendarPanel.Search("Standup"), store.uiState.value.panel)
+        store.closeCalendarPanel()
+        assertTrue(store.openEventEnsuringLoaded(event.id))
+        assertEquals(otherDay, store.uiState.value.selectedDate)
+        assertEquals(YearMonth.from(otherDay), store.uiState.value.visibleMonth)
+    }
+
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
     @Test
     fun dayScheduleAndSearchOpenOnlyTheRenderedEventOccurrence() = runTest {

@@ -5,7 +5,7 @@ import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbel
 import { type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, use, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { openAccount } from "../account/profile.vibe";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, isScreenTargetProtected, mapsCreditsLayer, reportScreenPress, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
+import { sheetAtRest, thinScreenDestination, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -755,11 +755,6 @@ const searchVisit = (state: State) => JSON.stringify([state.link.account, state.
 const mapSearchVisit = (state: State) => JSON.stringify([mapSurfaceVisit(state), state.search.ticket, state.types, state.sheet]);
 const mapPlaceVisit = (state: State) => JSON.stringify([state.link.account, state.place, state.details.ticket]);
 
-function sheetAtRest(root: HTMLElement, pane: HTMLElement) {
-  const sheet = pane.getBoundingClientRect();
-  return pane.offsetParent === root && sheet.height > 0 && Math.abs(sheet.bottom - root.getBoundingClientRect().bottom) <= 1;
-}
-
 // spec/app/maps/index.md, "Story: Search for a place"
 function bindOpenSearch(button: HTMLButtonElement | null, runtime: MapsRuntime, state: State) {
   if (button === null) return undefined;
@@ -975,7 +970,7 @@ function resultVisit(state: State, typed: string, store: AtlasStore, results: Se
 // spec/app/maps/index.md, "A result opens its place"
 function captureResult(button: HTMLButtonElement, source: ResultList & ResultRow) {
   const { runtime, store, visit, typed, results, place, spot, index } = source;
-  const root = button.closest("[data-alpha-thin-layer='maps-search']");
+  const root = button.closest<HTMLElement>("[data-alpha-thin-layer='maps-search']");
   const input = root?.querySelector<HTMLInputElement>("input[type='search']");
   const sheet = button.closest("[aria-label='Search results']");
   if (!root || !input || !sheet) return undefined;
@@ -996,7 +991,7 @@ function captureResult(button: HTMLButtonElement, source: ResultList & ResultRow
       return accepted;
     },
     arrived(anchor: Element) {
-      if (!accepted || sheet.isConnected || !root.contains(anchor)) return false;
+      if (!accepted || sheet.isConnected || !root.contains(anchor) || !(anchor instanceof HTMLElement) || !sheetAtRest(root, anchor)) return false;
       const back = anchor.querySelector<HTMLButtonElement>("button[aria-label='Close place'][data-alpha-thin-control='maps-search']");
       const [after, credits] = readMapScreen(runtime);
       const currentSpot = store.spot(place);
@@ -1131,9 +1126,11 @@ function bindPlaceNavigation(button: HTMLButtonElement | null, source: "maps-pla
   return thinScreenDestination(button, () => {
     const from = button.closest("[data-alpha-thin-layer]");
     if (from?.getAttribute("data-alpha-thin-layer") !== source || from.getAttribute("data-alpha-maps-place-visit") !== visit) return undefined;
-    return (anchor) => anchor.getAttribute("data-alpha-thin-layer") === destination && anchor.getAttribute("data-alpha-maps-place-visit") === visit
-      && (destination !== "maps-place" || (from instanceof HTMLElement && anchor instanceof HTMLElement
-        && sheetAtRest(from, anchor) && visiblePlaceClose(anchor)));
+    const root = from.closest<HTMLElement>("section[aria-label='Maps']");
+    return (anchor) => anchor.getAttribute("data-alpha-thin-layer") === destination
+      && anchor.getAttribute("data-alpha-maps-place-visit") === visit
+      && (destination !== "maps-place" || (root !== null && anchor instanceof HTMLElement
+        && sheetAtRest(root, anchor) && visiblePlaceClose(anchor)));
   }, JSON.stringify([source, visit]), "layout");
 }
 

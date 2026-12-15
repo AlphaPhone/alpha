@@ -866,7 +866,10 @@ offers Email, the phone's share sheet (which, where the phone has none,
 copies the text) and Copy link, as v119's did (maps/share.ts:6), and closes
 once one is chosen.
 
-In an ordinary standalone place card, **Back** and **Close place**
+Ask Alpha offers controls on an ordinary standalone place card only
+when the card has settled against the bottom edge of the same map.
+Opening the card or returning from Directions waits for the close
+button to be fully visible there. **Back** and **Close place**
 return to the same map or the search that opened the card. Ask Alpha
 checks that the original card left the screen and that the expected
 view appeared. **Share** opens only the local share panel. The only
@@ -1804,7 +1807,31 @@ press. Confirmation requires that reading's dot drawn at the visible
 centre of the same map. The offer and receipt contain no coordinates.
 Only the owner can ask Android for access or choose network location.
 
+The native press allows up to three seconds for a live reading. Both
+times below count nanoseconds from the reviewed press on the phone's
+elapsed clock. A sample must follow the press and cannot come from
+the future. A reading alone cannot confirm that the map moved.
+
 ```quint
+pure val sampledAfterValues = Set(-1, 0, 1, 3000000000, 3000000001)
+pure val receivedAfterValues = sampledAfterValues
+
+pure def acceptsRecenterReading(approved: bool, sameWatch: bool, sampledAfter: int, receivedAfter: int): bool =
+  approved and sameWatch and 0 < sampledAfter and sampledAfter <= receivedAfter and receivedAfter <= 3000000000
+
+pure def confirmsRecenter(approved: bool, sameWatch: bool, sampledAfter: int, receivedAfter: int, sameDrawnDot: bool): bool =
+  sameDrawnDot and acceptsRecenterReading(approved, sameWatch, sampledAfter, receivedAfter)
+
+pure def lawRecenterNeverConfirmsAPriorOrLateReading(approved: bool, sameWatch: bool,
+    sampledAfter: int, receivedAfter: int, sameDrawnDot: bool): bool =
+  confirmsRecenter(approved, sameWatch, sampledAfter, receivedAfter, sameDrawnDot) implies
+    (approved and sameWatch and sameDrawnDot and sampledAfter > 0 and
+      sampledAfter <= receivedAfter and receivedAfter <= 3000000000)
+
+pure def lawRecenterIncludesTheLastInstant(sampledAfter: int): bool =
+  confirmsRecenter(true, true, sampledAfter, 3000000000, true) iff
+    (0 < sampledAfter and sampledAfter <= 3000000000)
+
 pure def reusesTheFix(m: Maps): bool =
   m.directions and m.trip.origin == N::MyLocation
     and (m.trip.plan.status == R::Loading or (m.trip.route != 0 and m.trip.plan.status == R::Loaded))
