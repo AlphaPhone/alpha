@@ -218,7 +218,9 @@ object BrowserUrlEngine {
 
     // A public asset link must reach Android before WebView follows GitHub's short-lived CDN redirect.
     private val releaseAsset = Regex(
-        """https://github\.com/AlphaPhone/alpha/releases/download/(?:app-stable-alphacompute|(?:alpha|suite)-v[1-9][0-9]{0,9})/(alpha-[A-Za-z0-9_.-]{1,112}\.(?:apk|zip))"""
+        """https://github\.com/AlphaPhone/alpha/releases/download/""" +
+            """(?:app-stable-alphacompute|(?:alpha|suite)-v[1-9][0-9]{0,9}|os-stable|alpha-os-alpha\.[1-9][0-9]{0,24}\.[1-9][0-9]{0,24})/""" +
+            """(alpha-[A-Za-z0-9_.-]{1,112}\.(?:apk|zip))"""
     )
 
     fun releaseDownloadName(url: String): String? =

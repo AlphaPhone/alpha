@@ -538,8 +538,22 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   }
   if (release.draft && refresh().draft) {
     const how = parts.length === 1 ? "" : "\nJoin the fastboot parts in order with \x60cat " + image.name + ".part* > " + image.name + "\x60. Verify the complete ZIP against the index before flashing.\n";
-    const body = "Signed Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
-      (input.nativeSuite ? "This Pixel image uses Launcher3, Headless Core and 21 native apps. The standalone launcher APK replaces Core. Keep it off native phones.\n\n" : "") +
+    let native = "";
+    if (input.nativeSuite) {
+      native = "This Pixel image includes Launcher3, Headless Core and 21 native apps. ";
+      const suite = releaseFor(root, "suite-v" + version, source);
+      if (suite && !suite.draft) {
+        const core = assets(suite).find(file => file.name === HEADLESS_CORE_APK_NAME);
+        if (core?.state !== "uploaded" || core.sha256 !== input.nativeSuite.headlessCoreSha256) {
+          throw new Error("The published Core download differs from the native Pixel release");
+        }
+        await anonymous(suite.tag, core);
+        native += "[Download Headless Core v" + version + "](" + downloadPrefix + suite.tag + "/" + core.name + "). ";
+      }
+      native += "On native phones, installing the standalone launcher replaces Core.\n\n";
+    }
+    const body = "Signed Pixel 10a image " + input.buildNumber + ".\n\n" + native +
+      "[Standalone launcher v" + version + " for other Android phones](" + downloadPrefix + release.tag + "/" + apk.name + ").\n\n" +
       "Launcher source \x60" + launcher + "\x60. Pixel source \x60" + source + "\x60.\n\n[Signed preserving OTA](" + ota.url + "). " +
       "File sizes, SHA-256 digests and source verification are in \x60" + bundleName + "\x60.\n" + how;
     api("releases/" + release.id, { draft: false, body, make_latest: "false" }, "PATCH");
@@ -618,6 +632,7 @@ async function markLatestDownload(root: string, dir: string) {
   if (input.version !== index.version || publication.pins.launcher !== source || input.source !== pixel.source ||
       pixel.run !== input.id || pixel.attempt !== input.attempt || pixel.signAttempt !== input.signAttempt ||
       input.ota.url !== ota.url || input.ota.bytes !== otaFile.bytes ||
+      !isDeepStrictEqual(index.nativeSuite, input.nativeSuite) ||
       !isDeepStrictEqual(index.systemUpdater, input.systemUpdater) ||
       pixel.inputDefaultsTargetFilesSha256 !== publication.build.inputDefaultsTargetFilesSha256 ||
       !isDeepStrictEqual(index.signedRecord, input.signedRecord && publicFile(input.signedRecord)) ||
