@@ -75,6 +75,6 @@ pnpm android:twins "$(node "$TWINS/qa/android.mjs" --certificate "$SESSION")"
 node "$TWINS/qa/android.mjs" alpha "$SESSION" apps/app/artifacts/website-twins/browser-debug.apk --hold
 ```
 
-The first command builds a debug-only Browser APK with package suffix `.twins`. Its temporary public certificate applies only to `127.0.0.1`. The second command creates a disposable virtual phone, opens the directory in Alpha and visits the 17 local websites. Omit `--hold` to close it after the checks. Sessions use separate certificates, so rebuild when starting a new device server.
+The first command builds a debug-only Browser APK with package suffix `.twins`. Its temporary public certificate applies only to `127.0.0.1`. The second command creates a disposable virtual phone, opens the directory in Alpha and visits the 17 local websites. Press Enter to discard the device. Omit `--hold` for the automated read-only tour. It opens a demo account on each site, searches, checks the selected result against the visible page and saved state, then closes the device. Sessions use separate certificates, so rebuild when starting a new device server.
 
 For a hosted run, choose **Android emulator evidence** in GitHub Actions and select **Run the local website tour only**. The default manual run and the nightly schedule still exercise the launcher.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-revision=172b69b181689fe4841835a090063a2199aa18a1
+revision=9cdc6ba6fd350e973582a2a525e44cd041ac8d25
 if [[ ! -c /dev/kvm ]]; then
   echo "::error::The requested Android tour requires hardware virtualization."
   exit 1
