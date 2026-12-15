@@ -5,6 +5,7 @@ import android.os.SystemClock;
 import java.util.UUID;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -14,6 +15,7 @@ import org.json.JSONObject;
 /** One native Ask Alpha turn offered to the packaged SDK worker. */
 final class AlphaCoreScreenTurn {
     enum End { FINISHED, UNAVAILABLE, FAILED }
+    enum Action { NOT_SENT, PENDING, APPLIED, REFUSED }
 
     record Result(End end, String text, String failureKind, long retryAfterMs) {}
 
@@ -33,6 +35,7 @@ final class AlphaCoreScreenTurn {
     private final String stopRoute;
     private final String id = UUID.randomUUID().toString();
     final CompletableFuture<Result> result = new CompletableFuture<>();
+    private final AtomicReference<Action> action = new AtomicReference<>(Action.NOT_SENT);
     private AlphaNativeScreen.ReviewPreview preparedReview;
     private String approvedNonce;
     private AlphaNativeScreen.Operation approvedAction;
@@ -63,6 +66,16 @@ final class AlphaCoreScreenTurn {
 
     /** Whether the turn may still read and act on the Alpha screen it started on. */
     boolean onScreen() { return current() && onScreen.getAsBoolean(); }
+
+    boolean beginAction() {
+        return current() && action.compareAndSet(Action.NOT_SENT, Action.PENDING);
+    }
+
+    void settleAction(boolean applied) {
+        action.compareAndSet(Action.PENDING, applied ? Action.APPLIED : Action.REFUSED);
+    }
+
+    Action action() { return action.get(); }
 
     Runnable yieldFocus() { return onScreen() ? yieldFocus.get() : null; }
 

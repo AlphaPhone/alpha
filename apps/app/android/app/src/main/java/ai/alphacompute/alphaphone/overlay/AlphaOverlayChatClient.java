@@ -246,6 +246,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final TurnError APP_ASK_SESSION_CHANGED =
         new TurnError("Agent session changed. Ask again from the app.", false, ErrorAction.NONE);
     private static final TurnError APPLIED_BEFORE_CUT_OFF = new TurnError("Done · reply cut off", false, ErrorAction.NONE);
+    private static final TurnError SCREEN_UNCONFIRMED = new TurnError(NAMED_ACTION_UNCONFIRMED, false, ErrorAction.NONE);
     private static final TurnError UNCONFIRMED = new TurnError(
         "Alpha couldn’t confirm the result. Check the conversation before sending again.", false, ErrorAction.NONE);
 
@@ -2371,8 +2372,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     // spec/app/assistant/reply.md, "A failure refused before any output replaces the streamed text; any other failure is added after it"
     private void notifyInterrupted(TurnError error, String settled) {
-        boolean unconfirmed = error == UNCONFIRMED;
-        if (!settled.isBlank() && (error == UNCONFIRMED || error == APPLIED_BEFORE_CUT_OFF || TURN_ABORTED_ERROR.equals(error.message()))) {
+        boolean unconfirmed = error == UNCONFIRMED || error == SCREEN_UNCONFIRMED;
+        if (!settled.isBlank() && (unconfirmed || error == APPLIED_BEFORE_CUT_OFF || TURN_ABORTED_ERROR.equals(error.message()))) {
             error = new TurnError(settled.trim() + "\n\n" + error.message(), false, ErrorAction.NONE);
         }
         if (unconfirmed) listener.onUnconfirmedTurn(error);
@@ -3056,6 +3057,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return true;
         }
         String preview = settled.get();
+        if (answer.end() != AlphaCoreScreenTurn.End.FINISHED) {
+            TurnError interrupted = switch (turn.action()) {
+                case PENDING -> SCREEN_UNCONFIRMED;
+                case APPLIED -> APPLIED_BEFORE_CUT_OFF;
+                case REFUSED -> new TurnError("Alpha couldn’t start that action.", false, ErrorAction.NONE);
+                case NOT_SENT -> null;
+            };
+            if (interrupted != null) {
+                notifyInterrupted(interrupted, preview == null ? "" : preview);
+                return true;
+            }
+        }
         if (answer.end() == AlphaCoreScreenTurn.End.UNAVAILABLE) {
             if (preview == null) return false;
             notifyInterrupted(UNCONFIRMED, preview);
