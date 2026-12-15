@@ -91,7 +91,7 @@ module web {
     await navigator.clipboard.writeText(text)
   }
 }
-import { alpha, copyToBrowser, iosOnDeviceEngine, isAndroidNative, isIOS, marked, native, page, pages, registered, shareWords, showing, zoom } from web
+import { alpha, copyToBrowser, iosOnDeviceEngine, isAndroidNative, isIOS, listInFront, marked, native, page, pages, registered, shareWords, showing, zoom } from web
 
 /** A native signal stays subscribed for the lifetime of its consumer. */
 export function pluginChanges(subscribe: (notify: () => void) => Promise<{ remove(): Promise<void> }>): Stream.Stream<void> {
