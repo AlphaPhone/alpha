@@ -160,6 +160,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -316,7 +317,7 @@ internal fun AssistantScreen(
 
     LaunchedEffect(page) {
         if (page != null) {
-            drawerState.close()
+            if (uiState.openThreadsRequestNonce == 0L) drawerState.close()
             if (page.anchor >= 0) listState.scrollToItem(page.anchor)
         }
     }
@@ -324,9 +325,14 @@ internal fun AssistantScreen(
     LaunchedEffect(uiState.openThreadsRequestNonce) {
         val nonce = uiState.openThreadsRequestNonce
         if (nonce > 0L) {
-            onOpenThreadsHandled(nonce)
             changeSearch(null)
-            drawerState.open()
+            try {
+                drawerState.open()
+            } finally {
+                if (coroutineContext.isActive) {
+                    onOpenThreadsHandled(nonce)
+                }
+            }
         }
     }
 

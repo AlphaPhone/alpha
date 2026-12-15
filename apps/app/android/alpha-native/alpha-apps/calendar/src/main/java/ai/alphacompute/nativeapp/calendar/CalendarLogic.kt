@@ -2189,7 +2189,7 @@ class CalendarStore(
 
     companion object {
         const val COLD_OPEN_BROKER_WAIT_MS = 2_500L
-        const val COLD_OPEN_SYNC_TIMEOUT_MS = 5_000L
+        const val COLD_OPEN_SYNC_TIMEOUT_MS = 12_000L
     }
 }
 
