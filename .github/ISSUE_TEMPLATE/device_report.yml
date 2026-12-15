@@ -32,6 +32,7 @@ body:
     id: install
     attributes:
       label: Launcher installation
+      default: 2
       options:
         - Works
         - Does not work
@@ -42,6 +43,7 @@ body:
     id: text
     attributes:
       label: Ask Alpha by text
+      default: 2
       options:
         - Works
         - Does not work
@@ -52,6 +54,7 @@ body:
     id: voice
     attributes:
       label: Ask Alpha by voice
+      default: 2
       options:
         - Works
         - Does not work
@@ -62,6 +65,7 @@ body:
     id: screen-awareness
     attributes:
       label: Screen awareness
+      default: 2
       options:
         - Works
         - Does not work
@@ -72,6 +76,7 @@ body:
     id: local-mode
     attributes:
       label: Local mode
+      default: 2
       options:
         - Works
         - Does not work
@@ -82,6 +87,7 @@ body:
     id: updates
     attributes:
       label: Launcher updates
+      default: 2
       options:
         - Works
         - Does not work

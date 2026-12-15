@@ -32,18 +32,22 @@ export interface Agent {
   command: (p: { root: string; check: string }) => [string, string[]]
   link?: (p: { root: string; prompt: string }) => string
 }
+const encodePart = (s: string): string => { try { return encodeURIComponent(s) } catch { return s } }
+const stringifyJson = (value: unknown, space?: number): string => { try { return JSON.stringify(value, null, space) ?? "null" } catch { return "null" } }
+const formatUsd = (value: unknown): string => { try { return Number(value).toFixed(2) } catch { return String(value) } }
+
 const AGENTS: Record<string, Agent> = {
   claude: {
     label: "Claude Code",
     command: ({ check }) => ["claude", ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
       "--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", `Bash(${check}:*)`, "Bash(pnpm check:*)", "Bash(pnpm exec quint:*)",
       "--disallowedTools", "Bash(pnpm accept:*)", "Bash(pnpm run accept:*)", "Bash(npm run accept:*)", "Bash(spec accept:*)"]],
-    link: ({ root, prompt }) => `claude-cli://open?cwd=${encodeURIComponent(root)}&q=${encodeURIComponent(prompt)}`,
+    link: ({ root, prompt }) => `claude-cli://open?cwd=${encodePart(root)}&q=${encodePart(prompt)}`,
   },
   codex: {
     label: "Codex",
     command: ({ root }) => ["codex", ["exec", "--json", "-s", "workspace-write", "-C", root, "-"]],
-    link: ({ root, prompt }) => `codex://new?path=${encodeURIComponent(root)}&prompt=${encodeURIComponent(prompt)}`,
+    link: ({ root, prompt }) => `codex://new?path=${encodePart(root)}&prompt=${encodePart(prompt)}`,
   },
 }
 
@@ -63,7 +67,7 @@ function readable(line: string): string | undefined {
   if (e.type === "assistant") return (e.message?.content ?? []).map((c: any) =>
     c.type === "text" ? clip(c.text) : c.type === "tool_use" ? `▸ ${c.name} ${clip(String(c.input?.command ?? c.input?.file_path ?? c.input?.pattern ?? ""), 200)}` : "").filter(Boolean).join("\n") || undefined
   // The final message was already shown; the result says only how the run ended, and what it cost.
-  if (e.type === "result") return `${e.is_error ? "✗ failed" : "✓ done"}${e.total_cost_usd ? ` · $${Number(e.total_cost_usd).toFixed(2)}` : ""}`
+  if (e.type === "result") return `${e.is_error ? "✗ failed" : "✓ done"}${e.total_cost_usd ? ` · $${formatUsd(e.total_cost_usd)}` : ""}`
   // Codex's --json events
   const item = e.item
   if (e.type === "item.completed" && item?.type === "agent_message") return clip(item.text ?? "")
@@ -77,7 +81,10 @@ function readable(line: string): string | undefined {
 /** What went wrong, to show. */
 const messageOf = (e: unknown) => (e instanceof Error || e instanceof Refused ? e.message : String(e))
 
-const json = (status: number, body: unknown) => HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } })
+const json = (status: number, body: unknown) => {
+  try { return HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } }) }
+  catch { return HttpServerResponse.text(stringifyJson(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } }) }
+}
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml" }
 const STUDIO_SECURITY_HEADERS = {
   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' http://localhost:* http://127.0.0.1:*; connect-src 'self' http://localhost:* http://127.0.0.1:*; base-uri 'none'; object-src 'none'; frame-ancestors 'none'",
@@ -220,7 +227,7 @@ function appendAppLog(log: string[], line: string) {
   log.push(line)
   if (log.length > APP_LOG_LIMIT) log.splice(0, log.length - APP_LOG_LIMIT)
 }
-const sseFrame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+const sseFrame = (event: string, data: unknown) => `event: ${event}\ndata: ${stringifyJson(data)}\n\n`
 const viewJobs = (jobs: Partial<Record<Kind, Job>>): Partial<Record<Kind, JobView>> =>
   Object.fromEntries(Object.entries(jobs).map(([kind, { fiber: _fiber, ...j }]) => [kind, { ...j, log: [...j.log] }]))
 const parseJsonLine = (text: string): any => { try { return JSON.parse(text) } catch { return undefined } }
@@ -279,8 +286,8 @@ effect function savePublishManifest(files: FileSystem.FileSystem, path: Path.Pat
     try Effect.forEach([stateFile(root), manifestFile(root)], (file) => files.remove(file, { force: true }), { discard: true })
   } else {
     try files.makeDirectory(path.dirname(stateFile(root)), { recursive: true })
-    try files.writeFileString(stateFile(root), JSON.stringify(state, null, 2) + "\n")
-    try files.writeFileString(manifestFile(root), JSON.stringify(manifest, null, 2) + "\n")
+    try files.writeFileString(stateFile(root), stringifyJson(state, 2) + "\n")
+    try files.writeFileString(manifestFile(root), stringifyJson(manifest, 2) + "\n")
   }
 }
 
@@ -788,7 +795,7 @@ export effect function serve(cwd: string, argv: string[]) {
   const url = running ?? `${(try startStudio({ projects: [{ id: ".", name: projectName(root), root }], port })).url}/?project=.`
   const files = try FileSystem.FileSystem
   const path = try Path.Path
-  const serving = JSON.stringify({ url }) + "\n"
+  const serving = stringifyJson({ url }) + "\n"
   if (!running) effect {
     try files.makeDirectory(path.dirname(servingFile(root)), { recursive: true })
     writeServingFile(root, serving)

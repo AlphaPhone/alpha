@@ -23,6 +23,18 @@ function runStep(name: string, cwd: string, env: Record<string, string>) {
 }
 
 describe('Suite version codes (spec/app/image/index.md, "The native Pixel build keeps each admitted app intact through signing")', () => {
+  it("binds native and OS delivery to one successful, versioned launcher publication", () => {
+    const scripts = join(import.meta.dirname, "../scripts/ci");
+    const result = spawnSync("python3", ["-m", "unittest", "test_native_update"], { cwd: scripts, encoding: "utf8" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const release = parseDocument(readFileSync(join(import.meta.dirname, "../.github/workflows/release.yml"), "utf8"));
+    const queue = step("Admit the exact published launcher before the next channel change", release, "queue-pixel");
+    expect(queue.getIn(["env", "NATIVE_SUITE_RUN"])).toBe("${{ steps.native.outputs.suite_run }}");
+    expect(queue.getIn(["env", "NATIVE_SUITE_ATTEMPT"])).toBe("${{ steps.native.outputs.suite_attempt }}");
+    const publish = step("Re-verify signed APKs and publish isolated suite prerelease", workflow, "publish");
+    expect(publish.get("run")).not.toContain("--clobber");
+  });
+
   it("uses one resolved version for all three builds and records the original request separately", () => {
     for (const name of ["Build unsigned pure-native release APKs", "Build and verify unsigned Headless Core release APK", "Build unsigned thin-suite release APKs"]) {
       for (const key of ["ALPHA_VERSION_CODE", "ELIZAOS_VERSION_CODE"]) expect(step(name).getIn(["env", key])).toBe(resolved);

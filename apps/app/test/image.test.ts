@@ -1499,7 +1499,7 @@ else:
     const archive = join(directory, "candidate.zip");
     const job = { buildAttempt: "1", controller: sha, signerProduct: sha };
     const python = (args: readonly string[]) => execFileSync("python3", args, {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: job.controller, PIXEL_SOURCE: job.signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: job.buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: job.controller, PIXEL_SOURCE: job.signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: job.buildAttempt, NATIVE_SUITE_RUN: "85", NATIVE_SUITE_ATTEMPT: "3", GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
     const invoke = (...args: string[]) => python([place("../../scripts/ci/app_update_producer.py"), ...args]);
     const register = (run = "20", attempt = "1") => invoke("launcher-register", run, attempt).trim();
@@ -1676,7 +1676,7 @@ else:
       publicationJobs: [publishJob, { ...publishJob, id: 72, run_attempt: 2 }], uploadLogs: { 71: uploadLog(1), 72: uploadLog(1) } };
     save(retried);
     queue();
-    expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
+    expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1", native_ui: true, suite_run: "85", suite_attempt: "3" }]);
     const queued = read();
     save({ ...retried, uploadLogs: { 71: uploadLog(1), 72: uploadLog(1, 99) } });
     expect(queue).toThrow(/differs from the original launcher upload/);
@@ -1684,7 +1684,7 @@ else:
     save({ ...retried, publishedArtifact: { ...publishedArtifact, id: 90, name: "pixel-launcher-2" },
       uploadLogs: { 71: uploadLog(1), 72: uploadLog(2, 90) }, pixel: { ...pixel, id: 61, display_title: "Pixel 10a release for launcher publication 40.2" } });
     queue();
-    expect(read().dispatched).toEqual([...queued.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "2" }]);
+    expect(read().dispatched).toEqual([...queued.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "2", native_ui: true, suite_run: "85", suite_attempt: "3" }]);
     for (const [conflict, reason] of [
       [{ head_repository: { id: 999 } }, /different head_repository/],
       [{ repository: repository.id }, /invalid repository/],
@@ -2645,7 +2645,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   expect(() => checkBridgeProof("partial-bridge", partitions.slice(1))).toThrow("partition identities differ");
   const withExtents = (extents: Record<string, { start: number; blocks: number }>) => partitions.map(p => ({ ...p, extents }));
   const vabcExtents = { hash_tree_data_extent: { start: 0, blocks: 1 }, hash_tree_extent: { start: 1, blocks: 1 } };
-  expect(checkBridgeProof("vabc-bridge", withExtents(vabcExtents)).historical?.objects).toHaveLength(4);
+  expect(() => checkBridgeProof("vabc-bridge", withExtents(vabcExtents))).toThrow("bounded canonical verity");
   expect(() => checkBridgeProof("half-fec-data", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 } }))).toThrow("bounded canonical verity");
   expect(() => checkBridgeProof("half-fec-only", withExtents({ ...vabcExtents, fec_extent: { start: 2, blocks: 1 } }))).toThrow("bounded canonical verity");
   expect(() => checkBridgeProof("oob-fec", withExtents({ ...vabcExtents, fec_data_extent: { start: 0, blocks: 2 }, fec_extent: { start: 2, blocks: 1_000_000 } }))).toThrow("bounded canonical verity");

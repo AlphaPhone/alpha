@@ -100,17 +100,16 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, source: image(targetBytes) })) })).rejects.toThrow("Incremental source differs");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: { ...p.extents,
         ...(p.name === "system" && { hash_tree_extent: { start: 1, blocks: 1 } }) } })) })).rejects.toThrow("differs from signed AVB");
-      const hashTreeOnly = { hash_tree_data_extent: regions.hash_tree_data_extent, hash_tree_extent: regions.hash_tree_extent };
-      const vabcSystem = (extents: Record<string, { start: number; blocks: number }>, fecRoots = 0): Manifest => ({
+      const vabcSystem = (extents: Record<string, { start: number; blocks: number }>, fecRoots = 0) => ({
         ...delta, vabc: true,
         partitions: delta.partitions.map(p => p.name === "system" ? { ...p, extents, verity: { ...p.verity, fecRoots } } : p),
       });
-      await expect(verify({ ...vabcSystem(hashTreeOnly), vabc: false })).rejects.toThrow("Missing verity");
-      expect((await verify(vabcSystem(hashTreeOnly))).map(p => [p.name, p.prior.sha256, p.target.sha256])).toEqual(
+      await expect(verify(vabcSystem(treeOnly))).rejects.toThrow("Missing verity");
+      expect((await verify(vabcSystem(regions, 2))).map(p => [p.name, p.prior.sha256, p.target.sha256])).toEqual(
         names.map(name => [name, digest(sourceBytes), digest(targetBytes)]));
-      await expect(verify(vabcSystem({ ...hashTreeOnly, fec_data_extent: regions.fec_data_extent }))).rejects.toThrow("differs from signed AVB");
-      await expect(verify(vabcSystem({ ...hashTreeOnly, fec_extent: regions.fec_extent }))).rejects.toThrow("differs from signed AVB");
-      await expect(verify(vabcSystem(hashTreeOnly, 2))).rejects.toThrow("verity parameters differ from signed AVB");
+      await expect(verify(vabcSystem({ ...treeOnly, fec_data_extent: regions.fec_data_extent }))).rejects.toThrow("Missing verity");
+      await expect(verify(vabcSystem({ ...treeOnly, fec_extent: regions.fec_extent }))).rejects.toThrow("differs from signed AVB");
+      await expect(verify(vabcSystem(regions))).rejects.toThrow("verity parameters differ from signed AVB");
       await expect(verify(vabcSystem({ hash_tree_data_extent: regions.hash_tree_data_extent }))).rejects.toThrow("Missing verity");
       await expect(verify({ ...delta, partitions: delta.partitions.slice(0, 2) })).rejects.toThrow("partition inventories differ");
       put(directories.delta, "modem.img", sourceBytes);

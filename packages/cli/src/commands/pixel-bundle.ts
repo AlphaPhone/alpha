@@ -9,6 +9,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
 import { completedPublication, pixelObjectPrefix, pixelOtaAttemptKey, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { HEADLESS_CORE_APK_NAME, PIXEL_NATIVE_SUITE_ENTRIES, parseSuiteChecksums } from "./pixel-native-suite.ts";
 import { defineCommand } from "../runner.ts";
 
 const repo = "AlphaPhone/alpha";
@@ -151,20 +152,30 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   if (build.sourceLockSha256 !== string(input.inventory, sha, "reviewed source inventory") || delivery.public !== false) {
     throw new Error("Different admitted source or launcher");
   }
+  let nativeSuite;
   if (build.nativeUi === true) {
     if (suite === undefined || suite.schema !== "alpha-pixel-suite/v1") {
       throw new Error("Different admitted source or launcher");
     }
     const headlessCoreSha = string(suite.headlessCoreSha256, sha, "Headless Core digest");
-    string(suite.sourceSha, commit, "suite source");
-    string(suite.signerSha256, sha, "suite signer");
+    const signerSha256 = string(suite.signerSha256, sha, "suite signer");
     const checksumDigest = string(suite.suiteChecksumsSha256, sha, "admitted suite checksums SHA-256");
     const manifest = string(build.suiteManifestSha256, sha, "built suite manifest SHA-256");
-    if (build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha ||
+    if (suite.sourceSha !== source || suite.versionCode !== String(delivery.number) ||
+        suite.headlessCoreApk !== HEADLESS_CORE_APK_NAME || suite.apkCount !== PIXEL_NATIVE_SUITE_ENTRIES.length + 1 ||
+        build.launcherSha256 !== headlessCoreSha || sign.launcherSha256 !== headlessCoreSha ||
         sign.suiteManifestSha256 !== manifest || sign.suiteChecksumsSha256 !== checksumDigest ||
         typeof build.suiteChecksums !== "string" || createHash("sha256").update(build.suiteChecksums).digest("hex") !== checksumDigest) {
       throw new Error("Different admitted source or launcher");
     }
+    const checksums = parseSuiteChecksums(build.suiteChecksums);
+    if (checksums.size !== suite.apkCount || checksums.get(HEADLESS_CORE_APK_NAME) !== headlessCoreSha ||
+        PIXEL_NATIVE_SUITE_ENTRIES.some(entry => !checksums.has(entry.signedAsset))) {
+      throw new Error("Different admitted source or launcher");
+    }
+    nativeSuite = { run: string(suite.run, positive, "native suite run"), attempt: string(suite.attempt, positive, "native suite attempt"),
+      sourceSha: source, versionCode: suite.versionCode, apkCount: suite.apkCount, signerSha256, headlessCoreSha256: headlessCoreSha,
+      suiteChecksumsSha256: checksumDigest, suiteManifestSha256: manifest };
   } else if (build.nativeUi === undefined) {
     if (suite !== undefined || build.suiteChecksums !== undefined || build.suiteManifestSha256 !== undefined ||
         sign.suiteChecksumsSha256 !== undefined || sign.suiteManifestSha256 !== undefined ||
@@ -205,7 +216,7 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   const signedRecord = sign.record === undefined ? undefined : stored(sign.record, prefix + "release-record.json", "release-record.json");
   if (signedRecord && signedRecord.bytes > 1024 * 1024) throw new Error("Oversized signed Pixel release record");
   const systemUpdater = sign.systemUpdater === undefined ? undefined : fieldUpdater(sign, build, prefix);
-  return { signedRecord, systemUpdater, id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb,
+  return { signedRecord, systemUpdater, nativeSuite, id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb,
     ota: { ...ota, tag: otaTag, url, assetName, hostedOnVersioned } };
 }
 
@@ -340,6 +351,10 @@ async function readGreenRelease(dir: string, root: string, publication: PixelPub
   const { apk, source, version } = input;
   const launcher = string(pins.launcher, commit, "published launcher source");
   const tag = "alpha-v" + version;
+  if (input.nativeSuite) {
+    const identity = await json(path.join(root, "apps/app/aosp/signing/release-signer.json"));
+    if (input.nativeSuite.signerSha256 !== identity.signerSha256) throw new Error("Unenrolled native suite signer");
+  }
   const green = releaseFor(root, tag, launcher);
   if (!green) throw new Error("No existing CI-created versioned launcher release");
   const marker = smallAsset(assets(green), sourceName);
@@ -487,6 +502,7 @@ async function finalize(dir: string, root: string, publication: PixelPublication
     pixel: { ...attempt, source, sdk: pins.sdk, sourceInventorySha256: pins.inventory, ci: osCI, buildNumber: input.buildNumber, fingerprint: input.fingerprint,
       ...(publication.build.inputDefaultsTargetFilesSha256 === undefined ? {} : { inputDefaultsTargetFilesSha256: publication.build.inputDefaultsTargetFilesSha256 }) },
     ...(input.signedRecord ? { signedRecord: publicFile(input.signedRecord) } : {}),
+    ...(input.nativeSuite && { nativeSuite: input.nativeSuite }),
     ...(input.systemUpdater && { systemUpdater: input.systemUpdater }),
     apk: publicFile(apk), fastboot: { ...publicFile(image), parts }, avb: publicFile(avb), ota: { url: ota.url, bytes: ota.bytes, sha256: ota.sha256 },
   };
@@ -522,7 +538,22 @@ async function finalize(dir: string, root: string, publication: PixelPublication
   }
   if (release.draft && refresh().draft) {
     const how = parts.length === 1 ? "" : "\nJoin the fastboot parts in order with \x60cat " + image.name + ".part* > " + image.name + "\x60. Verify the complete ZIP against the index before flashing.\n";
-    const body = "Signed Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
+    let native = "";
+    if (input.nativeSuite) {
+      native = "This Pixel image includes Launcher3, Headless Core and 21 native apps. ";
+      const suite = releaseFor(root, "suite-v" + version, source);
+      if (suite && !suite.draft) {
+        const core = assets(suite).find(file => file.name === HEADLESS_CORE_APK_NAME);
+        if (core?.state !== "uploaded" || core.sha256 !== input.nativeSuite.headlessCoreSha256) {
+          throw new Error("The published Core download differs from the native Pixel release");
+        }
+        await anonymous(suite.tag, core);
+        native += "[Download Headless Core v" + version + "](" + downloadPrefix + suite.tag + "/" + core.name + "). ";
+      }
+      native += "On native phones, installing the standalone launcher replaces Core.\n\n";
+    }
+    const body = "Signed Pixel 10a image " + input.buildNumber + ".\n\n" + native +
+      "[Standalone launcher v" + version + " for other Android phones](" + downloadPrefix + release.tag + "/" + apk.name + ").\n\n" +
       "Launcher source \x60" + launcher + "\x60. Pixel source \x60" + source + "\x60.\n\n[Signed preserving OTA](" + ota.url + "). " +
       "File sizes, SHA-256 digests and source verification are in \x60" + bundleName + "\x60.\n" + how;
     api("releases/" + release.id, { draft: false, body, make_latest: "false" }, "PATCH");
@@ -601,6 +632,7 @@ async function markLatestDownload(root: string, dir: string) {
   if (input.version !== index.version || publication.pins.launcher !== source || input.source !== pixel.source ||
       pixel.run !== input.id || pixel.attempt !== input.attempt || pixel.signAttempt !== input.signAttempt ||
       input.ota.url !== ota.url || input.ota.bytes !== otaFile.bytes ||
+      !isDeepStrictEqual(index.nativeSuite, input.nativeSuite) ||
       !isDeepStrictEqual(index.systemUpdater, input.systemUpdater) ||
       pixel.inputDefaultsTargetFilesSha256 !== publication.build.inputDefaultsTargetFilesSha256 ||
       !isDeepStrictEqual(index.signedRecord, input.signedRecord && publicFile(input.signedRecord)) ||

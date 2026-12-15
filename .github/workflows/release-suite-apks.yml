@@ -1,9 +1,13 @@
 name: release-suite-apks
-run-name: ${{ format('Release suite APKs{0}{1}{2}', inputs.version_code != '' && format(' v{0}', inputs.version_code) || '', inputs.include_headless_core && ' (+core)' || '', inputs.include_thin_suite && ' (+thin)' || '') }}
+run-name: ${{ inputs.launcher_publication != '' && format('Native v{0} for launcher {1}', inputs.version_code, inputs.launcher_publication) || format('Release suite APKs{0}{1}{2}', inputs.version_code != '' && format(' v{0}', inputs.version_code) || '', inputs.include_headless_core && ' (+core)' || '', inputs.include_thin_suite && ' (+thin)' || '') }}
 
 on:
   workflow_dispatch:
     inputs:
+      launcher_publication:
+        description: Optional launcher publication run.attempt for a CI-verified Core update on the separate native channel
+        required: false
+        type: string
       version_code:
         description: Optional positive integer versionCode for all suite APKs (defaults to the workflow run number)
         required: false
@@ -41,6 +45,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      actions: read
     outputs:
       resolved-version: ${{ steps.validate.outputs.resolved_version }}
       apk-count: ${{ steps.stage.outputs.apk_count }}
@@ -67,6 +72,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Require the protected publication before building a public Core update
+        if: inputs.launcher_publication != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAUNCHER_PUBLICATION: ${{ inputs.launcher_publication }}
+          RESOLVED_VERSION: ${{ steps.validate.outputs.resolved_version }}
+          NATIVE_ONLY: ${{ inputs.include_headless_core && !inputs.include_thin_suite && inputs.publish_release && inputs.version_code != '' }}
+        run: |
+          set -euo pipefail
+          test "$NATIVE_ONLY" = true
+          python3 scripts/ci/native_update.py authorize
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -115,12 +131,13 @@ jobs:
         env:
           ALPHA_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
           ELIZAOS_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
-          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6144m"
         run: |
           set -euo pipefail
           unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
           unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
-          ./gradlew --no-daemon assembleRelease
+          # Keep D8 from merging multiple large native apps in the same heap at once.
+          ./gradlew --no-daemon --no-parallel --max-workers=2 assembleRelease
       - name: Build and verify unsigned Headless Core release APK
         if: inputs.include_headless_core
         shell: bash
@@ -485,14 +502,16 @@ jobs:
     needs: [build, sign]
     if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.publish_release
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: |
+            scripts/ci
             apps/app/aosp/signing/release-signer.json
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
@@ -554,10 +573,7 @@ jobs:
           done
           assets+=("$signed/SHA256SUMS.txt" "$signed/build-manifest.json")
           notes=$(printf 'Signed Alpha suite APKs for %s (run %s, signer %s). The suite has its own prerelease channel.' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$expected_signer")
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "${assets[@]}" --clobber
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --notes "$notes"
-          else
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${assets[@]}" \
               --target "$GITHUB_SHA" \
               --prerelease \
@@ -565,4 +581,18 @@ jobs:
               --title "Alpha Suite APKs v${RESOLVED_VERSION}" \
               --notes "$notes"
           fi
+          python3 - "$tag" "${assets[@]}" <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts/ci")
+          from native_update import verify_suite
+          verify_suite(sys.argv[1], os.environ["GITHUB_SHA"], list(map(Path, sys.argv[2:])))
+          PY
           echo "Published ${#apks[@]} signed APKs to prerelease tag \`$tag\`." >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify the anonymous Core download and advance only its own pointer
+        if: inputs.launcher_publication != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAUNCHER_PUBLICATION: ${{ inputs.launcher_publication }}
+          RESOLVED_VERSION: ${{ needs.build.outputs.resolved-version }}
+        run: python3 scripts/ci/native_update.py publish

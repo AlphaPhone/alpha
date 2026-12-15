@@ -1,15 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type LauncherRow, launcherManifestUrl, launcherReleases, osManifestUrl, readChannelManifest } from "./channel.ts";
-import { adb, inspectApk, installedApkVariant, listConnectedDevices } from "./emulator.ts";
+import { type LauncherRow, coreManifestPin, coreManifestUrl, launcherManifestUrl, launcherReleases, osManifestUrl, readChannelManifest } from "./channel.ts";
+import { adb, inspectApk, installedApkIdentity, listConnectedDevices } from "./emulator.ts";
 
 const PACKAGE = "ai.alphacompute.alphaphone";
 const SYSTEM_UPDATER = "ai.eliza.systemupdater";
 
 /** The launcher or Headless Core as Android has it installed on the phone. */
 export interface InstalledLauncher {
-  readonly variant: Awaited<ReturnType<typeof installedApkVariant>>;
+  readonly variant: Awaited<ReturnType<typeof installedApkIdentity>>["variant"];
+  readonly updateManifestSha256?: string | null;
   readonly versionCode: number;
   readonly signerSha256: string;
   readonly sha256: string;
@@ -51,6 +52,7 @@ export type OsVerdict =
   | { readonly kind: "channel-unreadable"; readonly error: string }
   | { readonly kind: "other-product"; readonly channelProduct: string; readonly channelDevice: string }
   | { readonly kind: "update-offered"; readonly channelBuildTimestamp: number; readonly channelFingerprint: string }
+  | { readonly kind: "different-build"; readonly channelFingerprint: string }
   | { readonly kind: "current" }
   | { readonly kind: "ahead"; readonly channelBuildTimestamp: number };
 
@@ -96,7 +98,7 @@ async function readInstalledLauncher(serial: string): Promise<InstalledLauncher>
     const apk = inspectApk(local);
     const preinstalled = /Hidden system packages:[\s\S]*?versionCode=(\d+)/.exec(dump)?.[1];
     return {
-      variant: await installedApkVariant(local),
+      ...await installedApkIdentity(local),
       versionCode: apk.versionCode,
       signerSha256: apk.signerSha256,
       sha256: apk.sha256,
@@ -148,9 +150,9 @@ function launcherSummary(installed: InstalledLauncher, verdict: LauncherVerdict)
     }
     case "update-offered":
       if (installed.variant === "core") {
-        const offer = `${mine} matches Core v${verdict.channelVersionCode}. This does not check companion apps.`;
+        const offer = `${mine} matches Core v${verdict.channelVersionCode}. Companion apps need a separate check.`;
         if (!installed.selfUpdatePermission) {
-          return { standing: "warn", summary: `${offer} Silent installation is unverified. Core cannot display Android's confirmation.` };
+          return { standing: "warn", summary: `${offer} Silent installation is unverified. Check Android’s confirmation in native Settings.` };
         }
         return { standing: "pass", summary: `${offer} Android granted self-update permission.` };
       }
@@ -208,14 +210,20 @@ async function osVerdict(installed: InstalledOs, channelUrl: string): Promise<Os
   if (installed.manifestUrl !== channelUrl) return { kind: "other-channel", manifestUrl: installed.manifestUrl ?? "" };
   const read = await readChannelManifest("os", channelUrl);
   if (!isOsRelease(read.parsed)) return { kind: "channel-unreadable", error: read.error ?? "the OS manifest names no product, device, fingerprint and build time" };
-  const offered = read.parsed;
+  return compareOsBuild(installed, read.parsed);
+}
+
+export function compareOsBuild(installed: InstalledOs, offered: OsRelease): OsVerdict {
   if (offered.product !== installed.product || offered.device !== installed.device) {
     return { kind: "other-product", channelProduct: offered.product, channelDevice: offered.device };
   }
   if (offered.buildTimestamp > installed.buildTimestamp) {
     return { kind: "update-offered", channelBuildTimestamp: offered.buildTimestamp, channelFingerprint: offered.buildFingerprint };
   }
-  return offered.buildTimestamp === installed.buildTimestamp ? { kind: "current" } : { kind: "ahead", channelBuildTimestamp: offered.buildTimestamp };
+  if (offered.buildTimestamp < installed.buildTimestamp) return { kind: "ahead", channelBuildTimestamp: offered.buildTimestamp };
+  return offered.buildFingerprint === installed.fingerprint
+    ? { kind: "current" }
+    : { kind: "different-build", channelFingerprint: offered.buildFingerprint };
 }
 
 function osSummary(installed: InstalledOs, verdict: OsVerdict): { readonly standing: Standing; readonly summary: string } {
@@ -233,6 +241,8 @@ function osSummary(installed: InstalledOs, verdict: OsVerdict): { readonly stand
       return { standing: "warn", summary: `${mine}: the OS channel serves ${verdict.channelProduct}/${verdict.channelDevice}, another product` };
     case "update-offered":
       return { standing: "pass", summary: `${mine} is offered ${verdict.channelFingerprint}` };
+    case "different-build":
+      return { standing: "fail", summary: `${mine} and ${verdict.channelFingerprint} have the same build time but different fingerprints. Android requires a newer build.` };
     case "current":
       return { standing: "pass", summary: `${mine} is the OS channel's current build` };
     case "ahead":
@@ -244,13 +254,18 @@ function osSummary(installed: InstalledOs, verdict: OsVerdict): { readonly stand
   }
 }
 
+/** Select the endpoint pinned inside the installed Core so older phones see only offers they can reach. */
+export function installedManifestUrl(installed: InstalledLauncher): string {
+  return installed.variant === "core" && installed.updateManifestSha256 === coreManifestPin ? coreManifestUrl : launcherManifestUrl;
+}
+
 /** Compares the installed app with the same variant and signer in the public feed. */
 export function launcherReport(installed: InstalledLauncher, manifest: Awaited<ReturnType<typeof readChannelManifest>>): DeviceOtaReport["launcher"] {
   const releases = manifest.parsed === undefined ? { error: manifest.error ?? "unreadable" } : launcherReleases(manifest.parsed);
   const verdict: LauncherVerdict = releases.rows === undefined
     ? { kind: "channel-unreadable", error: releases.error ?? "unreadable" }
     : launcherVerdict(installed, releases.rows);
-  return { manifestUrl: launcherManifestUrl, installed, verdict, ...launcherSummary(installed, verdict) };
+  return { manifestUrl: installedManifestUrl(installed), installed, verdict, ...launcherSummary(installed, verdict) };
 }
 
 /** An installed updater may be disabled even when a newer public OS image exists. */
@@ -265,7 +280,7 @@ export async function runOtaDevice(options: { readonly rootDir: string; readonly
   const serial = options.serial ?? (connected.length === 1 ? connected[0] : undefined);
   if (serial === undefined) throw new Error(`Pass --serial <id>: adb reports ${connected.length} connected devices`);
   const installed = await readInstalledLauncher(serial);
-  const launcher = launcherReport(installed, await readChannelManifest("launcher", launcherManifestUrl));
+  const launcher = launcherReport(installed, await readChannelManifest("launcher", installedManifestUrl(installed)));
   const system = await readInstalledOs(serial);
   const channelUrl = osManifestUrl(options.rootDir, system.manifestUrl);
   const osReport = await osReportForDevice(system, channelUrl);

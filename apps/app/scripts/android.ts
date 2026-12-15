@@ -11,7 +11,7 @@ import { generateAndroidHost, stageRuntimePayload } from "@elizaos/os";
 import { packagedWorkflowWorker, pinBranchMembership, prepared } from "@repo/eliza-harness";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
+import { androidPaths, coreUpdateManifestUrl, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { releaseBlockedByLicences } from "../gen/app__image__licences.ts";
 import { assertSafeZipEntry, buildTool, deployDisabled, keepGzipAssets } from "./apk-tools.ts";
 import { reviewedFieldUpdater } from "./aosp.ts";
@@ -526,18 +526,19 @@ export function auditBundle(directory: string): string[] {
 }
 
 /** android/host.json with this checkout's identity, cloud and App Link host. */
-export function hostProfile() {
+export function hostProfile(flavor = DEFAULT_FLAVOR) {
+  const manifestUrl = resolveFlavor(flavor) === "core" ? coreUpdateManifestUrl : updateManifestUrl;
   const profile = record(readJson(join(android, "host.json")));
   const placeholders = record(profile.manifestPlaceholders);
   const fields: readonly unknown[] = Array.isArray(profile.buildConfigFields) ? (profile.buildConfigFields as readonly unknown[]) : [];
   const computed = [
     { name: "CLOUD_API_ORIGIN", type: "String", value: production.cloud },
     { name: "CLOUD_APP_LINK_HOST", type: "String", value: production.appLinkHost },
-    { name: "ALPHA_UPDATE_MANIFEST_URL", type: "String", value: updateManifestUrl },
+    { name: "ALPHA_UPDATE_MANIFEST_URL", type: "String", value: manifestUrl },
   ];
   return {
     ...profile,
-    manifestPlaceholders: { ...placeholders, appLinkHost: production.appLinkHost, signInCallbackPath, alphaUpdateChannel: "public", alphaUpdateManifestSha256: `sha256:${sha256(updateManifestUrl)}` },
+    manifestPlaceholders: { ...placeholders, appLinkHost: production.appLinkHost, signInCallbackPath, alphaUpdateChannel: "public", alphaUpdateManifestSha256: `sha256:${sha256(manifestUrl)}` },
     buildConfigFields: [...fields.filter((field) => !computed.some((own) => own.name === record(field).name)), ...computed],
   };
 }
@@ -554,7 +555,7 @@ export function retirePreviousRuntimes(runtimes: string, active: string) {
 }
 
 /** Writes the Gradle host eliza's generator owns beside Alpha's authored sources in android/. */
-export async function generateHost(runtime: string) {
+export async function generateHost(runtime: string, flavor = DEFAULT_FLAVOR) {
   const marker = join(android, MARKER);
   if (!existsSync(marker)) writeJson(marker, { schema: 2, output: androidPaths.project, appId: identity.appId, files: [] });
   const version = String(record(readJson(join(app, "package.json"))).version);
@@ -565,7 +566,7 @@ export async function generateHost(runtime: string) {
     dependencyRoot: join(app, "node_modules"),
     output: android,
     identity: { appId: identity.appId, appName: identity.appName, version, versionCode },
-    profile: hostProfile(),
+    profile: hostProfile(flavor),
     runtime,
   })).catch((cause: unknown) => {
     const failure = record(cause);
@@ -598,7 +599,7 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
   buildWeb(mode);
   const findings = auditBundle(join(app, androidPaths.web));
   if (findings.length > 0) throw new Error(`The production bundle audit failed:\n${findings.join("\n")}`);
-  const host = await generateHost(runtime);
+  const host = await generateHost(runtime, variant);
   process.stdout.write(`Generated the ${host.appId} Android host (${host.files.length} files, Gradle ${host.toolchain})\n`);
   const consumer = (await import(consumerModule)) as BuildConsumer;
   consumer.buildAndroidConsumer({
@@ -989,7 +990,7 @@ async function main(argv: readonly string[]) {
     case "audit":
       return auditOutcome(resolve(rest[0] ?? join(app, androidPaths.web)));
     case "host": {
-      const host = await generateHost(await stageRuntime());
+      const host = await generateHost(await stageRuntime(), resolveFlavor());
       process.stdout.write(`Generated the ${host.appId} Android host (${host.files.length} files, Gradle ${host.toolchain})\n`);
       return 0;
     }

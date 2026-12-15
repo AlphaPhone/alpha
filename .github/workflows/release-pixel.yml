@@ -260,13 +260,21 @@ jobs:
           SUITE_RUN: ${{ inputs.suite_run }}
           SUITE_ATTEMPT: ${{ inputs.suite_attempt }}
           SUITE_SHA: ${{ steps.suite.outputs.sha }}
+          PRODUCT_SHA: ${{ steps.source.outputs.source }}
         run: |
           set -euo pipefail
           suite_dir="$RUNNER_TEMP/suite-apks"
           test -s "$suite_dir/SHA256SUMS.txt"
           (cd "$suite_dir" && sha256sum -c SHA256SUMS.txt)
           test -s "$suite_dir/build-manifest.json"
-          jq -e '.includeHeadlessCore == true and ((.apkCount | type) == "number") and .apkCount >= 22' "$suite_dir/build-manifest.json"
+          jq -e '.sourceSha == env.SUITE_SHA and .runId == env.SUITE_RUN and .runAttempt == env.SUITE_ATTEMPT and
+            .includeHeadlessCore == true and .headlessCoreApk == "alpha-core-headless-release.apk" and
+            ((.apkCount | type) == "number") and .apkCount >= 22' "$suite_dir/build-manifest.json"
+          if [[ "$PIXEL_PURPOSE" == release ]]; then
+            jq -e --slurpfile live "$RUNNER_TEMP/published/live.json" '
+              .sourceSha == env.PRODUCT_SHA and .includeThinSuite == false and .apkCount == 22 and
+              .resolvedVersion == ($live[0].versionCode | tostring)' "$suite_dir/build-manifest.json"
+          fi
           headless_apk="$suite_dir/alpha-core-headless-release.apk"
           test -s "$headless_apk"
           expected_signer=$(jq -er '.signerSha256' apps/app/aosp/signing/release-signer.json | tr '[:upper:]' '[:lower:]')
@@ -298,11 +306,12 @@ jobs:
             --arg attempt "$SUITE_ATTEMPT" \
             --arg sourceSha "$SUITE_SHA" \
             --arg signerSha256 "$expected_signer" \
+            --arg versionCode "$(jq -er '.resolvedVersion' "$suite_dir/build-manifest.json")" \
             --arg headlessCoreApk "alpha-core-headless-release.apk" \
             --arg suiteChecksumsSha256 "$(sha256sum "$suite_dir/SHA256SUMS.txt" | cut -d ' ' -f 1)" \
             --arg headlessCoreSha256 "$headless_sha" \
             --argjson apkCount "${#apks[@]}" \
-            '{$schema,$run,$attempt,$sourceSha,$signerSha256,$headlessCoreApk,$headlessCoreSha256,$suiteChecksumsSha256,$apkCount}' \
+            '{$schema,$run,$attempt,$sourceSha,$signerSha256,$versionCode,$headlessCoreApk,$headlessCoreSha256,$suiteChecksumsSha256,$apkCount}' \
             > "$suite_dir/suite-receipt.json"
       - name: Verify signed suite versions before production
         if: inputs.native_ui && inputs.purpose != 'qualification'

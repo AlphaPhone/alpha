@@ -9469,7 +9469,7 @@ await win.close();
     const stockEslint = new ESLint({
       cwd: project,
       overrideConfigFile: true,
-      overrideConfig: vibestackConfig({ root: project, untyped: ["**/*.contract.ts", "packages/cli/src/commands/emulate.ts"], plugins: { js, tseslint, vibelang } }) as never,
+      overrideConfig: vibestackConfig({ root: project, untyped: ["**/*.contract.ts", "packages/cli/src/commands/emulate.ts", "apps/cli/src/commands/emulate.ts"], plugins: { js, tseslint, vibelang } }) as never,
     });
     const foundStock = async (file: string, lines: string[]) => (await stockEslint.lintText(lines.join("\n"), { filePath: path.join(project, file) }))[0]!.messages
       .filter((m) => m.ruleId === "code/tests" || m.ruleId === "no-restricted-imports").map((m) => `${m.line} ${m.ruleId}`);
@@ -9479,12 +9479,14 @@ await win.close();
       contract: await foundStock("apps/app/src/surface.contract.ts", emulator),
       test: await foundStock("apps/app/test/app.test.vibe", emulator),
       cli: await foundStock("packages/cli/src/commands/emulate.ts", emulator),
+      appCli: await foundStock("apps/cli/src/commands/emulate.ts", emulator),
     }, {
       app: ["1 no-restricted-imports"],
       shell: ["1 no-restricted-imports", "2 no-restricted-imports"],
       contract: ["1 no-restricted-imports", "2 no-restricted-imports"],
       test: ["2 no-restricted-imports"],
       cli: [],
+      appCli: [],
     }, "an application's src/ never imports the emulators its tests and CLI use");
     const secretsFound = async (file: string, lines: string[]) => (await eslint.lintText(lines.join("\n"), { filePath: path.join(project, file) }))[0]!.messages
       .filter((m) => m.ruleId === "code/secrets").map((m) => m.line);

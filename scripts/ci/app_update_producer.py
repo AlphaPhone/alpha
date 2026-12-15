@@ -485,7 +485,7 @@ def pixel_identity_pending(run, run_id, title):
     return pending
 
 
-def published_launcher_attempt(release):
+def published_launcher(release):
     jobs = github_rows(f"actions/runs/{release['id']}/jobs?filter=latest", "jobs")
     published = [j for j in jobs if j["name"] in ("publish", "reconcile") and j["conclusion"] == "success"]
     require(len(published) == 1, "Expected one successful launcher publication")
@@ -502,9 +502,9 @@ def published_launcher_attempt(release):
     if int(attempt) != job["run_attempt"]:
         require(uploaded(release_job(original, job["name"], "success")) == record,
                 "Reused publication differs from the original launcher upload")
-    release_artifact(original, artifact_id, f"pixel-launcher-{attempt}",
-                     ["run.json", "alpha-update-stable.json", "private-storage-receipt.json"], digest)
-    return attempt
+    files, _ = release_artifact(original, artifact_id, f"pixel-launcher-{attempt}",
+                                ["run.json", "alpha-update-stable.json", "private-storage-receipt.json"], digest)
+    return attempt, files
 
 
 def queue_pixel(publication, identity_poll=2, identity_window=120):
@@ -514,7 +514,7 @@ def queue_pixel(publication, identity_poll=2, identity_window=120):
             and release["path"] == ".github/workflows/release.yml" and release["head_branch"] == "main"
             and all(release[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
             "Expected a protected main launcher publication")
-    attempt = published_launcher_attempt(release)
+    attempt, _ = published_launcher(release)
     title = f"Pixel 10a release for launcher publication {publication}.{attempt}"
     workflow = "actions/workflows/release-pixel.yml"
     query = urlencode({"event": "workflow_dispatch", "branch": "main", "created": ">=" + release["created_at"]})
@@ -529,7 +529,11 @@ def queue_pixel(publication, identity_poll=2, identity_window=120):
             print("::notice title=Pixel OS on hold::Launcher published. No OS build requested before first fleet enrollment.")
             return
         require(matches(COMMIT, enrollment[0]["sha"]), "Invalid Pixel enrollment commit")
-        payload = {"ref": "main", "inputs": {"purpose": "release", "publish_run": publication, "publish_attempt": attempt}}
+        suite = os.environ.get("NATIVE_SUITE_RUN")
+        signed = os.environ.get("NATIVE_SUITE_ATTEMPT")
+        require(positive_id(suite) and positive_id(signed), "Missing the signed native suite for Pixel production")
+        payload = {"ref": "main", "inputs": {"purpose": "release", "publish_run": publication, "publish_attempt": attempt,
+                                             "native_ui": True, "suite_run": suite, "suite_attempt": signed}}
         result = subprocess.check_output(["gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
                                           f"repos/{REPOSITORY}/{workflow}/dispatches", "--input", "-"],
                                          input=json.dumps(payload).encode(), timeout=90)

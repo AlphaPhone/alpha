@@ -8,8 +8,9 @@ import path from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
-import { launcherReport, osReportForDevice } from "../src/commands/ota/device.ts";
-import { generateLocalTlsCerts, installedApkVariant, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
+import { coreManifestPin, coreManifestUrl, launcherManifestUrl } from "../src/commands/ota/channel.ts";
+import { compareOsBuild, installedManifestUrl, launcherReport, osReportForDevice } from "../src/commands/ota/device.ts";
+import { generateLocalTlsCerts, installedApkIdentity, installedApkVariant, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed, patternFlags, patternOf } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
 import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
@@ -820,7 +821,8 @@ sys.exit(2)
       put("build-receipt.json", { ...build, launcherSha256: "f".repeat(64) });
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       const headlessCoreSha = digest(Buffer.from("headless-core-apk"));
-      const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n`;
+      const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n` +
+        PIXEL_NATIVE_SUITE_ENTRIES.map(({ signedAsset }) => `${digest(Buffer.from(signedAsset))}  ${signedAsset}\n`).join("");
       const suiteChecksumsSha256 = digest(Buffer.from(suiteChecksums));
       const suiteManifestSha256 = digest(Buffer.from("staged suite"));
       put("build-receipt.json", { ...build, nativeUi: true, launcherSha256: headlessCoreSha, suiteChecksums, suiteManifestSha256 });
@@ -828,7 +830,8 @@ sys.exit(2)
       expect((await execute("--check")).message).toContain("Different admitted source or launcher");
       put("suite-receipt.json", {
         schema: "alpha-pixel-suite/v1", run: "48099492775", attempt: "1", sourceSha: pixel,
-        signerSha256: digest(Buffer.from("alpha-release-signer")), headlessCoreApk: "alpha-core-headless-release.apk",
+        versionCode: "1009", headlessCoreApk: "alpha-core-headless-release.apk",
+        signerSha256: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../../../apps/app/aosp/signing/release-signer.json"), "utf8")).signerSha256,
         headlessCoreSha256: headlessCoreSha, apkCount: 22, suiteChecksumsSha256,
       });
       expect((await execute("--check")).code).toBe(0);
@@ -2626,6 +2629,12 @@ sys.exit(2)
     const os = { fingerprint: "fixture", product: "app", device: "test", buildTimestamp: 100,
       verifiedBootState: "green", manifestUrl: null };
     const url = "https://updates.example.test/os";
+    const active = { ...os, updater: "enabled" as const, manifestUrl: url };
+    const offered = { product: os.product, device: os.device, buildTimestamp: os.buildTimestamp, buildFingerprint: os.fingerprint };
+    expect(compareOsBuild(active, offered)).toEqual({ kind: "current" });
+    expect(compareOsBuild(active, { ...offered, buildFingerprint: "other" })).toEqual({ kind: "different-build", channelFingerprint: "other" });
+    expect(compareOsBuild(active, { ...offered, buildTimestamp: 101, buildFingerprint: "next" }).kind).toBe("update-offered");
+    expect(compareOsBuild(active, { ...offered, buildTimestamp: 99, buildFingerprint: "older" }).kind).toBe("ahead");
     const disabled = await osReportForDevice({ ...os, updater: "disabled" }, url);
     expect(disabled).toMatchObject({ standing: "fail", verdict: { kind: "updater-disabled" } });
     expect(disabled.summary).not.toMatch(/flash/i);
@@ -2648,14 +2657,22 @@ sys.exit(2)
     const pkg = "ai.alphacompute.alphaphone";
     const autofill = '<service android:name=".Autofill" android:exported="true" android:permission="android.permission.BIND_AUTOFILL_SERVICE"/>';
     const overlay = '<service android:name=".overlay.AlphaFloatingOverlayService" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC"/>';
-    const read = (exported: boolean, services: string, name = ".MainActivity") => {
+    const home = '<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>';
+    const read = (exported: boolean, services: string, name = ".MainActivity", filter = "") => {
       fs.writeFileSync(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">
-        <application><activity android:name="${name}" android:exported="${exported}"/>${services}</application></manifest>`);
+        <uses-permission android:name="android.permission.READ_CONTACTS"/>
+        <application><activity android:name="${name}" android:exported="${exported}">${filter}</activity>${services}</application></manifest>`);
       execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(platforms, platform, "android.jar"), "-o", apk]);
       return installedApkVariant(apk, aapt);
     };
     const legacy = await read(true, autofill);
+    expect((await installedApkIdentity(apk, aapt)).home).toBe(false);
+    await read(true, autofill, ".MainActivity", home);
+    expect(await installedApkIdentity(apk, aapt)).toMatchObject({ variant: "launcher", home: true });
+    await read(true, autofill, ".MainActivity", home.replace("<category", "</intent-filter><intent-filter><category"));
+    expect((await installedApkIdentity(apk, aapt)).home).toBe(false);
     const core = await read(false, overlay + autofill, pkg + ".MainActivity");
+    expect(await installedApkIdentity(apk, aapt)).toMatchObject({ variant: "core", home: false });
     const mixed = await read(true, overlay + autofill);
     expect([legacy, core, mixed, await read(false, overlay), await read(false, overlay.replace("AGENT_IPC", "OTHER") + autofill),
       await read(true, autofill, ".OtherActivity")]).toEqual(["launcher", "core", "unknown", "unknown", "unknown", "unknown"]);
@@ -2666,12 +2683,17 @@ sys.exit(2)
     const launcher = { schema: "alpha-update/v1", versionCode: 1563, variant: "launcher", signerSha256: installed.signerSha256,
       apkUrl: "https://example.test/alpha.apk", sha256: "3".repeat(64), sizeBytes: 123 };
     const next = { ...launcher, variant: "core", versionCode: 1564 };
+    expect(installedManifestUrl({ ...installed, variant: core })).toBe(launcherManifestUrl);
+    expect(installedManifestUrl({ ...installed, variant: legacy, updateManifestSha256: coreManifestPin })).toBe(launcherManifestUrl);
+    const native = { ...installed, variant: core, updateManifestSha256: coreManifestPin };
+    expect(installedManifestUrl(native)).toBe(coreManifestUrl);
+    expect(launcherReport(native, { parsed: next })).toMatchObject({ manifestUrl: coreManifestUrl, verdict: { kind: "update-offered" } });
     const check = (variant: typeof core, parsed: unknown) => launcherReport({ ...installed, variant }, { parsed });
     expect(check(core, launcher)).toMatchObject({ standing: "fail", verdict: { kind: "no-compatible-variant" } });
     expect(check(legacy, launcher)).toMatchObject({ standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1563 } });
     const index = { schema: "alpha-update/index-v1", releases: [launcher, next] };
     expect(check(core, index)).toMatchObject({ standing: "warn", verdict: { kind: "update-offered", channelVersionCode: 1564 } });
-    expect(check(core, index).summary).toContain("Core cannot display");
+    expect(check(core, index).summary).toContain("native Settings");
     expect(launcherReport({ ...installed, variant: core, selfUpdatePermission: true }, { parsed: index })).toMatchObject({
       standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1564 },
     });
