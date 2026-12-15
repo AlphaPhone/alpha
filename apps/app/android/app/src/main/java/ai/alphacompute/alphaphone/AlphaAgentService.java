@@ -732,7 +732,7 @@ public final class AlphaAgentService extends AgentService {
   private static boolean startReviewed(Context context) {
     boolean stopped = isOwnerStopped(context);
     try {
-      clearOwnerStopped(context);
+      if (!clearOwnerStopped(context)) return false;
       startConfigured(context, false);
       return true;
     } catch (IllegalStateException deferred) {
@@ -876,8 +876,7 @@ public final class AlphaAgentService extends AgentService {
         if (closed) return false;
         if (!temporary) {
           if (classicChange == this) classicChange = null;
-          stopForOwner(context);
-          return true;
+          return stopForOwner(context);
         }
         if (settingsSignOutHeld(context) || (classicChange != null && classicChange != this)) return false;
         classicChange = this;
@@ -905,8 +904,8 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  public static void stopForOwner(Context context) {
-    if (context == null) return;
+  public static boolean stopForOwner(Context context) {
+    if (context == null) return false;
     synchronized (AI_MODE_LOCK) {
       requireLiveBroker(context);
       pendingSettingsStart = null;
@@ -914,8 +913,9 @@ public final class AlphaAgentService extends AgentService {
       stoppedOwner = AlphaAgentCredentials.owner(context);
       ownerStop = true;
       cancelPendingStartModeSyncLocked();
-      persistOwnerStopped(context, true);
+      boolean saved = persistOwnerStopped(context, true);
       stopRuntime(context);
+      return saved;
     }
   }
 
@@ -958,8 +958,7 @@ public final class AlphaAgentService extends AgentService {
         boolean scoped = saved != null && saved.contains(STOPPED_SCOPE) && saved.contains(STOPPED_GENERATION);
         if (stoppedOwner != null || (scoped && (!current.scope().equals(saved.getString(STOPPED_SCOPE, null))
             || current.generation() != saved.getInt(STOPPED_GENERATION, -1)))) {
-          clearOwnerStopped(context);
-          return false;
+          return !clearOwnerStopped(context);
         }
         stoppedOwner = current;
         ownerStop = true;
@@ -971,28 +970,37 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  public static void clearOwnerStopped(Context context) {
+  public static boolean clearOwnerStopped(Context context) {
     synchronized (AI_MODE_LOCK) {
-      stoppedOwner = null;
-      ownerStop = false;
       pendingSettingsStart = null;
       ownerStopRevision++;
+      if (!Boolean.FALSE.equals(ownerStop) && !persistOwnerStopped(context, false)) {
+        // A failed commit may already have updated the process's preference cache.
+        // Keep the hold in force until a fresh decision can be saved.
+        ownerStop = true;
+        persistOwnerStopped(context, true);
+        return false;
+      }
+      stoppedOwner = null;
+      ownerStop = false;
       LAST_AUTO_START_ATTEMPT_MS.set(0L);
-      persistOwnerStopped(context, false);
+      return true;
     }
   }
 
-  private static void persistOwnerStopped(Context context, boolean stopped) {
-    if (context == null) return;
+  private static boolean persistOwnerStopped(Context context, boolean stopped) {
+    if (context == null) return false;
     try {
       var edit = context.getApplicationContext()
         .getSharedPreferences(LIFECYCLE_PREFS, Context.MODE_PRIVATE)
         .edit()
         .putBoolean(KEY_OWNER_STOPPED, stopped);
-      if (stoppedOwner == null) edit.remove(STOPPED_SCOPE).remove(STOPPED_GENERATION);
+      if (!stopped || stoppedOwner == null) edit.remove(STOPPED_SCOPE).remove(STOPPED_GENERATION);
       else edit.putString(STOPPED_SCOPE, stoppedOwner.scope()).putInt(STOPPED_GENERATION, stoppedOwner.generation());
-      edit.apply();
-    } catch (RuntimeException ignored) {
+      // This is the handoff to the next process. apply() may still be queued when we die.
+      return edit.commit();
+    } catch (RuntimeException unavailable) {
+      return false;
     }
   }
 
@@ -1079,7 +1087,7 @@ public final class AlphaAgentService extends AgentService {
     synchronized (AI_MODE_LOCK) {
       requireLiveBroker(context);
       if (classicHeld(context) || settingsSignOutHeld(context)) return;
-      if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
+      if (isUnlockedForegroundUser(context) && !clearOwnerStopped(context)) return;
       startConfigured(context, false);
     }
   }
@@ -1124,7 +1132,7 @@ public final class AlphaAgentService extends AgentService {
     synchronized (AI_MODE_LOCK) {
       requireLiveBroker(context);
       if (classicHeld(context) || settingsSignOutHeld(context)) return;
-      if (isUnlockedForegroundUser(context)) clearOwnerStopped(context);
+      if (isUnlockedForegroundUser(context) && !clearOwnerStopped(context)) return;
       startConfigured(context, true);
     }
   }

@@ -458,6 +458,28 @@ public final class AlphaAgentServiceLocalHandoffTest {
         }
     }
 
+    // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
+    @Test
+    public void unreadableStopJournalRefusesReleaseAndKeepsTheResidentQuiet() {
+        Context blocked = new ContextWrapper(app) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                if ("alpha_agent_lifecycle".equals(name)) throw new IllegalStateException("Storage unavailable");
+                return super.getSharedPreferences(name, mode);
+            }
+        };
+        assertFalse(AlphaAgentService.stopForOwner(blocked));
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertTrue(AlphaAgentService.stopForOwner(app));
+        assertFalse(AlphaAgentService.clearOwnerStopped(blocked));
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        AlphaAgentService.resetAutoStartStateForTest();
+        assertTrue(AlphaAgentService.isOwnerStopped(app));
+        assertTrue(AlphaAgentService.clearOwnerStopped(app));
+        AlphaAgentService.resetAutoStartStateForTest();
+        assertFalse(AlphaAgentService.isOwnerStopped(app));
+    }
+
     private static final class CloudStarts extends ContextWrapper {
         int starts;
         boolean restricted;

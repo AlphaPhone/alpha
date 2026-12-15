@@ -23,6 +23,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public final class AlphaResidentRecoveryEmulatorTest {
+  // spec/app/account/index.md, "Only the owner can start the agent from Account when a retry needs their decision"
   @Test public void dedicatedEmulatorRestartsAfterChildExitAndHonorsStop() throws Exception {
     assumeTrue(BuildConfig.DEBUG && BuildConfig.ALPHA_CORE_HEADLESS && AlphaVoiceEmulator.isEmulator());
     assumeTrue("true".equals(InstrumentationRegistry.getArguments().getString("residentRecovery")));
@@ -46,6 +47,11 @@ public final class AlphaResidentRecoveryEmulatorTest {
       }
     }
     if (!warm) assertFalse(runner.isActive());
+    var visit = boot == null ? null : AlphaAgentCredentials.preferenceVisit(context);
+    if (boot != null) {
+      assertNotNull(visit);
+      assertTrue(visit.credential().isEmpty());
+    }
     try {
       if (!warm) AlphaAgentService.startLocalForSelfTest(context);
       long first = awaitServing(runner, 0L);
@@ -62,11 +68,28 @@ public final class AlphaResidentRecoveryEmulatorTest {
       assertFalse(original.isAlive());
       assertTrue(((Process) child.get(runner)).isAlive());
     } finally {
-      runner.stop();
+      if (visit == null) runner.stop();
+      else {
+        assertEquals(visit, AlphaAgentCredentials.preferenceVisit(context));
+        assertTrue(AlphaAgentService.stopForOwner(context));
+      }
+      try {
+        assertTrue(runner.settledForSignOut().get(15, TimeUnit.SECONDS));
+        if (visit != null) {
+          assertTrue(AlphaAgentService.isOwnerStopped(context));
+          AlphaAgentService.ensureAgentStarted(context);
+        }
+        SystemClock.sleep(4_000L);
+        assertFalse(runner.isActive());
+        assertTrue(AgentService.channel().policy().servingEpoch() <= 0L);
+      } finally {
+        if (visit != null) {
+          assertEquals(visit, AlphaAgentCredentials.preferenceVisit(context));
+          assertTrue(AlphaAgentService.clearOwnerStopped(context));
+          assertFalse(AlphaAgentService.isOwnerStopped(context));
+        }
+      }
     }
-    SystemClock.sleep(4_000L);
-    assertFalse(runner.isActive());
-    assertTrue(AgentService.channel().policy().servingEpoch() <= 0L);
   }
 
   private static final String SETTINGS = "ai.alphacompute.os.settings";

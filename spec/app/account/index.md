@@ -148,6 +148,10 @@ The owner must still be looking at Account on an unlocked phone. Core
 checks the same sign-in or signed-out device visit and the current hold
 again before accepting the request once. Refreshing, reconnecting,
 returning from sign-in and opening the launcher cannot lift a Stop.
+Core waits for the owner's Stop or its release to be saved before
+reporting success, even if Android ends the process immediately.
+A failed save on Stop still silences the current runtime. A failed
+release keeps the hold and refuses to launch.
 When Android delivers a delayed or repeated Cloud service command
 after a switch to Local, Core checks the current owner and holds
 again. This automatic handoff cannot replace a live launch, lift

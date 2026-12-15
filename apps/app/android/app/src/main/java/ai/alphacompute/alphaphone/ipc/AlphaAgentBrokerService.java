@@ -394,7 +394,9 @@ public final class AlphaAgentBrokerService extends Service {
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "stop" -> {
-                    AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this);
+                    if (!AlphaAgentService.stopForOwner(AlphaAgentBrokerService.this)) {
+                        throw new IllegalStateException("Could not save the agent stop");
+                    }
                     yield AlphaAgentService.suiteStatus(AlphaAgentBrokerService.this).toString();
                 }
                 case "restart" -> {
