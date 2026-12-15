@@ -1743,7 +1743,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   };
   const pinned = shown.filter((item) => item.pinned);
   const emptyActions = !selecting && state.filter === 0 && (canNewNote || canStartRecord || refreshingEmpty) ? (
-    <div key={`${state.owner}/${state.version}/${state.shelf}`} className="flex flex-wrap items-center justify-center gap-2.5">
+    <div key={`${state.owner}/${state.version}/${state.shelf}`} data-alpha-notes-empty-actions="" className="flex flex-wrap items-center justify-center gap-2.5">
       {(canNewNote || refreshingEmpty) && (
         <Button disabled={!canNewNote} data-alpha-thin-control={canNewNote ? "notes-editor" : undefined}
           onClick={canNewNote ? () => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered)) : undefined}>
