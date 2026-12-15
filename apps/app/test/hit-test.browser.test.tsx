@@ -68,6 +68,24 @@ async function actThin(label: string, value?: string, reviewed?: true) {
   return id;
 }
 
+// spec/app/maps/index.md, "Story: Search for a place"
+async function expectPlaceToSettle(current: string, outcome: unknown) {
+  const details = page.getByRole("region", { name: "Place details", exact: true });
+  const close = details.getByRole("button", { name: "Close place", exact: true });
+  await expect.element(close).toBeVisible();
+  const moving = details.element();
+  if (!(moving instanceof HTMLElement) || !moving.offsetParent) throw new Error("Missing place card");
+  moving.style.translate = "0 12px";
+  try {
+    expect(moving.getBoundingClientRect().bottom).toBeGreaterThan(moving.offsetParent.getBoundingClientRect().bottom + 1);
+    expect(thinBridge()?.status(current)).toBe("pending");
+  } finally {
+    moving.style.removeProperty("translate");
+  }
+  await expect.poll(() => outcome === "pending" ? thinBridge()?.status(current) : outcome).toBe("applied");
+  return details;
+}
+
 const parseNestedJson = (raw: string): unknown => JSON.parse(String(JSON.parse(raw)));
 
 async function reviewContactCancel() {
@@ -7264,6 +7282,7 @@ describe("Browser hit-test", () => {
     await page.getByRole("button", { name: savedName, exact: true }).click();
     const savedPlace = page.getByRole("region", { name: "Place details", exact: true });
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("maps-place");
     expect(JSON.stringify(thinOffer())).not.toContain(savedName);
     // spec/app/maps/index.md, "Story: Get directions"
     await expect.element(savedPlace.getByRole("button", { name: "Directions", exact: true })).toBeEnabled();
@@ -7425,7 +7444,10 @@ describe("Browser hit-test", () => {
     expect(JSON.stringify(thinOffer())).not.toMatch(/Head north|Turn left|Private lookout|43\.73/u);
     expect([askedRoutes(), maps.maps.guidance.session]).toEqual([routed, undefined]);
     await expect.element(page.getByRole("button", { name: "Back to place", exact: true })).toBeEnabled();
-    await actThin("Back to place");
+    const backToPlace = () => thinOffer()?.controls.find(({ label }) => label === "Back to place")?.id;
+    await expect.poll(backToPlace).toBeDefined();
+    const backId = backToPlace() ?? "";
+    await expectPlaceToSettle(backId, thinBridge()?.perform(backId));
     await expect.element(savedPlace.getByRole("heading", { name: savedName, exact: true })).toBeVisible();
     expect(thinOffer()?.layer).toBe("maps-place");
     expect(JSON.stringify(thinOffer())).not.toContain(savedName);
@@ -7616,9 +7638,8 @@ describe("Browser hit-test", () => {
     const current = resultId(2);
     expect(await refreshMapResult({ alpha: mapsView.alpha, world: maps, next: { ...cafe, name: "Harbour Corner Cafe" } })).toBe(first);
     const outcome = thinBridge()?.perform(current);
-    await expect.poll(() => outcome === "pending" ? thinBridge()?.status(current) : outcome).toBe("applied");
+    const details = await expectPlaceToSettle(current, outcome);
     expect(thinBridge()?.perform(current)).toBe("refused");
-    const details = page.getByRole("region", { name: "Place details", exact: true });
     await expect.element(details.getByRole("heading", { name: renamed.name, exact: true })).toBeVisible();
     expect(thinOffer()?.layer).toBe("maps-place");
     expect(JSON.stringify(thinBridge()?.read())).not.toMatch(privateMapDetails);
@@ -7663,13 +7684,24 @@ describe("Browser hit-test", () => {
     await userEvent.keyboard("{Enter}");
     const place = page.getByRole("region", { name: "Place details", exact: true });
     await expect.element(place.getByRole("button", { name: "Rename place", exact: true })).toBeVisible();
+    await expect.poll(() => thinOffer()?.layer).toBe("maps-place");
+    const card = place.element();
+    if (!(card instanceof HTMLElement)) throw new Error("Missing place card");
+    const earlyShare = thinOffer()?.controls.find(({ label }) => label === "Share")?.id;
+    expect(earlyShare).toBeDefined();
+    card.style.translate = "0 12px";
+    try {
+      expect(thinBridge()?.perform(earlyShare ?? "")).toBe("refused");
+      expect(thinOffer()).toBeUndefined();
+    } finally {
+      card.style.removeProperty("translate");
+    }
     const details = thinOffer();
     expect(details).toMatchObject({ view: "maps", layer: "maps-place" });
     expect(details?.controls.map(({ label }) => label).sort()).toEqual(["Back", "Close place", "Rename place", "Resize place sheet", "Share"]);
     const staleRename = details?.controls.find(({ label }) => label === "Rename place")?.id ?? "";
     const staleBack = details?.controls.find(({ label }) => label === "Back")?.id ?? "";
     expect(staleBack).not.toBe("");
-    const card = place.element();
     const openShare = await actThin("Share");
     await expect.element(page.getByRole("button", { name: "Close share", exact: true })).toBeVisible();
     const share = thinBridge()?.read();
