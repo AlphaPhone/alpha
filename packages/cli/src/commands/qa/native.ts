@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { PIXEL_NATIVE_SUITE_ENTRIES } from "../pixel-native-suite.ts";
+import { NATIVE_ASSISTANT, PIXEL_NATIVE_SUITE_ENTRIES } from "../pixel-native-suite.ts";
 import { sleepMs } from "../../lib/sleep.ts";
 import { type Adb, adbFor, ALPHA_PACKAGE, focusedKeyboard, focusedWindow, followVoice, inputTextArgument, pickSerial, pressKey, type ScreenPoint, shellWord, tap, versionCode, voiceIdentity, wakeAndUnlock } from "./device-adb.ts";
 
@@ -74,10 +74,12 @@ const SHEET_WINDOW = "AskAlphaOverlaySheet";
 const SCREEN_UNAVAILABLE = "I couldn’t see the active app screen";
 const unavailableReply = /^I couldn’t see the active app screen\. Reopen Ask Alpha and try again\.$/u;
 /** Camera keeps its preview clear and Assistant owns the full chat surface. */
-const HIDDEN_AT_REST = ["ai.alphacompute.native.camera", "ai.alphacompute.native.assistant"];
-const LAUNCHERS = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId);
+const HIDDEN_AT_REST = ["ai.alphacompute.native.camera", NATIVE_ASSISTANT.applicationId];
+const NATIVE_SCREENS = PIXEL_NATIVE_SUITE_ENTRIES
+  .filter(app => app.launcherActivity || app.applicationId === NATIVE_ASSISTANT.applicationId)
+  .map(app => app.applicationId);
 /** All launchers that should keep the resting dock visible. */
-export const NATIVE_DOCK_HOSTS = LAUNCHERS.filter(pkg => !HIDDEN_AT_REST.includes(pkg));
+export const NATIVE_DOCK_HOSTS = NATIVE_SCREENS.filter(pkg => !HIDDEN_AT_REST.includes(pkg));
 const APP_BAR_APPS = ["messages", "phone", "contacts"] as const;
 const FILES_HOSTS = ["com.android.documentsui", "com.google.android.documentsui"] as const;
 const OTHER_APPS = ["org.mozilla.firefox", ...FILES_HOSTS] as const;
@@ -214,7 +216,9 @@ async function externalRoute(phone: NativePhone, pkg: string) {
 /** Returns a safe diagnostic on failure. Android launch output and window titles can contain private data. */
 async function launch(phone: NativePhone, pkg: string, route?: string, beforeInput?: () => Promise<void>): Promise<string | undefined> {
   const entry = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
-  const args = route ?? (entry ? `${launcherIntent} -n ${pkg}/${entry}` : (await externalRoute(phone, pkg))?.args);
+  const args = route ?? (pkg === NATIVE_ASSISTANT.applicationId
+    ? `-a ${NATIVE_ASSISTANT.action} -n ${pkg}/${NATIVE_ASSISTANT.activity}`
+    : entry ? `${launcherIntent} -n ${pkg}/${entry}` : (await externalRoute(phone, pkg))?.args);
   if (!args) return pkg + " has no launch route";
   await beforeInput?.();
   await enterTouchMode(phone);
@@ -524,7 +528,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const absent: string[] = [];
       const problems: string[] = [];
       let file: string | undefined;
-      for (const pkg of LAUNCHERS) {
+      for (const pkg of NATIVE_SCREENS) {
         if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
         const failure = await launch(phone, pkg);
         if (failure) { problems.push(failure); continue; }
@@ -596,7 +600,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     run: async (phone) => {
       const absent: string[] = [];
       const problems: string[] = [];
-      for (const pkg of LAUNCHERS) {
+      for (const pkg of NATIVE_SCREENS) {
         if (!(await installed(phone, pkg))) { absent.push(pkg); continue; }
         await phone.adb.shell(`am force-stop ${pkg}`);
         const failure = await launch(phone, pkg);

@@ -1115,6 +1115,19 @@ export function checkNativeFirstBoot(serial: string, shell: (command: string) =>
     checks[app.moduleName] = matches;
     if (matches) uids.add(uid);
   }
+  const packages = parseInstalledPackages(read("cmd package list packages --user 0"));
+  checks.stockAppsRemoved = packages.has(CORE_PACKAGE) && STOCK_DUPLICATE_PACKAGES.every(pkg => !packages.has(pkg));
+  const launchers = new Set(read("cmd package query-activities --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER")
+    .split(/\r?\n/).map(line => canonicalComponent(line.trim())));
+  const visible = new Set([...launchers].map(component => component.split("/")[0]));
+  checks.nativeIcons = NATIVE_SUITE_APKS.every(app => app.launcherActivity === null
+    ? !visible.has(app.applicationId)
+    : launchers.has(`${app.applicationId}/${app.launcherActivity}`));
+  checks.systemIcons = !visible.has(CORE_PACKAGE) && !visible.has("com.android.documentsui")
+    && STOCK_DUPLICATE_PACKAGES.every(pkg => !visible.has(pkg));
+  checks.documentPicker = parseResolvedActivityComponent(read("cmd package resolve-activity --brief --user 0 -a android.intent.action.OPEN_DOCUMENT -c android.intent.category.OPENABLE -t '*/*'"))
+    ?.startsWith("com.android.documentsui/") === true;
+  checks.webView = parseCurrentWebViewPackage(read("dumpsys webviewupdate")) === "com.android.webview";
   for (const name of Object.values(headlessRuntime)) {
     const file = `/product/priv-app/AlphaPhone/lib/x86_64/${name}`;
     checks[name] = name === headlessRuntime.resident

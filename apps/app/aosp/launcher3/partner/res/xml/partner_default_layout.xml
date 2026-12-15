@@ -37,7 +37,7 @@
         x="4"
         y="0" />
 
-    <!-- Page 0: Top-down 5x5 layout; 1-row Alpha Day widget at y=0 + 10 daily drivers at y=1..2, leaving y=3..4 open above the lifted hotseat. -->
+    <!-- Page 0: Top-down 5x5 layout; 1-row Alpha Day widget at y=0 + 9 daily drivers at y=1..2, leaving y=3..4 open above the lifted hotseat. -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
@@ -91,22 +91,16 @@
         x="1"
         y="2" />
     <favorite
-        className="ai.alphacompute.nativeapp.assistant.AssistantActivity"
-        packageName="ai.alphacompute.native.assistant"
-        screen="0"
-        x="2"
-        y="2" />
-    <favorite
         className="ai.alphacompute.nativeapp.clock.ClockActivity"
         packageName="ai.alphacompute.native.clock"
         screen="0"
-        x="3"
+        x="2"
         y="2" />
     <favorite
         className="ai.alphacompute.os.settings.AlphaSettingsHubActivity"
         packageName="ai.alphacompute.os.settings"
         screen="0"
-        x="4"
+        x="3"
         y="2" />
 
     <!-- Page 1: 1-row Clock, Comms, and Mail widgets at y=0..2 + full 5-icon utility row at y=3, leaving y=4 open above the hotseat. -->

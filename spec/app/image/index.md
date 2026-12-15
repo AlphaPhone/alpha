@@ -7,6 +7,12 @@ carried to a Pixel by cable, with a way back; and the licences of what
 ships. On first boot the image assigns the system defaults to the apps that
 provide each feature. The launcher image puts those features in Alpha.
 The native suite assigns them across Launcher3, Core and the individual apps.
+A fresh native installation shows Alpha's Calendar, Camera, Clock, Contacts,
+Files, Messages, Phone, Photos and Browser. The image excludes their stock
+counterparts, QuickSearchBox and the WebView browser shell. The WebView
+engine and Android's document picker remain available without a second
+Files icon. The assistant and Ask Alpha sheet open through Android and
+Alpha actions, with neither a launcher icon nor a first-boot shortcut.
 The owner chose these first-boot defaults on 2026-12-03. The owner can take back each runtime permission, role and
 access in Android's Settings, but not the three privileged permissions or
 the power-save exemption, which only another image changes. How a release

@@ -207,12 +207,13 @@ def verify_boot_animation(archive, expected):
         raise ValueError(f"Missing boot animation: {sorted(wanted - seen)}")
 
 
-def verify(archive, expected):
+def verify(archive, expected, overrides):
     """Require one copy in the assigned partition for every approved module."""
     by_name = {PurePosixPath(path).name: path for path in expected}
     if not expected or len(by_name) != len(expected) or PurePosixPath(LAUNCHER).name in by_name:
         raise ValueError("Empty or ambiguous Pixel suite")
     by_name[PurePosixPath(LAUNCHER).name] = LAUNCHER
+    replaced = {f"{module}.apk" for module in overrides}
     seen = set()
     embedded = {}
     installed = {}
@@ -226,7 +227,10 @@ def verify(archive, expected):
                 with target.open(member) as stream:
                     installed[name] = digest_stream(stream)
                 continue
-            wanted = by_name.get(PurePosixPath(path).name)
+            apk_name = PurePosixPath(path).name
+            if apk_name in replaced and ("/app/" in path or "/priv-app/" in path):
+                raise ValueError(f"Replaced stock APK still installed: {path}")
+            wanted = by_name.get(apk_name)
             if wanted is None:
                 continue
             if path != wanted or path in seen:
@@ -259,4 +263,4 @@ if __name__ == "__main__":
     elif len(sys.argv) == 4 and sys.argv[1] == "--core-only":
         core_libraries(sys.argv[2], sys.argv[3])
     else:
-        verify(sys.argv[1], json.load(sys.stdin))
+        verify(sys.argv[1], json.load(sys.stdin), sys.argv[2:])

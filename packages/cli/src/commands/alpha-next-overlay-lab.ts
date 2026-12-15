@@ -7,11 +7,11 @@ import { sleepMs } from "../lib/sleep.ts";
 import type { CommandResult } from "../runner.ts";
 import { agentIpcIssue } from "./alpha-next-ipc.ts";
 import { resolveAndroidSdkRoot } from "./alpha-next-validate.ts";
-import { PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
+import { NATIVE_ASSISTANT, PIXEL_NATIVE_SUITE_ENTRIES } from "./pixel-native-suite.ts";
 import { ALPHA_PACKAGE as CORE, followVoice, visibleKeyboardFrame, voiceIdentity } from "./qa/device-adb.ts";
 
 const SETTINGS = "ai.alphacompute.os.settings";
-const ASSISTANT = "ai.alphacompute.native.assistant";
+const ASSISTANT = NATIVE_ASSISTANT.applicationId;
 const NOTES = "ai.alphacompute.native.notes";
 const CLOCK = "com.android.deskclock";
 const SHEET = "AskAlphaOverlaySheet";
@@ -103,7 +103,7 @@ function labHosts(all: boolean, launchers = "") {
   const hosts = new Set([clock, NOTES]);
   if (all) {
     for (const app of PIXEL_NATIVE_SUITE_ENTRIES) {
-      if (app.launcherActivity) hosts.add(app.applicationId);
+      if (app.launcherActivity || app.applicationId === ASSISTANT) hosts.add(app.applicationId);
     }
     hosts.add(host("com.android.calendar", "com.google.android.calendar"));
     hosts.add(host("com.android.gallery3d", "com.google.android.apps.photos"));
@@ -127,7 +127,7 @@ function findLaunchers(dump: string, hosts: Set<string>, components: Map<string,
   for (const row of dump.split(/\r?\n/)) {
     const component = row.trim();
     const pkg = /^([\w.]+)\/[\w.]+$/.exec(component)?.[1];
-    if (!pkg || !(hosts.has(pkg) || pkg === SETTINGS || pkg === ASSISTANT)) continue;
+    if (!pkg || pkg === ASSISTANT || !(hosts.has(pkg) || pkg === SETTINGS)) continue;
     const declared = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity;
     const name = component.slice(pkg.length + 1);
     if (declared && (name.startsWith(".") ? pkg + name : name) !== declared) continue;
@@ -180,10 +180,11 @@ function labDevice(adb: Adb, avd: string) {
   const launcher = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"];
   const components = new Map<string, string>();
   async function launch(host: string, phoneUse = false) {
-    const component = components.get(host);
+    const component = host === ASSISTANT ? `${ASSISTANT}/${NATIVE_ASSISTANT.activity}` : components.get(host);
     if (!component) throw new MissingPrerequisite("Missing launcher for " + host);
     const route = phoneUse ? ["--es", SETTINGS + ".EXTRA_ROUTE", "phone-use"] : [];
-    shell("am", "start", "-W", "-n", component, ...launcher, ...route);
+    const intent = host === ASSISTANT ? ["-a", NATIVE_ASSISTANT.action] : launcher;
+    shell("am", "start", "-W", "-n", component, ...intent, ...route);
     await sleepMs(400);
     return focused(host);
   }

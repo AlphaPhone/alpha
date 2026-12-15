@@ -101,6 +101,10 @@ describe("Native Cuttlefish first boot", () => {
   ].join("\n");
   const approved = `    Allowed notification listeners:\n      ${listener} (user: 0 isPrimary: true)\n    Has user set:`;
   const inventory = "cmd package list packages --user 0 -U -f -s | grep -F 'ai.alphacompute.'";
+  const installed = "cmd package list packages --user 0";
+  const launchers = "cmd package query-activities --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+  const picker = "cmd package resolve-activity --brief --user 0 -a android.intent.action.OPEN_DOCUMENT -c android.intent.category.OPENABLE -t '*/*'";
+  const icons = NATIVE_SUITE_APKS.flatMap(app => app.launcherActivity ? [`${app.applicationId}/${app.launcherActivity}`] : []);
   const notificationPolicy = "dumpsys notification | sed -n '/^    Allowed notification listeners:$/,/^    Has user set:$/p'";
   const role = "cmd role get-role-holders --user 0 android.app.role.";
   const resource = "cmd overlay lookup --user 0 android android:string/config_default";
@@ -116,6 +120,10 @@ describe("Native Cuttlefish first boot", () => {
     "am get-current-user": "0",
     getenforce: "Enforcing",
     [inventory]: packages,
+    [installed]: `package:${core}\npackage:com.android.documentsui\npackage:com.android.webview`,
+    [launchers]: [...icons, "ai.alphacompute.native.files/.drive.DriveActivity", "org.example.clock/.Clock"].join("\n"),
+    [picker]: "com.android.documentsui/.picker.PickActivity",
+    "dumpsys webviewupdate": "Current WebView package (name, version): (com.android.webview, 145.0)",
     [`ls -l ${lib}libeliza_node.so`]: "-rwxr-xr-x 1 root root 121910664 2009-01-01 00:00 libeliza_node.so",
     [`test -s ${lib}libparadeevoicejni.so && echo present`]: "present",
     [`test -s ${lib}libelizainference.so && echo present`]: "present",
@@ -182,6 +190,19 @@ describe("Native Cuttlefish first boot", () => {
     expect(visible.failures).toEqual(["privatePreviewsHidden"]);
     const hidden = verify({ [`${secure}lock_screen_show_notifications`]: "0" });
     expect(hidden.failures).toEqual(["lockNotifications"]);
+  });
+
+  it("keeps only the native app icons while preserving file picking and embedded browsing", () => {
+    for (const pkg of ["com.android.dialer", "com.android.messaging", "com.android.contacts", "com.android.calendar",
+      "com.android.camera2", "com.android.gallery3d", "com.android.deskclock", "com.android.quicksearchbox", "org.chromium.webview_shell"]) {
+      expect(verify({ [installed]: `${boot[installed]}\npackage:${pkg}` }).failures).toEqual(["stockAppsRemoved"]);
+    }
+    for (const pkg of ["ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay"]) {
+      expect(verify({ [launchers]: `${boot[launchers]}\n${pkg}/.LegacyAlias` }).failures).toEqual(["nativeIcons"]);
+    }
+    expect(verify({ [launchers]: `${boot[launchers]}\ncom.android.documentsui/.LauncherActivity` }).failures).toEqual(["systemIcons"]);
+    expect(verify({ [launchers]: icons.filter(icon => !icon.includes(".native.files/")).join("\n"),
+      [picker]: "No activity found", "dumpsys webviewupdate": "" }).failures).toEqual(["nativeIcons", "documentPicker", "webView"]);
   });
 
   it("accepts Android listener approval without binding, resuming or querying a notification", () => {

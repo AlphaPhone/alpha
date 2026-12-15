@@ -2474,7 +2474,7 @@ function writeAlphaNextRolesOverlay(
   writeFileSync(jsonPath, `${JSON.stringify({ schemaVersion: 1, roles: effectiveRoles }, null, 2)}\n`, { flag: "wx" });
 }
 
-/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and ensuring AlphaAssistant is placed on page 0. */
+/** Replaces thin app favorites with their native launcher activities. */
 export function renderNativePartnerDefaultLayout(baseXml: string): string {
   let updated = baseXml;
   for (const spec of NATIVE_SUITE_APKS) {
@@ -2485,18 +2485,6 @@ export function renderNativePartnerDefaultLayout(baseXml: string): string {
       "g",
     );
     updated = updated.replace(pattern, `$1${spec.launcherActivity}$2${spec.applicationId}$3`);
-  }
-  const assistant = NATIVE_SUITE_APKS.find((spec) => spec.moduleName === "AlphaAssistant");
-  if (assistant !== undefined && assistant.launcherActivity !== null && !updated.includes(`packageName="${assistant.applicationId}"`)) {
-    const pinnedAssistant = [
-      "    <favorite",
-      `        className="${assistant.launcherActivity}"`,
-      `        packageName="${assistant.applicationId}"`,
-      '        screen="0"',
-      '        x="2"',
-      '        y="3" />',
-    ].join("\n");
-    updated = updated.replace("</favorites>", `${pinnedAssistant}\n</favorites>`);
   }
   return updated;
 }

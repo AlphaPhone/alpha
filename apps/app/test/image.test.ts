@@ -3387,7 +3387,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
     expect(partnerLayout).not.toContain("xmlns:launcher");
     expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(5);
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(20);
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(19);
     expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(partnerLayout).toContain('className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"');
     expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");
@@ -3742,13 +3742,13 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(staleChecked.ok ? [] : staleChecked.problems).toContainEqual(expect.stringContaining("config_defaultDialer"));
     rmSync(join(output, "launcher-features/telephony-defaults"), { recursive: true });
 
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(20);
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(19);
     expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(5);
     expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.browser"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.signal"[\s\S]*?container="-101"[\s\S]*?screen="3"[\s\S]*?x="3"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.camera"[\s\S]*?container="-101"[\s\S]*?screen="4"[\s\S]*?x="4"[\s\S]*?y="0"/);
-    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?screen="0"[\s\S]*?x="2"[\s\S]*?y="2"/);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.clock"[\s\S]*?screen="0"[\s\S]*?x="2"[\s\S]*?y="2"/);
     for (const nativePkg of [
       'packageName="ai.alphacompute.native.phone"',
       'packageName="ai.alphacompute.native.messages"',
@@ -3757,13 +3757,14 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       'packageName="ai.alphacompute.native.browser"',
       'packageName="ai.alphacompute.native.camera"',
       'packageName="ai.alphacompute.os.settings"',
-      'packageName="ai.alphacompute.native.assistant"',
       'packageName="ai.alphacompute.native.wallet"',
       'packageName="ai.alphacompute.native.contacts"',
     ]) {
       expect(partnerLayout).toContain(nativePkg);
     }
     for (const omittedPkg of [
+      'packageName="ai.alphacompute.native.assistant"',
+      'packageName="ai.alphacompute.os.overlay"',
       'packageName="ai.alphacompute.phone"',
       'packageName="ai.alphacompute.messages"',
       'packageName="ai.alphacompute.notes"',

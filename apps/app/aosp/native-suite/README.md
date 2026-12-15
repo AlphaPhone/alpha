@@ -31,6 +31,16 @@ engine for browsing web pages).
 | `AlphaWorkflows` | `ai.alphacompute.native.workflows` | `product/app` | none | Native Material 3 Workflows, triggers, and approvals app |
 | `AlphaWallet` | `ai.alphacompute.native.wallet` | `product/app` | none | Native Material 3 Wallet & passes app |
 
+## Home and the app drawer
+
+The native image ships 21 APKs and pins 19 apps. AlphaAssistant and AlphaOverlay
+keep their direct actions, share targets and `MAIN/INFO` entry points without
+advertising `MAIN/LAUNCHER`. The Quick Settings tile still opens Ask Alpha.
+Android disables only the DocumentsUI launcher alias, leaving the system
+document picker installed. The stock module overrides above exclude Browser2
+(the WebView shell) while keeping the WebView engine and data providers.
+The signed Pixel archive check rejects any of those replaced app modules.
+
 ## Why `system_ext/priv-app` for `AlphaOsSettings` and `AlphaOverlay`
 
 - Stock AOSP Settings (`com.android.settings`) discovers third-party homepage tiles via

@@ -103,7 +103,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
     if (command === "shell am get-current-user") return "0";
     if (command.startsWith("shell cmd role")) return core;
     if (command.startsWith("shell cmd package query-activities")) {
-      return [...PIXEL_NATIVE_SUITE_ENTRIES.map(app => app.applicationId), clock, stock.gallery, stock.calendar]
+      return [...PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId), clock, stock.gallery, stock.calendar]
         .map(pkg => "  " + pkg + "/" + (PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === pkg)?.launcherActivity ?? ".Activity"))
         .concat("  ai.alphacompute.native.files/ai.alphacompute.nativeapp.files.drive.DriveActivity").join("\n");
     }
@@ -112,6 +112,9 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
       const component = args[args.indexOf("-n") + 1];
       if (component.endsWith("DriveActivity")) throw new Error("Wrong Files launcher");
       host = component.split("/")[0];
+      if (host === assistant && (!args.includes(assistant + ".OPEN") || args.includes("android.intent.category.LAUNCHER"))) {
+        throw new Error("Assistant needs its direct action");
+      }
       return "Status: ok";
     }
     if (command === "shell dumpsys window displays") return "mCurrentFocus=Window{42 u0 " + (expanded ? sheet : host + "/.Activity") + "}";
@@ -318,7 +321,7 @@ test("a failed screen assertion survives a separate failure to clean up the shee
 });
 
 test.each([
-  { title: "all hosts cover every native launcher plus three Android activities with repeat opens", ...stock },
+  { title: "all hosts cover every native launcher, direct chat and three Android activities with repeat opens", ...stock },
   {
     title: "Google API emulators exercise the installed external apps and keep both Clock repetitions",
     clock: "com.google.android.deskclock",
@@ -681,7 +684,7 @@ const idleSheet = overlayState("mode=SHEET turnInFlight=false");
 
 test('dock coverage reports every launchable host and never passes a partial install (spec/app/assistant/dock.md, "Story: Keep the app\'s screen while Ask Alpha rests")', () => {
   const surface = "ai.alphacompute.native.assistant";
-  const entries = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity).map(app => app.applicationId);
+  const entries = PIXEL_NATIVE_SUITE_ENTRIES.filter(app => app.launcherActivity || app.applicationId === surface).map(app => app.applicationId);
   expect([...NATIVE_DOCK_HOSTS, surface, "ai.alphacompute.native.camera"].sort()).toEqual(entries.sort());
   expect(new Set(NATIVE_DOCK_HOSTS).size).toEqual(NATIVE_DOCK_HOSTS.length);
   expect(NATIVE_DOCK_HOSTS).toContain("ai.alphacompute.native.contacts");
@@ -764,6 +767,7 @@ test("cold launch failures keep their cause separate from the keyboard verdict",
     if (command.startsWith("am force-stop ")) { app = command.split(" ").at(-1) ?? ""; return ""; }
     if (command.startsWith("am start -W ")) {
       starts.push(app);
+      if (app === assistant) expect(command).toContain("-a " + assistant + ".OPEN -n " + assistant + "/");
       if (app === prefix + "camera") return "Status: timeout\nWaitTime: 10010\nComplete";
       if (app === prefix + "reminders") return "Error: private details";
       if (app === prefix + "messages") throw new Error("private shell output");
@@ -785,7 +789,7 @@ test("cold launch failures keep their cause separate from the keyboard verdict",
   expect(result.evidence).toContain("files did not gain focus");
   expect(result.evidence).toContain("keyboard opened with " + prefix + "calendar");
   expect(result.evidence).not.toContain("private");
-  expect(starts).toEqual(PIXEL_NATIVE_SUITE_ENTRIES.filter(entry => entry.launcherActivity).map(entry => entry.applicationId));
+  expect(starts).toEqual(PIXEL_NATIVE_SUITE_ENTRIES.filter(entry => entry.launcherActivity || entry.applicationId === assistant).map(entry => entry.applicationId));
   const failed = ["camera", "reminders", "messages", "files"].map(name => prefix + name);
   expect(checks).toEqual(starts.filter(pkg => !failed.includes(pkg)));
 });

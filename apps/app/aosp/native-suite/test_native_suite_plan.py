@@ -99,8 +99,8 @@ EXPECTED_MODULES = {
         "application_id": "ai.alphacompute.native.assistant",
         "gradle_project": ":alpha-apps:assistant",
         "manifest_rel": "alpha-apps/assistant/src/main/AndroidManifest.xml",
-        "launcher_activity": ".AssistantActivity",
-        "launcher_class": "ai.alphacompute.nativeapp.assistant.AssistantActivity",
+        "launcher_activity": None,
+        "launcher_class": None,
         "replaces_thin_package": None,
     },
     "AlphaNativePhone": {
@@ -669,6 +669,11 @@ class NativeSuitePlanTest(unittest.TestCase):
         self.assertNotIn("android:sharedUserId", text)
 
         root = ET.fromstring(text)
+        self.assertEqual(
+            [(block.get("package"), item.get("class"), item.get("enabled"))
+             for block in root.findall("component-override") for item in block.findall("component")],
+            [("com.android.documentsui", "com.android.documentsui.LauncherActivity", "false")],
+        )
         blocks = root.findall("privapp-permissions")
         packages = {node.attrib["package"] for node in blocks}
         self.assertEqual(
@@ -868,11 +873,26 @@ class NativeSuitePlanTest(unittest.TestCase):
         if settings_gradle.exists():
             for name, spec in EXPECTED_MODULES.items():
                 expected_activity = spec["launcher_activity"]
-                if expected_activity is None:
-                    continue
                 manifest = ET.fromstring((NATIVE_GRADLE_ROOT / spec["manifest_rel"]).read_text())
                 app_node = manifest.find("application")
                 self.assertIsNotNone(app_node)
+                if expected_activity is None:
+                    entry, action = {
+                        "AlphaAssistant": (".AssistantActivity", "ai.alphacompute.native.assistant.OPEN"),
+                        "AlphaOverlay": (".AlphaAssistSheetActivity", "ai.alphacompute.os.overlay.ASK_ALPHA"),
+                    }[name]
+                    self.assertFalse(any(c.get(ANDROID_NS + "name") == "android.intent.category.LAUNCHER"
+                                         for c in app_node.iter("category")), name)
+                    activity = next(act for act in app_node.findall("activity")
+                                    if act.get(ANDROID_NS + "name") == entry)
+                    self.assertEqual(activity.get(ANDROID_NS + "exported"), "true")
+                    routes = {(a.get(ANDROID_NS + "name"), c.get(ANDROID_NS + "name"))
+                              for f in activity.findall("intent-filter")
+                              for a in f.findall("action") for c in f.findall("category")}
+                    self.assertIn(("android.intent.action.MAIN", "android.intent.category.INFO"), routes)
+                    self.assertIn((action, "android.intent.category.DEFAULT"), routes)
+                    self.assertIn(("android.intent.action.SEND", "android.intent.category.DEFAULT"), routes)
+                    continue
                 matched = [
                     act
                     for act in app_node.findall("activity")
@@ -1003,10 +1023,9 @@ class NativeSuitePlanTest(unittest.TestCase):
             if array.attrib.get("name") == "filtered_components"
             for item in array.findall("item")
         ]
-        self.assertIn(
-            "ai.alphacompute.os.overlay/ai.alphacompute.os.overlay.AlphaAssistSheetActivity",
-            filtered_items,
-        )
+        self.assertIn("ai.alphacompute.os.overlay/ai.alphacompute.os.overlay.AlphaAssistSheetActivity", filtered_items)
+        self.assertIn("ai.alphacompute.native.assistant/ai.alphacompute.nativeapp.assistant.AssistantActivity", filtered_items)
+        self.assertTrue(set(expected_native_classes).isdisjoint(item.split("/")[0] for item in filtered_items))
 
         for patch_name, target in (
             ("disable-discovery-bounce", "src/com/android/launcher3/allapps/DiscoveryBounce.java"),

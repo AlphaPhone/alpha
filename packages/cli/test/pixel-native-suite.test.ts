@@ -117,7 +117,12 @@ describe("presigned split apps in Pixel target files", () => {
   });
 
   it("checks Headless Core and every presigned app at its installed path", () => {
-    verify({ ...entries, "META/misc_info.txt": "unrelated" });
+    verify({ ...entries, "META/misc_info.txt": "unrelated", "SYSTEM/priv-app/DocumentsUI/DocumentsUI.apk": "picker",
+      "PRODUCT/app/webview/webview.apk": "engine" });
+    for (const stock of ["Calendar", "Camera2", "DeskClock", "Contacts", "Dialer", "messaging", "Gallery2", "QuickSearchBox", "Browser2"]) {
+      const directory = stock === "Dialer" || stock === "Contacts" ? "priv-app" : "app";
+      expect(() => verify({ ...entries, [`PRODUCT/${directory}/${stock}/${stock}.apk`]: stock })).toThrow(/Replaced stock APK/);
+    }
     expect(() => verify(entries, admission.slice(0, -1).join("\n"))).toThrow(/Missing or ambiguous/);
     expect(() => verify(entries, admission.join("\n").replace(core, sha("different")))).toThrow(/Headless Core/);
   });
@@ -611,7 +616,8 @@ describe("pixel-native-suite", () => {
     expect(stagedQs).not.toContain(",controls,");
 
     const layout = readFileSync(path.join(stagedDir, "alpha-next-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
-    expect(layout).toContain("ai.alphacompute.native.assistant");
+    expect(layout).not.toContain("ai.alphacompute.native.assistant");
+    expect(layout).not.toContain("ai.alphacompute.os.overlay");
     expect(layout).toContain("ai.alphacompute.native.phone");
     expect(layout).toContain("ai.alphacompute.native.messages");
     expect(layout).toContain("ai.alphacompute.native.notes");
@@ -777,7 +783,7 @@ describe("pixel-native-suite", () => {
     const favorites = [...rewritten.matchAll(/<favorite\b[^>]*\/>/g)].map((m) => parseAttrs(m[0]));
     const widgets = [...rewritten.matchAll(/<appwidget\b[^>]*\/>/g)].map((m) => parseAttrs(m[0]));
 
-    expect(favorites).toHaveLength(20);
+    expect(favorites).toHaveLength(19);
     expect(widgets).toHaveLength(4);
 
     const hotseat = favorites
@@ -837,9 +843,8 @@ describe("pixel-native-suite", () => {
       ["1", "4", "ai.alphacompute.native.photos"],
       ["2", "0", "ai.alphacompute.native.telegram"],
       ["2", "1", "ai.alphacompute.native.slack"],
-      ["2", "2", "ai.alphacompute.native.assistant"],
-      ["2", "3", "ai.alphacompute.native.clock"],
-      ["2", "4", "ai.alphacompute.os.settings"],
+      ["2", "2", "ai.alphacompute.native.clock"],
+      ["2", "3", "ai.alphacompute.os.settings"],
     ]);
 
     const page1Apps = favorites
@@ -984,6 +989,15 @@ describe("pixel-native-suite", () => {
     );
   });
 
+  // spec/app/image/index.md, "Story: Stage Alpha into an image"
+  it.each(["ai.alphacompute.native.assistant", "ai.alphacompute.os.overlay"])("rejects a stale %s launcher before staging", slot => {
+    const { stagedDir, suiteDir, tools } = prepareStageFixture("alpha-native-icon-", {
+      manifest: id => badging(id, 42) + (id === slot ? "launchable-activity: name='OldLauncher'\n" : ""),
+    });
+    expect(() => stagePixelNativeSuite({ repoRoot, stagedDir, suiteApksDir: suiteDir, ...tools })).toThrow(/launcher icon/);
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite"))).toBe(false);
+  });
+
   it("rejects tampered SHA256SUMS.txt entries and unsafe paths", () => {
     expect(() => parseSuiteChecksums(`${"a".repeat(64)}  ../escape.apk\n`)).toThrow(/Invalid suite checksum entry/);
     expect(() => parseSuiteChecksums("")).toThrow(/empty/);
@@ -993,7 +1007,8 @@ describe("pixel-native-suite", () => {
     const rewritten = rewritePartnerLayoutForNative(
       readFileSync(path.join(repoRoot, "apps/app/aosp/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8"),
     );
-    expect(rewritten).toContain('packageName="ai.alphacompute.native.assistant"');
+    expect(rewritten).not.toContain('packageName="ai.alphacompute.native.assistant"');
+    expect(rewritten).not.toContain('packageName="ai.alphacompute.os.overlay"');
 
     const missingSuite = await runPixelReleaseCli([
       "pixel-release", "build", "--delivery", "input.json", "--commit", "a".repeat(40), "--run", "1", "--attempt", "1", "--native-ui",

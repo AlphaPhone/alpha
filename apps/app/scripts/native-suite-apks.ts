@@ -45,7 +45,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
     overrides: ["QuickSearchBox"],
     gradleAliases: ["alpha-native-assistant-release.apk", "alpha-native-assistant-debug.apk", "alpha-assistant-release.apk", "alpha-assistant-debug.apk", "assistant-release.apk", "assistant-debug.apk"],
     isolatedAliases: [],
-    launcherActivity: "ai.alphacompute.nativeapp.assistant.AssistantActivity",
+    launcherActivity: null,
     replacesThinPackage: null,
   },
   {

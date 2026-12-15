@@ -19,6 +19,13 @@ export const SYSTEMUI_SECURE_CAMERA_OVERLAY_REL = "branding/overlay/frameworks/b
 /** Native camera package substituted into SystemUI secure-camera overlay for native-UI Pixel builds. */
 export const NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera";
 
+/** The full chat surface opens by its own action, independently of Home. */
+export const NATIVE_ASSISTANT = {
+  applicationId: "ai.alphacompute.native.assistant",
+  activity: "ai.alphacompute.nativeapp.assistant.AssistantActivity",
+  action: "ai.alphacompute.native.assistant.OPEN",
+} as const;
+
 /** Alpha OS platform modules staged alongside Launcher3 and the native app suite on Pixel 10a. */
 export const PIXEL_NATIVE_PLATFORM_MODULES = [
   "control-bridge",
@@ -167,8 +174,8 @@ export const PIXEL_NATIVE_SUITE_ENTRIES: readonly NativeSuiteEntry[] = [
     moduleName: "AlphaAssistant",
     apkName: "AlphaAssistant.apk",
     signedAsset: "alpha-native-assistant-release.apk",
-    applicationId: "ai.alphacompute.native.assistant",
-    launcherActivity: "ai.alphacompute.nativeapp.assistant.AssistantActivity",
+    applicationId: NATIVE_ASSISTANT.applicationId,
+    launcherActivity: null,
     replacesThinPackage: null,
     stockOverrides: ["QuickSearchBox"],
   },
@@ -432,6 +439,10 @@ function verifySuiteIdentity(apk: string, applicationId: string, requested: stri
   if (identity?.[1] !== applicationId) {
     throw new Error(`Suite APK ${path.basename(apk)} must declare package ${applicationId}`);
   }
+  const entry = PIXEL_NATIVE_SUITE_ENTRIES.find(app => app.applicationId === applicationId);
+  if (entry?.launcherActivity === null && /^launchable-activity:/m.test(badging)) {
+    throw new Error(`Suite APK ${entry.apkName} must not expose a launcher icon`);
+  }
   if (requested !== undefined && identity[2] !== requested) {
     throw new Error(`Suite APK ${path.basename(apk)} versionCode ${identity[2]} does not match requested ${requested}`);
   }
@@ -473,7 +484,7 @@ export function resolveSignedThinApk(suiteDir: string, appId: string): string {
   throw new Error(`Missing signed thin-suite APK alpha-thin-${appId}-release.apk in ${suiteDir}`);
 }
 
-/** Rewrites Launcher3 partner_default_layout.xml favorites for the pure-native apps and ensures AlphaAssistant is placed on page 0. */
+/** Replaces thin app favorites with their native launcher activities. */
 export function rewritePartnerLayoutForNative(xml: string): string {
   let rendered = xml;
   for (const entry of PIXEL_NATIVE_SUITE_ENTRIES) {
@@ -484,18 +495,6 @@ export function rewritePartnerLayoutForNative(xml: string): string {
       "g",
     );
     rendered = rendered.replace(pattern, `$1${entry.launcherActivity}$2${entry.applicationId}$3`);
-  }
-  const assistant = PIXEL_NATIVE_SUITE_ENTRIES.find((entry) => entry.moduleName === "AlphaAssistant");
-  if (assistant !== undefined && assistant.launcherActivity !== null && !rendered.includes(`packageName="${assistant.applicationId}"`)) {
-    const assistantEntry = [
-      "    <favorite",
-      `        className="${assistant.launcherActivity}"`,
-      `        packageName="${assistant.applicationId}"`,
-      '        screen="0"',
-      '        x="2"',
-      '        y="3" />',
-    ].join("\n");
-    rendered = rendered.replace("</favorites>", `${assistantEntry}\n</favorites>`);
   }
   return rendered;
 }
@@ -639,7 +638,7 @@ export function verifyPixelNativeApks(repoRoot: string, archive: string, checksu
     const privileged = app.permissions.some((permission) => PRIVILEGED_PERMS.has(permission));
     requireApk(thinModuleName(app.id), `alpha-thin-${app.id}-release.apk`, privileged ? "PRODUCT/priv-app" : "PRODUCT/app");
   }
-  execFileSync("python3", [path.join(repoRoot, "apps/app/aosp/native-suite/verify_archived_apks.py"), archive], {
+  execFileSync("python3", [path.join(repoRoot, "apps/app/aosp/native-suite/verify_archived_apks.py"), archive, ...NATIVE_STOCK_OVERRIDES], {
     env, input: JSON.stringify(Object.fromEntries(expected)), stdio: ["pipe", "ignore", "pipe"],
   });
 }
