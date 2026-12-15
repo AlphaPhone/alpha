@@ -867,7 +867,8 @@ copies the text) and Copy link, as v119's did (maps/share.ts:6), and closes
 once one is chosen.
 
 Ask Alpha offers controls on an ordinary standalone place card only
-when the card has settled against the bottom edge of the same map.
+when the card is drawn and its bottom edge is within one CSS pixel
+of the bottom edge of the same map.
 Opening the card or returning from Directions waits for the close
 button to be fully visible there. **Back** and **Close place**
 return to the same map or the search that opened the card. Ask Alpha
@@ -879,6 +880,22 @@ name, link or destination accompanies the offer. A change of account,
 place or visit retires the controls.
 
 ```quint
+pure val bottomOffsetValues = Set(-12, -2, -1, 0, 1, 2, 12)
+
+pure def placeControlsReady(sameMap: bool, drawn: bool, bottomOffset: int): bool =
+  sameMap and drawn and bottomOffset >= -1 and bottomOffset <= 1
+
+pure def placeArrived(sameMap: bool, drawn: bool, bottomOffset: int, samePlace: bool, closeVisible: bool): bool =
+  samePlace and closeVisible and placeControlsReady(sameMap, drawn, bottomOffset)
+
+pure def lawMovingPlaceWithholdsControlsAndReceipt(sameMap: bool, drawn: bool, bottomOffset: int): bool =
+  (bottomOffset < -1 or bottomOffset > 1 or not(sameMap) or not(drawn)) implies
+    (not(placeControlsReady(sameMap, drawn, bottomOffset)) and
+      not(placeArrived(sameMap, drawn, bottomOffset, true, true)))
+
+pure def lawSettledPlaceStillNeedsItsOwnCloseButton(samePlace: bool, closeVisible: bool): bool =
+  placeArrived(true, true, 0, samePlace, closeVisible) iff (samePlace and closeVisible)
+
 pure def canHandOn(m: Maps, kind: HandOff): bool =
   m.place > 0 and onScreen(m) and (kind == EtaShare implies (m.trip.route != 0 and (mode(m) == Directions or mode(m) == Navigating)))
     and ((kind == SharePlace or kind == EmailPlace or kind == CopyLink or kind == CopyNumber) implies (not(googleShown(m)) and not(m.restricted)))

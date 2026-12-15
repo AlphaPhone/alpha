@@ -1359,8 +1359,10 @@ public final class ThinNotesObservation {
                 }
                 if ("Close list editor".equals(label) && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
                     || !"reminders-list-draft".equals(layer) || !"button".equals(role) || disabled || consequence != null || id == null)) return null;
+                if ("Focus at center".equalsIgnoreCase(label.strip()) && !"Focus at center".equals(label)) return null;
                 if (("Dismiss camera message".equals(label) || "Focus at center".equals(label))
                     && (!"camera".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier())
+                        || !AlphaCameraCaptureHandoff.CAMERA_PACKAGE.equals(profile.app().applicationId())
                         || !"camera-mode".equals(layer) || !namedButton)) return null;
                 if ("Open last photo".equalsIgnoreCase(label) || "Open last video".equalsIgnoreCase(label)) {
                     if (hasCameraCapture || AlphaCameraCaptureHandoff.kindFor(profile, layer, role, label) == null
@@ -1499,7 +1501,8 @@ public final class ThinNotesObservation {
                     || (files && scannerCorrectionButton(label) && !fileScanCorrection)
                     || ("Retry map".equals(label) && (!maps(profile) || !"maps-browse".equals(layer)
                         || !"button".equals(role) || id == null || disabled || consequence != null))
-                    || ("Recenter".equals(label) && (!canRecenter(profile, layer) || !namedButton))
+                    || ("Recenter".equalsIgnoreCase(label.strip())
+                        && (!"Recenter".equals(label) || !canRecenter(profile, layer) || !namedButton))
                     || ((mapsShare || mapsPlace && ("Back".equals(label) || "Share".equals(label))) && !namedButton)
                     || ("Map credits".equals(label) && (!maps(profile) || !("maps-browse".equals(layer) || mapsSearch || mapsPlace || mapsCredits)
                         || ((mapsSearch || mapsPlace) && control.length() != 3)
@@ -1665,7 +1668,11 @@ public final class ThinNotesObservation {
             if (mapsSearch && allowed.stream().filter(control -> MAPS_SEARCH_RESIZES.contains(control.label())).count() > 1) return null;
             if (mapsSearch && (lastMapResult > 0 || labels.contains("press Clear search"))
                 && (labels.contains("press Recenter") || allowed.stream().anyMatch(control -> MAPS_CATEGORIES.contains(control.label())))) return null;
-            if (labels.contains("press Recenter") && labels.contains("press Retry map")) return null;
+            // spec/app/camera/index.md, "Focus is written to the lens one tap at a time, and only for the newest tap"
+            if (labels.contains("press Focus at center") && labels.contains("press Dismiss camera message")) return null;
+            // spec/app/maps/index.md, ""Use my location" locates once when allowed, asks when it may, and otherwise opens Settings"
+            if (labels.contains("press Recenter") && (labels.contains("press Retry map")
+                || labels.contains("press Raise the search") || labels.contains("press Lower the search"))) return null;
             if (mapsPlace && (labels.contains("press Map credits") || labels.contains("press Back") || labels.contains("press Share"))
                 && allowed.stream().noneMatch(control -> "Close place".equals(control.label()) && control.id() != null)) return null;
             if (directions && allowed.stream().filter(control -> MAPS_ROUTE_CHOICES.contains(control.label())).count() > 2) return null;
