@@ -216,6 +216,16 @@ object BrowserUrlEngine {
     fun targetPackageForExternalHandoff(rawUrl: String?): String? =
         if (isAlphaAppLinkCallback(rawUrl)) AlphaBinderContract.CORE_PACKAGE else null
 
+    // A public asset link must reach Android before WebView follows GitHub's short-lived CDN redirect.
+    private val releaseAsset = Regex(
+        """https://github\.com/AlphaPhone/alpha/releases/download/""" +
+            """(?:app-stable-alphacompute|(?:alpha|suite)-v[1-9][0-9]{0,9}|os-stable|alpha-os-alpha\.[1-9][0-9]{0,24}\.[1-9][0-9]{0,24})/""" +
+            """(alpha-[A-Za-z0-9_.-]{1,112}\.(?:apk|zip))"""
+    )
+
+    fun releaseDownloadName(url: String): String? =
+        releaseAsset.matchEntire(url)?.groupValues?.get(1)?.takeUnless { ".." in it }
+
     fun classifyNavigationUrl(rawUrl: String?): WebNavigationPolicy {
         val trimmed = rawUrl?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > MAX_INPUT_LENGTH) return WebNavigationPolicy.BLOCK

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { pixelBundleInputs } from "../src/commands/pixel-bundle.ts";
 import { isVersionedPixelTag, publishStable, stablePublicationReceipts, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
@@ -144,7 +145,8 @@ describe("pixel-bundle OS channel tag validation", () => {
   it("authenticates nativeUi builds against suite-receipt.json headlessCoreSha256 and refuses mismatched or stray suite receipts", () => {
     const base = bundleFixture("https://github.com/AlphaPhone/alpha/releases/download/alpha-v1400/alpha-os-901-1.zip");
     const headlessCoreSha = shaOf("headless-core-apk");
-    const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n`;
+    const suiteChecksums = `${headlessCoreSha}  alpha-core-headless-release.apk\n` +
+      PIXEL_NATIVE_SUITE_ENTRIES.map(({ signedAsset }) => `${shaOf(signedAsset)}  ${signedAsset}\n`).join("");
     const suiteChecksumsSha256 = shaOf(suiteChecksums);
     const suiteManifestSha256 = shaOf("staged suite");
     const suite = {
@@ -152,6 +154,7 @@ describe("pixel-bundle OS channel tag validation", () => {
       run: "48099492775",
       attempt: "1",
       sourceSha: base.source,
+      versionCode: String(base.delivery.number),
       signerSha256: shaOf("alpha-release-signer"),
       headlessCoreApk: "alpha-core-headless-release.apk",
       headlessCoreSha256: headlessCoreSha, suiteChecksumsSha256,
@@ -165,6 +168,10 @@ describe("pixel-bundle OS channel tag validation", () => {
     };
     const parsed = pixelBundleInputs(nativeInput);
     expect(parsed.apk.sha256).toBe(base.delivery.sha256);
+    expect(parsed.nativeSuite?.headlessCoreSha256).toBe(headlessCoreSha);
+    for (const mismatch of [{ sourceSha: "f".repeat(40) }, { versionCode: "1401" }, { apkCount: 23 }, { headlessCoreApk: "alpha-phone.apk" }]) {
+      expect(() => pixelBundleInputs({ ...nativeInput, suite: { ...suite, ...mismatch } })).toThrow(/Different admitted/);
+    }
     expect(parsed.ota.tag).toBe("alpha-v1400");
 
     expect(() => pixelBundleInputs({ ...nativeInput, sign: { ...nativeInput.sign, suiteManifestSha256: shaOf("other") } })).toThrow(/Different admitted/);

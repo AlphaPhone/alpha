@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
-import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
+import { coreUpdateManifestUrl, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { carriesTelegramRegistration, environment, hostProfile, requiredClasses, retirePreviousRuntimes, runtimeArchiveFetch, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
@@ -100,6 +100,17 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("pins Core to a separate public URL in both BuildConfig and Android metadata", () => {
+    expect(coreUpdateManifestUrl).toBe("https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute-core/alpha-update-stable.json");
+    const core = hostProfile("core");
+    expect(core.buildConfigFields.filter(field => (field as { name?: string }).name === "ALPHA_UPDATE_MANIFEST_URL")).toEqual([
+      { name: "ALPHA_UPDATE_MANIFEST_URL", type: "String", value: coreUpdateManifestUrl },
+    ]);
+    expect(core.manifestPlaceholders.alphaUpdateManifestSha256).toBe(`sha256:${createHash("sha256").update(coreUpdateManifestUrl).digest("hex")}`);
+    expect(hostProfile("launcher")).toEqual(hostProfile());
+    expect(() => hostProfile("other")).toThrow("Unsupported Android flavor");
   });
 
   it("supplies every manifest placeholder required by main, launcher, and core Android manifests, deduplicates BuildConfig fields, and configures headless core flavor", () => {

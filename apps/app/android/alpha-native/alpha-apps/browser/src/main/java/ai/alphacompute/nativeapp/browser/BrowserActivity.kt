@@ -27,6 +27,7 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -138,6 +139,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onNavigationError = store::onWebNavigationError,
             onFindMatches = store::onFindMatchesUpdated,
             onExternalScheme = ::openExternalLink,
+            onReleaseDownload = ::reviewReleaseDownload,
             onPageTextExtracted = store::onWebPageTextExtracted,
             isCurrentSearch = store::isCurrentSearch,
             onSearchForm = { id, seq, form, field ->
@@ -622,6 +624,37 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             }
             .setOnDismissListener { privateReview = null }
             .create().also { it.show() }
+    }
+
+    // spec/release/index.md, "Story: Download the launcher and Pixel image for a version"
+    private fun reviewReleaseDownload(tabId: String, url: String, name: String, current: () -> Boolean) {
+        val page = store.uiState.value.activeTab ?: return
+        if (page.id != tabId || !isActivityResumed || privateReview != null || !current()) return
+        if (page.isPrivate || !page.isSecure) {
+            Toast.makeText(this, "Open the release in a regular, secure tab to download it.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val kind = if (name.startsWith("alpha-phone-") && name.endsWith(".apk")) {
+            "This is the standalone launcher. Installing it can replace Alpha Core."
+        } else {
+            "Downloading the file leaves your installed apps and system unchanged."
+        }
+        reviewBrowserChange(
+            "Download $name?",
+            "Android will save this public file from github.com/AlphaPhone/alpha to Downloads. $kind",
+            "Download",
+        ) {
+            if (store.uiState.value.activeTab !== page || !current()) return@reviewBrowserChange pageChanged()
+            val queued = runCatching {
+                val request = DownloadManager.Request(Uri.parse(url))
+                    .setTitle(name)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                getSystemService(DownloadManager::class.java)?.enqueue(request)
+            }.getOrNull()
+            val message = if (queued != null && queued > 0) "Download queued." else "Couldn’t start download."
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun openExternalLink(tabId: String, uri: Uri): Boolean {
