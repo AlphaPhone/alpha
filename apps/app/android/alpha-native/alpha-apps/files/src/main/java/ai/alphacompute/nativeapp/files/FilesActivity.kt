@@ -49,6 +49,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
@@ -56,6 +57,7 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
@@ -622,7 +624,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     val before = store.uiState.value
                     when (route) {
                         is FilesRequestedAction.Open -> {
-                            val entry = AndroidFilesRepository.requestedEntry(route.path) ?: return@withTimeoutOrNull false
+                            val activeDirectory = state.currentDirectoryPath.takeIf {
+                                state.section == FilesSection.BROWSE && !state.isHomeScreen
+                            }
+                            val resolved = if (route.path == state.rootPath) route.path else withContext(Dispatchers.IO) {
+                                resolveOpenTargetPath(state.rootPath, activeDirectory, route.path.removePrefix("${state.rootPath}/"))
+                            } ?: return@withTimeoutOrNull false
+                            val entry = AndroidFilesRepository.requestedEntry(resolved) ?: return@withTimeoutOrNull false
                             if (!current() || before !== store.uiState.value) return@withTimeoutOrNull false
                             started = true
                             closePreview()
@@ -673,6 +681,15 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         when (val parsed = FilesIntentParser.parse(intent.action, intent.dataString, intent.type)) {
             is ParsedFilesIntent.OpenDocumentPicker -> {
                 store.setOpenDocumentMode(true)
+            }
+            is ParsedFilesIntent.ViewDownloads -> {
+                val state = store.uiState.value
+                if (!state.isOpenDocumentMode && state.selection == null && !state.hasOwnerDialog) {
+                    closePreview()
+                    store.closeInfo()
+                    store.selectSection(FilesSection.DOWNLOADS)
+                    if (isActivityResumed) refreshActiveListing()
+                }
             }
             is ParsedFilesIntent.ViewDocument -> {
                 val uri = runCatching { parsed.uriString.toUri() }.getOrNull() ?: return

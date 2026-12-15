@@ -36,15 +36,19 @@ import org.signal.libsignal.metadata.certificate.CertificateValidator;
 import org.signal.libsignal.net.AuthDevicesService;
 import org.signal.libsignal.net.AuthKeysService;
 import org.signal.libsignal.net.AuthMessagesService;
+import org.signal.libsignal.net.AuthProfilesService;
 import org.signal.libsignal.net.AuthenticatedChatConnection;
+import org.signal.libsignal.net.AvatarCdnUrlValidationConfig;
 import org.signal.libsignal.net.ChatConnection;
 import org.signal.libsignal.net.ChatConnectionListener;
 import org.signal.libsignal.net.ChatServiceException;
 import org.signal.libsignal.net.DeviceSpecifier;
+import org.signal.libsignal.net.FetchedProfile;
 import org.signal.libsignal.net.LinkedDevice;
 import org.signal.libsignal.net.MismatchedDeviceException;
 import org.signal.libsignal.net.Network;
 import org.signal.libsignal.net.PreKeyCounts;
+import org.signal.libsignal.net.Profile;
 import org.signal.libsignal.net.ProvisioningConnection;
 import org.signal.libsignal.net.ProvisioningConnectionListener;
 import org.signal.libsignal.net.PublicEcPreKey;
@@ -77,6 +81,7 @@ import org.signal.libsignal.protocol.state.PreKeyRecord;
 import org.signal.libsignal.protocol.state.SignalProtocolStore;
 import org.signal.libsignal.protocol.state.SignedPreKeyRecord;
 import org.signal.libsignal.protocol.util.KeyHelper;
+import org.signal.libsignal.zkgroup.profiles.ProfileKey;
 
 /**
  * Signal runtime contract and real {@code org.signal:libsignal-client:0.109.1} /
@@ -280,6 +285,20 @@ public final class SignalClientEngine {
         private static final int PRIMARY_DEVICE_ID = 1;
         private static final int MAX_SYNC_CONTACTS = 500;
         private static final int MAX_SYNC_GROUPS = 200;
+        static final List<String> ALLOWED_AVATAR_CDN_PREFIXES = List.of(
+            "https://cdn.signal.org/",
+            "https://cdn2.signal.org/",
+            "https://cdn3.signal.org/"
+        );
+        static final long PROFILE_REFRESH_TTL_MS = 6L * 60L * 60L * 1000L;
+        static final long PROFILE_FAILURE_COOLDOWN_MS = 15L * 60L * 1000L;
+        static final long GROUP_REFRESH_TTL_MS = 30L * 60L * 1000L;
+        static final long GROUP_FAILURE_COOLDOWN_MS = 10L * 60L * 1000L;
+        static final long STORAGE_SYNC_COOLDOWN_MS = 2L * 60L * 1000L;
+        static final long KEYS_REQUEST_COOLDOWN_MS = 10L * 60L * 1000L;
+        static final int MAX_PROFILE_FETCH_BATCH = 24;
+        static final int MAX_GROUP_FETCH_BATCH = 12;
+        private static final int MAX_CACHED_COOLDOWNS = 512;
         static final int[] INITIAL_SYNC_REQUEST_TYPES = new int[] {
             SignalProtoWire.SYNC_REQUEST_CONTACTS,
             SignalProtoWire.SYNC_REQUEST_CONFIGURATION,
@@ -288,8 +307,19 @@ public final class SignalClientEngine {
 
         record LinkDeviceIdentity(String aci, String pni, int deviceId) {}
 
+        record FetchedPeerProfile(String givenName, String familyName, String avatarUrl) {}
+
+        @FunctionalInterface
+        interface PeerProfileFetcher {
+            FetchedPeerProfile fetch(ServiceId.Aci peerAci, byte[] profileKey32) throws IOException;
+        }
+
+        private record GroupAuthCredential(long redemptionTime, byte[] credentialBytes) {}
+
         private final SignalEncryptedStore store;
         private final SignalAttachmentCdnClient cdnClient;
+        private final PeerProfileFetcher injectedProfileFetcher;
+        private final SignalStorageService.StorageHttpClient storageHttpClient;
 
         enum SyncPart { CONTACTS, GROUPS }
         enum SyncStage {
@@ -318,10 +348,25 @@ public final class SignalClientEngine {
             thread.setDaemon(true);
             return thread;
         });
+        private final ScheduledExecutorService enrichmentExecutor = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "AlphaSignalEnrichment");
+            thread.setDaemon(true);
+            return thread;
+        });
         private final Object stateLock = new Object();
         private final Object connectionLock = new Object();
+        private final Object enrichmentLock = new Object();
         private volatile SignalDeviceSync deviceSync = new SignalDeviceSync();
         private final AtomicBoolean coldEmptySyncScheduled = new AtomicBoolean(false);
+        private final AtomicBoolean enrichmentPassQueued = new AtomicBoolean(false);
+        private final Map<String, Long> profileCooldownUntilMs = new LinkedHashMap<>();
+        private final Map<String, Long> groupCooldownUntilMs = new LinkedHashMap<>();
+        private long lastStorageSyncMs;
+        private long lastKeysRequestMs;
+        private long cachedGroupCredRedemptionTime;
+        private byte[] cachedGroupCredBytes;
+        private long cachedGroupCredFetchedAtMs;
+        private volatile AvatarCdnUrlValidationConfig cachedAvatarValidationConfig;
 
         private volatile Network network;
         private volatile ProvisioningConnection provisioningConnection;
@@ -357,9 +402,21 @@ public final class SignalClientEngine {
 
         LibSignalClientEngine(SignalEncryptedStore store, SignalAttachmentCdnClient cdnClient,
                               java.util.function.Consumer<String> trace) {
+            this(store, cdnClient, trace, null, new SignalStorageService.HttpStorageClient());
+        }
+
+        LibSignalClientEngine(
+            SignalEncryptedStore store,
+            SignalAttachmentCdnClient cdnClient,
+            java.util.function.Consumer<String> trace,
+            PeerProfileFetcher profileFetcher,
+            SignalStorageService.StorageHttpClient storageHttpClient
+        ) {
             this.syncTrace = Objects.requireNonNull(trace, "trace");
             this.store = Objects.requireNonNull(store, "store");
             this.cdnClient = Objects.requireNonNull(cdnClient, "cdnClient");
+            this.injectedProfileFetcher = profileFetcher;
+            this.storageHttpClient = Objects.requireNonNull(storageHttpClient, "storageHttpClient");
             if (store.isStoreLocked()) throw new IllegalStateException("STORE_LOCKED: Signal store unavailable");
         }
 
@@ -684,6 +741,7 @@ public final class SignalClientEngine {
                 String profileKeyB64 = prov.profileKey() != null
                     ? Base64.getEncoder().encodeToString(prov.profileKey())
                     : null;
+                String storageKeyB64 = deriveStorageKeyBase64(prov.accountEntropyPool(), prov.masterKey(), null);
 
                 SignalEncryptedStore.AccountState linkedAccount = new SignalEncryptedStore.AccountState(
                     linkedIdentity.aci(),
@@ -697,7 +755,9 @@ public final class SignalClientEngine {
                     pniRegId,
                     Base64.getEncoder().encodeToString(aciPair.serialize()),
                     pniPair != null ? Base64.getEncoder().encodeToString(pniPair.serialize()) : null,
-                    System.currentTimeMillis()
+                    System.currentTimeMillis(),
+                    storageKeyB64,
+                    0L
                 );
                 Runnable initialSync;
                 synchronized (stateLock) {
@@ -844,6 +904,7 @@ public final class SignalClientEngine {
                         if (!scheduler.isShutdown() && authConnection == conn) replenishPreKeysIfNeededQuietly();
                     });
                     scheduleInitialSyncOnColdEmptyConnectIfNeeded(acct);
+                    scheduleEnrichmentPass(acct, false);
                 } catch (Exception failed) {
                     websocketConnected = false;
                     lastError = failed.getMessage();
@@ -1027,6 +1088,13 @@ public final class SignalClientEngine {
 
             if (decoded.dataMessage() != null) {
                 SignalProtoWire.DataMessage dm = decoded.dataMessage();
+                if (senderId != null && !senderId.isBlank()
+                    && dm.profileKey() != null && dm.profileKey().length == SignalProtoWire.PROFILE_KEY_BYTES) {
+                    boolean keyRecorded = store.recordPeerProfileKey(acct, senderId, dm.profileKey(), senderE164);
+                    if (keyRecorded || shouldOpportunisticallyRefreshProfile(senderId)) {
+                        scheduleSinglePeerProfileRefresh(acct, senderId, dm.profileKey());
+                    }
+                }
                 boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
                 String chatId = isGroup
                     ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
@@ -1050,9 +1118,12 @@ public final class SignalClientEngine {
                     }
                     if (hasMessageContent(dm)) {
                         String chatType = isGroup ? "group" : "direct";
-                        String senderLabel = senderE164 != null && !senderE164.isBlank()
-                            ? senderE164
-                            : (senderId != null && !senderId.isBlank() ? senderId : chatId);
+                        String resolvedDirName = store.resolveContactDisplayName(senderId);
+                        String senderLabel = resolvedDirName != null
+                            ? resolvedDirName
+                            : (senderE164 != null && !senderE164.isBlank()
+                                ? senderE164
+                                : (senderId != null && !senderId.isBlank() ? senderId : chatId));
                         // For groups, pass null chatTitle so recordMessage preserves any existing group title.
                         String chatTitle = isGroup ? null : senderLabel;
                         List<SignalEncryptedStore.AttachmentRecord> attachments = convertPointersToRecords(msgId, dm.attachments());
@@ -1078,6 +1149,9 @@ public final class SignalClientEngine {
                             quoteAuthor,
                             Math.max(0, dm.expireTimer())
                         );
+                        if (isGroup && dm.groupMasterKey().length == SignalEncryptedStore.GROUP_MASTER_KEY_BYTES) {
+                            scheduleGroupRefreshIfNeeded(acct, chatId, dm.groupMasterKey());
+                        }
                     }
                 }
             }
@@ -1137,50 +1211,101 @@ public final class SignalClientEngine {
                 if (groupsBlob != null) scheduler.execute(() -> ingestSyncedGroupsBlobQuietly(acct, groupsBlob));
             }
 
-            if (decoded.syncSentMessage() != null && decoded.syncSentMessage().message() != null) {
+            if (decoded.syncKeys() != null) {
+                SignalProtoWire.SyncKeys keys = decoded.syncKeys();
+                String derivedStorageKey = deriveStorageKeyBase64(
+                    keys.accountEntropyPool(),
+                    keys.masterKey(),
+                    keys.storageServiceKey()
+                );
+                if (derivedStorageKey != null && store.updateAccountStorageState(acct, derivedStorageKey, null)) {
+                    SignalEncryptedStore.AccountState updatedAcct = store.account();
+                    if (updatedAcct != null) scheduleEnrichmentPass(updatedAcct, true);
+                }
+            }
+
+            if (decoded.fetchLatestType() == SignalProtoWire.FETCH_LATEST_STORAGE_MANIFEST) {
+                SignalEncryptedStore.AccountState currentAcct = store.account();
+                if (currentAcct != null) scheduleEnrichmentPass(currentAcct, true);
+            }
+
+            if (decoded.syncSentMessage() != null) {
                 SignalProtoWire.SyncSentMessage sent = decoded.syncSentMessage();
-                SignalProtoWire.DataMessage dm = sent.message();
-                boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
-                String targetId = isGroup
-                    ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                    : store.directThread(sent.destinationServiceId(), sent.destinationE164());
-                if (targetId != null && !targetId.isBlank()) {
-                    if (dm.reaction() != null && dm.reaction().targetSentTimestamp() > 0L) {
-                        store.applyReaction(targetId, dm.reaction().targetSentTimestamp(), dm.reaction().targetAuthorAci(), acct.aci(), dm.reaction().emoji(), dm.reaction().remove());
-                    }
-                    if (dm.delete() != null && dm.delete().targetSentTimestamp() > 0L) {
-                        store.applyDelete(targetId, dm.delete().targetSentTimestamp(), acct.aci(), true);
-                    }
-                    if ((dm.flags() & SignalProtoWire.DATA_FLAG_EXPIRATION_TIMER_UPDATE) != 0) {
-                        store.updateChatSettings(targetId, null, null, null, null, Math.max(0, dm.expireTimer()));
-                    }
-                    if (hasMessageContent(dm)) {
-                        String chatType = isGroup ? "group" : "direct";
-                        String label = isGroup ? null : (sent.destinationE164() != null ? sent.destinationE164() : targetId);
-                        String syncMsgId = "sync-" + (sent.timestamp() > 0L ? sent.timestamp() : ts);
-                        List<SignalEncryptedStore.AttachmentRecord> attachments = convertPointersToRecords(syncMsgId, dm.attachments());
-                        long quoteId = dm.quote() != null ? dm.quote().id() : 0L;
-                        String quoteText = dm.quote() != null ? dm.quote().text() : null;
-                        String quoteAuthor = dm.quote() != null ? dm.quote().authorAci() : null;
-                        store.recordMessage(
-                            targetId,
-                            chatType,
-                            label,
-                            isGroup ? null : sent.destinationE164(),
-                            isGroup ? null : sent.destinationServiceId(),
-                            syncMsgId,
+                if (sent.editMessage() != null && sent.editMessage().dataMessage() != null) {
+                    SignalProtoWire.EditMessage edit = sent.editMessage();
+                    SignalProtoWire.DataMessage editDm = edit.dataMessage();
+                    boolean isEditGroup = editDm.groupMasterKey() != null && editDm.groupMasterKey().length > 0;
+                    String editTargetId = isEditGroup
+                        ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(editDm.groupMasterKey())
+                        : store.directThread(sent.destinationServiceId(), sent.destinationE164());
+                    if (editTargetId != null && !editTargetId.isBlank() && edit.targetSentTimestamp() > 0L && editDm.body() != null) {
+                        store.applyEdit(
+                            editTargetId,
+                            edit.targetSentTimestamp(),
                             acct.aci(),
-                            "You",
-                            "outbound",
-                            dm.body() == null ? "" : dm.body(),
-                            sent.timestamp() > 0L ? sent.timestamp() : ts,
-                            true,
-                            attachments,
-                            quoteId,
-                            quoteText,
-                            quoteAuthor,
-                            Math.max(0, dm.expireTimer())
+                            editDm.body(),
+                            sent.timestamp() > 0L ? sent.timestamp() : ts
                         );
+                    }
+                }
+                if (sent.message() != null) {
+                    SignalProtoWire.DataMessage dm = sent.message();
+                    boolean isGroup = dm.groupMasterKey() != null && dm.groupMasterKey().length > 0;
+                    String targetId = isGroup
+                        ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
+                        : store.directThread(sent.destinationServiceId(), sent.destinationE164());
+                    if (targetId != null && !targetId.isBlank()) {
+                        if (dm.reaction() != null && dm.reaction().targetSentTimestamp() > 0L) {
+                            store.applyReaction(targetId, dm.reaction().targetSentTimestamp(), dm.reaction().targetAuthorAci(), acct.aci(), dm.reaction().emoji(), dm.reaction().remove());
+                        }
+                        if (dm.delete() != null && dm.delete().targetSentTimestamp() > 0L) {
+                            store.applyDelete(targetId, dm.delete().targetSentTimestamp(), acct.aci(), true);
+                        }
+                        if ((dm.flags() & SignalProtoWire.DATA_FLAG_EXPIRATION_TIMER_UPDATE) != 0) {
+                            store.updateChatSettings(targetId, null, null, null, null, Math.max(0, dm.expireTimer()));
+                        }
+                        if (hasMessageContent(dm)) {
+                            String chatType = isGroup ? "group" : "direct";
+                            String destNorm = normalizeAciServiceId(sent.destinationServiceId());
+                            String label;
+                            if (isGroup) {
+                                label = null;
+                            } else if (destNorm != null && destNorm.equalsIgnoreCase(normalizedSelf)) {
+                                label = "Note to Self";
+                            } else {
+                                String resolvedDest = store.resolveContactDisplayName(sent.destinationServiceId());
+                                label = resolvedDest != null
+                                    ? resolvedDest
+                                    : (sent.destinationE164() != null ? sent.destinationE164() : targetId);
+                            }
+                            String syncMsgId = "sync-" + (sent.timestamp() > 0L ? sent.timestamp() : ts);
+                            List<SignalEncryptedStore.AttachmentRecord> attachments = convertPointersToRecords(syncMsgId, dm.attachments());
+                            long quoteId = dm.quote() != null ? dm.quote().id() : 0L;
+                            String quoteText = dm.quote() != null ? dm.quote().text() : null;
+                            String quoteAuthor = dm.quote() != null ? dm.quote().authorAci() : null;
+                            store.recordMessage(
+                                targetId,
+                                chatType,
+                                label,
+                                isGroup ? null : sent.destinationE164(),
+                                isGroup ? null : sent.destinationServiceId(),
+                                syncMsgId,
+                                acct.aci(),
+                                "You",
+                                "outbound",
+                                dm.body() == null ? "" : dm.body(),
+                                sent.timestamp() > 0L ? sent.timestamp() : ts,
+                                true,
+                                attachments,
+                                quoteId,
+                                quoteText,
+                                quoteAuthor,
+                                Math.max(0, dm.expireTimer())
+                            );
+                            if (isGroup && dm.groupMasterKey().length == SignalEncryptedStore.GROUP_MASTER_KEY_BYTES) {
+                                scheduleGroupRefreshIfNeeded(acct, targetId, dm.groupMasterKey());
+                            }
+                        }
                     }
                 }
             }
@@ -1206,6 +1331,9 @@ public final class SignalClientEngine {
             if (committed > 0) markSync(SyncPart.CONTACTS, SyncStage.COMMITTED);
             else if (!contacts.isEmpty()) markSync(SyncPart.CONTACTS,
                 store.matchesLinkedDevice(acct) ? SyncStage.NO_ELIGIBLE_ROWS : SyncStage.STALE);
+            if (!contacts.isEmpty()) {
+                scheduleEnrichmentPass(acct, false);
+            }
             return committed;
         }
 
@@ -1669,13 +1797,16 @@ public final class SignalClientEngine {
             SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
             boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
             byte[] groupMasterKey = isGroup ? decodeGroupMasterKey(chatId) : null;
-            List<ServiceId> recipientServiceIds = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
-            requireTrustedRecipients(recipientServiceIds);
-            AuthenticatedChatConnection activeConn = requireConnectedChat();
+            Delivery delivery = deliveryFor(acct, chatId, existingChat, groupMasterKey);
+            List<ServiceId> recipientServiceIds = delivery.recipients();
+            AuthenticatedChatConnection activeConn = delivery.connection();
 
             UploadedAttachmentBundle uploaded = (attachments == null || attachments.isEmpty())
                 ? new UploadedAttachmentBundle(List.of(), List.of(), Map.of())
                 : prepareAndUploadAttachments(attachments, () -> requestUploadForm(activeConn));
+            if (isGroup && !uploaded.pointers().isEmpty() && !delivery.equals(deliveryFor(acct, chatId, existingChat, groupMasterKey))) {
+                throw new BridgeException(409, "Conflict", "GROUP_CHANGED", "Signal group changed during upload");
+            }
 
             long timestamp = System.currentTimeMillis();
             String safeText = text == null ? "" : text;
@@ -1684,7 +1815,7 @@ public final class SignalClientEngine {
                 : safeText;
             int expireTimer = expireTimerOverride != null
                 ? Math.max(0, expireTimerOverride)
-                : (existingChat != null ? Math.max(0, existingChat.disappearingSeconds()) : 0);
+                : delivery.expireTimer();
 
             SignalProtoWire.DataMessage dataMessage = new SignalProtoWire.DataMessage(
                 wireBody,
@@ -1696,13 +1827,14 @@ public final class SignalClientEngine {
                 quote,
                 reaction,
                 delete,
-                0
+                delivery.revision()
             );
             byte[] paddedContent = SignalProtoWire.padMessage(SignalProtoWire.encodeDataContent(dataMessage));
             SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
 
             try {
                 for (ServiceId recipient : recipientServiceIds) {
+                    if (isGroup) requireCurrentGroupLink(acct, activeConn);
                     sendToRecipientWithRetry(activeConn, localAddress, recipient, paddedContent, timestamp);
                 }
 
@@ -1773,32 +1905,45 @@ public final class SignalClientEngine {
             }
         }
 
-        private List<ServiceId> resolveRecipients(
-            String chatId,
-            SignalEncryptedStore.ChatRecord existingChat,
-            boolean isGroup,
-            String selfAci
+        private record Delivery(AuthenticatedChatConnection connection, List<ServiceId> recipients, int revision, int expireTimer) {}
+
+        private void requireCurrentGroupLink(SignalEncryptedStore.AccountState acct, AuthenticatedChatConnection connection)
+            throws BridgeException {
+            if (unlinking || scheduler.isShutdown() || connection != authConnection || !websocketConnected
+                || !store.matchesLinkedDevice(acct)) throw retiredLink();
+        }
+
+        private Delivery deliveryFor(
+            SignalEncryptedStore.AccountState acct, String chatId, SignalEncryptedStore.ChatRecord existingChat, byte[] groupKey
         ) throws BridgeException {
-            if (isGroup) {
-                List<String> memberIds = existingChat != null ? existingChat.memberIds() : List.of();
-                List<ServiceId> out = new ArrayList<>();
-                for (String member : memberIds) {
-                    if (member == null || member.isBlank() || member.equalsIgnoreCase(selfAci)) continue;
-                    try {
-                        out.add(parseServiceIdNormalized(member));
-                    } catch (ServiceId.InvalidServiceIdException ignored) {
-                    }
-                }
-                if (out.isEmpty()) {
-                    throw new BridgeException(
-                        400,
-                        "Bad Request",
-                        "INVALID_ARGUMENT",
-                        "Group has no reachable members yet"
-                    );
-                }
-                return out;
+            if (groupKey == null) {
+                List<ServiceId> direct = directRecipients(chatId, existingChat);
+                requireTrustedRecipients(direct);
+                return new Delivery(requireConnectedChat(), direct, 0, existingChat == null ? 0 : Math.max(0, existingChat.disappearingSeconds()));
             }
+            AuthenticatedChatConnection connection = requireConnectedChat();
+            requireCurrentGroupLink(acct, connection);
+            try {
+                GroupAuthCredential credential = requestGroupAuthCredential(connection);
+                if (credential == null) throw new IOException("Missing group credential");
+                requireCurrentGroupLink(acct, connection);
+                SignalStorageService.GroupV2Details details = readGroupV2(
+                    acct, groupKey, credential.redemptionTime(), credential.credentialBytes()
+                );
+                requireCurrentGroupLink(acct, connection);
+                List<ServiceId> peers = details.recipientsFor(normalizeAciServiceId(acct.aci()));
+                requireTrustedRecipients(peers);
+                return new Delivery(connection, peers, details.revision(), details.disappearingSeconds());
+            } catch (BridgeException known) {
+                throw known;
+            } catch (Exception failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new BridgeException(409, "Conflict", "GROUP_UNAVAILABLE", "Could not verify current Signal group membership");
+            }
+        }
+
+        private static List<ServiceId> directRecipients(String chatId, SignalEncryptedStore.ChatRecord existingChat)
+            throws BridgeException {
             String recipientIdStr = existingChat != null && existingChat.aci() != null ? existingChat.aci() : chatId;
             try {
                 return List.of(parseServiceIdNormalized(recipientIdStr));
@@ -1972,7 +2117,7 @@ public final class SignalClientEngine {
                 boolean connected = conn != null && authConnection == conn && websocketConnected;
                 BooleanSupplier current = () -> !unlinking && !scheduler.isShutdown() && conn == authConnection
                     && websocketConnected && gate == deviceSync && active.getAsBoolean() && store.matchesLinkedDevice(acct);
-                return dispatchResult(gate.request(acct, connected, System.nanoTime(), current, (type, timestamp) -> {
+                SignalDeviceSync.Result result = dispatchResult(gate.request(acct, connected, System.nanoTime(), current, (type, timestamp) -> {
                     boolean accepted = sendSyncContentToOwnDevicesQuietly(conn, acct,
                         new SignalProtocolAddress(acct.aci(), acct.deviceId()),
                         SignalProtoWire.encodeSyncRequestContent(type), timestamp, true, current);
@@ -1980,6 +2125,10 @@ public final class SignalClientEngine {
                     if (type == SignalProtoWire.SYNC_REQUEST_CONTACTS) markSync(SyncPart.CONTACTS, stage);
                     return accepted;
                 }));
+                if (result == SignalDeviceSync.Result.REQUESTED && acct != null) {
+                    scheduleEnrichmentPass(acct, true);
+                }
+                return result;
             };
         }
 
@@ -2146,20 +2295,18 @@ public final class SignalClientEngine {
             SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
             boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
             byte[] groupMasterKey = isGroup ? decodeGroupMasterKey(chatId) : null;
-            List<ServiceId> recipients = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
-            requireTrustedRecipients(recipients);
-            AuthenticatedChatConnection activeConn = requireConnectedChat();
+            Delivery delivery = deliveryFor(acct, chatId, existingChat, groupMasterKey);
+            AuthenticatedChatConnection activeConn = delivery.connection();
             long now = System.currentTimeMillis();
             SignalProtoWire.DataMessage editedData = new SignalProtoWire.DataMessage(
-                newText,
-                now,
-                groupMasterKey,
-                List.of()
+                newText, now, groupMasterKey, List.of(), 0, isGroup ? delivery.expireTimer() : 0,
+                null, null, null, delivery.revision()
             );
             byte[] padded = SignalProtoWire.padMessage(SignalProtoWire.encodeEditContent(targetTimestamp, editedData));
             SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
             try {
-                for (ServiceId recipient : recipients) {
+                for (ServiceId recipient : delivery.recipients()) {
+                    if (isGroup) requireCurrentGroupLink(acct, activeConn);
                     sendToRecipientWithRetry(activeConn, localAddress, recipient, padded, now);
                 }
             } catch (BridgeException known) {
@@ -2233,14 +2380,15 @@ public final class SignalClientEngine {
                 try {
                     SignalEncryptedStore.ChatRecord existingChat = store.findChat(chatId);
                     boolean isGroup = chatId.startsWith("group:") || (existingChat != null && "group".equals(existingChat.type()));
-                    byte[] groupId = isGroup ? decodeGroupMasterKey(chatId) : null;
-                    List<ServiceId> recipients = resolveRecipients(chatId, existingChat, isGroup, acct.aci());
+                    if (isGroup) return new JSONObject().put("ok", true).put("typing", false);
+                    List<ServiceId> recipients = directRecipients(chatId, existingChat);
+                    requireTrustedRecipients(recipients);
                     long now = System.currentTimeMillis();
                     byte[] padded = SignalProtoWire.padMessage(
                         SignalProtoWire.encodeTypingContent(
                             now,
                             typing ? SignalProtoWire.TYPING_ACTION_STARTED : SignalProtoWire.TYPING_ACTION_STOPPED,
-                            groupId
+                            null
                         )
                     );
                     SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
@@ -2554,6 +2702,7 @@ public final class SignalClientEngine {
                         store.wipe();
                         deviceSync = new SignalDeviceSync();
                         coldEmptySyncScheduled.set(false);
+                        clearEnrichmentState();
                     }
                 }
             } finally {
@@ -2570,12 +2719,544 @@ public final class SignalClientEngine {
         @Override public void close() {
             synchronized (stateLock) {
                 scheduler.shutdownNow();
+                enrichmentExecutor.shutdownNow();
                 pendingSafetyReview = null;
                 cancelReconnect();
             }
             store.retire();
             closeProvisioningQuietly();
             closeAuthConnectionQuietly();
+        }
+
+        // ---- Peer Profile, Storage Service, and Groups V2 Enrichment ----
+
+        private void clearEnrichmentState() {
+            synchronized (enrichmentLock) {
+                profileCooldownUntilMs.clear();
+                groupCooldownUntilMs.clear();
+                lastStorageSyncMs = 0L;
+                lastKeysRequestMs = 0L;
+                cachedGroupCredRedemptionTime = 0L;
+                cachedGroupCredBytes = null;
+                cachedGroupCredFetchedAtMs = 0L;
+                enrichmentPassQueued.set(false);
+            }
+        }
+
+        static String deriveStorageKeyBase64(String accountEntropyPool, byte[] masterKey, byte[] rawStorageKey) {
+            try {
+                if (rawStorageKey != null && rawStorageKey.length == SignalStorageService.KEY_BYTES) {
+                    return Base64.getEncoder().encodeToString(rawStorageKey);
+                }
+                if (accountEntropyPool != null && !accountEntropyPool.isBlank()) {
+                    byte[] derived = SignalStorageService.deriveStorageKeyFromAep(accountEntropyPool);
+                    if (derived != null && derived.length == SignalStorageService.KEY_BYTES) {
+                        return Base64.getEncoder().encodeToString(derived);
+                    }
+                }
+                if (masterKey != null && masterKey.length == SignalStorageService.KEY_BYTES) {
+                    byte[] derived = SignalStorageService.deriveStorageKeyFromMasterKey(masterKey);
+                    if (derived != null && derived.length == SignalStorageService.KEY_BYTES) {
+                        return Base64.getEncoder().encodeToString(derived);
+                    }
+                }
+            } catch (GeneralSecurityException | IllegalArgumentException | LinkageError ignored) {
+            }
+            return null;
+        }
+
+        private boolean canEnrichProfiles() {
+            if (unlinking || scheduler.isShutdown() || enrichmentExecutor.isShutdown()) return false;
+            return injectedProfileFetcher != null || (authConnection != null && websocketConnected);
+        }
+
+        private boolean shouldOpportunisticallyRefreshProfile(String rawAci) {
+            String normalized = normalizeAciServiceId(rawAci);
+            if (normalized == null) return false;
+            String key = normalized.toLowerCase(Locale.ROOT);
+            SignalEncryptedStore.ContactDirectoryEntry entry = store.lookupContactDirectory(key);
+            if (entry == null) return true;
+            if (SignalEncryptedStore.sanitizeDisplayName(entry.displayName()) == null || entry.thumbnail() == null) {
+                long now = System.currentTimeMillis();
+                synchronized (enrichmentLock) {
+                    return now >= profileCooldownUntilMs.getOrDefault(key, 0L);
+                }
+            }
+            return false;
+        }
+
+        private void scheduleEnrichmentPass(SignalEncryptedStore.AccountState acct, boolean forceStorage) {
+            if (acct == null || !acct.isLinked() || !canEnrichProfiles()) return;
+            if (!enrichmentPassQueued.compareAndSet(false, true)) return;
+            try {
+                enrichmentExecutor.execute(() -> {
+                    try {
+                        runEnrichmentPassQuietly(acct, forceStorage);
+                    } finally {
+                        enrichmentPassQueued.set(false);
+                    }
+                });
+            } catch (RuntimeException rejected) {
+                enrichmentPassQueued.set(false);
+            }
+        }
+
+        private void scheduleSinglePeerProfileRefresh(
+            SignalEncryptedStore.AccountState acct,
+            String peerAci,
+            byte[] profileKey32
+        ) {
+            if (acct == null || !acct.isLinked() || !canEnrichProfiles()) return;
+            byte[] copy = profileKey32.clone();
+            try {
+                enrichmentExecutor.execute(() -> {
+                    try {
+                        refreshPeerProfileNow(acct, peerAci, copy, false);
+                    } catch (RuntimeException ignored) {
+                    }
+                });
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        private void scheduleGroupRefreshIfNeeded(
+            SignalEncryptedStore.AccountState acct,
+            String chatId,
+            byte[] groupMasterKey32
+        ) {
+            if (acct == null || !acct.isLinked() || authConnection == null || !websocketConnected) return;
+            if (unlinking || scheduler.isShutdown() || enrichmentExecutor.isShutdown()) return;
+            SignalEncryptedStore.ChatRecord chat = store.findChat(chatId);
+            boolean needsMeta = chat == null
+                || chat.title() == null
+                || chat.title().isBlank()
+                || "Signal Group".equals(chat.title())
+                || chat.memberIds().size() <= 1;
+            if (!needsMeta) return;
+            long now = System.currentTimeMillis();
+            synchronized (enrichmentLock) {
+                if (now < groupCooldownUntilMs.getOrDefault(chatId, 0L)) return;
+            }
+            byte[] keyCopy = groupMasterKey32.clone();
+            try {
+                enrichmentExecutor.execute(() -> {
+                    try {
+                        refreshSingleGroupV2OverAuthConnectionQuietly(acct, keyCopy, false);
+                        refreshPendingPeerProfilesNow(acct, MAX_PROFILE_FETCH_BATCH);
+                    } catch (RuntimeException ignored) {
+                    }
+                });
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        /** Test barrier allowing JVM tests to wait cleanly for queued background enrichment tasks. */
+        void awaitEnrichmentIdleForTest(long timeoutMs) throws Exception {
+            if (enrichmentExecutor.isShutdown()) return;
+            enrichmentExecutor.submit(() -> {}).get(timeoutMs, TimeUnit.MILLISECONDS);
+        }
+
+        private void runEnrichmentPassQuietly(SignalEncryptedStore.AccountState expected, boolean forceStorage) {
+            try {
+                if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return;
+                SignalEncryptedStore.AccountState current = store.account();
+                if (current == null || !current.isLinked()) return;
+
+                if (authConnection != null && websocketConnected) {
+                    if (current.storageKeyBase64() == null || current.storageKeyBase64().isBlank()) {
+                        requestSyncKeysIfMissingQuietly(current);
+                    } else {
+                        syncStorageOverAuthConnectionQuietly(current, forceStorage);
+                    }
+                    refreshGroupsV2BatchOverAuthConnectionQuietly(current);
+                }
+                refreshPendingPeerProfilesNow(current, MAX_PROFILE_FETCH_BATCH);
+            } catch (RuntimeException ignored) {
+            }
+        }
+
+        private void requestSyncKeysIfMissingQuietly(SignalEncryptedStore.AccountState acct) {
+            if (acct.deviceId() == PRIMARY_DEVICE_ID) return;
+            AuthenticatedChatConnection conn = authConnection;
+            if (conn == null || !websocketConnected || unlinking || scheduler.isShutdown()) return;
+            long now = System.currentTimeMillis();
+            synchronized (enrichmentLock) {
+                if (now - lastKeysRequestMs < KEYS_REQUEST_COOLDOWN_MS) return;
+                lastKeysRequestMs = now;
+            }
+            BooleanSupplier current = () -> !unlinking && !scheduler.isShutdown()
+                && conn == authConnection && websocketConnected && store.matchesLinkedDevice(acct);
+            sendSyncContentToOwnDevicesQuietly(
+                conn,
+                acct,
+                new SignalProtocolAddress(acct.aci(), acct.deviceId()),
+                SignalProtoWire.encodeSyncRequestContent(SignalProtoWire.SYNC_REQUEST_KEYS),
+                now,
+                true,
+                current
+            );
+        }
+
+        private void syncStorageOverAuthConnectionQuietly(SignalEncryptedStore.AccountState acct, boolean force) {
+            AuthenticatedChatConnection conn = authConnection;
+            if (conn == null || !websocketConnected || unlinking || scheduler.isShutdown()) return;
+            long now = System.currentTimeMillis();
+            synchronized (enrichmentLock) {
+                if (!force && now - lastStorageSyncMs < STORAGE_SYNC_COOLDOWN_MS) return;
+                lastStorageSyncMs = now;
+            }
+            try {
+                String authHeader = requestStorageAuthHeader(conn);
+                if (authHeader == null) return;
+                syncStorageServiceNow(acct, authHeader, force);
+            } catch (Exception failed) {
+                Log.w(TAG, "Signal Storage Service sync skipped: " + failed.getClass().getSimpleName());
+            }
+        }
+
+        /** Fetches and decrypts Storage Service contacts and group records using {@link #storageHttpClient}. */
+        int syncStorageServiceNow(SignalEncryptedStore.AccountState expected, String storageAuthHeader, boolean force)
+            throws IOException, GeneralSecurityException {
+            if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return 0;
+            SignalEncryptedStore.AccountState current = store.account();
+            if (current == null || current.storageKeyBase64() == null || current.storageKeyBase64().isBlank()) return 0;
+            byte[] storageKey;
+            try {
+                storageKey = Base64.getDecoder().decode(current.storageKeyBase64());
+            } catch (IllegalArgumentException invalid) {
+                return 0;
+            }
+            if (storageKey.length != SignalStorageService.KEY_BYTES) return 0;
+            long knownVersion = force ? 0L : current.storageManifestVersion();
+            SignalStorageService.StorageSyncSnapshot snapshot = SignalStorageService.fetchStorageContactsAndGroups(
+                storageHttpClient,
+                storageAuthHeader,
+                storageKey,
+                knownVersion
+            );
+            if (snapshot == null || unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) {
+                return 0;
+            }
+            int enriched = store.upsertStorageContactsAndGroups(
+                expected,
+                snapshot.contacts(),
+                snapshot.groups(),
+                snapshot.manifestVersion()
+            );
+            // Opportunistically fetch active non-blocked Storage Service groups we don't yet have locally.
+            if (authConnection != null && websocketConnected && !snapshot.groups().isEmpty()) {
+                int fetchedGroups = 0;
+                for (SignalStorageService.StorageGroup g : snapshot.groups()) {
+                    if (fetchedGroups >= MAX_GROUP_FETCH_BATCH || unlinking || scheduler.isShutdown()) break;
+                    if (g.blocked() || g.archived() || g.masterKey() == null) continue;
+                    String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(g.masterKey());
+                    if (store.findChat(chatId) != null) continue;
+                    if (refreshSingleGroupV2OverAuthConnectionQuietly(expected, g.masterKey(), true)) {
+                        fetchedGroups += 1;
+                    }
+                }
+            }
+            return enriched;
+        }
+
+        private void refreshGroupsV2BatchOverAuthConnectionQuietly(SignalEncryptedStore.AccountState acct) {
+            if (authConnection == null || !websocketConnected || unlinking || scheduler.isShutdown()) return;
+            List<byte[]> candidates = store.listGroupRefreshCandidates(acct, MAX_GROUP_FETCH_BATCH);
+            for (byte[] masterKey : candidates) {
+                if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(acct)) return;
+                refreshSingleGroupV2OverAuthConnectionQuietly(acct, masterKey, false);
+            }
+        }
+
+        private boolean refreshSingleGroupV2OverAuthConnectionQuietly(
+            SignalEncryptedStore.AccountState acct,
+            byte[] groupMasterKey32,
+            boolean createIfMissing
+        ) {
+            if (groupMasterKey32 == null || groupMasterKey32.length != SignalEncryptedStore.GROUP_MASTER_KEY_BYTES) {
+                return false;
+            }
+            String chatId = "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(groupMasterKey32);
+            long now = System.currentTimeMillis();
+            synchronized (enrichmentLock) {
+                if (now < groupCooldownUntilMs.getOrDefault(chatId, 0L)) return false;
+            }
+            AuthenticatedChatConnection conn = authConnection;
+            if (conn == null || !websocketConnected || unlinking || scheduler.isShutdown()) return false;
+            try {
+                GroupAuthCredential cred = requestGroupAuthCredential(conn);
+                if (cred == null) {
+                    recordCooldown(groupCooldownUntilMs, chatId, now + GROUP_FAILURE_COOLDOWN_MS);
+                    return false;
+                }
+                boolean updated = refreshGroupV2Now(
+                    acct,
+                    groupMasterKey32,
+                    cred.redemptionTime(),
+                    cred.credentialBytes(),
+                    createIfMissing
+                );
+                recordCooldown(groupCooldownUntilMs, chatId, now + GROUP_REFRESH_TTL_MS);
+                return updated;
+            } catch (Exception failed) {
+                recordCooldown(groupCooldownUntilMs, chatId, now + GROUP_FAILURE_COOLDOWN_MS);
+                Log.w(TAG, "Signal Groups V2 metadata fetch failed: " + failed.getClass().getSimpleName());
+                return false;
+            }
+        }
+
+        private SignalStorageService.GroupV2Details readGroupV2(
+            SignalEncryptedStore.AccountState expected, byte[] groupMasterKey32, long redemptionTimeSeconds, byte[] authCredentialResponseBytes
+        ) throws Exception {
+            String normAci = normalizeAciServiceId(expected.aci());
+            String normPni = normalizePniServiceId(expected.pni());
+            if (normAci == null || normPni == null) throw new IOException("Missing group identity");
+            ServiceId.Aci selfAci = ServiceId.Aci.parseFromString(normAci);
+            ServiceId.Pni selfPni = ServiceId.Pni.parseFromString(normPni);
+            return SignalStorageService.fetchAndDecryptGroupV2(
+                storageHttpClient,
+                groupMasterKey32,
+                selfAci,
+                selfPni,
+                redemptionTimeSeconds,
+                authCredentialResponseBytes
+            );
+        }
+
+        /** Fetches, decrypts, and persists Groups V2 metadata, member profile keys, and group avatar thumbnail. */
+        boolean refreshGroupV2Now(
+            SignalEncryptedStore.AccountState expected,
+            byte[] groupMasterKey32,
+            long redemptionTimeSeconds,
+            byte[] authCredentialResponseBytes,
+            boolean createIfMissing
+        ) throws Exception {
+            if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return false;
+            SignalStorageService.GroupV2Details details = readGroupV2(expected, groupMasterKey32, redemptionTimeSeconds, authCredentialResponseBytes);
+            if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return false;
+            SignalThumbnail avatarThumb = null;
+            if (details.avatarUrl() != null && !details.avatarUrl().isBlank()) {
+                avatarThumb = downloadAndDecodeGroupAvatarQuietly(details.avatarUrl(), groupMasterKey32);
+            }
+            return store.applyGroupV2Metadata(expected, details, avatarThumb, createIfMissing);
+        }
+
+        /** Refreshes up to {@code maxCount} pending peer profiles with stored 32-byte profile keys. */
+        int refreshPendingPeerProfilesNow(SignalEncryptedStore.AccountState expected, int maxCount) {
+            if (maxCount <= 0 || !canEnrichProfiles() || !store.matchesLinkedDevice(expected)) return 0;
+            long now = System.currentTimeMillis();
+            List<SignalEncryptedStore.ProfileRefreshCandidate> candidates =
+                store.listProfileRefreshCandidates(expected, maxCount, PROFILE_REFRESH_TTL_MS, now);
+            int updated = 0;
+            for (SignalEncryptedStore.ProfileRefreshCandidate candidate : candidates) {
+                if (!canEnrichProfiles() || !store.matchesLinkedDevice(expected)) break;
+                if (refreshPeerProfileNow(expected, candidate.aci(), candidate.profileKey(), false)) {
+                    updated += 1;
+                }
+            }
+            return updated;
+        }
+
+        /**
+         * Fetches one peer's Signal profile via {@link AuthProfilesService} (or injected test seam),
+         * downloads and AES-256-GCM decrypts their CDN avatar if present, and persists both atomically.
+         */
+        boolean refreshPeerProfileNow(
+            SignalEncryptedStore.AccountState expected,
+            String rawPeerAci,
+            byte[] profileKey32,
+            boolean force
+        ) {
+            if (profileKey32 == null || profileKey32.length != SignalProtoWire.PROFILE_KEY_BYTES) return false;
+            if (!canEnrichProfiles() || !store.matchesLinkedDevice(expected)) return false;
+            String normalizedAci = normalizeAciServiceId(rawPeerAci);
+            if (normalizedAci == null) return false;
+            String key = normalizedAci.toLowerCase(Locale.ROOT);
+            String selfAci = normalizeAciServiceId(expected.aci());
+            if (selfAci != null && selfAci.equalsIgnoreCase(key)) return false;
+
+            long now = System.currentTimeMillis();
+            if (!force) {
+                synchronized (enrichmentLock) {
+                    if (now < profileCooldownUntilMs.getOrDefault(key, 0L)) return false;
+                }
+            }
+
+            ServiceId.Aci peerAci;
+            try {
+                peerAci = ServiceId.Aci.parseFromString(key);
+            } catch (ServiceId.InvalidServiceIdException invalid) {
+                recordCooldown(profileCooldownUntilMs, key, now + PROFILE_FAILURE_COOLDOWN_MS);
+                return false;
+            }
+
+            FetchedPeerProfile fetched;
+            try {
+                if (injectedProfileFetcher != null) {
+                    fetched = injectedProfileFetcher.fetch(peerAci, profileKey32.clone());
+                } else {
+                    AuthenticatedChatConnection conn = authConnection;
+                    if (conn == null || !websocketConnected) return false;
+                    fetched = fetchPeerProfileOverAuthConnection(conn, peerAci, profileKey32);
+                }
+            } catch (Exception failed) {
+                recordCooldown(profileCooldownUntilMs, key, now + PROFILE_FAILURE_COOLDOWN_MS);
+                Log.w(TAG, "Signal peer profile fetch failed: " + failed.getClass().getSimpleName());
+                return false;
+            }
+
+            if (unlinking || scheduler.isShutdown() || !store.matchesLinkedDevice(expected)) return false;
+            if (fetched == null) {
+                recordCooldown(profileCooldownUntilMs, key, now + PROFILE_FAILURE_COOLDOWN_MS);
+                return false;
+            }
+
+            String displayName = SignalEncryptedStore.combineProfileName(fetched.givenName(), fetched.familyName());
+            SignalThumbnail avatarThumb = null;
+            if (fetched.avatarUrl() != null && !fetched.avatarUrl().isBlank()) {
+                avatarThumb = downloadAndDecodeProfileAvatarQuietly(fetched.avatarUrl(), profileKey32);
+            }
+            recordCooldown(profileCooldownUntilMs, key, now + PROFILE_REFRESH_TTL_MS);
+            return store.applyPeerProfile(expected, key, displayName, avatarThumb, now);
+        }
+
+        private AvatarCdnUrlValidationConfig avatarCdnValidationConfig() {
+            AvatarCdnUrlValidationConfig cached = cachedAvatarValidationConfig;
+            if (cached != null) return cached;
+            AvatarCdnUrlValidationConfig created = AvatarCdnUrlValidationConfig.Companion.fromUrlPrefixes(ALLOWED_AVATAR_CDN_PREFIXES);
+            cachedAvatarValidationConfig = created;
+            return created;
+        }
+
+        private FetchedPeerProfile fetchPeerProfileOverAuthConnection(
+            AuthenticatedChatConnection conn,
+            ServiceId.Aci peerAci,
+            byte[] profileKey32
+        ) throws Exception {
+            ProfileKey key = new ProfileKey(profileKey32);
+            RequestResult<FetchedProfile, ?> res = new AuthProfilesService(conn)
+                .getProfile(peerAci, key, null, avatarCdnValidationConfig())
+                .get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (res instanceof RequestResult.Success<?> success && success.getResult() instanceof FetchedProfile fp) {
+                Profile profile = fp.getProfile();
+                if (profile == null) return null;
+                return new FetchedPeerProfile(profile.getGivenName(), profile.getFamilyName(), profile.getAvatar());
+            }
+            return null;
+        }
+
+        private SignalThumbnail downloadAndDecodeProfileAvatarQuietly(String rawAvatarUrl, byte[] profileKey32) {
+            try {
+                String safeUrl = SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.normalizeAndValidateAvatarUrl(rawAvatarUrl);
+                byte[] encrypted = cdnClient.downloadAvatar(safeUrl, SignalAttachmentCrypto.MAX_PROFILE_AVATAR_CIPHERTEXT_BYTES);
+                byte[] decrypted = SignalAttachmentCrypto.decryptProfileAvatar(encrypted, profileKey32);
+                return SignalThumbnail.decode(decrypted, SignalAttachmentCrypto.MAX_PROFILE_AVATAR_PLAINTEXT_BYTES);
+            } catch (IOException | GeneralSecurityException | IllegalArgumentException failed) {
+                Log.w(TAG, "Signal peer avatar fetch/decrypt failed: " + failed.getClass().getSimpleName());
+                return null;
+            }
+        }
+
+        private SignalThumbnail downloadAndDecodeGroupAvatarQuietly(String rawAvatarUrl, byte[] groupMasterKey32) {
+            try {
+                String safeUrl = SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient.normalizeAndValidateAvatarUrl(rawAvatarUrl);
+                byte[] encrypted = cdnClient.downloadAvatar(safeUrl, SignalAttachmentCrypto.MAX_PROFILE_AVATAR_CIPHERTEXT_BYTES);
+                byte[] decryptedImage = SignalStorageService.decryptGroupV2Avatar(groupMasterKey32, encrypted);
+                return SignalThumbnail.decode(decryptedImage, SignalAttachmentCrypto.MAX_PROFILE_AVATAR_PLAINTEXT_BYTES);
+            } catch (Exception failed) {
+                Log.w(TAG, "Signal group avatar fetch/decrypt failed: " + failed.getClass().getSimpleName());
+                return null;
+            }
+        }
+
+        private String requestStorageAuthHeader(AuthenticatedChatConnection conn) throws Exception {
+            ChatConnection.Request req = new ChatConnection.Request(
+                "GET",
+                "/v1/storage/auth",
+                Collections.emptyMap(),
+                null,
+                NETWORK_OP_TIMEOUT_MS
+            );
+            ChatConnection.Response resp = conn.send(req).get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (resp.status() < 200 || resp.status() >= 300 || resp.body() == null) return null;
+            JSONObject json = new JSONObject(new String(resp.body(), StandardCharsets.UTF_8));
+            String user = optNonBlankJsonString(json, "username");
+            String pass = optNonBlankJsonString(json, "password");
+            if (user == null || pass == null) return null;
+            return "Basic " + Base64.getEncoder().encodeToString((user + ":" + pass).getBytes(StandardCharsets.UTF_8));
+        }
+
+        private GroupAuthCredential requestGroupAuthCredential(AuthenticatedChatConnection conn) throws Exception {
+            long nowSec = System.currentTimeMillis() / 1000L;
+            long todayStartSec = (nowSec / 86_400L) * 86_400L;
+            synchronized (enrichmentLock) {
+                if (cachedGroupCredBytes != null
+                    && cachedGroupCredRedemptionTime == todayStartSec
+                    && (System.currentTimeMillis() - cachedGroupCredFetchedAtMs) < 6L * 60L * 60L * 1000L) {
+                    return new GroupAuthCredential(cachedGroupCredRedemptionTime, cachedGroupCredBytes.clone());
+                }
+            }
+            long endSec = todayStartSec + 7L * 86_400L;
+            String path = "/v1/certificate/auth/group?redemptionStartSeconds=" + todayStartSec
+                + "&redemptionEndSeconds=" + endSec + "&v101=true";
+            ChatConnection.Request req = new ChatConnection.Request(
+                "GET",
+                path,
+                Collections.emptyMap(),
+                null,
+                NETWORK_OP_TIMEOUT_MS
+            );
+            ChatConnection.Response resp = conn.send(req).get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (resp.status() < 200 || resp.status() >= 300 || resp.body() == null) return null;
+            JSONObject json = new JSONObject(new String(resp.body(), StandardCharsets.UTF_8));
+            JSONArray creds = json.optJSONArray("credentials");
+            if (creds == null || creds.length() == 0) return null;
+            GroupAuthCredential fallback = null;
+            for (int i = 0; i < creds.length(); i++) {
+                JSONObject item = creds.optJSONObject(i);
+                if (item == null) continue;
+                long redemptionTime = item.optLong("redemptionTime", 0L);
+                String encoded = optNonBlankJsonString(item, "credential");
+                if (redemptionTime <= 0L || encoded == null) continue;
+                byte[] decoded;
+                try {
+                    decoded = Base64.getDecoder().decode(encoded);
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                }
+                if (decoded.length == 0) continue;
+                GroupAuthCredential candidate = new GroupAuthCredential(redemptionTime, decoded);
+                if (redemptionTime == todayStartSec) {
+                    synchronized (enrichmentLock) {
+                        cachedGroupCredRedemptionTime = redemptionTime;
+                        cachedGroupCredBytes = decoded.clone();
+                        cachedGroupCredFetchedAtMs = System.currentTimeMillis();
+                    }
+                    return candidate;
+                }
+                if (fallback == null) fallback = candidate;
+            }
+            if (fallback != null) {
+                synchronized (enrichmentLock) {
+                    cachedGroupCredRedemptionTime = fallback.redemptionTime();
+                    cachedGroupCredBytes = fallback.credentialBytes().clone();
+                    cachedGroupCredFetchedAtMs = System.currentTimeMillis();
+                }
+            }
+            return fallback;
+        }
+
+        private void recordCooldown(Map<String, Long> map, String key, long untilMs) {
+            synchronized (enrichmentLock) {
+                if (!map.containsKey(key) && map.size() >= MAX_CACHED_COOLDOWNS) {
+                    var it = map.keySet().iterator();
+                    if (it.hasNext()) {
+                        it.next();
+                        it.remove();
+                    }
+                }
+                map.put(key, untilMs);
+            }
         }
 
         private void cancelReconnect() {
