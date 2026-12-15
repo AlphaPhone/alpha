@@ -35,10 +35,14 @@ export interface ControlAudit {
 
 export type AuditedTarget = { readonly element: HTMLElement; readonly kind: keyof ControlAudit["counts"] };
 
-/** A blank read explains a private dialog only if all live targets belong to that one explicitly withheld layer. */
-export function withheldDialog(seen: SeenScreen | undefined, targets: readonly AuditedTarget[]): boolean {
+export const privateFileMenu = '[role="menu"][data-state="open"][data-screen-withheld][data-alpha-thin-layer="files-preview-options"]';
+
+/** A blank read explains a private dialog or file menu only if all live targets belong to that one explicitly withheld layer. */
+export function withheldDialog(seen: SeenScreen | undefined, targets: readonly AuditedTarget[], menu: Element | null = null): boolean {
   if (!seen || seen.root || seen.heading !== undefined || seen.layer !== undefined || seen.tab !== undefined
-    || seen.text !== "" || seen.controls.length !== 0) return false;
+    || seen.text !== "" || seen.controls.length !== 0 || seen.partial || !targets.length) return false;
+  if (menu) return menu.matches(privateFileMenu) && targets.every(({ element, kind }) =>
+    kind === "protected" && element.matches('[role="menuitem"]') && element.closest('[role="menu"]') === menu);
   const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"])');
   return !!layer && targets.every(({ element, kind }) => kind === "protected" && layer.contains(element));
 }

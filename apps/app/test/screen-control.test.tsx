@@ -2,7 +2,7 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, readTurnContext, screenControlRun } from "@elizaos/agent";
 import type { ReminderListRecord } from "@repo/launcher-records";
-import { AssistantChatActions, AssistantPhotoPreview, AssistantSearchSheet, BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
+import { AssistantChatActions, AssistantPhotoPreview, AssistantSearchSheet, BrowserReview, ChoiceSelect, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Menu, MenuContent, MenuItem, MenuTrigger, Tabs, TabsContent } from "@repo/ui";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { type ReactNode, act } from "react";
 import { createRoot } from "react-dom/client";
@@ -425,6 +425,31 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(seeScreen(document)).toEqual({ controls: [], text: "" });
       expect(screenRunNow(compose, false, inbox)).toBe("ControlNotRun");
       expect(screenRunNow(search, false, inbox)).toBe("ControlNotRun");
+    }
+    host.removeAttribute("data-alpha-assistant-host");
+    for (const layer of ["files-preview-options", "files-tools"]) {
+      act(() => {
+        root.render(<Menu open withheld>
+          <MenuTrigger>File actions</MenuTrigger>
+          <MenuContent data-alpha-thin-layer={layer}><MenuItem>Rename</MenuItem><MenuItem>Delete</MenuItem></MenuContent>
+        </Menu>);
+      });
+      const menu = document.querySelector('[role="menu"]');
+      if (!menu) throw new Error("Missing file actions");
+      const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+      expect(items.length).toBe(2);
+      expect(items.every(isScreenTargetProtected)).toBe(true);
+      const targets = items.map((element) => ({ element, kind: "protected" as const }));
+      const privateRead = seeScreen(document);
+      expect(privateRead).toEqual(empty);
+      expect(screenRunNow(compose, false, inbox)).toBe("ControlNotRun");
+      const files = screenVisit(screenShown("files", 6, false, true, false, "Press Rename"), "Press Rename");
+      expect(screenRunNow({ type: "screen_press", label: "Rename" }, false, files)).toBe("ControlNotRun");
+      expect(withheldDialog(privateRead, targets, menu)).toBe(layer === "files-preview-options");
+      expect(withheldDialog({ ...empty, text: "code.txt" }, targets, menu)).toBe(false);
+      expect(withheldDialog(privateRead, [], menu)).toBe(false);
+      expect(withheldDialog(privateRead, [...targets, { element: host, kind: "protected" }], menu)).toBe(false);
+      expect(withheldDialog(privateRead, targets.map(({ element }) => ({ element, kind: "direct" })), menu)).toBe(false);
     }
     act(() => { root.unmount(); });
   });

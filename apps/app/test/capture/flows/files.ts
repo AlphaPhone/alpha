@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "playwright";
-import type { AreaFlows, Capture, Flow, Json } from "../flow.ts";
-import { drawPage } from "../steps.ts";
+import { type AreaFlows, type Capture, type ControlAudit, type Flow, type Json, type PhoneWorld, privateFileMenu } from "../flow.ts";
+import { drawPage, standalone } from "../steps.ts";
 import type { textReview } from "../../fakes/text-review.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { pending, reviewed } from "./notes.ts";
@@ -481,6 +481,7 @@ export const files: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, press } = capture;
+        await capture.onPhone((world, data) => { world.files.texts["Download/beach.jpg"] = atob(data as string); }, photo);
         await filesAt(capture, "Download");
         await row(page, "lease.pdf").click();
         await page.getByText("Page 1 of 3").waitFor();
@@ -504,16 +505,41 @@ export const files: AreaFlows = {
         await row(page, "code.txt").click();
         await page.getByRole("dialog", { name: "Preview" }).waitFor();
         await tap(page, "File actions");
+        await page.getByRole("menu", { name: "File actions", exact: true }).waitFor();
         await shot("a file holding a secret: no Ask Alpha");
+        await page.evaluate(async (selector) => {
+          const host: typeof globalThis & { alphaCapture?: { auditControls: () => Promise<ControlAudit> } } = globalThis;
+          const audit = await host.alphaCapture?.auditControls();
+          if (!document.querySelector(selector) || audit?.view !== "Files" || audit.status !== "protected" || !audit.counts.protected || audit.gaps.length) {
+            throw new Error("The private file actions were not fully withheld");
+          }
+        }, privateFileMenu);
         await page.keyboard.press("Escape");
         await tap(page, "Close");
         await row(page, "brief.txt").click();
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
+        const brief = page.getByRole("dialog", { name: "Preview", exact: true }).getByText("brief.txt", { exact: true }).first();
+        await brief.waitFor();
+        const separate = standalone(page, "Files");
+        if (separate) await capture.onPhone((phone) => { phone.launcher.overlay = { opened: true, requests: [] }; });
         await menu(page, "File actions", "Ask Alpha");
-        await page.waitForTimeout(1500);
-        await shot("a text file handed to Ask Alpha");
-        await press("back");
-        await page.waitForTimeout(800);
+        if (separate) {
+          await page.waitForFunction(() => (globalThis as unknown as { alphaCapture: { world: PhoneWorld } }).alphaCapture.world.launcher.overlay?.requests.length);
+          await capture.onPhone((phone) => {
+            const calls = phone.launcher.overlay?.requests;
+            const call = calls?.[0];
+            if (calls?.length !== 1 || typeof call !== "object" || !call ||
+              !("entrySource" in call) || call.entrySource !== "media-handoff" ||
+              !("startVoice" in call) || call.startVoice !== false || Object.keys(call).length !== 2) {
+              throw new Error("Expected one Ask Alpha overlay request without file contents");
+            }
+          });
+          await shot("Files requested the system overlay and kept the text preview");
+        } else {
+          await page.waitForTimeout(1500);
+          await shot("a text file handed to Ask Alpha");
+          await press("back");
+        }
+        await brief.waitFor();
         await menu(page, "File actions", "Add to folder");
         await shot("Add to folder: the destination sheet");
         await press("back");
@@ -523,7 +549,7 @@ export const files: AreaFlows = {
         await tap(page, "Close");
         await unchoose(page);
         await row(page, "beach.jpg").click();
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
+        await page.getByRole("dialog", { name: "Image preview", exact: true }).waitFor();
         await menu(page, "File actions", "Share");
         await shot("a picture handed to Android's share sheet, which Android draws: the viewer stays");
         await menu(page, "File actions", "Use in Messages");

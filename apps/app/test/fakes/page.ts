@@ -3,7 +3,7 @@ import { closedChoice } from "@repo/ui";
 import { currentSurface, parseView } from "../../src/surface.ts";
 import type { ThinWebScreenBridge } from "../../src/assistant/thin-web-screen.ts";
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
-import { type AuditedTarget, type ControlAudit, type ControlGap, withheldDialog } from "../capture/flow.ts";
+import { type AuditedTarget, type ControlAudit, type ControlGap, privateFileMenu, withheldDialog } from "../capture/flow.ts";
 import { developedRecording } from "./notes.ts";
 import { privateCommsLayer, verifiedPrivateComms } from "../capture/private-comms.ts";
 import { plugIn, pressButton } from "./phone.ts";
@@ -145,6 +145,8 @@ async function auditControls(): Promise<ControlAudit> {
     return run === "ControlRunsNow" ? "direct" : run === "ControlNeedsReview" ? "review" : run === "ControlAnswers" ? "answer" : { kind: "absent", reason: "refused" };
   }
   const privateLayer = standalone ? privateCommsLayer(page, view) : null;
+  const fileMenu = view === "Files" ? document.querySelector(privateFileMenu) : null;
+  if (fileMenu && (available || (standalone && thin !== null))) throw new Error("A private file menu exposed a screen or lost its bridge");
   const checkDialog = !available && (!standalone || thin === null);
   const touched: AuditedTarget[] = [];
   for (const element of document.querySelectorAll<HTMLElement>(targets)) {
@@ -170,7 +172,7 @@ async function auditControls(): Promise<ControlAudit> {
     if (available || thin !== null) throw new Error("A private communication exposed a standalone screen or lost its bridge");
     return { ...result, status: verifiedPrivateComms(privateLayer, page, thin, seen, touched) ? "protected" : "unavailable" };
   }
-  const status = available ? "ok" : withheldDialog(seen, touched) ? "protected" : "unavailable";
+  const status = available ? "ok" : withheldDialog(seen, touched, fileMenu) ? "protected" : "unavailable";
   return { ...result, ...(initial && { truncated: initial.description.truncated }), status };
 }
 
