@@ -193,24 +193,24 @@ pure def sometimesATurnGoesAheadDuringARead(l: Locator): bool =
 
 ### Opening an app does not wait for a new position or Android status
 
-For a direct app-opening request with no review waiting, the phone sends
-what it already holds. It still checks permission before using a position.
-It skips fresh GPS, network location, battery, volume and notification
-reads. It keeps the screen and its capabilities, the current account,
-appearance, version and update. Matching the app for this purpose gives
-no permission to open it. Typed and spoken turns follow the same rule.
-Ordinary requests, such as "find coffee near me", keep their chance to
-get a first fix.
+Opening an app never waits for a sensor or device status, even with a
+review pending. The screen, its capabilities and facts already held in
+memory can go with the request. Matching the app gives no permission to
+open it. Ordinary messages also go ahead immediately. Only a question
+that needs a particular reading may wait briefly for that reading, such
+as “How much battery do I have left?” A battery question does not wait
+for volume, notifications or location. Typed and spoken turns follow
+the same rule. A late answer never changes an earlier turn.
 
 ```quint
-pure def refreshForTurn(opening: bool, reviewWaits: bool): bool =
-  not(opening) or reviewWaits
+pure def refreshForTurn(opening: bool, requested: bool): bool =
+  not(opening) and requested
 
-pure def lawAnAppOpeningCanUseOnlyHeldContext(reviewWaits: bool): bool =
-  refreshForTurn(true, reviewWaits) == reviewWaits
+pure def lawAnAppOpeningCanUseOnlyHeldContext(requested: bool): bool =
+  not(refreshForTurn(true, requested))
 
-pure def lawOtherRequestsKeepFreshContext(reviewWaits: bool): bool =
-  refreshForTurn(false, reviewWaits)
+pure def lawOnlyRequestedReadingsCanDelayATurn(requested: bool): bool =
+  refreshForTurn(false, requested) == requested
 ```
 
 ### A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands
@@ -305,9 +305,9 @@ pure def lawAPeerThatDoesNotTakeTheScreenGetsNoDay(observed: bool, onCalendar: b
 ### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects
 
 So Ask Alpha answers "How much battery do I have left?" or "What account am
-I signed in with?" from what the phone read, and never from a guess. A
-direct app opening uses only held status as described above. Otherwise, as
-a turn is sent, the phone reads its battery level, whether it is charging and
+I signed in with?" from what the phone read, and never from a guess. The
+phone sends facts it already holds and reads only what the owner asks
+about. These include its battery level, whether it is charging and
 whether it is plugged in (a phone holding a full charge, or one that paused
 charging to spare the battery, is plugged in without charging), its media,
 ring and alarm volumes as percentages of each stream, the appearance and
@@ -318,7 +318,7 @@ found ([Updates](../update/index.md), "Each turn tells the agent the
 installed build and what the last check found: an update that installs
 here, nothing newer, a newer build signed with another key, a check that
 failed, or an install under way"), so "What version am I on?" and "How do I
-install it?" are answered from what Alpha holds. It also says whether the
+install it?" are answered from what Alpha holds. On request it says whether the
 phone collects other apps' notifications for Alpha, as the policy chosen in
 Settings ([Collection](../notices/collection.md), "Story: Manage collection
 in Settings") stands: off, paused, on without Android's notification access,

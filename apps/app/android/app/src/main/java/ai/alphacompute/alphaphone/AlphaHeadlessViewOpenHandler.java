@@ -891,8 +891,9 @@ public final class AlphaHeadlessViewOpenHandler {
 
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
-        JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
         String turnText = payload.opt("text") instanceof String t ? t : null;
+        JSONObject phoneStatus = sensitive || (existingMetadata != null && existingMetadata.has("phoneStatus"))
+            ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext, turnText);
         JSONArray notesFolders = !sensitive
             && (existingMetadata == null || !existingMetadata.has("notesFolders"))
             && wantsNotesFolders(foregroundView, turnText)
@@ -1260,8 +1261,9 @@ public final class AlphaHeadlessViewOpenHandler {
 
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
-        JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
         String turnText = extractTurnText(body);
+        JSONObject phoneStatus = sensitive || (existingMetadata != null && existingMetadata.has("phoneStatus"))
+            ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext, turnText);
         JSONArray notesFolders = !sensitive
             && (existingMetadata == null || !existingMetadata.has("notesFolders"))
             && wantsNotesFolders(foregroundView, turnText)

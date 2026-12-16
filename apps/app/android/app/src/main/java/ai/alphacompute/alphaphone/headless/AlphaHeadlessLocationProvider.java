@@ -14,9 +14,6 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -27,12 +24,7 @@ import org.json.JSONObject;
  */
 public final class AlphaHeadlessLocationProvider {
     public static final long MAX_FIX_AGE_MS = 30L * 60L * 1000L;
-    private static final AtomicBoolean READING = new AtomicBoolean();
-    private static final Executor WORKER = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "alpha-turn-location");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final BackgroundReading<LocationFix> LOCATION = new BackgroundReading<>("location");
 
     public record LocationFix(
         double latitude,
@@ -61,16 +53,7 @@ public final class AlphaHeadlessLocationProvider {
     }
 
     static CompletableFuture<LocationFix> request(Environment env) {
-        if (!READING.compareAndSet(false, true)) return CompletableFuture.completedFuture(null);
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                return readCurrentLocation(env);
-            } catch (RuntimeException unavailable) {
-                return null;
-            } finally {
-                READING.set(false);
-            }
-        }, WORKER);
+        return LOCATION.request(() -> readCurrentLocation(env));
     }
 
     static LocationFix readCurrentLocation(Environment env) {

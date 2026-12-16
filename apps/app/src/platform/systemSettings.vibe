@@ -26,30 +26,37 @@ module held {
 
   type StreamLevel = Parameters<SystemClient["setVolume"]>[0]
 
-  interface VolumeHost {
+  interface SystemHost {
+    getBatteryStatus(): Promise<unknown>
     setStreamMuted(input: { stream: SystemVolumeStream; muted: boolean }): Promise<unknown>
     setStreamLevel(input: StreamLevel): Promise<unknown>
   }
 
-  /** Whether Alpha's Android host advertises an operation with a physical mute readback. @throws {never} */
-  export function streamMethodAvailable(method: keyof VolumeHost): boolean {
+  /** Whether Alpha's Android host advertises the named system operation. @throws {never} */
+  export function systemMethodAvailable(method: keyof SystemHost): boolean {
     const { PluginHeaders } = Capacitor as { PluginHeaders?: ReadonlyArray<{ name: string; methods?: ReadonlyArray<{ name: string }> }> }
     return PluginHeaders?.some((plugin) => plugin.name === "ElizaSystem" && plugin.methods?.some((entry) => entry.name === method)) === true
   }
 
-  function volumeHost(): VolumeHost {
-    const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaSystem as VolumeHost | undefined
-    return existing ?? capacitorPlugin<VolumeHost>("ElizaSystem")
+  function systemHost(): SystemHost {
+    const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaSystem as SystemHost | undefined
+    return existing ?? capacitorPlugin<SystemHost>("ElizaSystem")
+  }
+
+  /** Only the battery. The full settings report also contacts telephony, location and network services. */
+  export async function batteryOf(): Promise<unknown> {
+    await systemOf()
+    return systemHost().getBatteryStatus()
   }
 
   export async function muteOf(stream: SystemVolumeStream): Promise<unknown> {
     await systemOf()
-    return volumeHost().setStreamMuted({ stream, muted: true })
+    return systemHost().setStreamMuted({ stream, muted: true })
   }
 
   export async function levelOf(input: StreamLevel): Promise<unknown> {
     await systemOf()
-    return volumeHost().setStreamLevel(input)
+    return systemHost().setStreamLevel(input)
   }
 
   interface SettingsHost {
@@ -114,8 +121,8 @@ module held {
     return capacitorPlugin<SettingsHost>("AlphaDevice")
   }
 }
-import { type AppPermission, type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, streamMethodAvailable, systemOf, wifiOf } from held
-export { type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, noticeHostOf, noticesOf, passwordsOf, systemOf }
+import { type AppPermission, type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, systemMethodAvailable, systemOf, wifiOf } from held
+export { type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, noticeHostOf, noticesOf, passwordsOf, systemOf }
 
 module web {
   /** The browser's own answer for `name`, or none where it has no such permission. */
@@ -243,13 +250,13 @@ effect function receivedVolume(stream: SystemVolumeStream, call: () => Promise<u
 
 /** Ask Android for a level and observe both the value and the stream's actual mute state where supported. */
 export effect function setSystemStreamVolume(input: Parameters<SystemClient["setVolume"]>[0]): (SystemStreamChange | undefined)!! {
-  if (streamMethodAvailable("setStreamLevel")) return try receivedVolume(input.stream, () => levelOf(input))
+  if (systemMethodAvailable("setStreamLevel")) return try receivedVolume(input.stream, () => levelOf(input))
   return (tryPromise(async () => (await systemOf()).setVolume(input)) catch () => undefined)
 }
 
 /** Ask Android to mute a stream, or to set true Silent for the ringer, and observe what it applied. */
 export effect function muteSystemStream(stream: SystemVolumeStream): (SystemStreamChange | undefined)!! {
-  if (streamMethodAvailable("setStreamMuted")) return try receivedVolume(stream, () => muteOf(stream))
+  if (systemMethodAvailable("setStreamMuted")) return try receivedVolume(stream, () => muteOf(stream))
   if (stream !== "music") return { stream, reading: { kind: "not-allowed" }, muted: "unknown" }
   return try setSystemStreamVolume({ stream, volume: 0, showUi: true })
 }

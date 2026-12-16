@@ -201,6 +201,7 @@ export function localPiiRoutes(scene: SettingsScene): Route[] {
  */
 export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
   return plugin<SystemPlugin & SystemHostPlugin & {
+    getBatteryStatus(): Promise<unknown>;
     setStreamLevel(options: Parameters<SystemPlugin["setVolume"]>[0]): Promise<VolumeReply>;
     setStreamMuted(options: { stream: SystemVolumeStatus["stream"]; muted: boolean }): Promise<VolumeReply>;
   }, { launcherAppsChanged: LauncherAppsChange }>((emit) => {
@@ -265,6 +266,11 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       openWriteSettings: () => page(scene, "write-settings"),
       openDisplaySettings: () => page(scene, "display"),
       openSoundSettings: () => page(scene, "sound"),
+      getBatteryStatus: async () => {
+        await scene.gate;
+        const { batteryPercent: percent, charging, plugged, powerSave } = scene.facts;
+        return { percent, ...(charging === undefined ? {} : { charging }), ...(plugged === undefined ? {} : { plugged }), ...(powerSave === undefined ? {} : { powerSave }) };
+      },
       getSystemFacts: async () => {
         await scene.gate;
         return { ...scene.facts };

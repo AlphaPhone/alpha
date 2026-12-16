@@ -420,9 +420,11 @@ function observed(
 }
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
-/** The position ready at send time, if Android answered this turn's check and the owner still allows sharing. */
+/** Let already runnable permission callbacks publish, then take one snapshot without waiting for the device. */
 effect function whereabouts(ticket: number | undefined, sensitive: boolean): (LocationObservation | undefined)!!(Locator.Machine | Prefs.Machine | Talk | Time) {
-  if (ticket === undefined || sensitive || !Prefs.allows(try (try Prefs.Machine).get(), "AgentLocation")) return undefined
+  if (ticket === undefined || sensitive) return undefined
+  try Effect.yieldNow
+  if (!Prefs.allows(try (try Prefs.Machine).get(), "AgentLocation")) return undefined
   const state = try (try Locator.Machine).get()
   const now = try (try Time).now()
   if (state.access.ticket !== ticket || !Locator.sendsLocation(state, now, !sensitive, true)) return undefined
@@ -508,6 +510,18 @@ function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number
   return { selection: { kind: "browser-tab", id: tabId, revision: rev }, page: decoded.value }
 }
 
+type TurnRead = { readonly opening: true } | { readonly opening: false; readonly locationTicket: number | undefined }
+
+// spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
+/** Start the permission check alongside turn preparation. Opening another app needs no device reads. */
+effect function turnRead(allowed: boolean, words?: string): TurnRead!!(Shell | Locator.Machine | Prefs.Machine) {
+  if (allowed && words !== undefined) {
+    const shell = try (try Shell).get()
+    if (openingReceipt(words, screenViewIds(shell.image, shell.contacts)) !== undefined) return { opening: true }
+  }
+  return { opening: false, locationTicket: allowed ? try refresh(false) : undefined }
+}
+
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
@@ -521,7 +535,7 @@ interface ScreenTold {
 /** What a turn sent now tells the agent of the screen, read as it is sent: a review from Messages uses the same selected SIM its observation names, the open Files document goes as the turn's attachment, the Browser page in front beside the observation, and the live assistant overlay height. */
 const noteFolderUtterance = /\b(?:notes?|folders?|notebooks?|save|write\s+(?:that|this|it)\s+down)\b/i
 
-effect function screenTold(told: boolean, context: Conversation.Context, reviewWaits: boolean, locationTicket: number | undefined, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer, ownerWords?: string): ScreenTold!!ScreenContext {
+effect function screenTold(told: boolean, context: Conversation.Context, reviewWaits: boolean, reading: TurnRead, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer, ownerWords?: string): ScreenTold!!ScreenContext {
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
   const shellState = try (try Shell).get()
@@ -534,11 +548,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
-  // spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
-  const opening = seeSelection && ownerWords !== undefined
-    && openingReceipt(ownerWords, screenViewIds(shellState.image, shellState.contacts)) !== undefined
-  const refresh = Locator.refreshForTurn(opening, reviewWaits)
-  const wantsNotesFolders = seeSelection && (view === "notes" || ownerWords === undefined || noteFolderUtterance.test(ownerWords))
+  const wantsNotesFolders = seeSelection && !reading.opening && (view === "notes" || ownerWords === undefined || noteFolderUtterance.test(ownerWords))
   const browserShareAllowed = Prefs.allows(prefState, "BrowserPage")
   const now = try (try Time).now()
   const isOverlay = currentSurface().mode === "overlay"
@@ -553,13 +563,14 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     seeSelection && view === "maps" ? effect { return try (try MapsContext).selected() } : succeed(undefined),
     seeSelection && view === "browser" ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
     wantsNotesFolders ? notesFolders() : succeed(undefined),
-    seeSelection ? phoneStatus(refresh) : succeed(undefined),
+    seeSelection ? phoneStatus(ownerWords, reading.opening) : succeed(undefined),
   ], { concurrency: "unbounded" })
   const [attachment, safariFront] = try Effect.all([
     file === undefined ? succeed(undefined) : effect { return try (try FileContext).read(file) },
     localFront === undefined && seeSelection && view === "browser" && browserShareAllowed ? safariFrontOf(context.revision, now) : succeed(undefined),
   ], { concurrency: "unbounded" })
-  const location = try whereabouts(locationTicket, screenSensitive(view, context.sensitive, nativeScreen))
+  const sensitive = screenSensitive(view, context.sensitive, nativeScreen)
+  const location = !seeSelection || reading.opening ? undefined : try whereabouts(reading.locationTicket, sensitive)
   const accountOpen = (view === "settings" || view === "inbox") && layerListed(layerState, accountLayerId)
   const account = accountOpen ? accountSectionNow() : undefined
   const accountId = Locator.accountSelection(accountOpen, account?.signingIn === true, accountTabOf(account?.tab))
@@ -577,7 +588,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     ...(agenda === undefined ? {} : { clientDevice: { calendarAgendaSource: agenda } }),
     ...(folders === undefined ? {} : { notesFolders: folders }),
   }
-  const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(context.sensitive, true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
+  const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(sensitive, true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
   return { metadata, captured: observation?.captured, sms, attachment }
 }
@@ -599,8 +610,8 @@ export const spokenScreen = started(effect {
   const changes = Stream.mergeAll([Stream.as(chats.changes, undefined), Stream.as(conversation.changes, undefined), Stream.as(composer.changes, undefined), boardChanges(board)], { concurrency: "unbounded" })
   memory.chat = { context: chatContext, writer, free, changes, begin: (session, turn, current) => Effect.provideContext(spokenChat(session, turn, current), chatContext) }
   memory.screen = (shown, reviewWaits, ownerWords) => Effect.provideContext(effect {
-    const locationTicket = shown.sensitive ? undefined : try refresh(false)
-    return try screenTold(true, shown, reviewWaits, locationTicket, undefined, undefined, undefined, ownerWords)
+    const reading = try turnRead(!shown.sensitive, ownerWords)
+    return try screenTold(true, shown, reviewWaits, reading, undefined, undefined, undefined, ownerWords)
   }, context)
   memory.screenAllowed = (shown) => Effect.provideContext(screenReadingAllowed(shown), context)
 }, "telling voice the screen")
@@ -1230,7 +1241,8 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     if (known === undefined || (text.trim() === "" && files.length === 0 && !held.mail && !held.transcript) || (held.quote > 0 && quoted === undefined) || expectedFiles !== files.length) {
       return try endRefused(queue, ticket, false)
     }
-    const locationTicket = choice === undefined && told && !context.sensitive ? try refresh(false) : undefined
+    const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
+    const reading = try turnRead(choice === undefined && told && !context.sensitive, plainWords)
     if (controller.conversation?.id !== known.record.id) try ignore(tryPromise(() => controller.bind(known.record)))
     const review = try MediaReview
     const enrolled = context.sensitive || choice !== undefined ? undefined : try review.session()
@@ -1253,10 +1265,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." })
       return try endRefused(queue, ticket, true)
     }
-    const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
-    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, effectiveTold ? locationTicket : undefined, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
+    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, reading, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
     const visit = screenVisit(captured, choice === undefined && request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject

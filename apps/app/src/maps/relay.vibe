@@ -81,8 +81,9 @@ effect function carriedOut(operation: DeviceNavigationOperation, onlyWhileShown?
   if (operation.kind === "start") {
     const { destination, travelMode } = operation.request
     const travel = travels[travelMode]
-    const entering = !onlyWhileShown && !showing(try (try Shell).get(), "Maps")
-    const check = entering ? try Effect.forkChild((try Location).permission(), { startImmediately: true }) : undefined
+    const before = try screen.get()
+    const entering = !before.locationChecked || before.trip.away || !showing(try (try Shell).get(), "Maps")
+    const check = entering && !before.link.prompting ? try Effect.forkChild((try Location).permission(), { startImmediately: true }) : undefined
     const front = try inFront(onlyWhileShown)
     if (!offers(front.link.offer, travel)) throw new DeviceNavigationFailure({ code: "MAPS_UNSUPPORTED_REGION", message: `Cloud Maps does not plan ${travelMode} routes.` })
     const spot = try spotOf(destination, front)

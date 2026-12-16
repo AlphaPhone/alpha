@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readPhoneStatus } from "@elizaos/agent";
 import { systemNoticeText } from "@elizaos/core";
 import { Effect } from "effect";
 import { act } from "react";
@@ -2265,6 +2266,30 @@ it("Maps knows where I am on the first request after the warm-up (spec/app/assis
   permission.resolve();
   await until(alpha, runtime, Locator, (s) => s.permission.grant === "Denied" && s.gpsAt < 0);
   expect(world.ask.said).toEqual(["What city am I in?", "Where am I now?"]);
+});
+
+it('Sends only the reading I ask for while unrelated sensors are stalled (spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status")', async () => {
+  const world = { ...scene(), phone: true };
+  world.ask.metadata = [];
+  const opened = await openAssistantWithPreferences(world);
+  const permission = Promise.withResolvers<void>();
+  const battery = Promise.withResolvers<void>();
+  onTestFinished(() => {
+    permission.resolve();
+    battery.resolve();
+  });
+  world.maps.permissionRead = () => permission.promise;
+  world.settings.gate = battery.promise;
+  await sendTurn(opened, "Tell Sam my battery is low");
+  await sendTurn(opened, "What is my media volume?");
+  const [message, volume] = world.ask.metadata.map(readPhoneStatus);
+  expect([message?.battery, message?.volumes, message?.notices, volume?.battery, volume?.notices]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  expect(volume?.volumes).toContainEqual(expect.objectContaining({ stream: "media" }));
+  battery.resolve();
+  await sendTurn(opened, "How much battery do I have left?");
+  const answer = readPhoneStatus(world.ask.metadata.at(-1));
+  expect([answer?.battery, answer?.volumes, answer?.notices]).toEqual([{ percent: 80, charging: true }, undefined, undefined]);
+  expect(world.ask.metadata.map(locationIn)).toEqual([undefined, undefined, undefined]);
 });
 
 it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
