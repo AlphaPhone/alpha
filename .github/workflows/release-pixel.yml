@@ -172,7 +172,9 @@ jobs:
         with:
           job: pixel-enrollment
           verification: 'false'
-      - uses: ./.github/actions/prepare-release-tools
+          skip-prepare: 'true'
+      - name: Generate spec modules for Pixel admission
+        run: node vibestack/spec.ts gen
       - name: Verify the qualified baseline and the live OS channel before building
         env:
           GH_TOKEN: ${{ github.token }}

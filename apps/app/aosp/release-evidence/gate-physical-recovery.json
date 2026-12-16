@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "gate": "physical-recovery",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+  "ledger": {
+    "file": "aosp/release-evidence/physical-drills.json",
+    "sha256": "92f2dca2eb1f905c7dd3e69ccaf54d03a05b02b58a0eef3c75de8bb1cb0c7dda"
+  },
+  "historicalApply": {
+    "file": "aosp/release-evidence/retained-application.json",
+    "sha256": "d51179c72ffdf101811879a6e0a236a5d253a5e43f14f33e43179ac8c6234861"
+  },
+  "drills": {
+    "signed-update": {
+      "file": "aosp/release-evidence/signed-update.json",
+      "sha256": "fe7b8b590e8fb6fd336d44b55c3382975ae21df166cf2b586bc220e6d287875a"
+    },
+    "interrupted-update": {
+      "file": "aosp/release-evidence/interrupted-update.json",
+      "sha256": "d92253fb75e527e93a78c59134455965958e58a40b30b818695faea8692bd0e1"
+    },
+    "compatible-rollback": {
+      "file": "aosp/release-evidence/compatible-rollback.json",
+      "sha256": "b762da5adce4bc3fa3de6807ba635bd22cd008d6e6d89aee44e25859f2079d7c"
+    },
+    "stock-recovery": {
+      "file": "aosp/release-evidence/stock-recovery.json",
+      "sha256": "403acdf10efc696e6893885054cbd81d1672efd1c3a601aad56e4ad7ff84e8ad"
+    }
+  }
+}

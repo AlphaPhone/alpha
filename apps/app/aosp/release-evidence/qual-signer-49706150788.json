@@ -1,0 +1,94 @@
+{
+  "schema": "alpha-pixel-signing/v1",
+  "commit": "369948102b922c21286cd182d5dffc892c99588d",
+  "controllerCommit": "369948102b922c21286cd182d5dffc892c99588d",
+  "sdkCommit": "82dbba513dda9bb16cab56b67f44da9ba0805560",
+  "signerCommit": "ded221b8ae5322ce9736ff5ab29a5e2bcfd2bab0",
+  "signerSdkCommit": "82dbba513dda9bb16cab56b67f44da9ba0805560",
+  "builderImageId": "7649646282629978401",
+  "signerImageId": "1148569516075936479",
+  "run": "49706150788",
+  "attempt": "1",
+  "buildAttempt": "1",
+  "signAttempt": "1",
+  "purpose": "qualification",
+  "qualificationSha256": "42e258e4f9d8b6711c05a080042883333f1551279168e5e51b2757365b7d075c",
+  "buildNumber": "alpha.qual.49706150788.1",
+  "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49706150788.1:user/release-keys",
+  "launcherSha256": "09d8c66c4df4a3d2054b68c5262edb9cb2f56b45124db9523f25ef9735461111",
+  "finalImagePolicy": {
+    "schema": 1,
+    "policyCount": 5,
+    "macPermissionsSha256": "bc2ed28766b4aa6f08007142e7b980838ffd41378bc7f5db753916cea0fdddb3",
+    "targetFilesSha256": "55b4ff973bb92ca4d0fee994e186ca660ed2c90617c951ec718727fe6c9dac03",
+    "factorySha256": "e41ae4f4950f92981ff967cad47a10fcea7b0b3735cd8bf308a6942e0ec3ca9f",
+    "otaSha256": "4219cf32d5c3b967ba37a4c0ca7bdbd654c4f2803afeb2f0eda3fe6b14cb6adf",
+    "releaseRecordSha256": "442af23beddcd258014ab23ffeeea522c727e4460458e2dc4191eb5203127c01"
+  },
+  "enrollment": {
+    "qualificationSha256": "42e258e4f9d8b6711c05a080042883333f1551279168e5e51b2757365b7d075c",
+    "receipt": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49706150788/1/build/enrollment.json",
+      "generation": "1797396137471162",
+      "bytes": 1240,
+      "sha256": "1f787dc577b96f9d23bbb5984b5b0a1f2bc459f3df0b769325b88a8f66bd59c5"
+    }
+  },
+  "systemUpdater": {
+    "packageName": "ai.eliza.systemupdater",
+    "versionCode": 219555098,
+    "signerSha256": "e76e132cb233d302b93e4fb9b561f114215ea884235dfba8ed675878047e3998",
+    "entry": "SYSTEM/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
+    "targetFilesSha256": "55b4ff973bb92ca4d0fee994e186ca660ed2c90617c951ec718727fe6c9dac03",
+    "apk": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49706150788/1/sign/system-updater.apk",
+      "generation": "1797398256553501",
+      "bytes": 106910,
+      "sha256": "0db69e4ecb98e89e68dc42f7fc3ef588ed3cad456f037bd0a9770fb7b5537230"
+    }
+  },
+  "targetFiles": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/sign/signed-target-files.zip",
+    "generation": "1797398242373026",
+    "bytes": 4417767379,
+    "sha256": "55b4ff973bb92ca4d0fee994e186ca660ed2c90617c951ec718727fe6c9dac03"
+  },
+  "image": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/sign/fastboot-image.zip",
+    "generation": "1797398273253870",
+    "bytes": 1899916707,
+    "sha256": "e41ae4f4950f92981ff967cad47a10fcea7b0b3735cd8bf308a6942e0ec3ca9f"
+  },
+  "avb": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/sign/avb_pkmd.bin",
+    "generation": "1797398273406847",
+    "bytes": 1032,
+    "sha256": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa"
+  },
+  "record": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/sign/release-record.json",
+    "generation": "1797398242521605",
+    "bytes": 6756,
+    "sha256": "442af23beddcd258014ab23ffeeea522c727e4460458e2dc4191eb5203127c01"
+  },
+  "ota": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/sign/ota.zip",
+    "generation": "1797398256398190",
+    "bytes": 1602718161,
+    "sha256": "4219cf32d5c3b967ba37a4c0ca7bdbd654c4f2803afeb2f0eda3fe6b14cb6adf"
+  },
+  "manifest": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/sign/qualification-manifest.json",
+    "generation": "1797398273538674",
+    "bytes": 502,
+    "sha256": "eb8361f460d91d27073caf88585da8c6d6b65ca64e2d264d9b95747cd73e1ec2"
+  }
+}

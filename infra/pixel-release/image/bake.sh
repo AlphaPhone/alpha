@@ -77,8 +77,24 @@ builder_inputs() {
   SNAPSHOT=$(gcloud compute snapshots list --project="$project" --filter="id=$SNAPSHOT_ID" --format='value(name)')
 }
 
+seed_builder() {
+  local base_label=$1 snapshot_id=$2 tools_sha=$3 ubuntu=$4 ubuntu_id=$5
+  local candidates candidate_name candidate_id candidate_desc
+  candidates=$(gcloud compute images list --project="$project" \
+    --filter="family=$family AND status=READY AND labels.alpha-base-key=$base_label" \
+    --sort-by=~creationTimestamp --limit=1 --format=json)
+  if [[ "$(jq -er length <<< "$candidates")" == 0 ]]; then return 0; fi
+  candidate_name=$(jq -er '.[0].name' <<< "$candidates")
+  candidate_id=$(jq -er '.[0].id' <<< "$candidates")
+  candidate_desc=$(jq -er '.[0].description // ""' <<< "$candidates")
+  if [[ "$candidate_name" =~ ^alpha-pixel-builder-[0-9a-f]{40}$ && "$candidate_id" =~ ^[1-9][0-9]*$ \
+     && "$candidate_desc" == *"source snapshot ${snapshot_id}, OTA tools ${tools_sha}, Ubuntu ${ubuntu} ${ubuntu_id}, key "* ]]; then
+    printf '%s\t%s\n' "$candidate_name" "$candidate_id"
+  fi
+}
+
 resolve() {
-  local commits lock patches sdk node pm recipe guest locks key image found
+  local commits lock patches sdk node pm recipe guest locks key base_key base_label image found seed_row seed_image="" seed_image_id=""
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
   commits=("$GITHUB_SHA")
   if [[ -n "${PIXEL_SOURCE:-}" && "$PIXEL_SOURCE" != "$GITHUB_SHA" ]]; then
@@ -112,6 +128,9 @@ resolve() {
   fi
   [[ "$UBUNTU_IMAGE" =~ ^ubuntu-2404-[a-z0-9-]+$ && "$UBUNTU_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
   [[ "$SNAPSHOT" =~ ^[a-z][a-z0-9-]+$ && "$SNAPSHOT_ID" =~ ^[1-9][0-9]*$ && "$OTATOOLS_SHA256" =~ ^[0-9a-f]{64}$ ]]
+  base_key=$(printf '%s\n' alpha-pixel-host-base/v1 "ubuntu $UBUNTU_IMAGE_ID" "snapshot $SNAPSHOT_ID" "otatools $OTATOOLS_SHA256" \
+    "sourcelock $lock" "patches $patches" "node $node" "pnpm $pm" "recipe $recipe" | sha256sum | cut -d' ' -f1)
+  base_label=${base_key:0:63}
   key=$(printf '%s\n' alpha-pixel-host/v1 "ubuntu $UBUNTU_IMAGE_ID" "snapshot $SNAPSHOT_ID" "otatools $OTATOOLS_SHA256" \
     "sourcelock $lock" "patches $patches" "eliza $sdk" "node $node" "pnpm $pm" "recipe $recipe" "guest $guest" $locks | sha256sum | cut -d' ' -f1)
   image="alpha-pixel-builder-${key:0:40}"
@@ -119,18 +138,49 @@ resolve() {
     [[ -z "${GITHUB_ACTIONS:-}" && ${#commits[@]} == 1 ]]
     image="alpha-pixel-signer-${GITHUB_SHA:0:40}"
   fi
-  emit plan "$(jq -cn --arg key "$key" --arg image "$image" --arg role "${1:-build}" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
+  found=""
+  if [[ "${1:-}" != signer ]]; then
+    if ! found=$(existing "$image" "$key"); then
+      found=""
+      seed_row=$(seed_builder "$base_label" "$SNAPSHOT_ID" "$OTATOOLS_SHA256" "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID")
+      if [[ -n "$seed_row" ]]; then
+        IFS=$'\t' read -r seed_image seed_image_id <<< "$seed_row"
+      fi
+    fi
+  fi
+  emit plan "$(jq -cn --arg key "$key" --arg baseKey "$base_key" --arg image "$image" --arg role "${1:-build}" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
     --arg snapshot "$SNAPSHOT" --arg snapshotId "$SNAPSHOT_ID" --arg tools "$OTATOOLS_SHA256" --arg commits "${commits[*]}" \
-    '{$key, $image, $role, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
+    --arg seedImage "$seed_image" --arg seedImageId "$seed_image_id" \
+    '{$key, $baseKey, $image, $role, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits, $seedImage, $seedImageId,
       description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), Ubuntu \($ubuntu) \($ubuntuId), key \($key)"}')"
-  if [[ "${1:-}" != signer ]] && found=$(existing "$image" "$key"); then publish "$found"; fi
+  if [[ -n "$found" ]]; then publish "$found"; fi
 }
 
 start() {
-  local name input
+  local name input role seed_image seed_image_id base_label
   name="$machine_prefix-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   input="$name-input"
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+  role=$(plan .role)
+  seed_image=$(plan '.seedImage // ""')
+  seed_image_id=$(plan '.seedImageId // ""')
+  if [[ "$role" == build && -n "$seed_image" ]]; then
+    base_label=$(plan '.baseKey[0:63]')
+    [[ "$seed_image" =~ ^alpha-pixel-builder-[0-9a-f]{40}$ && "$seed_image_id" =~ ^[1-9][0-9]*$ && "$base_label" =~ ^[0-9a-f]{63}$ ]]
+    gcloud compute images describe "$seed_image" --project="$project" --format=json |
+      jq -e --arg id "$seed_image_id" --arg family "$family" --arg base "$base_label" \
+        '.id == $id and .family == $family and .architecture == "X86_64" and .status == "READY" and .labels["alpha-base-key"] == $base' >/dev/null
+    emit machine "$name"
+    gcloud compute instances create "$name" "${where[@]}" --machine-type=n2-standard-16 --min-cpu-platform="Intel Ice Lake" \
+      --image-project="$project" --image="$seed_image" --boot-disk-size=1500GB --boot-disk-type=pd-ssd \
+      --subnet=alpha-pixel-bake --no-address --no-service-account --no-scopes --shielded-secure-boot \
+      --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \
+      --labels="alpha-pixel-bake=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+      --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commits=$(plan .commits),alpha-tools-sha=$(plan .tools),alpha-image-role=$role,alpha-bake-mode=refresh" \
+      --metadata-from-file="startup-script=$here/provision.sh"
+    test "$(gcloud compute disks describe "$name" "${where[@]}" --format='value(sourceImageId)')" = "$seed_image_id"
+    return 0
+  fi
   gcloud compute images describe "$(plan .ubuntu)" --project=ubuntu-os-cloud --format=json |
     jq -e --arg id "$(plan .ubuntuId)" '.id == $id and .family == "ubuntu-2404-lts-amd64" and .architecture == "X86_64" and .status == "READY"' >/dev/null
   test "$(gcloud compute snapshots describe "$(plan .snapshot)" --project="$project" --format='value(id)')" = "$(plan .snapshotId)"
@@ -144,7 +194,7 @@ start() {
     --subnet=alpha-pixel-bake --no-address --no-service-account --no-scopes --shielded-secure-boot \
     --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \
     --labels="alpha-pixel-bake=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-    --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commits=$(plan .commits),alpha-tools-sha=$(plan .tools),alpha-image-role=$(plan .role)" \
+    --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commits=$(plan .commits),alpha-tools-sha=$(plan .tools),alpha-image-role=$role,alpha-bake-mode=full" \
     --metadata-from-file="startup-script=$here/provision.sh"
   test "$(gcloud compute disks describe "$name" "${where[@]}" --format='value(sourceImageId)')" = "$(plan .ubuntuId)"
 }
@@ -164,6 +214,71 @@ finish() {
     sleep 45
   done
   if [[ "$state" != ready ]]; then emit ready false; return 0; fi
+  local -a extra_image_args=()
+  local uefi_dir=""
+  if [[ "$(plan .role)" == build ]]; then
+    local certs_json seed_image seed_shielded dbxs_json db_files="" dbx_files="" cert_file casfs_cert_file="" subj ms_count=0 casfs_count=0 idx=0
+    certs_json=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/casfs-db-certs --format='value(value)')
+    [[ -n "$certs_json" ]] || { echo "Missing CASFS Secure Boot DB certificates from bake VM $name" >&2; exit 1; }
+    uefi_dir=$(mktemp -d)
+    trap "rm -rf -- $(printf %q "$uefi_dir")" RETURN EXIT
+    while IFS= read -r cert_b64; do
+      cert_file="$uefi_dir/db-$idx.cer"
+      printf '%s' "$cert_b64" | base64 --decode > "$cert_file"
+      subj=$(openssl x509 -inform DER -in "$cert_file" -noout -subject)
+      if [[ "$subj" == *Microsoft* ]]; then (( ms_count += 1 )); fi
+      if [[ "$subj" == *"CN = Alpha Pixel Builder CASFS Module"* || "$subj" == *"CN=Alpha Pixel Builder CASFS Module"* ]]; then
+        (( casfs_count += 1 ))
+        casfs_cert_file="$cert_file"
+      fi
+      db_files+="${db_files:+,}$cert_file"
+      (( idx += 1 ))
+    done < <(jq -er '.[] | strings' <<< "$certs_json")
+    (( ms_count >= 2 && casfs_count == 1 )) || {
+      echo "Refusing image UEFI db without default Microsoft CAs (found $ms_count) and one CASFS cert (found $casfs_count)" >&2
+      exit 1
+    }
+    seed_image=$(plan '.seedImage // ""')
+    if [[ -n "$seed_image" ]]; then
+      seed_shielded=$(gcloud compute images describe "$seed_image" --project="$project" --format='json(shieldedInstanceInitialState)')
+      python3 - "$db_files" "$casfs_cert_file" "$seed_shielded" <<'PY'
+import base64, hashlib, json, sys
+from pathlib import Path
+
+db_paths = [Path(p) for p in sys.argv[1].split(",") if p]
+casfs_sha = hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
+dbs = json.loads(sys.argv[3]).get("shieldedInstanceInitialState", {}).get("dbs", [])
+seed_hashes = set()
+for entry in dbs:
+    content = entry.get("content", "")
+    if not content:
+        continue
+    pad = "=" * (-len(content) % 4)
+    seed_hashes.add(hashlib.sha256(base64.urlsafe_b64decode(content + pad)).hexdigest())
+observed_hashes = {hashlib.sha256(p.read_bytes()).hexdigest() for p in db_paths}
+if casfs_sha not in seed_hashes or not observed_hashes.issubset(seed_hashes):
+    raise SystemExit("Refresh bake UEFI db certificates differ from seed image UEFI db")
+PY
+      dbxs_json=$seed_shielded
+    else
+      dbxs_json=$(gcloud compute images describe "$(plan .ubuntu)" --project=ubuntu-os-cloud --format='json(shieldedInstanceInitialState.dbxs)')
+    fi
+    extra_image_args+=(--signature-database-file="$db_files")
+    idx=0
+    while IFS=$'\t' read -r file_type content_b64url; do
+      local ext=bin
+      if [[ "$file_type" == X509 ]]; then ext=cer; fi
+      local dbx_file="$uefi_dir/dbx-$idx.$ext"
+      python3 -c 'import base64, sys; pad = "=" * (-len(sys.argv[1]) % 4); open(sys.argv[2], "wb").write(base64.urlsafe_b64decode(sys.argv[1] + pad))' \
+        "$content_b64url" "$dbx_file"
+      dbx_files+="${dbx_files:+,}$dbx_file"
+      (( idx += 1 ))
+    done < <(jq -r '.shieldedInstanceInitialState.dbxs[]? | "\(.fileType // "BIN")\t\(.content)"' <<< "$dbxs_json")
+    if [[ -n "$dbx_files" ]]; then
+      extra_image_args+=(--forbidden-database-file="$dbx_files")
+    fi
+    extra_image_args+=(--labels="alpha-base-key=$(plan '.baseKey[0:63]')")
+  fi
   gcloud compute instances stop "$name" "${where[@]}" --quiet
   local family=$family
   if [[ "$(plan .role)" == signer ]]; then
@@ -172,7 +287,7 @@ finish() {
   fi
   if [[ "$(plan .role)" == signer ]] || ! gcloud compute images describe "$(plan .image)" --project="$project" --format='value(id)' >/dev/null 2>&1; then
     gcloud compute images create "$(plan .image)" --project="$project" --source-disk="$name" --source-disk-zone="$zone" \
-      --family="$family" --description="$(plan .description)"
+      --family="$family" --description="$(plan .description)" "${extra_image_args[@]}"
   fi
   found=""
   for _ in {1..80}; do
