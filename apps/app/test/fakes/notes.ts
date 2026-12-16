@@ -68,6 +68,7 @@ export interface NotesScene {
   /** Holds each read of the store until it settles. */
   stateGate?: Promise<void>;
   viewClaimGate?: Promise<void>;
+  viewClaimRefused?: boolean;
   /** Whether Android fails to confirm that playback stopped, as a player that did not answer its halt. */
   haltRefused?: boolean;
   haltGate?: Promise<void>;
@@ -699,6 +700,7 @@ export function notesRoutes(scene: NotesScene, now: () => number): Route[] {
           const claimId = `claim-${scene.views.length + 1}`;
           scene.views.push({ path: "claim", body });
           await gate;
+          if (scene.viewClaimRefused) return Response.json({ error: "No current request" }, { status: 409 });
           const saved = body.targetProtocol === "saved-note-v1" && scene.target !== undefined;
           return Response.json({ claimId, ...(saved ? { target: { kind: "saved-note", noteId: scene.target } } : {}) });
         });

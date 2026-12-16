@@ -47,6 +47,7 @@ schema Binding {
 
 /** A view the agent prepared for this screen in a turn's completed action. */
 schema Handoff {
+  readonly navigationPrepared?: boolean
   readonly subview?: string
   readonly navigationBinding: Binding
 }
@@ -236,6 +237,16 @@ export function delivery(clientId: string, shown: readonly string[], directFiles
 export function preparedIn(results: ReadonlyArray<{ readonly action: string; readonly data: unknown }>, clientId: string): Handoff | undefined {
   const found = results.filter((result) => result.action === "VIEWS").map((result) => Option.getOrUndefined(preparedOf(result.data))?.values).at(-1)
   return found?.navigationBinding.clientId === clientId ? found : undefined
+}
+
+// spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"
+/** An ordinary app or Home prepared for this renderer, with no subview, other step or special destination. */
+export function soleRootView(results: Parameters<typeof preparedIn>[0], clientId: string): Place | undefined {
+  const held = results.length === 1 ? preparedIn(results, clientId) : undefined
+  if (held?.navigationPrepared !== true || held.subview !== undefined) return undefined
+  const id = held.navigationBinding.viewId
+  const place = viewPlace(id)
+  return place?.toLowerCase() === id ? place : undefined
 }
 
 /** The page this screen was asked to open: eliza's typed open of the reply's last `BROWSER_OPEN` that opened one, and whether it opens at once, if any. */

@@ -124,8 +124,9 @@ launch, on return to the foreground, after a sign-in and when Ask Alpha is
 raised from its bar, only while the agent can answer, and shows nothing of
 it"), once the phone has read whether the owner allows it. That warm-up, a
 Maps action or a locate card looks up, warm, after its GPS read left no
-current fix. A chat turn that has no position at all starts one lookup
-beside its GPS read, and waits for them as the next rule says. An answer is reused
+current fix. Except for a direct app-opening request, a chat turn that can
+share location and holds no position starts one lookup beside its GPS read
+and waits for them as the next rule says. An answer is reused
 for fifteen minutes; after that the same visible networks keep it,
 confirmed without a request, for up to an hour from when it was resolved; a
 failed lookup is not tried again for two minutes. An answer Maps looked up
@@ -160,7 +161,7 @@ turn waits only while the owner allows the location, the locator holds no
 current fix or answer, and a GPS read or a network lookup is still under
 way; it goes as soon as one answers with a position, both have answered,
 or `waitMs` has passed, with what the locator holds then. A turn that holds
-a position, or that the owner or Android withholds it from, never waits.
+a position, that cannot share it, or that only asks to open an app never waits.
 
 ```quint
 pure val waitMs = 1500
@@ -175,6 +176,28 @@ pure def lawAHeldPositionIsNeverWaitedFor(l: Locator, now: int): bool =
   located(l, now) implies not(waitsForPosition(l, now))
 
 pure def sometimesATurnWaitsForAPosition(l: Locator): bool = waitsForPosition(l, l.clock)
+```
+
+### Opening an app does not wait for a new position or Android status
+
+For a direct app-opening request with no review waiting, the phone sends
+what it already holds. It still checks permission before using a position.
+It skips fresh GPS, network location, battery, volume and notification
+reads. It keeps the screen and its capabilities, the current account,
+appearance, version and update. Matching the app for this purpose gives
+no permission to open it. Typed and spoken turns follow the same rule.
+Ordinary requests, such as "find coffee near me", keep their chance to
+get a first fix.
+
+```quint
+pure def refreshForTurn(opening: bool, reviewWaits: bool): bool =
+  not(opening) or reviewWaits
+
+pure def lawAnAppOpeningCanUseOnlyHeldContext(reviewWaits: bool): bool =
+  refreshForTurn(true, reviewWaits) == reviewWaits
+
+pure def lawOtherRequestsKeepFreshContext(reviewWaits: bool): bool =
+  refreshForTurn(false, reviewWaits)
 ```
 
 ### A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands
@@ -268,8 +291,9 @@ pure def lawAPeerThatDoesNotTakeTheScreenGetsNoDay(observed: bool, onCalendar: b
 ### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects
 
 So Ask Alpha answers "How much battery do I have left?" or "What account am
-I signed in with?" from what the phone read, and never from a guess. As a
-turn is sent the phone reads its battery level, whether it is charging and
+I signed in with?" from what the phone read, and never from a guess. A
+direct app opening uses only held status as described above. Otherwise, as
+a turn is sent, the phone reads its battery level, whether it is charging and
 whether it is plugged in (a phone holding a full charge, or one that paused
 charging to spare the battery, is plugged in without charging), its media,
 ring and alarm volumes as percentages of each stream, the appearance and

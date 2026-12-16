@@ -1791,11 +1791,13 @@ effect function playLocalCue(text: string, requestId: string, current: () => boo
       if (listener === undefined) throw new VoiceBridgeFailed({ method: "addListener", cause: event })
       listeners.push(listener)
     }
-    const prepared = try tryPromise({
+    if (!current() || (try Deferred.isDone(stop))) return
+    const preparing = tryPromise({
       try: () => plugin.synthesizeLocal({ requestId, text, append: false, replace: true }),
       catch: (cause) => new VoiceBridgeFailed({ method: "synthesizeLocal", cause }),
     })
-    if (!current() || prepared.playbackId === undefined || prepared.playbackId === "") return
+    const prepared = try Effect.raceFirst(preparing, Effect.as(Deferred.await(stop), undefined))
+    if (!current() || prepared?.playbackId === undefined || prepared.playbackId === "") return
     const playback = prepared.playbackId
     playbackId = playback
     try tryPromise({

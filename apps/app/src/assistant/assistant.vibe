@@ -80,7 +80,7 @@ import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
-import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
+import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
@@ -421,9 +421,10 @@ function observed(
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
 /** Where the phone is for a turn, as the locator holds it once the turn's own reads answered or the wait for them ended. */
-effect function whereabouts(sensitive: boolean, told: boolean): (LocationObservation | undefined)!!(Locating | Talk) {
+effect function whereabouts(sensitive: boolean, told: boolean, refresh: boolean): (LocationObservation | undefined)!!(Locating | Talk) {
+  if (sensitive || !told) return undefined
   const { board } = try Talk
-  const held = try heldForTurn()
+  const held = try heldForTurn(refresh)
   if (held === undefined) return undefined
   const { state, now } = held
   const position = Locator.gpsCurrent(state, now) ? board.positionFor(state.gps.ticket) : Locator.networkCurrent(state, now) ? board.networkFor(state.network.ticket) : undefined
@@ -533,6 +534,10 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
+  // spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
+  const opening = seeSelection && ownerWords !== undefined
+    && openingReceipt(ownerWords, screenViewIds(shellState.image, shellState.contacts)) !== undefined
+  const refresh = Locator.refreshForTurn(opening, reviewWaits)
   const wantsNotesFolders = seeSelection && (view === "notes" || ownerWords === undefined || noteFolderUtterance.test(ownerWords))
   const browserShareAllowed = Prefs.allows(prefState, "BrowserPage")
   const now = try (try Time).now()
@@ -548,11 +553,11 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     seeSelection && view === "maps" ? effect { return try (try MapsContext).selected() } : succeed(undefined),
     seeSelection && view === "browser" ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
     wantsNotesFolders ? notesFolders() : succeed(undefined),
-    told ? phoneStatus() : succeed(undefined),
-    !isOverlay ? whereabouts(screenSensitive(view, context.sensitive, undefined), told) : succeed(undefined),
+    seeSelection ? phoneStatus(refresh) : succeed(undefined),
+    !isOverlay ? whereabouts(screenSensitive(view, context.sensitive, undefined), told, refresh) : succeed(undefined),
   ], { concurrency: "unbounded" })
   const [location, attachment, safariFront] = try Effect.all([
-    isOverlay ? whereabouts(screenSensitive(view, context.sensitive, nativeScreen), told) : succeed(eagerLocation),
+    isOverlay ? whereabouts(screenSensitive(view, context.sensitive, nativeScreen), told, refresh) : succeed(eagerLocation),
     file === undefined ? succeed(undefined) : effect { return try (try FileContext).read(file) },
     localFront === undefined && seeSelection && view === "browser" && browserShareAllowed ? safariFrontOf(context.revision, now) : succeed(undefined),
   ], { concurrency: "unbounded" })

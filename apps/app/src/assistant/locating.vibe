@@ -27,17 +27,16 @@ effect function first(settled: (state: Locator.Locator) => boolean): void!!Locat
   try Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(locator.get()), locator.changes), settled))
 }
 
-/**
- * The locator as a turn sends it, with a GPS read and, where it holds no position, a network lookup started: what it
- * held as the turn was sent, or, with nothing held, what it holds once those reads answered or `waitMs` passed.
- * Nothing while the owner or Android withholds the location.
- */
-export effect function heldForTurn(): ({ readonly state: Locator.Locator; readonly now: number } | undefined)!!Locating {
-  if (!(try allowed())) return undefined
+// spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
+/** The permitted position for a turn, refreshing and waiting for a first fix only outside an app-opening request. */
+export effect function heldForTurn(refresh: boolean): ({ readonly state: Locator.Locator; readonly now: number } | undefined)!!Locating {
   const locator = try Locator.Machine
   const time = try Time
+  if (!refresh && !Locator.located(try locator.get(), try time.now())) return undefined
+  if (!(try allowed())) return undefined
   const asked = try time.now()
   const held = try locator.get()
+  if (!refresh) return { state: held, now: asked }
   try contained(locator.send({ type: "read", now: untimed }), "reading the position")
   if (Locator.located(held, asked)) return { state: held, now: asked }
   try contained(locator.send({ type: "lookUp", now: untimed, warm: false }), "looking the position up")

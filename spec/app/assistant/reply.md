@@ -13,8 +13,9 @@ keeps are here, beside the reply they precede.
 ## Story: Hear a brief acknowledgment and still get the whole answer
 
 > As the owner, while my agent works on something I want one short
-> acknowledgment, and I still want the full answer afterwards, so that
-> waiting never costs me the answer.
+> acknowledgment before the phone acts, and I still want the
+> full answer afterwards. When I ask for an app, I'd like to hear “Sure”
+> and see it open without hearing “Opening” after it is already there.
 
 ### A reply belongs to one turn, and shows its status, how much text is shown and spoken, whether that text is provisional, its acknowledgment and its final length
 
@@ -65,8 +66,9 @@ owner sees one reply that is never contradicted mid-turn (shown, it
 visibly rewrote its first text in 10 of 130 gate turns). Settled text is
 the reply the agent decided: it arrives as soon as the agent decides it,
 after its tools and its check of the reply and ahead of the stored reply,
-and it shows and is spoken at once; the stored reply, announced ahead of
-its last frame, is settled text too. The current activity label clears when
+and it shows at once. Talk speaks the answer as it arrives, holding a
+possible view-opening notice until it knows what opened. The stored reply,
+announced ahead of its last frame, is settled text too. The current activity label clears when
 settled text or the reply arrives. While a reply is still being written, with neither text
 shown nor a label, it shows as replying, with the pulsing dots of a turn at
 work; once it settles or ends the dots go, though the turn may still be
@@ -170,6 +172,10 @@ pure def sometimesSeveralStepsShow(r: Reply): bool = r.status == Working and r.s
 
 ### The settled reply is the whole final answer, shown and spoken, never the acknowledgment
 
+Talk delivers the whole answer. A notice whose only content is the
+opening of a view is status, kept in the conversation. Talk handles
+its delivery with the [view it describes](../voice/index.md).
+
 ```quint
 pure def canDone(r: Reply, turn: int, units: int): bool = live(r) and turn == r.turn and units >= 0
 
@@ -221,6 +227,39 @@ pure def lawAnAudibleCueFinishes(cue: Cue, navigation: bool): bool = cue == Audi
 
 pure def lawAReadyReplyWaitsAtMostTheBound(cue: Cue, navigation: bool, leftMs: int): bool =
   replyWaitMs(cue, navigation, leftMs) >= 0 and replyWaitMs(cue, navigation, leftMs) <= cueBoundMs
+```
+
+### Talk gives a short acknowledgment time to play before a phone action
+
+Once an action is ready, Talk waits only for the rest of the turn's first
+acknowledgment. The phone can prepare the action and claim its destination
+while the acknowledgment plays. Allow up to 750 ms from queuing it to
+start playback. Once it starts, it can finish within the original 2.5 s
+budget, measured from that same instant. A missing, muted, failed or
+expired cue adds no wait and must never play behind the action. Stopping
+or interrupting Talk retires the action with its turn. A cue never grants
+permission to act.
+
+```quint
+pure val cueStartMs = 750
+
+pure def actionWaitMs(cue: Cue, elapsedMs: int, muted: bool): int = {
+  val bound = if (cue == Preparing) cueStartMs else cueBoundMs
+  if (muted or (cue != Preparing and cue != Audible) or elapsedMs < 0 or elapsedMs >= bound) 0
+  else bound - elapsedMs
+}
+
+pure val elapsedMsValues = Set(-1, 0, 300, 750, 900, 2500, 6000)
+
+pure def lawAnActionWaitsOnlyForLiveFeedback(cue: Cue, elapsedMs: int, muted: bool): bool =
+  (actionWaitMs(cue, elapsedMs, muted) > 0) iff
+    (not(muted) and elapsedMs >= 0 and
+      ((cue == Preparing and elapsedMs < cueStartMs) or (cue == Audible and elapsedMs < cueBoundMs)))
+
+pure def lawAnActionNeverRestartsTheCueBudget(cue: Cue, elapsedMs: int, muted: bool): bool = {
+  val wait = actionWaitMs(cue, elapsedMs, muted)
+  wait >= 0 and (wait > 0 implies elapsedMs + wait <= cueBoundMs)
+}
 ```
 
 ## Story: Understand why a reply did not finish
