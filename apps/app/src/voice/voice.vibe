@@ -15,7 +15,7 @@ import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
-import { Views, appCommand, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
+import { Views, appCommand, delivery, isGenericViewAcknowledgment, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
@@ -555,8 +555,6 @@ module pure {
   const unfinishedClock = new RegExp(String.raw`${clockStart}${clock}[ \t]*[ap](?:\.|\.?[ \t]*m\.(?:[ \t]+t(?:o)?)?)[ \t]*$`, "iu")
   const abbreviation = /\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|St|vs|e\.g|i\.e)\./gi
 
-  const FIRST_CLAUSE_MIN_CHARS = 20
-
   function hidePeriods(text: string): string {
     return text.replaceAll(".", "·")
   }
@@ -575,8 +573,8 @@ module pure {
     return typeof made === "function" ? made.name : "object"
   }
 
-  /** Returns complete written sentences (or an opening clause of at least 20 characters when streaming the first phrase) and how much of the unchanged input they consumed. @throws {never} */
-  export function takeCompleteSentences(buffer: string, final: boolean, firstClause = false): { readonly ready: readonly string[]; readonly consumed: number } {
+  /** Returns complete written sentences (splitting only on sentence-ending punctuation or paragraph breaks) and how much of the unchanged input they consumed. @throws {never} */
+  export function takeCompleteSentences(buffer: string, final: boolean): { readonly ready: readonly string[]; readonly consumed: number } {
     const scan = (final ? buffer : buffer
       .replace(unfinishedWeekday, (tail, month?: string) =>
         month === undefined || months.some((name) => name.startsWith(month) || name.toUpperCase().startsWith(month)) ? hidePeriods(tail) : tail)
@@ -589,20 +587,13 @@ module pure {
       .replace(bareClockTime, hideClauseBreaks)
     const ready: string[] = []
     let consumed = 0
-    for (const boundary of scan.matchAll(/[.!?](?=\s|$)\s*/g)) {
+    for (const boundary of scan.matchAll(/(?:[.!?](?=\s|$)|\r?\n[ \t]*\r?\n)\s*/g)) {
       if (!final && boundary[0] === "." && boundary.index + 1 === scan.length && /\d/.test(scan.charAt(boundary.index - 1))) break
-      ready.push(buffer.slice(consumed, boundary.index + 1).trim())
+      const punctuation = boundary[0].charAt(0) === "." || boundary[0].charAt(0) === "!" || boundary[0].charAt(0) === "?"
+      const end = punctuation ? boundary.index + 1 : boundary.index
+      const piece = buffer.slice(consumed, end).trim()
+      if (piece !== "") ready.push(piece)
       consumed = boundary.index + boundary[0].length
-    }
-    if (firstClause && !final && ready.length === 0) {
-      for (const boundary of scan.matchAll(/(?:[,;:\u2014](?=\s)|\n)\s*/g)) {
-        const phrase = buffer.slice(0, boundary.index + 1).trim()
-        if (phrase.length >= FIRST_CLAUSE_MIN_CHARS) {
-          ready.push(phrase)
-          consumed = boundary.index + boundary[0].length
-          break
-        }
-      }
     }
     if (final) {
       const tail = buffer.slice(consumed).trim()
@@ -728,15 +719,13 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
   const literal = screenCurrent !== undefined
   let shown = ""
   let said = 0
-  let spokenAny = false
   const say = (sentence: string) => {
     if (turn <= memory.clearedThrough || turn < memory.playbackTurn) return
-    spokenAny = true
     memory.enqueueSentence(turn, spokenForm(literal ? sentence : replyWords(sentence, true)), screenCurrent)
     Queue.offerUnsafe(queue, { type: "sentence", session, turn })
   }
   const sayFrom = (written: string, final: boolean) => {
-    const split = takeCompleteSentences(written.slice(said), final, !spokenAny)
+    const split = takeCompleteSentences(written.slice(said), final)
     said += split.consumed
     for (const sentence of split.ready) say(sentence)
   }
@@ -768,7 +757,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     if (provisional || proposing || turn <= memory.clearedThrough) return
     const clean = speakableText(replyBlocks(written, true).words, true)
     if (clean === "") return
-    if (!openingNotice.test(clean) && !advance(clean, false)) return
+    if (!(cued && openingNotice.test(clean)) && !advance(clean, false)) return
     // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": v119 45f6bed30 agent-adapter.ts:2253-2254 set the spoken text and the chat text in the same frame.
     memory.showSpoken(session, turn, written)
   }
@@ -788,11 +777,10 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     if (feedback !== undefined) Queue.offerUnsafe(queue, { type: "sentence", session, turn })
   }
   const cue = (text: string) => {
-    if (cued || toolRan || turn <= memory.clearedThrough || text.trim() === "" || text.length > ackLimit) return
+    if (cued || toolRan || turn <= memory.clearedThrough || text.trim() === "" || text.length > ackLimit || isGenericViewAcknowledgment(text)) return
     cued = true
     shown = ""
     said = 0
-    spokenAny = false
     announce(text, "acknowledgment")
   }
   const ran = (name: string) => {
@@ -813,7 +801,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     for (const { action } of actionResults) ran(action)
     if (filedRequests(actionResults).length > 0) proposing = true
     if (proposing || turn <= memory.clearedThrough) return
-    if (!openingNotice.test(fullText) || actionResults.length !== 1 || actionResults[0]?.action !== "VIEWS") {
+    if (!(cued && openingNotice.test(fullText) && actionResults.length === 1 && actionResults[0]?.action === "VIEWS")) {
       advance(speakableText(replyBlocks(fullText).words), true)
     }
     memory.showSpoken(session, turn, fullText)
@@ -821,7 +809,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
   const hooks = {
     onPreview: feed,
     onAcknowledgment: cue,
-    onNarration: (text: string) => { if (!replyReady && shown === "") announce(text, "progress") },
+    onNarration: (text: string) => { if (!replyReady && shown === "" && !isGenericViewAcknowledgment(text)) announce(text, "progress") },
     onReady: ready,
     onTool: ran,
   }
@@ -838,7 +826,6 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
       awaitingFiles = false
       shown = ""
       said = 0
-      spokenAny = false
       toolRan = false
     },
     get usedDirect() { return usedDirect },

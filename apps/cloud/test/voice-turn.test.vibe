@@ -235,14 +235,28 @@ module node {
   }
 
   async function cartesiaState(provider: RunningCartesiaVoiceProvider): Promise<{
-    readonly syntheses: ReadonlyArray<{ readonly endpoint: string; readonly contextId?: string; readonly transcript: string }>
+    readonly syntheses: ReadonlyArray<{
+      readonly endpoint: string
+      readonly contextId?: string
+      readonly transcript: string
+      readonly continue?: boolean
+      readonly flush?: boolean
+      readonly maxBufferDelayMs?: number
+    }>
     readonly transcriptions: ReadonlyArray<{ readonly endpoint: string; readonly transcript: string; readonly bytes: number }>
     readonly cancelledContexts: ReadonlyArray<string>
   }> {
     const response = await fetch(`${provider.origin}/__control/state`)
     const payload = (await response.json()) as {
       state: {
-        syntheses: ReadonlyArray<{ endpoint: string; contextId?: string; transcript: string }>
+        syntheses: ReadonlyArray<{
+          endpoint: string
+          contextId?: string
+          transcript: string
+          continue?: boolean
+          flush?: boolean
+          maxBufferDelayMs?: number
+        }>
         transcriptions: ReadonlyArray<{ endpoint: string; transcript: string; bytes: number }>
         cancelledContexts: ReadonlyArray<string>
       }
@@ -402,7 +416,7 @@ module node {
     return { client, collected }
   }
 
-  /** Verify route table invariants, clause splitter thresholds, and streaming `<think>` tag stripping. */
+  /** Verify route table invariants, sentence-aligned clause splitting, newline normalization, and streaming `<think>` tag stripping. */
   export function testRoutesAndClauseSplitter(): void {
     assert.deepStrictEqual(tableProblems(), [])
     assert.isAtMost(VOICE_LIMITS.sttFinalizeTimeoutMs, 1_000)
@@ -410,9 +424,12 @@ module node {
     assert.deepStrictEqual(strongFirst.push("It is noon."), ["It is noon."])
     const splitter = new ClauseSplitter()
     assert.deepStrictEqual(splitter.push("Short, "), [])
-    const clauses = splitter.push("but once this phrase passes twenty two characters, it flushes right away. Next sentence! ")
-    assert.isTrue(clauses.length >= 2)
-    assert.isTrue(clauses[0].length >= VOICE_LIMITS.firstClauseMinChars)
+    assert.deepStrictEqual(splitter.push("but once this phrase passes twenty two characters, "), [])
+    const clauses = splitter.push("it waits for the period. Next sentence! ")
+    assert.deepStrictEqual(clauses, [
+      "Short, but once this phrase passes twenty two characters, it waits for the period.",
+      "Next sentence!",
+    ])
     const abbrevSplitter = new ClauseSplitter()
     assert.deepStrictEqual(abbrevSplitter.push("Meet Dr. Smith at 9 a.m. on Oak Ave. for 1,000"), [])
     const abbrevClauses = abbrevSplitter.push(" meters. Then stop. ")
@@ -455,14 +472,20 @@ module node {
     const leadingNewlineSplitter = new ClauseSplitter()
     assert.deepStrictEqual(leadingNewlineSplitter.push("\n\nHello world. Next. "), ["Hello world.", "Next."])
 
+    const inlineNewlineSplitter = new ClauseSplitter()
+    assert.deepStrictEqual(inlineNewlineSplitter.push("First part\r\nsecond part\nof the same thought"), [])
+    assert.deepStrictEqual(inlineNewlineSplitter.push(". "), ["First part second part of the same thought."])
+
     const listSplitter = new ClauseSplitter()
-    assert.deepStrictEqual(listSplitter.push("1. Call Mom at noon. "), ["1. Call Mom at noon."])
+    assert.deepStrictEqual(listSplitter.push("1. Call Mom at noon.\n2. Buy milk. "), [
+      "1. Call Mom at noon.",
+      "2. Buy milk.",
+    ])
 
     const commaLessSplitter = new ClauseSplitter()
-    const fastOpening = commaLessSplitter.push("The weather in San Francisco tomorrow morning is bright and sunny")
-    assert.strictEqual(fastOpening.length, 1)
-    assert.isAtLeast(fastOpening[0].length, VOICE_LIMITS.firstClauseMinChars)
-    assert.isAtMost(fastOpening[0].length, VOICE_LIMITS.firstClauseMaxChars)
+    const longOpening = "The weather in San Francisco tomorrow morning is bright and sunny"
+    assert.deepStrictEqual(commaLessSplitter.push(longOpening), [])
+    assert.deepStrictEqual(commaLessSplitter.push(" with clear skies. "), [`${longOpening} with clear skies.`])
   }
 
   /** Verify Cloud Voice + Cloud LLM single-request NDJSON streaming and async usage reporting. */
@@ -523,10 +546,19 @@ module node {
       const state = await cartesiaState(cartesia)
       assert.strictEqual(state.transcriptions.length, 1)
       assert.strictEqual(state.transcriptions[0].endpoint, "/stt")
-      const wsContexts = new Set(state.syntheses.filter((s) => s.endpoint === "/tts/websocket").map((s) => s.contextId))
+      const wsSyntheses = state.syntheses.filter((s) => s.endpoint === "/tts/websocket")
+      const wsContexts = new Set(wsSyntheses.map((s) => s.contextId))
       assert.strictEqual(wsContexts.size, 1)
       assert.notStrictEqual([...wsContexts][0], "turn-cloud-1")
-      assert.isTrue(state.syntheses.length >= 2)
+      assert.strictEqual(wsSyntheses.length, 2)
+      assert.strictEqual(wsSyntheses[0].transcript, "You have a design review at ten, and a quick standup at two. ")
+      assert.strictEqual(wsSyntheses[0].continue, true)
+      assert.strictEqual(wsSyntheses[0].maxBufferDelayMs, undefined)
+      assert.strictEqual(wsSyntheses[0].flush, undefined)
+      assert.strictEqual(wsSyntheses[1].transcript, "Nothing else is booked.")
+      assert.strictEqual(wsSyntheses[1].continue, false)
+      assert.strictEqual(wsSyntheses[1].flush, undefined)
+      assert.isTrue(wsSyntheses.every((entry) => entry.flush !== true))
       assert.strictEqual(usages.length, 1)
       assert.strictEqual(usages[0].sttBytes, 3200)
       assert.isTrue(usages[0].costMicros > 0)
@@ -1769,6 +1801,338 @@ module node {
       await cartesia.stop()
     }
   }
+
+  function createSttCaptureRig(
+    profileText: string,
+    transport: ReturnType<typeof buildProfileAndEnv>["transport"],
+    createSocketPair: ReturnType<typeof makePairCollector>["createSocketPair"],
+    options: {
+      readonly userId: string
+      readonly organizationId: string
+      readonly remainingMicros: number
+      readonly onTtsSend?: (data: string | Uint8Array) => void
+      readonly reportUsage?: NonNullable<Parameters<typeof alphaCloudWorker>[1]>["reportUsage"]
+    },
+  ) {
+    const sttPair = createMemorySocketPair()
+    const sttBinary: Uint8Array[] = []
+    const countWaiters: Array<{ readonly target: number; readonly resolve: () => void }> = []
+    const waitForSttCount = (target: number): Promise<void> =>
+      sttBinary.length >= target
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => { countWaiters.push({ target, resolve }) })
+    let sttOpenCount = 0
+    let sttReadyResolve: (() => void) | undefined
+    const sttReady = new Promise<void>((resolve) => { sttReadyResolve = resolve })
+    sttPair.server.binaryType = "arraybuffer"
+    sttPair.server.addEventListener("message", (ev) => {
+      if (!(ev.data instanceof ArrayBuffer)) return
+      sttBinary.push(new Uint8Array(ev.data))
+      for (let idx = countWaiters.length - 1; idx >= 0; idx -= 1) {
+        if (sttBinary.length >= countWaiters[idx].target) countWaiters.splice(idx, 1)[0].resolve()
+      }
+    })
+    const worker = alphaCloudWorker(profileText, {
+      ...transport,
+      connectWebSocket: async (url, headers, signal) => {
+        if (url.includes("/stt/turns/websocket")) {
+          sttOpenCount += 1
+          sttReadyResolve?.()
+          return sttPair.client
+        }
+        const socket = await transport.connectWebSocket(url, headers, signal)
+        if (options.onTtsSend !== undefined) {
+          const origSend = socket.send.bind(socket)
+          const tap = options.onTtsSend
+          socket.send = (data: string | Uint8Array) => {
+            tap(data)
+            origSend(data)
+          }
+        }
+        return socket
+      },
+      verifyToken: async () => ({
+        userId: options.userId,
+        organizationId: options.organizationId,
+        funded: true,
+        remainingMicros: options.remainingMicros,
+      }),
+      ...(options.reportUsage === undefined ? {} : { reportUsage: options.reportUsage }),
+      createSocketPair,
+    })
+    return {
+      sttPair,
+      sttBinary,
+      sttReady,
+      waitForSttCount,
+      worker,
+      get sttOpenCount() { return sttOpenCount },
+    }
+  }
+
+  /** Verify full-duplex STT during active turns, no post-turn echo auto-commit, cancel with `discardAudio: false`, and continuous non-flushed Cartesia TTS framing. */
+  export async function testFullDuplexSttDuringActiveTurnAndContinuousTts(): Promise<void> {
+    const cartesia = await startCartesiaVoiceProvider()
+    const cerebras = await startCerebrasFixture([
+      "The weather in San Francisco tomorrow morning\nis bright and sunny. ",
+      "Enjoy your afternoon outside.",
+    ])
+    try {
+      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
+      const { pairs, createSocketPair } = makePairCollector()
+      const ttsFrames: Array<Record<string, unknown>> = []
+      const rig = createSttCaptureRig(profileText, transport, createSocketPair, {
+        userId: "usr-duplex",
+        organizationId: "org-duplex",
+        remainingMicros: 50_000,
+        onTtsSend: (data) => { if (typeof data === "string") ttsFrames.push(JSON.parse(data) as Record<string, unknown>) },
+      })
+      const { sttPair, sttBinary, sttReady, worker } = rig
+      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "duplex-token")
+
+      client.send(JSON.stringify({ t: "context", turnId: "duplex-1", messages: [{ role: "system", content: "Brief." }] }))
+      await sttReady
+      await Promise.resolve()
+
+      const pause = cerebras.pauseAfterFirstChunk()
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "How is the weather?" }))
+      await pause.firstChunkSent
+      await collected.waitFor(() => collected.binaryFrames.some((f) => f.turnId === "duplex-1"))
+
+      const beforeCount = sttBinary.length
+      client.send(makePcm16(640))
+      await rig.waitForSttCount(beforeCount + 1)
+      assert.strictEqual(sttBinary.length, beforeCount + 1)
+
+      client.send(JSON.stringify({ t: "context", turnId: "duplex-prearmed", messages: [{ role: "system", content: "Brief." }] }))
+      sttPair.server.send(JSON.stringify({ type: "turn.update", transcript: "bright and sunny" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_interim" && f.text === "bright and sunny"))
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "bright and sunny" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.text === "bright and sunny" && f.autoCommitted === undefined))
+      assert.strictEqual(cerebras.requests.length, 1)
+
+      pause.release()
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "duplex-1"))
+
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "afternoon outside" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.text === "afternoon outside"))
+
+      cerebras.setChunks(["First sentence after barge-in check. ", "Second sentence cancelled."])
+      const cancelPause = cerebras.pauseAfterFirstChunk()
+      client.send(JSON.stringify({ t: "context", turnId: "duplex-2", messages: [{ role: "system", content: "Brief." }] }))
+      await Promise.resolve()
+      assert.strictEqual(cerebras.requests.length, 1)
+
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Fresh next question." }))
+      await cancelPause.firstChunkSent
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.turnId === "duplex-2" && f.autoCommitted === true && f.text === "Fresh next question."))
+      assert.strictEqual(cerebras.requests.length, 2)
+
+      client.send(JSON.stringify({ t: "cancel", turnId: "duplex-2", discardAudio: false }))
+      await cancelPause.requestAborted
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "duplex-2"))
+      cancelPause.release()
+      assert.strictEqual(rig.sttOpenCount, 1)
+      assert.strictEqual(sttPair.client.readyState, 1)
+
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Wait what time is it?" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.text === "Wait what time is it?"))
+
+      const turn1Tts = ttsFrames.filter((frame) => frame.cancel !== true).slice(0, 2)
+      assert.strictEqual(turn1Tts.length, 2)
+      assert.isTrue(ttsFrames.every((frame) => frame.flush !== true && frame.max_buffer_delay_ms === undefined))
+      assert.strictEqual(turn1Tts[0].transcript, "The weather in San Francisco tomorrow morning is bright and sunny. ")
+      assert.strictEqual(turn1Tts[0].continue, true)
+      assert.strictEqual(turn1Tts[0].max_buffer_delay_ms, undefined)
+      assert.strictEqual(turn1Tts[1].transcript, "Enjoy your afternoon outside.")
+      assert.strictEqual(turn1Tts[1].continue, false)
+      const firstTranscript = typeof turn1Tts[0].transcript === "string" ? turn1Tts[0].transcript : ""
+      assert.isFalse(firstTranscript.includes("\n"))
+      assert.isTrue(ttsFrames.some((frame) => frame.cancel === true && typeof frame.context_id === "string"))
+
+      const state = await cartesiaState(cartesia)
+      const wsSyntheses = state.syntheses.filter((entry) => entry.endpoint === "/tts/websocket")
+      assert.isTrue(wsSyntheses.length >= 2)
+      assert.isTrue(wsSyntheses.every((entry) => entry.flush !== true && entry.maxBufferDelayMs === undefined))
+      assert.strictEqual(wsSyntheses[0].continue, true)
+      assert.strictEqual(wsSyntheses[1].continue, false)
+
+      client.close(1000, "done")
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+    }
+  }
+
+  /** Verify stale `cancel(turn1)` never disarms/rotates/aborts Turn 2 and short-word interrupts (`"Wait"`) never double-commit when `context` precedes `cancel`. */
+  export async function testStaleCancelTurnIsolationAndShortInterruptRace(): Promise<void> {
+    const cartesia = await startCartesiaVoiceProvider()
+    const cerebras = await startCerebrasFixture(["First reply completed cleanly."])
+    try {
+      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
+      const { pairs, createSocketPair } = makePairCollector()
+      const rig = createSttCaptureRig(profileText, transport, createSocketPair, {
+        userId: "usr-race",
+        organizationId: "org-race",
+        remainingMicros: 50_000,
+      })
+      const { sttPair, sttReady, waitForSttCount: waitForSttBinary, worker } = rig
+      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "race-token")
+
+      client.send(JSON.stringify({ t: "context", turnId: "race-1", messages: [{ role: "system", content: "Brief." }] }))
+      await sttReady
+      await Promise.resolve()
+
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Start turn one." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "race-1"))
+      assert.strictEqual(cerebras.requests.length, 1)
+
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Wait" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.text === "Wait" && f.autoCommitted === undefined))
+
+      cerebras.setChunks(["Short interrupt handled."])
+      client.send(JSON.stringify({ t: "context", turnId: "race-2-armed", messages: [{ role: "system", content: "Brief." }] }))
+      await Promise.resolve()
+      assert.strictEqual(cerebras.requests.length, 1)
+
+      client.send(JSON.stringify({ t: "cancel", turnId: "race-1", discardAudio: false }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "race-1"))
+      assert.strictEqual(cerebras.requests.length, 1)
+      assert.strictEqual(collected.jsonFrames.filter((f) => f.t === "stt_final" && f.text === "Wait").length, 1)
+      assert.strictEqual(rig.sttOpenCount, 1)
+
+      client.send(JSON.stringify({ t: "commit", turnId: "race-2", text: "Wait", messages: [{ role: "system", content: "Brief." }] }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "race-2"))
+      assert.strictEqual(cerebras.requests.length, 2)
+      assert.strictEqual(collected.jsonFrames.filter((f) => f.t === "stt_final" && f.text === "Wait").length, 1)
+      assert.strictEqual(rig.sttOpenCount, 1)
+
+      client.send(JSON.stringify({ t: "context", turnId: "race-3", messages: [{ role: "system", content: "Brief." }] }))
+      client.send(makePcm16(640))
+      await waitForSttBinary(1)
+
+      client.send(JSON.stringify({ t: "cancel", turnId: "race-2", discardAudio: true }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "race-2"))
+      assert.strictEqual(rig.sttOpenCount, 1)
+      assert.strictEqual(sttPair.client.readyState, 1)
+
+      cerebras.setChunks(["Turn three first half. ", "Turn three second half."])
+      const turn3Pause = cerebras.pauseAfterFirstChunk()
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Still armed for turn three." }))
+      await turn3Pause.firstChunkSent
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.turnId === "race-3" && f.autoCommitted === true))
+      assert.strictEqual(cerebras.requests.length, 3)
+
+      client.send(JSON.stringify({ t: "cancel", turnId: "race-2", discardAudio: true }))
+      await collected.waitFor(() => collected.jsonFrames.filter((f) => f.t === "cancelled" && f.turnId === "race-2").length === 2)
+      turn3Pause.release()
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "race-3"))
+      assert.isFalse(collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "race-3"))
+
+      cerebras.setChunks(["Turn four first half. ", "Turn four second half."])
+      const turn4Pause = cerebras.pauseAfterFirstChunk()
+      client.send(JSON.stringify({ t: "context", turnId: "race-4", messages: [{ role: "system", content: "Brief." }] }))
+      await Promise.resolve()
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Start turn four." }))
+      await turn4Pause.firstChunkSent
+
+      sttPair.server.send(JSON.stringify({ type: "turn.update", transcript: "Wait what" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_interim" && f.text === "Wait what"))
+      client.send(JSON.stringify({ t: "context", turnId: "race-5", messages: [{ role: "system", content: "Brief." }] }))
+      client.send(JSON.stringify({ t: "cancel", turnId: "race-4", discardAudio: false }))
+      await turn4Pause.requestAborted
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "race-4"))
+      turn4Pause.release()
+
+      cerebras.setChunks(["Multi-word barge-in answered."])
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Wait what time is it?" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "stt_final" && f.turnId === "race-5" && f.autoCommitted === true && f.text === "Wait what time is it?"))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "race-5"))
+      assert.strictEqual(cerebras.requests.length, 5)
+      assert.strictEqual(rig.sttOpenCount, 1)
+
+      client.close(1000, "done")
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+    }
+  }
+
+  /** Verify continuous full-duplex uplink across active turns and drain does not falsely trip per-turn `maxSttBufferBytes` while `maxSessionSttBytes` still disconnects oversize sessions. */
+  export async function testContinuousFullDuplexUplinkPerTurnAndSessionCaps(): Promise<void> {
+    const cartesia = await startCartesiaVoiceProvider()
+    const cerebras = await startCerebrasFixture(["Long spoken reply part one. ", "Long spoken reply part two."])
+    try {
+      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
+      const { pairs, createSocketPair } = makePairCollector()
+      const recordedUsages: VoiceTurnUsage[] = []
+      let usageWaitResolve: (() => void) | undefined
+      const turn2UsageRecorded = new Promise<void>((resolve) => {
+        usageWaitResolve = resolve
+      })
+      const rig = createSttCaptureRig(profileText, transport, createSocketPair, {
+        userId: "usr-cap",
+        organizationId: "org-cap",
+        remainingMicros: 50_000_000,
+        reportUsage: async (usage) => {
+          recordedUsages.push(usage)
+          if (usage.turnId === "cap-2") usageWaitResolve?.()
+        },
+      })
+      const { sttPair, sttReady, waitForSttCount, worker } = rig
+      const { client, collected } = await openWsTestClient(worker, env, allowedOrigin, pairs, "cap-token")
+      const closed = new Promise<void>((resolve) => {
+        client.addEventListener("close", () => {
+          resolve()
+        })
+      })
+
+      client.send(JSON.stringify({ t: "context", turnId: "cap-1", messages: [{ role: "system", content: "Brief." }] }))
+      await sttReady
+      await Promise.resolve()
+
+      const chunk = makePcm16(65_536)
+      const pause = cerebras.pauseAfterFirstChunk()
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Tell me a long story." }))
+      await pause.firstChunkSent
+
+      for (let i = 0; i < 24; i += 1) client.send(chunk)
+      await waitForSttCount(24)
+
+      pause.release()
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "cap-1"))
+
+      for (let i = 0; i < 16; i += 1) client.send(chunk)
+      await waitForSttCount(40)
+      assert.isFalse(collected.jsonFrames.some((f) => f.t === "error" && f.code === "audio_too_large"))
+      assert.strictEqual(client.readyState, 1)
+
+      cerebras.setChunks(["Second reply succeeded after full-duplex drain."])
+      client.send(JSON.stringify({ t: "context", turnId: "cap-2", messages: [{ role: "system", content: "Brief." }] }))
+      await Promise.resolve()
+
+      for (let i = 0; i < 16; i += 1) client.send(chunk)
+      await waitForSttCount(56)
+      sttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Next question after long reply." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "cap-2"))
+      await turn2UsageRecorded
+      assert.isFalse(collected.jsonFrames.some((f) => f.t === "error" && f.code === "audio_too_large"))
+
+      const turn2Usage = recordedUsages.find((u) => u.turnId === "cap-2")
+      assert.isDefined(turn2Usage)
+      assert.strictEqual(turn2Usage?.sttBytes, 16 * 65_536)
+      const totalMeteredBytes = recordedUsages.reduce((sum, entry) => sum + entry.sttBytes, 0)
+      assert.strictEqual(totalMeteredBytes, 56 * 65_536)
+
+      for (let i = 0; i < 201 && client.readyState === 1; i += 1) client.send(chunk)
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "error" && f.code === "audio_too_large"))
+      await closed
+      assert.strictEqual(client.readyState, 3)
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+    }
+  }
 }
 
 import {
@@ -1776,7 +2140,9 @@ import {
   testBareThinkDedupAndDirectSpeak,
   testCartesiaProtocolThinkStripAndWsFunding,
   testCloudVoiceAndLlmTurn,
+  testContinuousFullDuplexUplinkPerTurnAndSessionCaps,
   testEmptyAudioTranscriptSkipsLlmWithSystemMessages,
+  testFullDuplexSttDuringActiveTurnAndContinuousTts,
   testFullDuplexWsAndBargeIn,
   testLocalVoiceAndTtsFallback,
   testMultipartBinaryTurnUpload,
@@ -1784,6 +2150,7 @@ import {
   testRealBillingPrincipalAnd503Retry,
   testRoutesAndClauseSplitter,
   testSpeculativeEagerEndAndAutoCommitDedup,
+  testStaleCancelTurnIsolationAndShortInterruptRace,
   testSttSocketDetachAndIdleTtsRecycleFallback,
   testSttWsErrorBackoffAndBatchFallback,
   testSwrLimitsOnlyAndWsDepletionRecovery,
@@ -1805,4 +2172,7 @@ describe("Alpha Cloud unified streaming voice pipeline", () => {
   it.live("short-circuits empty STT transcripts and system-only payloads without calling the LLM", () => Effect.tryPromise(() => testEmptyAudioTranscriptSkipsLlmWithSystemMessages()))
   it.live("handles Cartesia STT WS error frames without reconnect storm and falls back to batch HTTP STT on commit", () => Effect.tryPromise(() => testSttWsErrorBackoffAndBatchFallback()))
   it.live("strips bare </think> tags, speaks direct cues over warm TTS, and deduplicates fast auto-commit races", () => Effect.tryPromise(() => testBareThinkDedupAndDirectSpeak()))
+  it.live("forwards full-duplex STT during active turns without echo auto-commit and sends continuous non-flushed Cartesia TTS frames", () => Effect.tryPromise(() => testFullDuplexSttDuringActiveTurnAndContinuousTts()))
+  it.live("isolates stale cancel frames from later turns and avoids double-commit on short-word interrupts when context precedes cancel", () => Effect.tryPromise(() => testStaleCancelTurnIsolationAndShortInterruptRace()))
+  it.live("keeps continuous full-duplex uplink below per-turn STT cap across active turns and drain while enforcing maxSessionSttBytes", () => Effect.tryPromise(() => testContinuousFullDuplexUplinkPerTurnAndSessionCaps()))
 })

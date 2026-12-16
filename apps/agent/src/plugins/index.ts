@@ -8,7 +8,7 @@ import {
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS, type AlphaAppGuideSection, type AlphaPlannerProfile,
   registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
 } from "./app-guide.ts";
-import { DestructiveActionGate } from "./ask-first.ts";
+import { DestructiveActionGate, wrapViewsNaturalReply } from "./ask-first.ts";
 import { guardCalendarAvailabilitySurface } from "./calendar-availability.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
 import { type ContactsBackend, contactsActions, selectContactsBackend } from "./contacts.ts";
@@ -251,6 +251,7 @@ export function createAlphaAppsPlugin(options: {
       guardSlackHistory(runtime);
       guardFilesPlaces(runtime);
       guardSettingsViews(runtime);
+      wrapViewsNaturalReply(runtime);
       guardPhoneDialFallback(runtime);
       guardCalendarAvailabilitySurface(runtime);
       ensureRecentActionTracking(runtime);
@@ -483,7 +484,7 @@ export { guardPhoneDialFallback } from "./phone-dial.ts";
 export { guardCalendarAvailabilitySurface, isCalendarAvailabilitySurfaceUnverified } from "./calendar-availability.ts";
 
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
-export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";
+export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst, wrapViewsNaturalReply } from "./ask-first.ts";
 
 /** @public Wraps the bundled workflow plugin so `occurrencesOn()` works when Node disables Temporal. */
 export { withWorkflowScheduleCompat } from "./workflow-schedule.ts";

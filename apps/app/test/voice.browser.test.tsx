@@ -8,6 +8,7 @@ import * as Voice from "../gen/app__voice.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { pageSpeechRelay } from "../src/platform/pageSpeech.ts";
 import {
+  AEC_WARMUP_FRAMES,
   BARGE_IN_PREROLL_BYTES,
   PcmRingBuffer,
   SpeechOnsetVad,
@@ -246,4 +247,52 @@ it("Chromium pageSpeechRelay streams binary PCM16 into live AudioContext, emits 
     Object.defineProperty(globalThis, "fetch", { configurable: true, value: originalFetch });
     Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: originalMediaDevices });
   }
+});
+
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+it("Chromium SpeechOnsetVad enforces playback-onset AEC warmup, rejects steady playback echo without ratcheting ambient noise floor, and resets cleanly across turns", () => {
+  const vad = new SpeechOnsetVad({ requiredFrames: 4 });
+  const onsetLeakage = pcm16Frame(0.12, 320);
+  for (let i = 0; i < AEC_WARMUP_FRAMES; i += 1) {
+    expect(vad.observePcm16(onsetLeakage, true, true)).toBe(false);
+  }
+
+  const steadyEcho = pcm16Frame(0.02, 320);
+  for (let i = 0; i < 60; i += 1) {
+    expect(vad.observePcm16(steadyEcho, true, true)).toBe(false);
+  }
+
+  const conversationalSpeech = pcm16Frame(0.08, 440);
+  let turn1TriggeredAt = -1;
+  for (let i = 0; i < 4; i += 1) {
+    if (vad.observePcm16(conversationalSpeech, true, true)) {
+      turn1TriggeredAt = i;
+      break;
+    }
+  }
+  expect(turn1TriggeredAt).toBe(3);
+
+  vad.reset();
+  let thinkingTriggeredAt = -1;
+  for (let i = 0; i < 4; i += 1) {
+    if (vad.observePcm16(pcm16Frame(0.05, 440), true, false)) {
+      thinkingTriggeredAt = i;
+      break;
+    }
+  }
+  expect(thinkingTriggeredAt).toBe(3);
+
+  vad.reset();
+  for (let i = 0; i < AEC_WARMUP_FRAMES; i += 1) {
+    expect(vad.observePcm16(onsetLeakage, true, true)).toBe(false);
+  }
+  const softerSpeech = pcm16Frame(0.05, 440);
+  let turn2TriggeredAt = -1;
+  for (let i = 0; i < 4; i += 1) {
+    if (vad.observePcm16(softerSpeech, true, true)) {
+      turn2TriggeredAt = i;
+      break;
+    }
+  }
+  expect(turn2TriggeredAt).toBe(3);
 });

@@ -1575,6 +1575,27 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     });
   });
 
+  // spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/voice/index.md, "Story: Hold a spoken conversation"
+  it.each([
+    { ack: "I'll check the view.", answer: "Sure, opening your notes." },
+    { ack: "I’ll check the view.", answer: "Opening Notes." },
+  ] as const)("never speaks generic '$ack' view boilerplate and speaks the final reply cleanly", async ({ ack, answer }) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const runtime = await startListening(world);
+    await until(runtime, Conversation, (s) => s.observing && !s.context.sensitive && s.context.showing.tag === "Home");
+    world.ask.nextActions = preparedFor("notes");
+    world.ask.nextReplyChunks = [answer];
+    world.ask.nextReplyProvisional = true;
+    world.ask.nextReplySettled = true;
+    world.ask.acknowledgeWithReady = ack;
+    speakUtterance(world, "And the, can you open the notes, please?");
+    await until(runtime, Voice.Machine, (s) => listening(s) && s.sent === 1 && s.claim === 0);
+    const heard = world.voice.played.map(({ text }) => text);
+    expect(heard).not.toContain(ack);
+    expect(heard).toEqual([answer]);
+    expect((await getShell(runtime)).trail).toEqual(["Notes"]);
+  });
+
   // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
   it("keeps voice and mic open across agent navigation to an app, to Home, and to Home again without minimizing Ask Alpha, and across the owner's own switch of apps and Home", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
@@ -2825,8 +2846,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
     expect(world.ask.said).toEqual(["Why is the sky blue?"]);
     expect(world.voice.spoken).toEqual([
-      { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
-      { text: "and shorter blue waves reach our eyes at three P M.", append: true, replace: false, channel: "local" },
+      { text: "Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes at three P M.", append: false, replace: true, channel: "local" },
     ]);
     await endVoiceConversation(alpha, area);
   });

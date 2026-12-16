@@ -1216,6 +1216,15 @@ function beginCloudUtterance(owner: CloudSpeechOwner, config: CloudWordsConfig):
   if (!owner.nearAlpha) tellCloudSpeech(owner, config)
 }
 
+function resetCloudUtteranceOnBargeIn(owner: CloudSpeechOwner): void {
+  owner.gap?.reset()
+  owner.startedAt = undefined
+  owner.nearAlpha = false
+  owner.duringAlpha = false
+  owner.told = false
+  owner.claimed = false
+}
+
 function tellCloudWords(owner: CloudSpeechOwner, config: CloudWordsConfig, text: string, partial: boolean): Heard {
   const overAlpha = owner.nearAlpha || config.reference.near(nowMs())
   const duringAlpha = owner.duringAlpha || config.reference.speaking
@@ -2165,7 +2174,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   const { subscribers: eventSubscribers, publish } = createVoiceEventHub()
   const relay = base === undefined ? undefined : pageSpeechRelay(base, {
     onBargeIn: () => {
-      cloudSpeech?.gap?.reset()
+      if (cloudSpeech !== undefined) resetCloudUtteranceOnBargeIn(cloudSpeech)
       if (activeSession !== 0) publish({ kind: "bargeIn", session: activeSession, heard: "VoiceDetected" })
     },
   })

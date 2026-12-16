@@ -49,6 +49,9 @@ export interface RecordedSynthesis {
   readonly transcript: string;
   readonly format: string;
   readonly contextId?: string;
+  readonly continue?: boolean;
+  readonly flush?: boolean;
+  readonly maxBufferDelayMs?: number;
 }
 
 /** Recorded transcription request held in the Cartesia emulator state. */
@@ -313,6 +316,9 @@ function handleTtsWsMessage(
     return;
   }
   const { transcript, modelId, voiceId, container, sampleRate } = parseTtsPayload(message);
+  const wsContinue = asBoolean(message.continue);
+  const wsFlush = asBoolean(message.flush);
+  const wsMaxBufferDelayMs = asNumber(message.max_buffer_delay_ms);
   if (transcript.trim().length > 0) {
     const rate = clampSampleRate(sampleRate, 16_000);
     state.syntheses.push({
@@ -323,6 +329,9 @@ function handleTtsWsMessage(
       transcript,
       format: container === "raw" ? "pcm_s16le" : container,
       contextId,
+      ...(wsContinue === undefined ? {} : { continue: wsContinue }),
+      ...(wsFlush === undefined ? {} : { flush: wsFlush }),
+      ...(wsMaxBufferDelayMs === undefined ? {} : { maxBufferDelayMs: wsMaxBufferDelayMs }),
     });
     ctx.save();
     const pcm = pcm16Tone({ frequencyHz: 440, durationMs: 120, sampleRate: rate });

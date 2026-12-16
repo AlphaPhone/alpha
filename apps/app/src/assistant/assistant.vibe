@@ -80,7 +80,7 @@ import { agentWarmUp } from "./warm-up.vibe"
 import { checkedPermission, refresh } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
-import { Views, appCommand, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
+import { Views, appCommand, carried, carriedAloud, delivery, handoffs, isGenericViewAcknowledgment, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
@@ -1187,7 +1187,7 @@ function replyStreamHooks(
   return {
     onPreview: preview,
     onAcknowledgment: (said: string) => {
-      if (board.draftSeat !== seat) return
+      if (board.draftSeat !== seat || isGenericViewAcknowledgment(said)) return
       show({ type: "acknowledge", turn: ticket, units: said.length }, (sent) => {
         if (!sent) return
         announced = said

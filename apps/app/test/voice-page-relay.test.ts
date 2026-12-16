@@ -4,7 +4,7 @@ import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { PcmFrameAssembler, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
-import { browserVoiceBridge, classifyVoiceFault, phoneVoiceBridge, type VoiceEvent, VoiceBridge } from "../src/platform/voice.vibe";
+import { browserVoiceBridge, classifyVoiceFault, phoneVoiceBridge, type VoiceEvent, type VoicePreview, VoiceBridge } from "../src/platform/voice.vibe";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -17,7 +17,7 @@ class RelaySocket extends EventTarget {
   static holdReady = false;
   static holdUnified = false;
   static failUnifiedCold = false;
-  readonly sentFrames: Array<{ readonly t?: string; readonly id?: string; readonly turnId?: string; readonly text?: string }> = [];
+  readonly sentFrames: Array<{ readonly t?: string; readonly id?: string; readonly turnId?: string; readonly text?: string; readonly discardAudio?: boolean }> = [];
   readonly sentBinary: Uint8Array[] = [];
   readonly wireLog: Array<string> = [];
   readyState = RelaySocket.CONNECTING;
@@ -257,9 +257,9 @@ async function pageBridge() {
   return {
     events: () => events,
     sent: () => events.flatMap((event) => event.kind === "speechEnd" ? [event.text] : []),
-    openMic: (session: number) => {
+    openMic: (session: number, preview?: VoicePreview) => {
       sessionToStop = session;
-      return run(bridge.openMic(session, true));
+      return run(bridge.openMic(session, true, preview));
     },
     shut: (session: number) => run(bridge.shut(session)),
     closeMic: (session: number, keep: boolean, immediate?: boolean) => run(bridge.closeMic(session, keep, immediate)),

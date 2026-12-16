@@ -134,7 +134,7 @@ export class TurnGap {
     this.finish(text);
   }
 
-  /** Clear any held words and speech-in-progress without retiring the gap so subsequent turns on an open duplex mic still fire. @throws {never} */
+  /** Clear any held words, pending gap timer, and closing flags without retiring the gap so subsequent turns on an open duplex mic still fire. @throws {never} */
   reset(): void {
     this.#stopTimer();
     this.#held = "";

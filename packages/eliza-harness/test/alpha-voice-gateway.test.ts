@@ -304,7 +304,12 @@ function attachWsFrameCollector(ws: WebSocket) {
       }
       return;
     }
-    if (ev.data instanceof ArrayBuffer) binaries.push(new Uint8Array(ev.data));
+    if (ev.data instanceof ArrayBuffer) {
+      binaries.push(new Uint8Array(ev.data));
+      for (let i = waiters.length - 1; i >= 0; i -= 1) {
+        if (waiters[i].check()) waiters.splice(i, 1)[0].done();
+      }
+    }
   });
   return { frames, binaries, waitFrame };
 }
@@ -778,6 +783,321 @@ describe("startAlphaVoiceGateway", () => {
       await session.close();
       await cerebras.stop();
       await upstream.stop();
+    }
+  });
+
+async function openDuplexGatewayRig(chunks: readonly string[]) {
+  const upstream = await startMockUpstream();
+  const cerebras = await startMockCerebras([...chunks]);
+  const owners = new Map([["owner@alpha.test", { token: "dev-owner-token", accountId: "acc-1", organizationId: "org-1" }]]);
+  let sttServerWs: ReturnType<typeof acceptWebSocket> | undefined;
+  let sttOpenCount = 0;
+  let sttBinaryBytes = 0;
+  const sttBinary: Buffer[] = [];
+  const ttsPayloads: Array<Record<string, unknown>> = [];
+  let sttConnectedResolve: (() => void) | undefined;
+  const sttConnected = new Promise<void>((resolve) => { sttConnectedResolve = resolve; });
+  const sttAudioWaiters: Array<{ readonly target: number; readonly bytes: boolean; readonly resolve: () => void }> = [];
+  const waitForSttBinary = (target: number): Promise<void> =>
+    sttBinary.length >= target
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => { sttAudioWaiters.push({ target, bytes: false, resolve }); });
+  const waitForSttBytes = (target: number): Promise<void> =>
+    sttBinaryBytes >= target
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => { sttAudioWaiters.push({ target, bytes: true, resolve }); });
+  const fakeSpeech = http.createServer((_req, res) => res.writeHead(404).end());
+  const speechConns = trackConnections(fakeSpeech);
+  fakeSpeech.on("upgrade", (req, sock, head) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/stt/turns/websocket") {
+      sttOpenCount += 1;
+      sttServerWs = acceptWebSocket(req, sock, {
+        head,
+        onBinary: (data) => {
+          sttBinary.push(data);
+          sttBinaryBytes += data.byteLength;
+          for (let i = sttAudioWaiters.length - 1; i >= 0; i -= 1) {
+            const waiter = sttAudioWaiters[i];
+            if ((waiter.bytes ? sttBinaryBytes : sttBinary.length) >= waiter.target) {
+              sttAudioWaiters.splice(i, 1)[0].resolve();
+            }
+          }
+        },
+      });
+      sttConnectedResolve?.();
+      sttServerWs.sendText(JSON.stringify({ type: "connected" }));
+      return;
+    }
+    const ttsWs = acceptWebSocket(req, sock, {
+      head,
+      onText: (raw) => {
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        ttsPayloads.push(msg);
+        const contextId = msg.context_id;
+        if (msg.cancel === true) {
+          ttsWs.sendText(JSON.stringify({ type: "done", context_id: contextId }));
+          return;
+        }
+        if (typeof msg.transcript === "string" && msg.transcript.trim().length > 0) {
+          ttsWs.sendText(JSON.stringify({ type: "chunk", context_id: contextId, data: Buffer.alloc(160, 2).toString("base64") }));
+        }
+        if (msg.continue === false) ttsWs.sendText(JSON.stringify({ type: "done", context_id: contextId }));
+      },
+    });
+  });
+  await new Promise<void>((ready) => fakeSpeech.listen(0, "127.0.0.1", ready));
+  const speechPort = (fakeSpeech.address() as AddressInfo).port;
+  const gw = await startAlphaVoiceGateway({
+    upstream: upstream.url,
+    inferenceBaseUrl: cerebras.baseUrl,
+    inferenceApiKey: "csk-local",
+    model: "qwen-3.8-27b",
+    speech: {
+      baseUrl: `http://127.0.0.1:${speechPort}`,
+      realtimeUrl: `ws://127.0.0.1:${speechPort}`,
+      apiKey: "test-key",
+      defaultVoiceId: DEFAULT_CARTESIA_VOICE_ID,
+      voiceIds: [DEFAULT_CARTESIA_VOICE_ID],
+      ttsModelId: "sonic-3.6",
+      sttLanguage: "en",
+    },
+    owners,
+  });
+  const ws = await openWs(`${gw.origin.replace(/^http/, "ws")}${ALPHA_VOICE_STREAM_PATH}`, {
+    Authorization: "Bearer dev-owner-token",
+  });
+  const { frames, binaries: binaryFrames, waitFrame } = attachWsFrameCollector(ws);
+  ws.send(JSON.stringify({ t: "hello", sampleRate: 16000, inputSampleRate: 16000 }));
+  await withTimeout("ready", waitFrame(() => frames.some((f) => f.t === "ready")));
+  return {
+    cerebras,
+    ws,
+    frames,
+    binaryFrames,
+    waitFrame,
+    sttBinary,
+    ttsPayloads,
+    sttConnected,
+    waitForSttBinary,
+    waitForSttBytes,
+    get sttServerWs() { return sttServerWs; },
+    get sttOpenCount() { return sttOpenCount; },
+    stop: async () => {
+      await gw.stop();
+      await shutdownServer(fakeSpeech, speechConns);
+      await cerebras.stop();
+      await upstream.stop();
+    },
+  };
+}
+
+  it("streams continuous non-flushed Cartesia TTS without mid-sentence chops and forwards full-duplex STT during active turns", async () => {
+    const rig = await openDuplexGatewayRig([
+      "The weather in San Francisco tomorrow morning\nis bright and sunny. ",
+      "Enjoy your afternoon outside.",
+    ]);
+    const { cerebras, ws, frames, binaryFrames, waitFrame, sttBinary, ttsPayloads, sttConnected, waitForSttBinary } = rig;
+    try {
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-duplex-1", messages: [{ role: "system", content: "Brief." }] }));
+      await withTimeout("sttConnected", sttConnected);
+
+      const held = cerebras.holdFirstChunk();
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Tell me the weather." }));
+      await withTimeout("held.firstChunk", held.firstChunk);
+      await withTimeout("firstAudio", waitFrame(() => binaryFrames.length > 0));
+
+      const beforeBinary = sttBinary.length;
+      ws.send(new Uint8Array(640));
+      await withTimeout("uplinkForwarded", waitForSttBinary(beforeBinary + 1));
+      assert.strictEqual(sttBinary.length, beforeBinary + 1);
+
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-prearmed", messages: [{ role: "system", content: "Brief." }] }));
+      ws.send(new Uint8Array(640));
+      await withTimeout("prearmSynced", waitForSttBinary(beforeBinary + 2));
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.update", transcript: "bright and sunny" }));
+      await withTimeout("sttInterim", waitFrame(() => frames.some((f) => f.t === "stt_interim" && f.text === "bright and sunny")));
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "bright and sunny" }));
+      await withTimeout("sttFinal", waitFrame(() => frames.some((f) => f.t === "stt_final" && f.text === "bright and sunny" && f.autoCommitted === undefined)));
+      assert.strictEqual(cerebras.requests.length, 1);
+
+      cerebras.release();
+      await withTimeout("turnDone", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-duplex-1")));
+
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "afternoon outside" }));
+      await withTimeout("drainEcho", waitFrame(() => frames.some((f) => f.t === "stt_final" && f.text === "afternoon outside")));
+
+      cerebras.setChunks(["Barge-in test reply. ", "Second sentence cancelled."]);
+      const cancelHold = cerebras.holdFirstChunk();
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-duplex-2", messages: [{ role: "system", content: "Brief." }] }));
+      ws.send(new Uint8Array(640));
+      await withTimeout("contextSynced", waitForSttBinary(beforeBinary + 3));
+      assert.strictEqual(cerebras.requests.length, 1);
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Fresh next question." }));
+      await withTimeout("cancelHold.firstChunk", cancelHold.firstChunk);
+      await withTimeout("turn2Auto", waitFrame(() => frames.some((f) => f.t === "stt_final" && f.turnId === "gw-duplex-2" && f.autoCommitted === true && f.text === "Fresh next question.")));
+      assert.strictEqual(cerebras.requests.length, 2);
+
+      ws.send(JSON.stringify({ t: "cancel", turnId: "gw-duplex-2", discardAudio: false }));
+      await withTimeout("cancelled", Promise.all([
+        cancelHold.requestAborted,
+        waitFrame(() => frames.some((f) => f.t === "cancelled" && f.turnId === "gw-duplex-2")),
+      ]));
+      cerebras.release();
+      assert.strictEqual(rig.sttOpenCount, 1);
+      assert.isTrue(rig.sttServerWs?.isOpen === true);
+
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Wait what time is it?" }));
+      await withTimeout("preservedUtterance", waitFrame(() => frames.some((f) => f.t === "stt_final" && f.text === "Wait what time is it?")));
+
+      const turn1Tts = ttsPayloads.filter((payload) => payload.cancel !== true).slice(0, 2);
+      assert.strictEqual(turn1Tts.length, 2);
+      assert.isTrue(ttsPayloads.every((payload) => payload.flush !== true && payload.max_buffer_delay_ms === undefined));
+      assert.strictEqual(turn1Tts[0].transcript, "The weather in San Francisco tomorrow morning is bright and sunny. ");
+      assert.strictEqual(turn1Tts[0].continue, true);
+      assert.strictEqual(turn1Tts[0].max_buffer_delay_ms, undefined);
+      assert.strictEqual(turn1Tts[1].transcript, "Enjoy your afternoon outside.");
+      assert.strictEqual(turn1Tts[1].continue, false);
+      const firstTranscript = typeof turn1Tts[0].transcript === "string" ? turn1Tts[0].transcript : "";
+      assert.isFalse(firstTranscript.includes("\n"));
+      assert.isTrue(ttsPayloads.some((payload) => payload.cancel === true && typeof payload.context_id === "string"));
+
+      ws.close(1000, "done");
+    } finally {
+      await rig.stop();
+    }
+  });
+
+  it("isolates stale cancel frames from later turns and avoids double-commit on short-word interrupts when context precedes cancel", async () => {
+    const rig = await openDuplexGatewayRig(["First reply completed cleanly."]);
+    const { cerebras, ws, frames, waitFrame, sttConnected, waitForSttBinary } = rig;
+    try {
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-race-1", messages: [{ role: "system", content: "Brief." }] }));
+      await withTimeout("sttConnected", sttConnected);
+
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Start turn one." }));
+      await withTimeout("turn1Done", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-race-1")));
+      assert.strictEqual(cerebras.requests.length, 1);
+
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Wait" }));
+      await withTimeout("shortInterrupt", waitFrame(() => frames.some((f) => f.t === "stt_final" && f.text === "Wait" && f.autoCommitted === undefined)));
+
+      cerebras.setChunks(["Short interrupt handled."]);
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-race-2-armed", messages: [{ role: "system", content: "Brief." }] }));
+      ws.send(new Uint8Array(640));
+      await withTimeout("context2Synced", waitForSttBinary(1));
+      assert.strictEqual(cerebras.requests.length, 1);
+
+      ws.send(JSON.stringify({ t: "cancel", turnId: "gw-race-1", discardAudio: false }));
+      await withTimeout("cancel1", waitFrame(() => frames.some((f) => f.t === "cancelled" && f.turnId === "gw-race-1")));
+      assert.strictEqual(cerebras.requests.length, 1);
+      assert.strictEqual(frames.filter((f) => f.t === "stt_final" && f.text === "Wait").length, 1);
+      assert.strictEqual(rig.sttOpenCount, 1);
+
+      ws.send(JSON.stringify({ t: "commit", turnId: "gw-race-2", text: "Wait", messages: [{ role: "system", content: "Brief." }] }));
+      await withTimeout("turn2Done", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-race-2")));
+      assert.strictEqual(cerebras.requests.length, 2);
+      assert.strictEqual(frames.filter((f) => f.t === "stt_final" && f.text === "Wait").length, 1);
+      assert.strictEqual(rig.sttOpenCount, 1);
+
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-race-3", messages: [{ role: "system", content: "Brief." }] }));
+      ws.send(new Uint8Array(640));
+      await withTimeout("turn3Audio", waitForSttBinary(2));
+
+      ws.send(JSON.stringify({ t: "cancel", turnId: "gw-race-2", discardAudio: true }));
+      await withTimeout("staleCancel2", waitFrame(() => frames.some((f) => f.t === "cancelled" && f.turnId === "gw-race-2")));
+      assert.strictEqual(rig.sttOpenCount, 1);
+      assert.isTrue(rig.sttServerWs?.isOpen === true);
+
+      cerebras.setChunks(["Turn three first half. ", "Turn three second half."]);
+      const turn3Hold = cerebras.holdFirstChunk();
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Still armed for turn three." }));
+      await withTimeout("turn3FirstChunk", turn3Hold.firstChunk);
+      await withTimeout("turn3Auto", waitFrame(() => frames.some((f) => f.t === "stt_final" && f.turnId === "gw-race-3" && f.autoCommitted === true)));
+      assert.strictEqual(cerebras.requests.length, 3);
+
+      ws.send(JSON.stringify({ t: "cancel", turnId: "gw-race-2", discardAudio: true }));
+      await withTimeout("staleCancel2WhileActive", waitFrame(() => frames.filter((f) => f.t === "cancelled" && f.turnId === "gw-race-2").length === 2));
+      cerebras.release();
+      await withTimeout("turn3Done", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-race-3")));
+      assert.isFalse(frames.some((f) => f.t === "cancelled" && f.turnId === "gw-race-3"));
+
+      cerebras.setChunks(["Turn four first half. ", "Turn four second half."]);
+      const turn4Hold = cerebras.holdFirstChunk();
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-race-4", messages: [{ role: "system", content: "Brief." }] }));
+      ws.send(new Uint8Array(640));
+      await withTimeout("turn4Audio", waitForSttBinary(3));
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Start turn four." }));
+      await withTimeout("turn4FirstChunk", turn4Hold.firstChunk);
+
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.update", transcript: "Wait what" }));
+      await withTimeout("turn4Interim", waitFrame(() => frames.some((f) => f.t === "stt_interim" && f.text === "Wait what")));
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-race-5", messages: [{ role: "system", content: "Brief." }] }));
+      ws.send(JSON.stringify({ t: "cancel", turnId: "gw-race-4", discardAudio: false }));
+      await withTimeout("turn4Aborted", Promise.all([
+        turn4Hold.requestAborted,
+        waitFrame(() => frames.some((f) => f.t === "cancelled" && f.turnId === "gw-race-4")),
+      ]));
+      cerebras.release();
+
+      cerebras.setChunks(["Multi-word barge-in answered."]);
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Wait what time is it?" }));
+      await withTimeout("turn5Auto", waitFrame(() => frames.some((f) => f.t === "stt_final" && f.turnId === "gw-race-5" && f.autoCommitted === true && f.text === "Wait what time is it?")));
+      await withTimeout("turn5Done", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-race-5")));
+      assert.strictEqual(cerebras.requests.length, 5);
+      assert.strictEqual(rig.sttOpenCount, 1);
+
+      ws.close(1000, "done");
+    } finally {
+      await rig.stop();
+    }
+  });
+
+  it("keeps continuous full-duplex uplink below per-turn STT cap across active turns and drain while enforcing maxSessionSttBytes", async () => {
+    const rig = await openDuplexGatewayRig(["Long spoken reply part one. ", "Long spoken reply part two."]);
+    const { cerebras, ws, frames, waitFrame, sttConnected, waitForSttBytes } = rig;
+    try {
+      let closeCode: number | undefined;
+      const closed = new Promise<void>((resolve) => {
+        ws.addEventListener("close", (ev) => {
+          closeCode = ev.code;
+          resolve();
+        });
+      });
+
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-cap-1", messages: [{ role: "system", content: "Brief." }] }));
+      await withTimeout("sttConnected", sttConnected);
+
+      const chunk = new Uint8Array(65_536);
+      const held = cerebras.holdFirstChunk();
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Tell me a long story." }));
+      await withTimeout("held.firstChunk", held.firstChunk);
+
+      for (let i = 0; i < 24; i += 1) ws.send(chunk);
+      await withTimeout("activeUplink", waitForSttBytes(24 * 65_536));
+
+      cerebras.release();
+      await withTimeout("turn1Done", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-cap-1")));
+
+      for (let i = 0; i < 16; i += 1) ws.send(chunk);
+      await withTimeout("drainUplink", waitForSttBytes(40 * 65_536));
+      assert.isFalse(frames.some((f) => f.t === "error" && f.code === "audio_too_large"));
+      assert.strictEqual(ws.readyState, WebSocket.OPEN);
+
+      cerebras.setChunks(["Second reply succeeded after full-duplex drain."]);
+      ws.send(JSON.stringify({ t: "context", turnId: "gw-cap-2", messages: [{ role: "system", content: "Brief." }] }));
+      for (let i = 0; i < 16; i += 1) ws.send(chunk);
+      await withTimeout("turn2Uplink", waitForSttBytes(56 * 65_536));
+      rig.sttServerWs?.sendText(JSON.stringify({ type: "turn.end", transcript: "Next question after long reply." }));
+      await withTimeout("turn2Done", waitFrame(() => frames.some((f) => f.t === "turn_done" && f.turnId === "gw-cap-2")));
+      assert.isFalse(frames.some((f) => f.t === "error" && f.code === "audio_too_large"));
+
+      for (let i = 0; i < 201 && ws.readyState === WebSocket.OPEN; i += 1) ws.send(chunk);
+      await withTimeout("sessionCapError", waitFrame(() => frames.some((f) => f.t === "error" && f.code === "audio_too_large")));
+      await withTimeout("sessionCapClose", closed);
+      assert.strictEqual(closeCode, 1009);
+    } finally {
+      await rig.stop();
     }
   });
 });

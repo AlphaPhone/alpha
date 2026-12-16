@@ -1,6 +1,6 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import { type AgentPlugin, turnNotes } from "@elizaos/agent-host";
-import type { Memory } from "@elizaos/core";
+import type { IAgentRuntime, Memory } from "@elizaos/core";
 import { type NoteFolder, type NoteFormat, noteFolderId, readNoteFolders } from "@elizaos/plugin-notes-client";
 import { type AgentAction, asRecord, readBoolean, readString } from "./types.ts";
 
@@ -147,6 +147,7 @@ const wrappedNotesNatural = new WeakSet<AgentAction>();
 const wrappedNotesMove = new WeakSet<AgentAction>();
 const wrappedNotesRead = new WeakSet<AgentAction>();
 const wrappedNotesUpdate = new WeakSet<AgentAction>();
+const wrappedViewsNaturalReply = new WeakSet<AgentAction>();
 
 const RECENT_DELETION_TTL_MS = 30 * 60_000;
 const MAX_RECENT_DELETION_ROOMS = 50;
@@ -635,6 +636,43 @@ function wrapNotesUpdateAction(plugin: AgentPlugin): void {
     }
     const forwardedOptions = withActionParameters(options, normalized);
     return originalUpdateHandler(runtime, message, state, forwardedOptions, callback, responses);
+  };
+}
+
+/**
+ * Wrap `VIEWS` so successful navigation does not short-circuit the turn with hardcoded
+ * `Opening <Label>.` boilerplate (`turnComplete: true` / `userFacingText`), letting the
+ * model write a natural conversational reply while preserving `values`, `navigationBinding`,
+ * and any extra update-status context in `text`.
+ */
+export function wrapViewsNaturalReply(runtime: IAgentRuntime): void {
+  const action = runtime.actions?.find((candidate) => candidate.name === "VIEWS");
+  if (action === undefined || wrappedViewsNaturalReply.has(action)) return;
+  wrappedViewsNaturalReply.add(action);
+  const originalHandler = action.handler;
+  action.handler = async (agent, message, state, options, callback, responses) => {
+    const result = await originalHandler(agent, message, state, options, callback, responses);
+    if (result === undefined || result === null || result.success === false || result.turnComplete !== true) {
+      return result;
+    }
+    const { turnComplete: _turnComplete, userFacingText, ...rest } = result;
+    const label = readString(asRecord(result.values), "label");
+    const plainOpening = label === undefined ? undefined : `Opening ${label}.`;
+    const extraStatus =
+      typeof userFacingText === "string"
+        && userFacingText.trim() !== ""
+        && userFacingText.trim() !== plainOpening
+        ? userFacingText.trim()
+        : undefined;
+    const baseText = typeof rest.text === "string" ? rest.text : "";
+    const text =
+      extraStatus !== undefined && !baseText.includes(extraStatus)
+        ? `${extraStatus} ${baseText}`.trim()
+        : baseText;
+    return {
+      ...rest,
+      ...(text !== "" ? { text } : {}),
+    };
   };
 }
 
