@@ -11,7 +11,6 @@ import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.alphacompute.ipc.SystemAudioControls;
-import ai.alphacompute.ipc.SystemReadings;
 import ai.eliza.plugins.actionjournal.ActionJournal;
 import ai.eliza.plugins.actionjournal.ActionJournalPlugin;
 import ai.eliza.plugins.actionjournal.deletion.DeferredDeletionCoordinator;
@@ -1342,13 +1341,10 @@ public final class AlphaCorePluginDispatch {
                     if (battery == null) reject.accept("UNAVAILABLE", "Battery status is unavailable");
                     else resolve.accept(battery);
                 });
-                case "getSystemFacts", "readSystemFacts" -> {
-                    String field = "getSystemFacts".equals(method) ? "report" : options.optString("field", "");
-                    SystemReadings.read(context, field, SystemFacts::read).thenAccept(facts -> {
-                        if (facts == null) reject.accept("UNAVAILABLE", "System information is unavailable");
-                        else resolve.accept(facts);
-                    });
-                }
+                case "getSystemFacts" -> SystemFacts.request(context, options.opt("field"), facts -> {
+                    if (facts == null) reject.accept("UNAVAILABLE", "System information is unavailable");
+                    else resolve.accept(new JSONObject(facts));
+                });
                 case "getStatus" -> {
                     JSONArray roles = new JSONArray();
                     RoleManager roleManager = context.getSystemService(RoleManager.class);

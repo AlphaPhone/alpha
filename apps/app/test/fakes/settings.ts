@@ -202,17 +202,12 @@ export function localPiiRoutes(scene: SettingsScene): Route[] {
  */
 export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
   return plugin<SystemPlugin & SystemHostPlugin & {
-    readSystemFacts(input: { field: "wifiActive" | "locationEnabled" | "report" }): Promise<SystemFacts>;
     getBatteryStatus(): Promise<unknown>;
     setStreamLevel(options: Parameters<SystemPlugin["setVolume"]>[0]): Promise<VolumeReply>;
     setStreamMuted(options: { stream: SystemVolumeStatus["stream"]; muted: boolean }): Promise<VolumeReply>;
   }, { launcherAppsChanged: LauncherAppsChange }>((emit) => {
     home.changed = () => emit("launcherAppsChanged", { reason: "changed" });
     const known = (target: LaunchTarget) => target.packageName === "ai.alphacompute.alphaphone" || home.apps.some((app) => app.packageName === target.packageName);
-    const report = async () => {
-      await (scene.reportGate ?? scene.gate);
-      return { ...scene.facts };
-    };
     const readVolume = (held: SystemVolumeStatus) => ({
       ...held, current: held.stream === "ring" && scene.ringerMode !== "normal" ? 0 : held.current,
     });
@@ -277,8 +272,11 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
         const { batteryPercent: percent, charging, plugged, powerSave } = scene.facts;
         return { percent, ...(charging === undefined ? {} : { charging }), ...(plugged === undefined ? {} : { plugged }), ...(powerSave === undefined ? {} : { powerSave }) };
       },
-      readSystemFacts: ({ field }) => field === "report" ? report() : Promise.resolve({ [field]: scene.facts[field] }),
-      getSystemFacts: report,
+      getSystemFacts: async (options) => {
+        if (options?.field !== undefined) return { [options.field]: scene.facts[options.field] };
+        await (scene.reportGate ?? scene.gate);
+        return { ...scene.facts };
+      },
       openSettingsPage: ({ page: asked }: { page: SystemSettingsPage }) => {
         scene.opened.push(asked);
         return Promise.resolve({ status: "opened", page: asked, specific: asked !== "mobile" });

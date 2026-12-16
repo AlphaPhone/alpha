@@ -304,7 +304,7 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
             assertTrue(reading.await(5, TimeUnit.SECONDS));
             for (String field : List.of("wifiActive", "locationEnabled")) {
                 CompletableFuture<JSONObject> one = new CompletableFuture<>();
-                assertTrue(AlphaCorePluginDispatch.dispatch(phone, null, "ElizaSystem", "readSystemFacts",
+                assertTrue(AlphaCorePluginDispatch.dispatch(phone, null, "ElizaSystem", "getSystemFacts",
                     new JSONObject().put("field", field), one::complete,
                     (code, message) -> one.completeExceptionally(new AssertionError(code))));
                 JSONObject result = one.get(5, TimeUnit.SECONDS);

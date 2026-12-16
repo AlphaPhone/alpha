@@ -26,10 +26,7 @@ module held {
 
   type StreamLevel = Parameters<SystemClient["setVolume"]>[0]
 
-  type ReportField = "report" | "wifiActive" | "locationEnabled"
-
   interface SystemHost {
-    readSystemFacts(input: { field: ReportField }): Promise<unknown>
     getBatteryStatus(): Promise<unknown>
     setStreamMuted(input: { stream: SystemVolumeStream; muted: boolean }): Promise<unknown>
     setStreamLevel(input: StreamLevel): Promise<unknown>
@@ -44,12 +41,6 @@ module held {
   function systemHost(): SystemHost {
     const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaSystem as SystemHost | undefined
     return existing ?? capacitorPlugin<SystemHost>("ElizaSystem")
-  }
-
-  /** The host runs each of these reads independently, with Eliza's parser for the answer. */
-  export async function systemFacts(field: ReportField) {
-    const { parseSystemFacts } = await import("@elizaos/os-bridges")
-    return parseSystemFacts(await systemHost().readSystemFacts({ field }))
   }
 
   /** Only the battery. The full settings report also contacts telephony, location and network services. */
@@ -130,8 +121,8 @@ module held {
     return capacitorPlugin<SettingsHost>("AlphaDevice")
   }
 }
-import { type AppPermission, type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, systemFacts, systemMethodAvailable, systemOf, wifiOf } from held
-export { type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, noticeHostOf, noticesOf, passwordsOf, systemFacts, systemOf }
+import { type AppPermission, type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, systemMethodAvailable, systemOf, wifiOf } from held
+export { type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, noticeHostOf, noticesOf, passwordsOf, systemOf }
 
 module web {
   /** The browser's own answer for `name`, or none where it has no such permission. */
@@ -338,7 +329,7 @@ function bundled(packaged: string, versionCode?: unknown): ReadonlyArray<Reading
 /** What the phone reports through its SDK plugins and Alpha's own build facts. */
 effect function phoneReport(include?: { readonly autofill: boolean }): PhoneReport!! {
   const [facts, status, build, stored, host, diag, photo, delivery, deviceSettings, collection, passwords] = try.all [
-    settled(() => systemFacts("report")),
+    settled(async () => (await systemOf()).getSystemFacts()),
     settled(async () => (await systemOf()).getStatus()),
     settled(async () => (await systemOf()).getBuildInfo()),
     settled(() => filesOf().storageState()),
@@ -402,7 +393,7 @@ const permission = (grant: Grant | undefined, on = true) => Option.map(Option.fr
 effect function phoneAccess(access: Access) {
   switch (access) {
     case "LocationAccess": {
-      const [located, facts] = try.all [settled(() => locationOf().checkPermissions()), settled(() => systemFacts("locationEnabled"))]
+      const [located, facts] = try.all [settled(() => locationOf().checkPermissions()), settled(async () => (await systemOf()).getSystemFacts({ field: "locationEnabled" }))]
       return Option.flatMap(located, (status) => permission(grantOf(status.location, status.accuracy === "approximate"), Option.getOrUndefined(facts)?.locationEnabled !== false))
     }
     case "PhotosAccess": return Option.map(try settled(() => photosOf().libraryAccess()), (status) => ({ grant: photoGrant(status.scope), on: true }))
@@ -454,7 +445,7 @@ effect function observedStartupAccess(access: Access, ask: boolean): Option.Opti
     case "LocationAccess": {
       const found = try settled(() => ask ? locationOf().requestPermissions() : locationOf().checkPermissions())
       if (Option.isNone(found)) return Option.none()
-      const facts = try settled(() => systemFacts("locationEnabled"))
+      const facts = try settled(async () => (await systemOf()).getSystemFacts({ field: "locationEnabled" }))
       const on = Option.getOrUndefined(facts)?.locationEnabled !== false
       if (found.value.location === "granted" && found.value.accuracy === "approximate") {
         return Option.some({ grant: "Limited", on, requestable: false })
