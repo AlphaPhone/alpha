@@ -353,6 +353,8 @@ resource "google_project_iam_custom_role" "bake_compute" {
     "compute.images.get",
     "compute.images.getFromFamily",
     "compute.images.list",
+    "compute.images.setLabels",
+    "compute.images.useReadOnly",
     "compute.instances.create",
     "compute.instances.delete",
     "compute.instances.get",
