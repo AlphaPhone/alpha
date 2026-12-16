@@ -15,9 +15,7 @@ case "$1" in
     pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir /srv/pnpm-store
     node packages/eliza-harness/src/cli.ts --ready
     pnpm gen
-    pnpm --filter @repo/deployment build
     pnpm --filter @repo/eliza-harness build
-    pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json
     ;;
   build)
     test "$(git rev-parse HEAD)" = "$2"

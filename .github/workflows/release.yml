@@ -197,28 +197,68 @@ jobs:
           job: release-candidate
           verification: "false"
           cache-verification: "false"
+          eliza: "true"
+          skip-prepare: "true"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
         with:
-          cache-disabled: true
+          cache-cleanup: on-success
+          gradle-home-cache-excludes: |
+            caches/transforms-3
+            caches/transforms-4
+            caches/*/transforms
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1
           log-accepted-android-sdk-licenses: false
       - run: printf '%s\n' "$ANDROID_HOME/cmake/3.22.1/bin" >> "$GITHUB_PATH"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install speech model converter dependencies
-        run: |
-          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
-          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
       - name: Prepare the pinned Eliza packages
         run: |
           pnpm eliza
+      - name: Compute pinned native voice cache key
+        id: voice-key
+        run: |
+          eliza_pin=$(node -p 'require("./eliza.lock.json").commit')
+          engine_pin=$(node -p 'require("./.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
+          script_hash=$(sha256sum apps/app/scripts/android.ts .eliza/packages/os/android/local-inference/engine.lock.json .eliza/packages/os/android/local-inference/scripts/build-native.ts 2>/dev/null | sha256sum | cut -d' ' -f1)
+          echo "key=android-voice-v1-${RUNNER_OS}-${RUNNER_ARCH}-${eliza_pin:0:12}-${engine_pin:0:12}-${script_hash:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Restore cached native voice libraries and models
+        id: restore-voice
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            apps/app/android/.cache/voice
+            apps/app/android/.cache/voice-engine
+            apps/app/android/.cache/voice-models
+          key: ${{ steps.voice-key.outputs.key }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Restore speech model converter Python wheels
+        id: restore-pip
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pip
+          key: android-pip-torch-v1-${{ runner.os }}-${{ runner.arch }}-py312-torch280
+      - name: Install speech model converter dependencies
+        if: steps.restore-voice.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
+          python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
+      - name: Save speech model converter Python wheels
+        if: steps.restore-voice.outputs.cache-hit != 'true' && steps.restore-pip.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/pip
+          key: android-pip-torch-v1-${{ runner.os }}-${{ runner.arch }}-py312-torch280
       - name: Build the registered launcher on the exact source
         env:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
@@ -226,6 +266,7 @@ jobs:
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           ELIZAOS_VERSION_CODE: ${{ fromJSON(needs.admit-launcher.outputs.source).version }}
           SOURCE_SHA: ${{ fromJSON(needs.admit-launcher.outputs.source).sourceSha }}
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -251,6 +292,16 @@ jobs:
                      if asset.filename.startswith("assets/public/") and not asset.is_dir()):
                   raise SystemExit("The Android launcher web assets contain a Telegram registration secret.")
           PYAPK
+      - name: Save cached native voice libraries and models
+        if: steps.restore-voice.outputs.cache-hit != 'true' && steps.voice-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            apps/app/android/.cache/voice
+            apps/app/android/.cache/voice-engine
+            apps/app/android/.cache/voice-models
+          key: ${{ steps.voice-key.outputs.key }}
       - name: Build the candidate, mirror it and plan its signing
         id: plan
         working-directory: apps/app
@@ -350,6 +401,8 @@ jobs:
         with:
           job: release-deliver
           verification: "false"
+          eliza: "true"
+          skip-prepare: "true"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -358,9 +411,8 @@ jobs:
         with:
           packages: platform-tools build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
-      - name: Prepare the pinned Eliza packages
-        run: |
-          pnpm eliza
+      - name: Prepare the pinned Eliza packages and release tools
+        uses: ./.github/actions/prepare-release-tools
       - uses: actions/download-artifact@v8
         with:
           name: release-candidate-${{ inputs.candidate }}-${{ inputs.attempt }}
@@ -528,6 +580,8 @@ jobs:
         with:
           job: release-publish
           verification: "false"
+          eliza: "true"
+          skip-prepare: "true"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -536,9 +590,8 @@ jobs:
         with:
           packages: platform-tools build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
-      - name: Prepare the pinned Eliza packages
-        run: |
-          pnpm eliza
+      - name: Prepare the pinned Eliza packages and release tools
+        uses: ./.github/actions/prepare-release-tools
       - uses: actions/download-artifact@v8
         with:
           pattern: release-delivery-${{ env.DELIVERY_RUN }}-*
@@ -694,6 +747,8 @@ jobs:
         with:
           job: release-reconcile
           verification: "false"
+          eliza: "true"
+          skip-prepare: "true"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -702,7 +757,10 @@ jobs:
         with:
           packages: platform-tools build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
-      - run: pnpm eliza
+      - name: Prepare the pinned Eliza packages and generated specs
+        run: |
+          pnpm eliza
+          pnpm gen
       - name: Read the public signed APK, reconcile the observations and record the floor
         working-directory: apps/app
         env:
