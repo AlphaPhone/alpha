@@ -72,11 +72,11 @@ pure def available(s: Shell, view: View): bool =
   else if (view == Contacts) s.image and s.contacts
   else true
 
-pure def canShowRoot(s: Shell, view: View): bool =
+pure def rootAvailable(s: Shell, view: View): bool =
   available(s, view) or (s.localComms and (view == Phone or view == Messages))
 
 pure def lawOnlyPhoneAndMessagesCanShowAccess(s: Shell, view: View): bool =
-  (canShowRoot(s, view) and not(available(s, view))) implies
+  (rootAvailable(s, view) and not(available(s, view))) implies
     (s.localComms and not(s.image) and (view == Phone or view == Messages))
 ```
 
@@ -85,7 +85,7 @@ pure def lawOnlyPhoneAndMessagesCanShowAccess(s: Shell, view: View): bool =
 ```quint
 pure def admit(s: Shell, image: bool, contacts: bool, localComms: bool): Shell =
   val told = { ...s, image: image, contacts: contacts, localComms: localComms }
-  recordRoute({ before: s, after: { ...told, trail: s.trail.select(view => canShowRoot(told, view)) } })
+  recordRoute({ before: s, after: { ...told, trail: s.trail.select(view => rootAvailable(told, view)) } })
 ```
 
 ### Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app
@@ -406,7 +406,7 @@ pure def hides(s: Shell, arrived: bool): bool =
 
 pure def shownOver(s: Shell, arrived: bool): Detent = if (hides(s, arrived)) Bar else s.assistant
 
-pure def canAgentShowView(s: Shell, view: View): bool = canShowRoot(s, view) and (not(showing(s, view)) or hides(s, true))
+pure def canAgentShowView(s: Shell, view: View): bool = rootAvailable(s, view) and (not(showing(s, view)) or hides(s, true))
 
 pure def agentShowView(s: Shell, view: View): Shell =
   val arrived = showing(s, view)
@@ -527,7 +527,7 @@ Phone and Messages may stay on the trail as access screens in the
 Android launcher. They never grant access to the phone's data.
 
 ```quint
-pure def alwaysTrailIsAdmitted(s: Shell): bool = s.trail.every(view => canShowRoot(s, view))
+pure def alwaysTrailIsAdmitted(s: Shell): bool = s.trail.every(view => rootAvailable(s, view))
 ```
 
 ### Back never closes more than one layer
