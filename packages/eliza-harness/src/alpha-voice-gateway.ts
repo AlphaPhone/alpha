@@ -435,6 +435,10 @@ function buildConversationMessages(messages: ReadonlyArray<ChatMessage>, transcr
   return [...messages, { role: "user", content: clean }];
 }
 
+function hasNonSystemUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
+  return messages.some((msg) => msg.role === "user" && msg.content.trim().length > 0);
+}
+
 async function readIncomingBounded(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const declared = Number(req.headers["content-length"]);
   if (Number.isFinite(declared) && declared > maxBytes) throw new GatewayRefusal(413, "payload_too_large");
@@ -1328,7 +1332,7 @@ async function handleGatewayTurnHttp(state: GatewayState, req: IncomingMessage, 
     const maxTokens = clampMaxTokens(body.maxTokens);
     const ttsEnabled = body.tts !== false;
     const textInput = body.text?.trim() ?? "";
-    if (!audioPcm && textInput.length === 0 && messages.length === 0) throw new GatewayRefusal(400, "empty_turn");
+    if (!audioPcm && textInput.length === 0 && !hasNonSystemUserMessage(messages)) throw new GatewayRefusal(400, "empty_turn");
     if ((audioPcm || ttsEnabled) && !state.options.speech) throw new GatewayRefusal(503, "speech_unconfigured", 15);
 
     const turnId = body.turnId ?? randomUUID();
@@ -1371,7 +1375,7 @@ async function handleGatewayTurnHttp(state: GatewayState, req: IncomingMessage, 
         if (controller.signal.aborted) return;
         emit({ t: "transcript", turnId, text: transcript, ms: sttMs });
       }
-      if (transcript.length === 0 && messages.length === 0) {
+      if (transcript.trim().length === 0 && (audioPcm !== undefined || !hasNonSystemUserMessage(messages))) {
         emit({
           t: "done",
           turnId,
@@ -1693,6 +1697,7 @@ async function runSessionTurn(
   turnVoiceId: string,
   turnTtsEnabled: boolean,
   maxTokens: number,
+  fromAudio = false,
 ): Promise<void> {
   if (!session.auth || session.closed) return;
   if (turnTtsEnabled && !session.state.options.speech) {
@@ -1700,7 +1705,7 @@ async function runSessionTurn(
     sendSessionJson(session, { t: "error", turnId, code: "speech_unconfigured" });
     return;
   }
-  if (transcript.trim().length === 0 && messages.length === 0) {
+  if (transcript.trim().length === 0 && (fromAudio || !hasNonSystemUserMessage(messages))) {
     abortSessionSpeculative(session);
     sendSessionJson(session, {
       t: "turn_done",
@@ -2041,6 +2046,7 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
     await runSessionTurn(session, turnId, explicitText, 0, messages, turnVoiceId, turnTts, maxTokens);
     return;
   }
+  const hadAudio = session.sttStreamedBytes > 0 || session.sttBufferBytes > 0;
   const epoch = ++session.finalizeEpoch;
   const finalized = await finalizeSessionStt(session, epoch);
   if (session.closed || session.finalizeEpoch !== epoch) return;
@@ -2049,7 +2055,7 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
   if (finalized.closedSocket && speech && session.sessionSttBytes > 0 && session.sessionSttBytes < LIMITS.maxSessionSttBytes) {
     void ensureSessionStt(session);
   }
-  await runSessionTurn(session, turnId, finalized.text, finalized.sttMs, messages, turnVoiceId, turnTts, maxTokens);
+  await runSessionTurn(session, turnId, finalized.text, finalized.sttMs, messages, turnVoiceId, turnTts, maxTokens, hadAudio);
 }
 
 async function handleGatewayStreamUpgrade(state: GatewayState, req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {

@@ -1549,6 +1549,10 @@ module voiceWire {
     return [...messages, { role: "user", content: cleanTranscript }]
   }
 
+  function hasNonSystemUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
+    return messages.some((msg) => msg.role === "user" && msg.content.trim().length > 0)
+  }
+
   interface SharedTtsSocketBinding {
     readonly promise: Promise<VoiceSocket | undefined>
     readonly onBroken?: (socket: VoiceSocket) => void
@@ -1818,7 +1822,7 @@ module voiceWire {
     const maxTokens = clampMaxTokens(body.maxTokens)
     const ttsEnabled = body.tts !== false
     const textInput = body.text?.trim() ?? ""
-    if (!audioPcm && textInput.length === 0 && messages.length === 0) throw new VoiceRefusal(400, "empty_turn")
+    if (!audioPcm && textInput.length === 0 && !hasNonSystemUserMessage(messages)) throw new VoiceRefusal(400, "empty_turn")
     assertPrincipalFunded(auth.principal, Boolean(audioPcm) || ttsEnabled, (runtime.deps.now ?? Date.now)())
 
     const turnId = body.turnId ?? generateTurnId()
@@ -1854,7 +1858,7 @@ module voiceWire {
           if (abortController.signal.aborted) return
           emit({ t: "transcript", turnId, text: transcript, ms: sttMs })
         }
-        if (audioPcm && transcript.length === 0) {
+        if (transcript.trim().length === 0 && (audioPcm !== undefined || !hasNonSystemUserMessage(messages))) {
           emit({
             t: "done",
             turnId,
@@ -1863,7 +1867,7 @@ module voiceWire {
             audioChunks: 0,
             timing: { sttMs, llmFirstTokenMs: 0, ttsFirstAudioMs: 0, totalMs: Math.max(0, now() - startedAt) },
           })
-          const sttBytes = audioPcm.byteLength
+          const sttBytes = audioPcm?.byteLength ?? 0
           if (sttBytes > 0) {
             scheduleUsage(runtime, auth.keyHash, bound, execution, {
               principal: auth.principal,
@@ -2434,7 +2438,7 @@ module voiceWire {
       return
     }
     const hasAudio = commitHadAudio || ctx.sttStreamedBytes > 0 || ctx.sttBufferBytes > 0 || ctx.sttTurnPcmBytes > 0
-    if (transcript.trim().length === 0 && (hasAudio || messages.length === 0)) {
+    if (transcript.trim().length === 0 && (hasAudio || !hasNonSystemUserMessage(messages))) {
       abortSpeculativeWsTurn(ctx)
       sendWsJson(ctx.server, {
         t: "turn_done",

@@ -1587,12 +1587,86 @@ module node {
       await cartesia.stop()
     }
   }
+
+  /** Verify empty STT transcript returns empty done without calling Cerebras even when system/history messages are present. */
+  export async function testEmptyAudioTranscriptSkipsLlmWithSystemMessages(): Promise<void> {
+    const emptyStt = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ text: "" }))
+    })
+    await new Promise<void>((resolve) => emptyStt.listen(0, "127.0.0.1", () => resolve()))
+    const sttPort = (emptyStt.address() as AddressInfo).port
+    const cartesia = await startCartesiaVoiceProvider()
+    const cerebras = await startCerebrasFixture(["Should never be spoken."])
+    try {
+      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, {
+        ...cartesia,
+        origin: `http://127.0.0.1:${sttPort}`,
+      })
+      const pendingTasks: Promise<unknown>[] = []
+      const worker = alphaCloudWorker(profileText, {
+        ...transport,
+        verifyToken: async () => ({ userId: "usr-empty", organizationId: "org-empty", funded: true, remainingMicros: 50_000 }),
+      })
+      const pcm = makePcm16(1600)
+      const response = await worker.fetch(
+        new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer empty-token", Origin: allowedOrigin, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            turnId: "empty-http-1",
+            audio: { pcm16Base64: Buffer.from(pcm).toString("base64"), sampleRate: 16000 },
+            messages: [
+              { role: "system", content: "You are Alpha." },
+              { role: "user", content: "Earlier question" },
+              { role: "assistant", content: "Earlier answer" },
+            ],
+            tts: true,
+          }),
+        }),
+        env,
+        { waitUntil: (p) => { pendingTasks.push(p) } },
+      )
+      assert.strictEqual(response.status, 200)
+      const events = await readNdjson(response)
+      await Promise.all(pendingTasks)
+      const done = events[events.length - 1]
+      assert.strictEqual(done.t, "done")
+      assert.strictEqual(done.transcript, "")
+      assert.strictEqual(done.text, "")
+      assert.strictEqual(done.audioChunks, 0)
+      assert.strictEqual(cerebras.requests.length, 0)
+
+      const rejected = await worker.fetch(
+        new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer empty-token", Origin: allowedOrigin, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            turnId: "system-only-1",
+            messages: [{ role: "system", content: "You are Alpha." }],
+            tts: false,
+          }),
+        }),
+        env,
+        { waitUntil: (p) => { pendingTasks.push(p) } },
+      )
+      assert.strictEqual(rejected.status, 400)
+      assert.strictEqual(cerebras.requests.length, 0)
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+      await new Promise<void>((resolve) => {
+        emptyStt.close(() => resolve())
+        emptyStt.closeAllConnections()
+      })
+    }
+  }
 }
 
 import {
   testAuthCacheAndSecurityBounds,
   testCartesiaProtocolThinkStripAndWsFunding,
   testCloudVoiceAndLlmTurn,
+  testEmptyAudioTranscriptSkipsLlmWithSystemMessages,
   testFullDuplexWsAndBargeIn,
   testLocalVoiceAndTtsFallback,
   testMultipartBinaryTurnUpload,
@@ -1618,5 +1692,6 @@ describe("Alpha Cloud unified streaming voice pipeline", () => {
   it.live("detaches closing STT sockets for Turn 2 audio, recycles idle TTS >25s, and falls back to HTTP on zero-audio WS drop", () => Effect.tryPromise(() => testSttSocketDetachAndIdleTtsRecycleFallback()))
   it.live("uses SWR limits-only refresh and recovers mid-WS 402 depletion after top-up without reconnecting", () => Effect.tryPromise(() => testSwrLimitsOnlyAndWsDepletionRecovery()))
   it.live("accepts multipart/form-data binary PCM16 uploads on HTTP /turn without base64 bloat", () => Effect.tryPromise(() => testMultipartBinaryTurnUpload()))
+  it.live("short-circuits empty STT transcripts and system-only payloads without calling the LLM", () => Effect.tryPromise(() => testEmptyAudioTranscriptSkipsLlmWithSystemMessages()))
   it.live("handles Cartesia STT WS error frames without reconnect storm and falls back to batch HTTP STT on commit", () => Effect.tryPromise(() => testSttWsErrorBackoffAndBatchFallback()))
 })

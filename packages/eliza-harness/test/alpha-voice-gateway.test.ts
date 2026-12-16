@@ -604,4 +604,70 @@ describe("startAlphaVoiceGateway", () => {
       await upstream.stop();
     }
   });
+
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
+  it("short-circuits empty STT audio and system-only HTTP turns in the dev gateway without calling Cerebras", async () => {
+    const upstream = await startMockUpstream();
+    const cerebras = await startMockCerebras(["Never spoken."]);
+    const emptyStt = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ text: "" }));
+    });
+    await new Promise<void>((ready) => emptyStt.listen(0, "127.0.0.1", ready));
+    const sttPort = (emptyStt.address() as AddressInfo).port;
+    const owners = new Map([["owner@alpha.test", { token: "dev-owner-token", accountId: "acc-1", organizationId: "org-1" }]]);
+    const gw = await startAlphaVoiceGateway({
+      upstream: upstream.url,
+      inferenceBaseUrl: cerebras.baseUrl,
+      inferenceApiKey: "csk-local",
+      model: "qwen-3.8-27b",
+      speech: {
+        baseUrl: `http://127.0.0.1:${sttPort}`,
+        realtimeUrl: `ws://127.0.0.1:${sttPort}`,
+        apiKey: "cartesia-key",
+        defaultVoiceId: DEFAULT_CARTESIA_VOICE_ID,
+        voiceIds: [DEFAULT_CARTESIA_VOICE_ID],
+        ttsModelId: "sonic-3.6",
+        sttLanguage: "en",
+      },
+      owners,
+    });
+    try {
+      const pcm = randomBytes(1600);
+      const emptyAudio = await fetch(`${gw.origin}${ALPHA_VOICE_TURN_PATH}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer dev-owner-token" },
+        body: JSON.stringify({
+          turnId: "gw-empty-audio-1",
+          audio: { pcm16Base64: pcm.toString("base64"), sampleRate: 16000 },
+          messages: [{ role: "system", content: "You are Alpha." }],
+          tts: true,
+        }),
+      });
+      assert.strictEqual(emptyAudio.status, 200);
+      const lines = (await emptyAudio.text()).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+      const done = lines[lines.length - 1];
+      assert.strictEqual(done?.t, "done");
+      assert.strictEqual(done?.transcript, "");
+      assert.strictEqual(done?.text, "");
+      assert.strictEqual(done?.audioChunks, 0);
+      assert.strictEqual(cerebras.requests.length, 0);
+
+      const systemOnly = await fetch(`${gw.origin}${ALPHA_VOICE_TURN_PATH}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer dev-owner-token" },
+        body: JSON.stringify({
+          turnId: "gw-system-only-1",
+          messages: [{ role: "system", content: "You are Alpha." }],
+          tts: false,
+        }),
+      });
+      assert.strictEqual(systemOnly.status, 400);
+      assert.strictEqual(cerebras.requests.length, 0);
+    } finally {
+      await gw.stop();
+      await shutdownServer(emptyStt);
+      await cerebras.stop();
+      await upstream.stop();
+    }
+  });
 });

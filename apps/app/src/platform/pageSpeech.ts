@@ -100,6 +100,8 @@ export interface PageSpeechRelay extends CloudStreamPort {
   recoverSocket(interrupted: boolean): void;
   /** @throws {never} */
   muteCaptureOnly(muted: boolean): void;
+  /** Whether the browser microphone capture session is live and active. @throws {never} */
+  isLive(): boolean;
 }
 
 /** The server's own /cloud relay, which the dev server names in the page's head; undefined where it names none or any other path. @throws {never} */
@@ -699,6 +701,9 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         live.muted = muted;
         if (muted) live.vad.reset();
       }
+    },
+    isLive(): boolean {
+      return live !== undefined && !live.ended && live.input.readyState === "live";
     },
   };
 }

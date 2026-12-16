@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { createBrowserUnifiedVoice, encodePcm16Base64, PcmFrameAssembler, VOICE_BINARY_AUDIO_TAG, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
 import { browserVoiceBridge, classifyVoiceFault, phoneVoiceBridge, type UnifiedTurnInput, type VoiceEvent, VoiceBridge } from "../src/platform/voice.vibe";
+import { notifyLocalSharedPreference } from "../src/platform/sharedStore.vibe";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -1272,6 +1273,92 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
       await runtime.runPromise(bridge.toPhone(1, false));
       expect(world.voice.unifiedStops).toEqual([sessionId]);
     } finally {
+      await dispose();
+    }
+  });
+
+  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  it("preserves buffered browser audio across duplex immediate closeMic and openMic without emitting spurious empty speechEnd", async () => {
+    RelaySocket.holdUnified = true;
+    const requests: Array<Record<string, unknown>> = [];
+    const encoder = new TextEncoder();
+    fetchOverride = (url, init) => {
+      if (url.endsWith("/api/v1/alpha/voice/turn")) {
+        const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        requests.push(body);
+        const turnId = typeof body.turnId === "string" ? body.turnId : "t-browser-send";
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "transcript", turnId, text: "Hello browser voice", ms: 15 })}\n`));
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Hi there." })}\n`));
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "done", turnId, transcript: "Hello browser voice", text: "Hi there.", audioChunks: 0 })}\n`));
+            controller.close();
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } }));
+      }
+      return Promise.resolve(Response.json({}));
+    };
+
+    const page = await pageBridge();
+    const duplex = await page.openMic(1);
+    expect(duplex).toBe(true);
+    PageUplink.last?.pushFrame(speechToneFrame(0.35));
+    expect(page.hasBufferedAudio(1)).toBe(true);
+
+    const drain = await page.closeMic(1, true, true);
+    await pause(0);
+    expect(drain).toMatchObject({ hasBufferedAudio: true });
+    expect(page.events().filter((event) => event.kind === "speechEnd" && event.text === "")).toEqual([]);
+
+    const reopenedDuplex = await page.openMic(1);
+    expect(reopenedDuplex).toBe(true);
+    expect(page.hasBufferedAudio(1)).toBe(true);
+
+    const outcome = await page.streamUnifiedTurn({
+      session: 1,
+      turn: 1,
+      turnId: "browser-send-1",
+      messages: [{ role: "system", content: "You are Alpha." }],
+      tts: true,
+      onTextDelta: () => undefined,
+    });
+    expect(outcome.transcript).toBe("Hello browser voice");
+    expect(outcome.text).toBe("Hi there.");
+    expect(requests.length).toBe(1);
+    const audioPayload = requests[0].audio as { readonly pcm16Base64?: string } | undefined;
+    expect(typeof audioPayload?.pcm16Base64).toBe("string");
+    expect((audioPayload?.pcm16Base64 ?? "").length).toBeGreaterThan(0);
+
+    const textOnlyOutcome = await page.streamUnifiedTurn({
+      session: 0,
+      turn: 0,
+      turnId: "browser-text-only-1",
+      text: "What is the capital of France?",
+      messages: [{ role: "system", content: "You are Alpha." }],
+      tts: false,
+      onTextDelta: () => undefined,
+    });
+    expect(textOnlyOutcome.text).toBe("Hi there.");
+    expect(requests.length).toBe(2);
+    expect(requests[1].tts).toBe(false);
+    expect(requests[1].text).toBe("What is the capital of France?");
+    await page.stop();
+  });
+
+  // spec/app/voice/index.md, "Story: Hold a spoken conversation"
+  it("falls back to legacy Cloud speech relay on Android when Cloud Voice is paired with local or own-key LLM mode", async () => {
+    const { world, runtime, bridge, dispose } = await openAndroidUnifiedBridge();
+    try {
+      notifyLocalSharedPreference("alpha.llmMode", "local");
+      await runtime.runPromise(bridge.invalidateCache());
+      const duplex = await runtime.runPromise(bridge.openMic(1, true));
+      expect(duplex).toBe(true);
+      expect(world.voice.unifiedStarts).toEqual([]);
+      expect(world.voice.startCloudSpeechCalls).toBe(1);
+      await runtime.runPromise(bridge.shut(1));
+    } finally {
+      notifyLocalSharedPreference("alpha.llmMode", null);
       await dispose();
     }
   });

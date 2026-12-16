@@ -23,6 +23,7 @@ export class TurnGap {
   #speaking = false;
   #closed = false;
   #flushed = false;
+  #keepBuffered = false;
 
   /** @throws {never} */
   constructor(
@@ -63,8 +64,12 @@ export class TurnGap {
     if (words !== "") this.#held = this.#held === "" ? words : `${this.#held} ${words}`;
     this.#stopTimer();
     if (this.#held === "") {
-      if (this.#closed) this.#end("");
-      else this.finish("");
+      if (this.#closed) {
+        if (this.#keepBuffered) this.cancel();
+        else this.#end("");
+      } else {
+        this.finish("");
+      }
       return;
     }
     if (immediate || this.gapMs <= 0) {
@@ -82,7 +87,10 @@ export class TurnGap {
     if (this.#done) return "";
     this.#stopTimer();
     if (this.#held === "") {
-      if (this.#closed) this.#end("");
+      if (this.#closed) {
+        if (this.#keepBuffered) this.cancel();
+        else this.#end("");
+      }
       return "";
     }
     const text = this.#held;
@@ -107,11 +115,15 @@ export class TurnGap {
   close(hasBufferedAudio = false): void {
     if (this.#done) return;
     this.#closed = true;
+    if (hasBufferedAudio) this.#keepBuffered = true;
     if (this.#flushed && !this.waiting) {
       this.#done = true;
       return;
     }
-    if (!this.waiting && !hasBufferedAudio) this.#end("");
+    if (!this.waiting) {
+      if (this.#keepBuffered) this.cancel();
+      else this.#end("");
+    }
   }
 
   #end(text: string): void {

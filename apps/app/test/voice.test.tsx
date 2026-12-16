@@ -4900,4 +4900,91 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     const after = await getVoice(area);
     expect([after.failure, after.retries, fundingRows()]).toEqual(["NoFailure", 0, 1]);
   });
+
+  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  it("keeps Android unified mic muted across duplex reopen until commitUnifiedVoice starts", async () => {
+    const { world, alpha, area } = await startUnifiedComposer();
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const { sessionId } = await waitArmedTurn(world, area);
+
+    const mute = Promise.withResolvers<{ hasBufferedAudio?: boolean }>();
+    world.voice.unifiedMuteGate = () => mute.promise;
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await press("Send voice message");
+    await untilCondition(area, () => world.voice.unifiedMutes.some((m) => m.muted === true));
+    mute.resolve({ hasBufferedAudio: true });
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => ({
+      commits: world.voice.unifiedCommits,
+      mutes: world.voice.unifiedMutes,
+    }));
+    const sendTurnId = world.voice.unifiedCommits[0].turnId!;
+    expect(world.voice.unifiedCommits[0].text).toBeUndefined();
+    expect(world.voice.unifiedMutes.map((m) => m.muted)).toEqual([true, false]);
+
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: sendTurnId, text: "What is the capital of France?", endOfTurn: true });
+    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: sendTurnId, delta: "Paris." });
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: sendTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: sendTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: sendTurnId, transcript: "What is the capital of France?", text: "Paris." });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+  });
+
+  // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
+  it("routes view-open, search, and live-info voice utterances to the resident agent, cancels auto-committed view opens, and interrupts raced unified audio on transcript fallback", async () => {
+    for (const phrase of [
+      "show the clock view",
+      "show me the clock",
+      "go to settings",
+      "bring up drive",
+      "switch to home view",
+      "web search weather",
+      "search restaurants",
+      "what time is it in Tokyo",
+    ]) {
+      expect(needsResidentAgent(phrase), phrase).toBe(true);
+    }
+    for (const general of [
+      "What is the capital of France?",
+      "Tell me a quick joke",
+      "What is binary search?",
+      "Why did the clock laugh?",
+    ]) {
+      expect(needsResidentAgent(general), general).toBe(false);
+    }
+
+    const { world, alpha, area } = await startUnifiedComposer();
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const { sessionId, armedTurnId } = await waitArmedTurn(world, area);
+
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "show me the clock", endOfTurn: true, autoCommitted: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toContain("show me the clock");
+    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === armedTurnId)).toBe(true);
+
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await press("Send voice message");
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
+    const racedTurnId = world.voice.unifiedCommits[0].turnId!;
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: racedTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: racedTurnId, text: "web search weather", endOfTurn: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 2 && s.turn === 3);
+    expect(world.ask.said).toContain("web search weather");
+    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === racedTurnId)).toBe(true);
+  });
+
+  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  it("preserves interimText as fallback transcript when a buffered-audio unified Send fails before audio starts", async () => {
+    const { world, alpha, area } = await startUnifiedComposer();
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const { sessionId } = await waitArmedTurn(world, area);
+
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    world.voice.emitUnified?.({ sessionId, type: "sttInterim", text: "Remind me to buy milk" });
+    await press("Send voice message");
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
+    const failedTurnId = world.voice.unifiedCommits[0].turnId!;
+    world.voice.emitUnified?.({ sessionId, type: "error", turnId: failedTurnId, code: "upstream_unavailable", message: "Unified stream dropped" });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toContain("Remind me to buy milk");
+  });
 });

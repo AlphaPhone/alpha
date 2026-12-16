@@ -55,7 +55,7 @@ import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOver
 import { AgentNoticeTaps, Device, native } from "../platform/index.vibe"
 import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
-import type { VoiceBridge } from "../platform/index.vibe"
+import { VoiceBridge, readStoredLlmMode, refusedForFunds, type UnifiedTurnMessage } from "../platform/index.vibe"
 import { Refused, ask, outcomeOf } from "../platform/index.vibe"
 import { Attempts, createShelf, fresh } from "../runtime/index.vibe"
 import { currentSurface, parseView } from "../surface.ts"
@@ -65,7 +65,7 @@ import { emailDraftIn, type EmailDraftHandoff } from "../inbox/handoff.vibe"
 import { MessagingBridge, type MessagingBridgeApi, type MessagingPlatform, boundedMessagingContext } from "../messaging/bridge.vibe"
 import { Job, answer, applying, asides, contained, fieldsOf, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
-import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
+import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, needsResidentAgent, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
 import { inboxDraftOnScreen, nativeScreenShown, screenReadCommand, screenReadReply, screenPanelCommand, screenSensitive, screenShown, screenVisit, type CapturedScreen, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
@@ -211,6 +211,14 @@ effect function ownsSeat(board: Board, seat: Board["draftSeat"]): boolean!!Agent
   return observed !== undefined && seat === board.draftSeat && Attachments.sameArchiveAuthority(seat.authority, observed)
 }
 
+/** Running-epoch check for a seat already verified by `ownsSeat` earlier in the same turn. */
+effect function seatStillRunning(board: Board, seat: Board["draftSeat"]): boolean!!Agent {
+  if (seat === undefined || seat !== board.draftSeat) return false
+  const { life } = try Agent
+  const status = life.status() catch () => undefined
+  return status?.available === true && status.state === "running" && status.epoch === seat.authority.epoch && seat === board.draftSeat
+}
+
 /** Whether the composer holds the conversation showing: a send in hand, something attached, or edits not yet kept. */
 export function holds(composer: Composer.Composer): boolean {
   return composer.away !== "Free" || Composer.attached(composer.editor) || composer.draft.sync !== "Kept"
@@ -321,8 +329,20 @@ module web {
   export function zone(): string {
     return Intl.DateTimeFormat().resolvedOptions().timeZone
   }
+
+  /** @throws {never} */
+  export function localDateTime(): string {
+    try {
+      return Intl.DateTimeFormat("en-US", {
+        weekday: "short", year: "numeric", month: "short", day: "numeric",
+        hour: "numeric", minute: "2-digit", timeZoneName: "short",
+      }).format(new Date())
+    } catch {
+      return ""
+    }
+  }
 }
-import { zone } from web
+import { localDateTime, zone } from web
 
 function viewOf(showing: Conversation.Showing): string {
   return match (showing) {
@@ -1217,6 +1237,223 @@ function replyStreamHooks(
   }
 }
 
+const MAX_UNIFIED_TEXT_HISTORY = 20
+const UNIFIED_TEXT_SYSTEM_PROMPT =
+  "You are Alpha, the personal assistant on Alpha Phone, made by Alpha Compute. "
+  + "Address the person as \"you\". Give clear, accurate, helpful answers. "
+  + "Never claim you performed a phone action, opened an app, sent a message, or read their screen when you did not."
+
+/** Builds Alpha's unified text system prompt with the current local date, time, and timezone. */
+function unifiedTextSystemPrompt(): string {
+  const now = localDateTime()
+  return now === "" ? UNIFIED_TEXT_SYSTEM_PROMPT : `${UNIFIED_TEXT_SYSTEM_PROMPT} Current local date and time: ${now}.`
+}
+
+/** Builds compact recent conversation messages for a unified single-hop text turn, excluding the outgoing prompt line. */
+function recentUnifiedTextMessages(
+  board: Board,
+  pageTicket: number,
+  conversationId: string,
+  outgoing: Line,
+): { readonly messages: ReadonlyArray<UnifiedTurnMessage>; readonly afterId: string; readonly hasUntoldLast: boolean } {
+  const pageLines = board.page(pageTicket).filter((line) => line !== outgoing)
+  const persisted = board.unifiedLinesFor(conversationId).filter((line) => !pageLines.some((other) => other.id === line.id))
+  const combined = [...pageLines, ...persisted]
+  const last = pageLines.at(-1)
+  const history = combined
+    .filter((line) => line.text.trim() !== "")
+    .slice(-MAX_UNIFIED_TEXT_HISTORY)
+    .map((line): UnifiedTurnMessage => ({
+      role: line.mine ? "user" : "assistant",
+      content: line.text,
+    }))
+  return {
+    messages: [{ role: "system", content: unifiedTextSystemPrompt() }, ...history],
+    afterId: last?.id ?? "",
+    hasUntoldLast: last?.untold !== undefined && last.untold.length > 0,
+  }
+}
+
+/** Whether any pending review card or draft requires resident-agent decision handling instead of unified streaming. */
+effect function hasPendingTextReview(board: Board): boolean!! {
+  const snap = board.snapshot()
+  if (snap.media.some((card) => card.decision !== "Deciding") || snap.emailDrafts.some((draft) => draft.status === "pending")) return true
+  const ctx = try Effect.context<never>()
+  if (Option.getOrUndefined(Context.getOption(ctx, TelegramDesk))?.shown.get().proposal !== undefined) return true
+  if (Option.getOrUndefined(Context.getOption(ctx, SlackDesk))?.shown.get().drafts.some((draft) => draft.phase === "open") === true) return true
+  if (Option.getOrUndefined(Context.getOption(ctx, CalendarReviews))?.asked.snapshot().shown === "ChangeUnderWay") return true
+  return false
+}
+
+/** Attempts a single-hop unified Cloud LLM text turn (`tts: false`) with progressive token rendering, falling back seamlessly to the resident agent when ineligible or when fallback is requested before any token arrives. */
+effect function tryUnifiedTextTurn(input: {
+  readonly ticket: number
+  readonly seat: DraftSeat
+  readonly chosen: number
+  readonly pageTicket: number
+  readonly conversationId: string
+  readonly text: string
+  readonly mine: Line
+  readonly chargedTo: Effect.Success<ReturnType<typeof allowanceOwner>>
+  readonly queue: Queue.Queue<Conversation.Event, Cause.Done>
+  readonly preview: (written: string, provisional: boolean) => void
+  readonly show: (event: Reply.Event, draw: (sent: boolean) => void) => void
+  readonly flushShown: void!!
+  readonly wasHeard: () => boolean
+}): ("handled" | "fallback")!!(Agent | KeyValueStore.KeyValueStore | Talk | Conversation.Machine) {
+  const ctx = try Effect.context<never>()
+  const bridge = Option.getOrUndefined(Context.getOption(ctx, VoiceBridge))
+  const streamUnifiedTurn = bridge?.streamUnifiedTurn
+  if (bridge === undefined || streamUnifiedTurn === undefined) return "fallback"
+  const llmMode = try readStoredLlmMode()
+  if (llmMode === "local" || llmMode === "own-key") return "fallback"
+  const { board } = try Talk
+  if (try hasPendingTextReview(board)) return "fallback"
+  const { ticket, seat, chosen, pageTicket, conversationId, text, mine, chargedTo, queue, preview, show, flushShown, wasHeard } = input
+  const { messages, afterId, hasUntoldLast } = recentUnifiedTextMessages(board, pageTicket, conversationId, mine)
+  if (hasUntoldLast) return "fallback"
+  const conversation = try Conversation.Machine
+  const turnId = `text-${ticket}-${fresh()}`
+  let accumulated = ""
+  let settledAny = false
+  const stopped = Stream.runHead(Stream.filter(
+    conversation.changes,
+    (state) => state.turn.send.id !== ticket || state.turn.stopping || state.context.sensitive || !Conversation.inFlight(state.turn),
+  ))
+  const runStream = effect {
+    return effect {
+      const result = try streamUnifiedTurn({
+        session: 0,
+        turn: ticket,
+        turnId,
+        text,
+        messages,
+        tts: false,
+        onTextDelta: (delta) => {
+          if (delta === "") return
+          accumulated += delta
+          settledAny = true
+          preview(accumulated, false)
+        },
+      })
+      return { kind: "ok" as const, result }
+    } catch (failure) => ({ kind: "error" as const, failure })
+  }
+  const outcome = try Effect.raceFirst(runStream, Effect.as(stopped, { kind: "stopped" as const }))
+  if (outcome.kind === "stopped") {
+    try bridge.hush(ticket)
+    board.lastPost = undefined
+    const currentState = try conversation.get()
+    const stopping = currentState.turn.stopping || currentState.turn.reply === "Stopped"
+    const ending: Reply.Event = stopping ? { type: "stop", turn: ticket } : { type: "failed", turn: ticket, kind: "OtherFailure" }
+    show(ending, () => board.change(replyEndingChange(ending, undefined, undefined)))
+    try flushShown
+    if (Conversation.inFlight(currentState.turn)) {
+      if (!wasHeard()) {
+        board.drop(pageTicket, mine)
+        Queue.offerUnsafe(queue, { type: "refuse", ticket })
+      } else {
+        Queue.offerUnsafe(queue, { type: "lose", ticket })
+      }
+    }
+    Queue.endUnsafe(queue)
+    return "handled"
+  }
+  if (outcome.kind === "error") {
+    if (refusedForFunds(outcome.failure.cause)) {
+      board.lastPost = undefined
+      try allowanceSpent(chargedTo)
+      const ending: Reply.Event = { type: "failed", turn: ticket, kind: "OutOfFunds" }
+      show(ending, () => board.change(replyEndingChange(ending, undefined, undefined)))
+      try flushShown
+      Queue.offerUnsafe(queue, { type: "lose", ticket })
+      Queue.endUnsafe(queue)
+      return "handled"
+    }
+    if (!settledAny) return "fallback"
+    board.lastPost = undefined
+    const ending: Reply.Event = { type: "failed", turn: ticket, kind: "OtherFailure" }
+    show(ending, () => board.change(replyEndingChange(ending, undefined, undefined)))
+    try flushShown
+    Queue.offerUnsafe(queue, { type: "lose", ticket })
+    Queue.endUnsafe(queue)
+    return "handled"
+  }
+  if (outcome.result.fallbackToAgent === true && !settledAny) return "fallback"
+  const finalReply = (outcome.result.text || accumulated).trim()
+  if (finalReply === "" && !settledAny) return "fallback"
+  if (!(try seatStillRunning(board, seat))) {
+    Queue.offerUnsafe(queue, { type: "lose", ticket })
+    Queue.endUnsafe(queue)
+    return "handled"
+  }
+  if (finalReply !== "" && !settledAny) preview(finalReply, false)
+  const userId = `unified-text-u-${turnId}`
+  const replyId = `unified-text-a-${turnId}`
+  board.messageNumber(userId)
+  board.rename(pageTicket, mine, userId)
+  board.messageNumber(replyId)
+  const userLine: Line = { ...mine, id: userId }
+  const replyLine: Line = { id: replyId, mine: false, text: finalReply }
+  if (finalReply !== "") {
+    board.append(pageTicket, chosen, replyLine)
+    board.recordUnifiedTurn(conversationId, [userLine, replyLine], afterId)
+  }
+  board.lastPost = undefined
+  const ending: Reply.Event = finalReply === "" ? { type: "decline", turn: ticket } : { type: "done", turn: ticket, units: finalReply.length }
+  show(ending, () => board.change(replyEndingChange(ending, undefined, undefined)))
+  try flushShown
+  Queue.offerUnsafe(queue, { type: "finish", ticket })
+  Queue.endUnsafe(queue)
+  return "handled"
+}
+
+// spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
+/** Reads enrollment and independent review targets for a typed turn in parallel. */
+effect function turnReviewSnapshot(
+  review: MediaReview.Shape,
+  context: Conversation.Context,
+  allowSession: boolean,
+  mayAskFiles: boolean,
+) {
+  const enrolled = allowSession ? try review.session() : undefined
+  if (enrolled === undefined) {
+    return { enrolled: undefined, messageTarget: undefined, requestedFiles: undefined, outsideOrigin: undefined, voicemail: undefined }
+  }
+  const [messageTarget, requestedFiles, outsideOrigin, voicemail] = try Effect.all([
+    review.messageTarget(),
+    mayAskFiles && viewOf(context.showing) === "files" ? review.filesContext() : succeed(undefined),
+    mayAskFiles && viewOf(context.showing) !== "files" ? review.filesOrigin() : succeed(undefined),
+    review.voicemailTarget(),
+  ], { concurrency: "unbounded" })
+  return { enrolled, messageTarget, requestedFiles, outsideOrigin, voicemail }
+}
+
+// spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+/** Verifies that a held reply choice still belongs to the same active conversation, route, owner, and latest prompt. */
+effect function choiceStillCurrent(
+  board: Board,
+  seat: DraftSeat,
+  choice: NonNullable<Board["heldQuestion"]>,
+  chosen: number,
+  conversationId: string,
+  revision: number,
+  ticket: number,
+  mine: Line,
+): boolean!!(Agent | Shell | Chats.Machine | Conversation.Machine) {
+  const waiting = try turnReviews(board, chosen, conversationId, revision, false, true)
+  const stillOwner = try seatStillRunning(board, seat)
+  const placed = try (try Shell).get()
+  const live = try (try Chats.Machine).get()
+  const lines = board.page(choice.page)
+  const active = try (try Conversation.Machine).get()
+  return stillOwner && board.draftSeat === seat && choice === board.heldQuestion && placed.route === choice.route
+    && Dock.isOpen(placed.assistant) && live.chosen === chosen && live.page.ticket === choice.page
+    && live.page.status === "Loaded" && lines.at(-2) === choice.line && lines.at(-1) === mine
+    && Conversation.canFinish(active, ticket) && !active.turn.stopping && !active.context.sensitive
+    && revision === active.context.revision && waiting.summaries.length === 0
+}
+
 function postTurn(ticket: number, told: boolean, context: Conversation.Context) {
   return (queue: Queue.Queue<Conversation.Event, Cause.Done>, request: CommsRequest | undefined) => effect {
     const { controller } = try Turns
@@ -1249,13 +1486,6 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const reading = try turnRead(choice === undefined && told && !context.sensitive, request !== undefined && contact === undefined ? text : plainWords)
     if (controller.conversation?.id !== known.record.id) try ignore(tryPromise(() => controller.bind(known.record)))
     const review = try MediaReview
-    const enrolled = context.sensitive || choice !== undefined ? undefined : try review.session()
-    const messageTarget = enrolled === undefined ? undefined : try review.messageTarget()
-    // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
-    const mayAskFiles = enrolled !== undefined && request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
-    const requestedFiles = mayAskFiles && viewOf(context.showing) === "files" ? try review.filesContext() : undefined
-    const outsideOrigin = mayAskFiles && viewOf(context.showing) !== "files" ? try review.filesOrigin() : undefined
-    const voicemail = enrolled === undefined ? undefined : try review.voicemailTarget()
     try ignore(reply.send({ type: "begin", turn: ticket }))
     board.change({ steps: [] })
     const transcript = staged?.transcript
@@ -1264,18 +1494,22 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
     if (!mailReview.ok || (held.transcript && !effectiveTold)) return try endRefused(queue, ticket, true)
     const authority = staged?.authority
-    const observed = files.length === 0 ? undefined : try attachmentAuthority()
+    const observed = files.length === 0 ? undefined : (board.draftSeat === seat ? seat.authority : try attachmentAuthority())
     if (files.length > 0 && (authority === undefined || observed === undefined || !Attachments.sameArchiveAuthority(authority, observed))) {
       board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." })
       return try endRefused(queue, ticket, true)
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
-    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, reading, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
+    const mayAskFiles = request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
+    const [{ enrolled, messageTarget, requestedFiles, outsideOrigin, voicemail }, { metadata: screen, captured, sms, attachment: openFile }] = try Effect.all([
+      turnReviewSnapshot(review, context, !context.sensitive && choice === undefined, mayAskFiles),
+      screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, reading, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined),
+    ], { concurrency: "unbounded" })
     const visit = screenVisit(captured, choice === undefined && request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
-    const owns = try ownsSeat(board, seat)
+    const owns = try seatStillRunning(board, seat)
     const checkedOwner = owns ? seat?.authority : undefined
     const current = try conversation.get()
     const currentComposer = try (try Composer.Machine).get()
@@ -1369,6 +1603,20 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     }
     const hooks = replyStreamHooks(board, post, announced, preview, show, afterShown)
     dropUnkeptReviews(board, chats.chosen)
+    const chargedTo = try allowanceOwner()
+    const unifiedEligible = plainWords !== undefined && attachedPage === undefined && !attachesOpenFile
+      && !context.sensitive && viewOf(context.showing) !== "files" && pendingBeforeTurn.summaries.length === 0
+      && announced === "" && !needsResidentAgent(text)
+    if (unifiedEligible) {
+      const unifiedResult = try tryUnifiedTextTurn({
+        ticket, seat, chosen: chats.chosen, pageTicket, conversationId: known.record.id, text, mine, chargedTo,
+        queue, preview, show, flushShown: effect {
+          const pending = shown
+          if (pending !== undefined) try promise(() => pending)
+        }, wasHeard: () => heard,
+      })
+      if (unifiedResult === "handled") return
+    }
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
     const openDocument = attachesOpenFile && readableOpenFile !== undefined && Conversation.canFinish(try conversation.get(), ticket) ? [readableOpenFile] : []
@@ -1382,7 +1630,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       const metadata = {
         ...screen,
         ...(choice !== undefined && told ? { askBeforeActing: true } : {}),
-        ...(effectiveTold ? delivery(views.clientId, try views.shown(), direct ? "direct-files-v1" : undefined) : {}),
+        ...(effectiveTold ? delivery(views.clientId, shownViews, direct ? "direct-files-v1" : undefined) : {}),
         ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
         ...(recentVoice.turns.length > 0 ? { recentVoiceTurns: recentVoice.turns } : {}),
         ...(quoted === undefined ? {} : { replyToMessageId: quoted.id }),
@@ -1400,29 +1648,15 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       board.drop(pageTicket, mine)
       return try endRefused(queue, ticket, true, Conversation.canRefuse(try conversation.get(), ticket))
     }
-    const chargedTo = try allowanceOwner()
-    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
-    if (choice !== undefined) {
-      const waiting = try turnReviews(board, chats.chosen, known.record.id, context.revision, false, true)
-      const stillOwner = try ownsSeat(board, seat)
-      const placed = try (try Shell).get()
-      const live = try history.get()
-      const lines = board.page(choice.page)
-      const active = try conversation.get()
-      if (!stillOwner || board.draftSeat !== seat || choice !== board.heldQuestion || placed.route !== choice.route
-        || !Dock.isOpen(placed.assistant) || live.chosen !== chats.chosen || live.page.ticket !== choice.page
-        || live.page.status !== "Loaded" || lines.at(-2) !== choice.line || lines.at(-1) !== mine
-        || !Conversation.canFinish(active, ticket) || active.turn.stopping || active.context.sensitive
-        || context.revision !== active.context.revision || waiting.summaries.length > 0) {
-        board.drop(pageTicket, mine)
-        return try endRefused(queue, ticket, true, Conversation.canRefuse(active, ticket))
-      }
+    if (choice !== undefined && !(try choiceStillCurrent(board, seat, choice, chats.chosen, known.record.id, context.revision, ticket, mine))) {
+      board.drop(pageTicket, mine)
+      return try endRefused(queue, ticket, true, Conversation.canRefuse(try conversation.get(), ticket))
     }
     const first = try sent(asksDirect)
     const directFiles = asksDirect && !resendWithoutMode(first, asksDirect)
     const result = directFiles || !asksDirect ? first : try sent(false)
     const untold = result?.kind === "Replied" ? try untoldReplied(known.record.id, result.reply, !(try Turns).streamed(result.clientMessageId)) : []
-    if (!(try ownsSeat(board, seat))) { Queue.offerUnsafe(queue, { type: "lose", ticket }); Queue.endUnsafe(queue); return }
+    if (!(try seatStillRunning(board, seat))) { Queue.offerUnsafe(queue, { type: "lose", ticket }); Queue.endUnsafe(queue); return }
     const event = ended(ticket, heard, result)
     const messageId = result?.kind === "AgentFailed" || result?.kind === "Replied" ? result.reply?.messageId : undefined
     if (result !== undefined && "clientMessageId" in result) post.receipt = { clientMessageId: result.clientMessageId, ...(messageId ? { replyId: messageId } : {}) }
