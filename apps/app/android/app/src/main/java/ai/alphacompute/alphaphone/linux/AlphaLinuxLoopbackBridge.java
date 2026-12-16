@@ -1,13 +1,13 @@
 package ai.alphacompute.alphaphone.linux;
 
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.AlphaHeadlessPhoneStatus;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
-import ai.eliza.plugins.system.SystemFacts;
 import android.Manifest;
 import android.app.KeyguardManager;
 import android.app.Notification;
@@ -15,7 +15,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.os.BatteryManager;
 import android.os.Build;
 import android.os.UserManager;
 import java.io.ByteArrayOutputStream;
@@ -742,43 +741,15 @@ public final class AlphaLinuxLoopbackBridge {
             }
 
             @Override public HttpResponse battery() throws JSONException {
-                Map<String, Object> facts = SystemFacts.read(appContext);
+                JSONObject power = AlphaHeadlessPhoneStatus.requestedBattery(appContext);
                 JSONObject out = new JSONObject().put("ok", true);
-                boolean hasAny = false;
-                Object percent = facts.get("batteryPercent");
-                if (percent instanceof Number number) {
-                    out.put("batteryPercent", number.intValue());
-                    hasAny = true;
+                if (power != null) {
+                    out.putOpt("batteryPercent", power.opt("percent"));
+                    out.putOpt("charging", power.opt("charging"));
+                    out.putOpt("plugged", power.opt("plugged"));
+                    out.putOpt("powerSave", power.opt("powerSave"));
                 }
-                Object charging = facts.get("charging");
-                if (charging instanceof Boolean bool) {
-                    out.put("charging", bool);
-                    hasAny = true;
-                }
-                Object plugged = facts.get("plugged");
-                if (plugged instanceof Boolean bool) {
-                    out.put("plugged", bool);
-                    hasAny = true;
-                }
-                Object powerSave = facts.get("powerSave");
-                if (powerSave instanceof Boolean bool) {
-                    out.put("powerSave", bool);
-                }
-                if (!hasAny) {
-                    try {
-                        BatteryManager manager = appContext.getSystemService(BatteryManager.class);
-                        if (manager != null) {
-                            int capacity = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-                            if (capacity >= 0 && capacity <= 100) {
-                                out.put("batteryPercent", capacity);
-                                hasAny = true;
-                            }
-                            out.put("charging", manager.isCharging());
-                        }
-                    } catch (RuntimeException unavailable) {
-                    }
-                }
-                out.put("available", hasAny);
+                out.put("available", out.has("batteryPercent") || out.has("charging") || out.has("plugged"));
                 return HttpResponse.ok(out);
             }
 

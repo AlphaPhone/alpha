@@ -84,6 +84,9 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final int MAX_NOTES_FOLDER_NAME_LENGTH = 40;
     private static final Pattern NOTES_FOLDER_ID_PATTERN =
         Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
+    private static final Pattern APP_REQUEST = Pattern.compile(
+        "(?i:(?:please[, ]+)?(?:open(?: up)?|show|launch|bring up|go to|switch to) (?:my |the )?([a-z]{1,80})(?: app)?(?:,? please)?[.!]?)"
+    );
     private static final Pattern NOTES_FOLDER_UTTERANCE = Pattern.compile(
         "\\b(?:notes?|folders?|notebooks?|save|write\\s+(?:that|this|it)\\s+down)\\b",
         Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
@@ -819,8 +822,12 @@ public final class AlphaHeadlessViewOpenHandler {
         return null;
     }
 
-    /** Only the root app name, without subviews, navigation commands or aliases. */
-    public static boolean isAppName(String name) {
+    /** A request for the app alone needs no additional information from the current app or a sensor. */
+    public static boolean openingApp(String words) {
+        if (words == null) return false;
+        var request = APP_REQUEST.matcher(words.trim());
+        if (!request.matches()) return false;
+        String name = request.group(1);
         for (AppFamily family : APP_FAMILIES) {
             if (family.appKey().equalsIgnoreCase(name)) return true;
         }
@@ -878,12 +885,12 @@ public final class AlphaHeadlessViewOpenHandler {
     }
 
     /** Enriches an in-process Headless Core turn payload with view delivery, timezone, local day, and fail-closed location. */
-    public static boolean enrichTurnPayload(Context context, JSONObject payload, String clientId) {
+    public static boolean enrichTurnPayload(Context context, JSONObject payload, String clientId, String turnText) {
         if (context == null || payload == null || !BuildConfig.ALPHA_CORE_HEADLESS) return false;
         Context appContext = context.getApplicationContext();
         JSONObject existingMetadata = payload.optJSONObject("metadata");
         boolean sensitive = isTurnSensitive(appContext, existingMetadata);
-        var location = AlphaHeadlessLocationProvider.request(appContext, sensitive);
+        var location = AlphaHeadlessLocationProvider.request(appContext, sensitive || openingApp(turnText));
         AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
         List<String> uiViews = computeAvailableUiViews(appContext, policy);
         String timeZoneId = currentTimeZoneId();
@@ -891,7 +898,6 @@ public final class AlphaHeadlessViewOpenHandler {
 
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
-        String turnText = payload.opt("text") instanceof String t ? t : null;
         JSONObject phoneStatus = sensitive || (existingMetadata != null && existingMetadata.has("phoneStatus"))
             ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext, turnText);
         JSONArray notesFolders = !sensitive
@@ -1078,9 +1084,8 @@ public final class AlphaHeadlessViewOpenHandler {
 
     /** Whether this turn should include the owner's device-created note folders in {@code metadata.notesFolders}. */
     static boolean wantsNotesFolders(String foregroundView, String turnText) {
-        return "notes".equals(normalizeObservationView(foregroundView))
-            || turnText == null
-            || NOTES_FOLDER_UTTERANCE.matcher(turnText).find();
+        return turnText == null || (("notes".equals(normalizeObservationView(foregroundView))
+            || NOTES_FOLDER_UTTERANCE.matcher(turnText).find()) && !openingApp(turnText));
     }
 
     /** Validates and deduplicates raw note folders against the agent schema ({@code [{id, name}]}). */
@@ -1252,8 +1257,9 @@ public final class AlphaHeadlessViewOpenHandler {
         }
         Context appContext = context.getApplicationContext();
         JSONObject existingMetadata = extractTurnMetadata(body);
+        String turnText = extractTurnText(body);
         boolean sensitive = isTurnSensitive(appContext, existingMetadata);
-        var location = AlphaHeadlessLocationProvider.request(appContext, sensitive);
+        var location = AlphaHeadlessLocationProvider.request(appContext, sensitive || openingApp(turnText));
         AlphaSuitePolicy effectivePolicy = policy != null ? policy : AlphaSuitePolicyLoader.load(appContext);
         List<String> uiViews = computeAvailableUiViews(appContext, effectivePolicy);
         String timeZoneId = currentTimeZoneId();
@@ -1261,7 +1267,6 @@ public final class AlphaHeadlessViewOpenHandler {
 
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
-        String turnText = extractTurnText(body);
         JSONObject phoneStatus = sensitive || (existingMetadata != null && existingMetadata.has("phoneStatus"))
             ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext, turnText);
         JSONArray notesFolders = !sensitive

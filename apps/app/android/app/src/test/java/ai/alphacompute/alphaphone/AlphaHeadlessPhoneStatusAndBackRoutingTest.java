@@ -276,7 +276,7 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
 
     @Test
     public void delayedPowerReadCannotHoldAppSwitchesOrSupplyAnotherTurn() throws Exception {
-        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch reading = new CountDownLatch(2);
         CountDownLatch release = new CountDownLatch(1);
         Context phone = new ContextWrapper(org.robolectric.RuntimeEnvironment.getApplication()) {
             @Override public Context getApplicationContext() { return this; }
@@ -295,10 +295,23 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
             }
         };
         CompletableFuture<JSONObject> pending = AlphaHeadlessPhoneStatus.battery(phone);
+        CompletableFuture<JSONObject> report = new CompletableFuture<>();
         JSONObject opening;
         JSONObject ordinary;
         try {
+            assertTrue(AlphaCorePluginDispatch.dispatch(phone, null, "ElizaSystem", "getSystemFacts", null,
+                report::complete, (code, message) -> report.completeExceptionally(new AssertionError(code))));
             assertTrue(reading.await(5, TimeUnit.SECONDS));
+            for (String field : List.of("wifiActive", "locationEnabled")) {
+                CompletableFuture<JSONObject> one = new CompletableFuture<>();
+                assertTrue(AlphaCorePluginDispatch.dispatch(phone, null, "ElizaSystem", "readSystemFacts",
+                    new JSONObject().put("field", field), one::complete,
+                    (code, message) -> one.completeExceptionally(new AssertionError(code))));
+                JSONObject result = one.get(5, TimeUnit.SECONDS);
+                assertTrue(result.has(field));
+                assertEquals(1, result.length());
+            }
+            assertFalse(report.isDone());
             opening = AlphaHeadlessPhoneStatus.readPhoneStatusJson(phone, "Open Battery settings");
             ordinary = AlphaHeadlessPhoneStatus.readPhoneStatusJson(phone, "Tell Sam my battery is low");
             assertTrue(opening.has("app"));
@@ -308,6 +321,7 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
             release.countDown();
         }
         assertEquals(43, pending.get(5, TimeUnit.SECONDS).getInt("percent"));
+        assertEquals(43, report.get(5, TimeUnit.SECONDS).getInt("batteryPercent"));
         assertFalse(opening.has("battery"));
         assertFalse(ordinary.has("battery"));
         JSONObject answer = CompletableFuture.supplyAsync(() ->
@@ -316,6 +330,12 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         assertEquals(43, answer.getJSONObject("battery").getInt("percent"));
         assertFalse(answer.has("volumes"));
         assertFalse(answer.has("account"));
+        for (String words : List.of("What is a lithium battery?", "How much do they charge?", "What is the volume of a cube?")) {
+            JSONObject incidental = CompletableFuture.supplyAsync(() -> AlphaHeadlessPhoneStatus.readPhoneStatusJson(phone, words))
+                .get(5, TimeUnit.SECONDS);
+            assertTrue(incidental.has("app"));
+            assertEquals(1, incidental.length());
+        }
     }
 
     @Test

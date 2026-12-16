@@ -1,6 +1,6 @@
 package ai.alphacompute.alphaphone;
 
-import ai.alphacompute.alphaphone.headless.BackgroundReading;
+import ai.alphacompute.ipc.BackgroundReading;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaDisplayRequest;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -54,17 +55,51 @@ public final class AlphaHeadlessPhoneStatus {
     private static final BackgroundReading<JSONObject> ACCOUNT = new BackgroundReading<>("account");
     private static final BackgroundReading<String> APPEARANCE = new BackgroundReading<>("appearance");
     private static final BackgroundReading<Integer> TEXT_SIZE = new BackgroundReading<>("text-size");
-    private static final Pattern QUESTION = Pattern.compile(
-        "^(?:hey alpha[, ]+)?(?:please )?(?:(?:can|could|would) you (?:please )?)?"
-            + "(?:what(?:'s| is| are)?|how (?:much|many|loud|big|large)|which|is (?:my|the|this|it)|am i|do i have"
-            + "|check|read|show me|tell me|give me|report|battery|volume|account|theme|text size)\\b"
+    private static final Pattern REQUEST_START = Pattern.compile(
+        "^(?:hey alpha[, ]+)?(?:please )?(?:(?:can|could|would) you (?:please )?)?(?:(?:show me|tell me|give me|read|check|report)(?: on)? )?"
+            + "(?:(?:what(?:'s| is| are)?|how(?:'s| is)|how much|how many|which|is|are|am|do i have|who am|how (?:big|large) is) )?"
     );
-    private static final Pattern OPENING = Pattern.compile("\\b(?:settings|open|launch|switch to)\\b");
-    private static final Pattern POWER = Pattern.compile("\\b(?:battery|charg(?:e|ing)|plugged in|power sav(?:er|ing))\\b");
-    private static final Pattern SOUND = Pattern.compile("\\b(?:volumes?|how loud)\\b");
-    private static final Pattern IDENTITY = Pattern.compile("\\b(?:account|signed in|logged in|email address)\\b");
-    private static final Pattern THEME = Pattern.compile("\\b(?:appearance|theme|dark mode|light mode)\\b");
-    private static final Pattern SIZE = Pattern.compile("\\b(?:text|font) size\\b");
+    private static final Pattern REQUEST_END = Pattern.compile("(?:,? (?:right now|now|please))?[?!.]{0,3}$");
+    private static final Pattern OWNER = Pattern.compile("^(?:(?:my|the|this|i|it) )?(?:(?:phone|device|alpha)(?:'s)? )?(?:current )?");
+    private static final Pattern CONJUNCTION = Pattern.compile(", (?:and )?| and ");
+
+    private enum Reading {
+        POWER("(?:battery(?: (?:level|life|percent(?:age)?|status|charge|power|saver))?|charge|charging|plugged in|power sav(?:er|ing)(?: mode)?)"
+            + "(?: (?:at|left|remaining|low|on|off|enabled|is left|do i have(?: left)?|i have left|am i at|is remaining))?"),
+        SOUND("(?:(?:media|music|ring|ringer|alarm|notification|sound) )?volumes?(?: (?:level|levels|at|set to|muted))?"
+            + "|how loud is (?:it|(?:my |the )?(?:phone|media|ringer|alarm|volume))"),
+        IDENTITY("(?:account|email address)(?: (?:am i (?:signed|logged) in (?:as|with|to)|signed in|on file|am i using))?(?: (?:to|on) alpha)?"
+            + "|(?:signed|logged) in(?: (?:as|to alpha|with alpha))?"),
+        THEME("(?:appearance|theme|dark mode|light mode)(?: (?:on|enabled|am i using))?"),
+        SIZE("(?:text|font) size(?: (?:at|set to|am i using))?");
+
+        final Pattern subject;
+
+        Reading(String pattern) {
+            subject = Pattern.compile(pattern);
+        }
+
+        static EnumSet<Reading> requested(String words) {
+            EnumSet<Reading> requested = EnumSet.noneOf(Reading.class);
+            if (words == null || words.isBlank()) return requested;
+            String question = words.trim().toLowerCase(Locale.ROOT).replace('’', '\'').replaceAll("\\s+", " ");
+            String body = REQUEST_END.matcher(REQUEST_START.matcher(question).replaceFirst("")).replaceFirst("");
+            for (String clause : CONJUNCTION.split(body)) {
+                String topic = OWNER.matcher(clause).replaceFirst("");
+                Reading match = null;
+                for (Reading reading : values()) {
+                    if (reading.subject.matcher(topic).matches()) {
+                        match = reading;
+                        break;
+                    }
+                }
+                if (match == null) return EnumSet.noneOf(Reading.class);
+                requested.add(match);
+            }
+            return requested;
+        }
+    }
+
     private static final long CONTACT_FETCH_DEADLINE_MS = 4_000L;
     private static final long CONTACT_FETCH_BACKOFF_MS = 60_000L;
 
@@ -91,33 +126,42 @@ public final class AlphaHeadlessPhoneStatus {
         return BATTERY.request(() -> readBatteryJson(context));
     }
 
+    private static void awaitRequested(CompletableFuture<?> pending) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return;
+        try {
+            pending.get(REQUESTED_READING_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
+        }
+    }
+
+    /** A direct battery query from a loopback request worker uses the same deadline as a spoken question. */
+    public static JSONObject requestedBattery(Context context) {
+        var answer = battery(context);
+        awaitRequested(answer);
+        return answer.isCompletedExceptionally() ? null : answer.getNow(null);
+    }
+
     /** Only a direct question may wait for the requested fields, together on one deadline and never on the main thread. */
     static JSONObject readPhoneStatusJson(Context context, String words) {
         if (context == null) return null;
         JSONObject status = new JSONObject();
         try {
             status.putOpt("app", readAppJson());
-            String question = words == null ? "" : words.trim().toLowerCase(Locale.ROOT).replace('’', '\'').replaceAll("\\s+", " ");
-            if (!QUESTION.matcher(question).find() || OPENING.matcher(question).find()) return status;
+            EnumSet<Reading> requested = Reading.requested(words);
+            if (requested.isEmpty()) return status;
             Context app = context.getApplicationContext();
             Map<String, CompletableFuture<?>> pending = new java.util.LinkedHashMap<>();
-            if (POWER.matcher(question).find()) pending.put("battery", battery(app));
-            if (SOUND.matcher(question).find()) pending.put("volumes", VOLUMES.request(() -> readVolumesJson(app)));
-            if (IDENTITY.matcher(question).find()) pending.put("account", ACCOUNT.request(() -> readAccountJson(app)));
-            if (THEME.matcher(question).find()) pending.put("appearance", APPEARANCE.request(() -> readAppearance(app)));
-            if (SIZE.matcher(question).find()) pending.put("textSize", TEXT_SIZE.request(() -> {
+            if (requested.contains(Reading.POWER)) pending.put("battery", battery(app));
+            if (requested.contains(Reading.SOUND)) pending.put("volumes", VOLUMES.request(() -> readVolumesJson(app)));
+            if (requested.contains(Reading.IDENTITY)) pending.put("account", ACCOUNT.request(() -> readAccountJson(app)));
+            if (requested.contains(Reading.THEME)) pending.put("appearance", APPEARANCE.request(() -> readAppearance(app)));
+            if (requested.contains(Reading.SIZE)) pending.put("textSize", TEXT_SIZE.request(() -> {
                 int size = AlphaDisplayRequest.readTextSize(app);
                 return size > 0 ? size : null;
             }));
-            if (!pending.isEmpty() && Looper.myLooper() != Looper.getMainLooper()) {
-                try {
-                    CompletableFuture.allOf(pending.values().toArray(new CompletableFuture<?>[0]))
-                        .get(REQUESTED_READING_MS, TimeUnit.MILLISECONDS);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) {
-                }
-            }
+            if (!pending.isEmpty()) awaitRequested(CompletableFuture.allOf(pending.values().toArray(new CompletableFuture<?>[0])));
             for (var field : pending.entrySet()) {
                 if (!field.getValue().isCompletedExceptionally()) status.putOpt(field.getKey(), field.getValue().getNow(null));
             }

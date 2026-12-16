@@ -196,11 +196,13 @@ pure def sometimesATurnGoesAheadDuringARead(l: Locator): bool =
 Opening an app never waits for a sensor or device status, even with a
 review pending. The screen, its capabilities and facts already held in
 memory can go with the request. Matching the app gives no permission to
-open it. Ordinary messages also go ahead immediately. Only a question
+open it. Switching apps skips folder lookups even when leaving Notes.
+Ordinary messages also go ahead immediately. Only a question
 that needs a particular reading may wait briefly for that reading, such
 as “How much battery do I have left?” A battery question does not wait
-for volume, notifications or location. Typed and spoken turns follow
-the same rule. A late answer never changes an earlier turn.
+for volume, notifications or location. A mention in a note, the screen
+or a question about another subject never requests a reading. Typed and
+spoken turns follow the same rule. A late answer never changes an earlier turn.
 
 ```quint
 pure def refreshForTurn(opening: bool, requested: bool): bool =

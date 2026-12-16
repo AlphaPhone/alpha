@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.ipc.BackgroundReading;
 import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemSettingsPages;
 import ai.eliza.plugins.system.SystemShade;
@@ -18,6 +19,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /** Device facts, allowlisted settings, explicit bounded text handoffs and verified app self-updates. */
 @CapacitorPlugin(name = "AlphaDevice", permissions = {
@@ -132,20 +135,41 @@ public final class AlphaDevicePlugin extends Plugin {
   if(accessibility!=null)timeout=accessibility.getRecommendedTimeoutMillis(base,android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT|android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
   JSObject out=new JSObject();out.put("timeoutMs",timeout);call.resolve(out);
  }
+ private static final BackgroundReading<JSObject> SETTINGS = new BackgroundReading<>("host-settings");
+ private static final BackgroundReading<JSObject> UPDATES = new BackgroundReading<>("update-info");
+
  @PluginMethod public void snapshot(PluginCall call) {
-  PluginWorkers.submit(diagnosticsWorker,()->call.resolve(updateSnapshot(getContext())),()->call.reject("Update status is unavailable"));
+  readFacts(getContext(), "snapshot", call::resolve, call::reject);
  }
+
  @PluginMethod public void settingsFacts(PluginCall call) {
+  readFacts(getContext(), "settingsFacts", call::resolve, call::reject);
+ }
+
+ static void readFacts(Context context, String method, Consumer<? super JSObject> resolve, BiConsumer<String, String> reject) {
+  Context app = context.getApplicationContext();
+  var pending = switch (method) {
+   case "settingsFacts" -> SETTINGS.request(() -> settingsSnapshot(app));
+   case "snapshot" -> UPDATES.request(() -> updateSnapshot(app));
+   default -> throw new IllegalArgumentException("Unsupported device report");
+  };
+  pending.thenAccept(report -> {
+   if (report == null) reject.accept("Device information is unavailable", "UNAVAILABLE");
+   else resolve.accept(report);
+  });
+ }
+
+ private static JSObject settingsSnapshot(Context context) {
   JSObject out=new JSObject();
   out.put("androidRelease",Build.VERSION.RELEASE);
-  out.put("systemUpdaterAvailable", systemUpdaterAvailable(getContext()));
-  out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(getContext()));
+  out.put("systemUpdaterAvailable", systemUpdaterAvailable(context));
+  out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(context));
   try {
-   int boot=Settings.Global.getInt(getContext().getContentResolver(),Settings.Global.BOOT_COUNT,-1);
+   int boot=Settings.Global.getInt(context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
    if(boot>=0)out.put("bootCount",boot);
   } catch(RuntimeException unavailable) { out.remove("bootCount"); }
-  putSettingsGrants(getContext(),out);
-  call.resolve(out);
+  putSettingsGrants(context,out);
+  return out;
  }
 
  static final String ACTION_SYSTEM_UPDATE_SETTINGS = "android.settings.SYSTEM_UPDATE_SETTINGS";
@@ -211,7 +235,7 @@ public final class AlphaDevicePlugin extends Plugin {
   accessPermissionStatus(call);
  }
 
- static void putSettingsGrants(Context context,JSObject out) {
+ private static void putSettingsGrants(Context context,JSObject out) {
   JSObject grants=new JSObject();
   boolean fine=context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;
   boolean coarse=context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
@@ -223,7 +247,7 @@ public final class AlphaDevicePlugin extends Plugin {
   out.put("permissions",grants);
  }
  /** Alpha's own build facts, omitted when Android cannot answer. */
- static JSObject updateSnapshot(Context context){
+ private static JSObject updateSnapshot(Context context){
   JSObject out=new JSObject();
   java.util.Map<String,Object> facts=new java.util.LinkedHashMap<>();
   SystemFacts.fact(facts,"appVersionCode",()->BuildConfig.VERSION_CODE);

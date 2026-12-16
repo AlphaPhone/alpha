@@ -579,6 +579,8 @@ class DevicePrivacyControllerTest {
 
         assertTrue(controller.setBatteryLimit80(true))
         assertTrue(controller.state.value.batteryLimitEnabled)
+        assertEquals(74, controller.state.value.batteryLevelPercent)
+        assertTrue(controller.state.value.isCharging)
     }
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"

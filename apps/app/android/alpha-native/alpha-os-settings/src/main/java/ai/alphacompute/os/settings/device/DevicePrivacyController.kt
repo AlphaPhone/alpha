@@ -801,17 +801,16 @@ class DevicePrivacyController(
     val state: StateFlow<DevicePrivacyUiState> = _state.asStateFlow()
 
     private val settings = Dispatchers.IO.limitedParallelism(1)
+    private val power = Dispatchers.IO.limitedParallelism(1)
 
     suspend fun refreshBattery() {
-        val battery = withContext(Dispatchers.IO) { adapter.readBattery() }
+        val battery = withContext(power) { adapter.readBattery() }
         _state.update { it.copy(batteryLevelPercent = battery.percent, isCharging = battery.charging) }
     }
 
     suspend fun refresh() {
         val snap = withContext(settings) { adapter.readSnapshot() }
-        _state.update { current ->
-            applySnapshot(snap, statusNote = current.statusNote)
-        }
+        _state.update { it.withSnapshot(snap) }
     }
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
@@ -828,10 +827,7 @@ class DevicePrivacyController(
         val targetHz = if (enabled) current.maxRefreshRateHz else 60f
         val (written, snap) = withContext(settings) { adapter.setPeakRefreshRate(targetHz) to adapter.readSnapshot() }
         val confirmed = written && snap.peakRefreshRateHz == targetHz && snap.maxRefreshRateHz >= targetHz
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (confirmed) null else "Could not confirm the display refresh rate.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (confirmed) null else "Could not confirm the display refresh rate.") }
         return confirmed
     }
 
@@ -845,10 +841,7 @@ class DevicePrivacyController(
             return false
         }
         val (ok, snap) = withContext(settings) { adapter.setAdaptiveBrightness(enabled) to adapter.readSnapshot() }
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (ok) null else "Could not update adaptive brightness.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (ok) null else "Could not update adaptive brightness.") }
         return ok
     }
 
@@ -859,10 +852,7 @@ class DevicePrivacyController(
             return false
         }
         val (ok, snap) = withContext(settings) { adapter.setLockedUsbProtection(enabled) to adapter.readSnapshot() }
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (ok) null else "Could not update USB-C lockscreen protection.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (ok) null else "Could not update USB-C lockscreen protection.") }
         return ok
     }
 
@@ -873,10 +863,7 @@ class DevicePrivacyController(
             return false
         }
         val (ok, snap) = withContext(settings) { adapter.setBatteryLimit80(enabled) to adapter.readSnapshot() }
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (ok) null else "Could not update charging limit.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (ok) null else "Could not update charging limit.") }
         return ok
     }
 
@@ -889,10 +876,7 @@ class DevicePrivacyController(
         val (written, snap) = withContext(settings) { adapter.setDisable2g(disabled) to adapter.readSnapshot() }
         val confirmed = written && snap.disable2gCapability == HardwareControlCapability.ENFORCED &&
             snap.disable2gEnabled == disabled
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (confirmed) null else "Could not confirm the change to 2G connectivity protection.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (confirmed) null else "Could not confirm the change to 2G connectivity protection.") }
         return confirmed
     }
 
@@ -902,10 +886,7 @@ class DevicePrivacyController(
             adapter.setAutoRebootInterval(interval)
             adapter.readSnapshot()
         }
-        _state.value = applySnapshot(
-            snap = snap,
-            statusNote = if (snap.autoRebootInterval == interval) null else "Could not confirm the saved reboot preference.",
-        )
+        _state.update { it.withSnapshot(snap, statusNote = if (snap.autoRebootInterval == interval) null else "Could not confirm the saved reboot preference.") }
     }
 
     suspend fun onScreenLockChanged(locked: Boolean) {
@@ -949,11 +930,11 @@ class DevicePrivacyController(
         _state.update { it.copy(statusNote = null) }
     }
 
-    private fun applySnapshot(
+    private fun DevicePrivacyUiState.withSnapshot(
         snap: DevicePrivacySnapshot,
-        statusNote: String?,
+        statusNote: String? = this.statusNote,
     ): DevicePrivacyUiState {
-        return DevicePrivacyUiState(
+        return copy(
             loaded = true,
             canWriteSystemSettings = snap.canWriteSystemSettings,
             maxRefreshRateHz = snap.maxRefreshRateHz,
@@ -962,8 +943,6 @@ class DevicePrivacyController(
             isDeviceSecure = snap.isDeviceSecure,
             usbProtectionCapability = snap.usbProtectionCapability,
             usbProtectionEnabled = snap.usbProtectionEnabled,
-            batteryLevelPercent = _state.value.batteryLevelPercent,
-            isCharging = _state.value.isCharging,
             batteryLimitCapability = snap.batteryLimitCapability,
             batteryLimitEnabled = snap.batteryLimitEnabled,
             hasTelephonyHardware = snap.hasTelephonyHardware,

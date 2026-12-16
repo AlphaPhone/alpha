@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.headless;
 
+import ai.alphacompute.ipc.BackgroundReading;
 import android.Manifest;
 import android.app.KeyguardManager;
 import android.content.Context;
@@ -47,8 +48,8 @@ public final class AlphaHeadlessLocationProvider {
     private AlphaHeadlessLocationProvider() {}
 
     /** The optional fix for this turn only. A busy reader never queues another turn or shares its result. */
-    public static CompletableFuture<LocationFix> request(Context context, boolean sensitive) {
-        if (context == null || sensitive) return CompletableFuture.completedFuture(null);
+    public static CompletableFuture<LocationFix> request(Context context, boolean withhold) {
+        if (context == null || withhold) return CompletableFuture.completedFuture(null);
         return request(new AndroidEnvironment(context.getApplicationContext()));
     }
 
