@@ -173,6 +173,8 @@ export interface Seen {
   readonly attachmentNotice: string
   readonly preview: { readonly ticket: number; readonly file: Attached } | undefined
   readonly recordingSummary: RecordingSummary | undefined
+  /** Auto-reads currently running in the background; shown only as a shimmer planning label until the final answer arrives. */
+  readonly pendingReads: ReadonlyArray<{ readonly id: string; readonly conversation: number; readonly label: string }>
   readonly media: ReadonlyArray<MediaCard>
   /** How each decided phone step ended: those that stand under the reply that offered them, then the latest of the others. */
   readonly mediaNotes: ReadonlyArray<MediaNote>
@@ -224,6 +226,8 @@ export interface Board {
   lastSentId: string
   /** Whether any text had settled when the owner stopped the reply, by the id the agent keeps its message under, since Alpha started. */
   readonly ownerStops: Map<string, boolean>
+  /** Intermediate auto-read placeholder reply ids replaced by their final read-completion answer. */
+  readonly supersededReadReplies: Set<string>
   /** A change to it, to `waitingRequest` or to `postingRequest` is told to subscribers, so a heard turn waiting on the send in hand sees it settle. */
   sendWhenMade: number
   staged: StagedFiles | undefined
@@ -347,7 +351,7 @@ function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts:
   return {
     pages: new Map(), reply: "", replyUntold: [], label: "", steps: [], failure: undefined, waitingToSend: undefined, typed: "", files: [],
     filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined, page: undefined,
-    attachmentNotice: "", preview: undefined, recordingSummary: undefined, media: [], mediaNotes: [],
+    attachmentNotice: "", preview: undefined, recordingSummary: undefined, pendingReads: [], media: [], mediaNotes: [],
     emailDrafts, saved: "", hits: [], titles, mending: undefined,
   }
 }
@@ -424,6 +428,7 @@ export const talk = Layer.effect(Talk, effect {
     get lastSentId() { return board.lastPost?.receipt?.clientMessageId ?? restoredSentId },
     set lastSentId(id: string) { restoredSentId = id },
     ownerStops: new Map(),
+    supersededReadReplies: new Set(),
     get sendWhenMade() { return sendWhenMade },
     set sendWhenMade(ticket: number) {
       if (ticket === sendWhenMade) return
@@ -604,6 +609,7 @@ export const talk = Layer.effect(Talk, effect {
     board.sendWhenMade = 0
     board.waitingRequest = undefined
     board.postingRequest = undefined
+    board.supersededReadReplies.clear()
     board.change(emptySeen(new Map(records.map((one, at) => [at + 1, one.title])), restoredDrafts))
     draftsStoreKey = draftsKey
     return key !== undefined && preceding === key && remembered.length > 0

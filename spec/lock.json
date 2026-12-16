@@ -4271,20 +4271,20 @@
         "6813113af048",
         "f1535495eb32"
       ],
-      "Story: Move between Home and the apps / Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": [
-        "85ef3f91d793",
-        "89c7d774092b",
+      "Story: Move between Home and the apps / Agent navigation shows an admitted app or Home without minimizing Ask Alpha": [
+        "4820efc13cd9",
+        "6d07654b6f5e",
         "c35bb7df7323"
       ],
       "Story: Move between Home and the apps / A page the agent opens in Browser lowers Ask Alpha to its bar": [
-        "01eb86617bdb",
+        "b39f5fd57d1f",
         "8c2efbeb2c04",
         "c35bb7df7323"
       ],
       "Story: Move between Home and the apps / Only a spoken move from its exact source route is marked as Talk's navigation": [
         "51f38ae63a41",
         "80affe4b8a18",
-        "bb79e5f9c4fc"
+        "7df8080cc272"
       ],
       "Story: Move between Home and the apps / When Alpha opens again the trail is kept, and Ask Alpha is closed": [
         "ad0d4dd8ea12",
@@ -11980,12 +11980,12 @@
       "Story: Find an installed app in Apps / Apps also lists Alpha's own apps that are not on Home, and opens one as its tile would": [
         "f5d0f0ef356d",
         "db1ff11e8e6e",
-        "2a2e3bd7cf76"
+        "2e2296855421"
       ],
       "Story: Find an installed app in Apps / The app in the menu can be added to Home or handed to Android as App info": [
         "b444b78f0912",
         "a6191ef52e52",
-        "caea6f7dc02c"
+        "779dcc31e1e8"
       ],
       "## Story: Open an app": [
         "8332fba3e5dc"
@@ -11993,12 +11993,12 @@
       "Story: Open an app / A tap on one of Alpha's own tiles on Home, bare or under Ask Alpha's sheet, asks the shell to open that app, never while Home is being edited": [
         "12cf571d4558",
         "eebc7ea05b02",
-        "1988333a241b"
+        "8a2a236b03fa"
       ],
       "Story: Open an app / An Alpha tile beside the landscape Ask sheet opens its app beside that sheet": [
         "8fcadaf27b66",
         "83d0f81c0836",
-        "e7f6bdcfba54"
+        "9aeb8981be7d"
       ],
       "Story: Open an app / Only an app in the last reading is opened, never while Home is being edited": [
         "4264e3a939f7",
@@ -12008,7 +12008,7 @@
       "Story: Open an app / A favorite on bare Home or beside the landscape Ask sheet opens the installed app and leaves Ask where it is": [
         "50fe9c9d30b2",
         "f609550f1bd0",
-        "cb2f553db8fe"
+        "4acefca3e266"
       ],
       "Story: Open an app / Nothing is opened while Home is being edited": [
         "e3b0c44298fc",
@@ -12061,17 +12061,17 @@
       "Story: Keep my apps on Home / Add to Home adds one of Alpha's own apps it lists": [
         "5d812dbd7d36",
         "53a1cd44b555",
-        "f0b1bc6f911a"
+        "884c27615e1c"
       ],
       "Story: Keep my apps on Home / Add to Home closes once there is nothing left to add": [
         "e3b0c44298fc",
         "a545b926a511",
-        "2a2e3bd7cf76"
+        "2e2296855421"
       ],
       "Story: Keep my apps on Home / A tile on Home is removed or moved only while Home is being edited": [
         "e3b0c44298fc",
         "7237ce697fac",
-        "7405722f6efb"
+        "57c6101c4b51"
       ],
       "Story: Keep my apps on Home / Every change is sent whole to be saved under its number, and nothing else is ever saved": [
         "e3b0c44298fc",
@@ -12104,12 +12104,12 @@
       "Story: Edit Home / A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read": [
         "42d450e6ee81",
         "412c177beb56",
-        "b1d687a3aad1"
+        "0b8d688d48ce"
       ],
       "Story: Edit Home / While editing, Add to Home lists Alpha's own apps that this phone admits and Home does not hold, and opens only if there is one": [
         "def37d1b88c7",
         "9ad241cd4370",
-        "2a2e3bd7cf76"
+        "2e2296855421"
       ],
       "Story: Edit Home / Back closes one layer of Home's own: Add to Home, then editing; Done ends editing": [
         "2a44197b83a5",
@@ -12124,7 +12124,7 @@
       "Story: Edit Home / Editing and the pull stay off under a layer of the shell, and a tile opens under nothing but Ask Alpha's sheet": [
         "e3b0c44298fc",
         "1828afaa9b6c",
-        "f4e24e9162de"
+        "74bcd590660d"
       ],
       "Story: Edit Home / Home is edited only once its tiles are read, with Add to Home inside editing": [
         "e3b0c44298fc",
@@ -12165,7 +12165,7 @@
       "Story: Hear what went wrong where I am / A notice shows as a toast on bare Home and in the edit bar while editing": [
         "d4d4df5515e7",
         "d5ce87695551",
-        "3b1af3e2ca17"
+        "86f0906d2183"
       ],
       "## Story: What Alpha's agent may do on Home": [
         "a421ca19984b"
@@ -12173,7 +12173,7 @@
       "Story: What Alpha's agent may do on Home / The agent cannot choose an app, open the shade, or rearrange Home on its own": [
         "321047cf482e",
         "8d0b61903e78",
-        "abb36e7f6eb9"
+        "a2d676920011"
       ]
     },
     "spec/app/startup/steps.md": {

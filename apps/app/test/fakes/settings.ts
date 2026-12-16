@@ -275,7 +275,12 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       getSystemFacts: async (options) => {
         if (options?.field === "battery") {
           const { batteryPercent, charging, plugged, powerSave } = scene.facts;
-          return { batteryPercent, ...(charging === undefined ? {} : { charging }), ...(plugged === undefined ? {} : { plugged }), ...(powerSave === undefined ? {} : { powerSave }) };
+          return {
+            ...(batteryPercent === undefined ? {} : { batteryPercent }),
+            ...(charging === undefined ? {} : { charging }),
+            ...(plugged === undefined ? {} : { plugged }),
+            ...(powerSave === undefined ? {} : { powerSave }),
+          };
         }
         if (options?.field !== undefined) return { [options.field]: scene.facts[options.field] };
         await (scene.reportGate ?? scene.gate);

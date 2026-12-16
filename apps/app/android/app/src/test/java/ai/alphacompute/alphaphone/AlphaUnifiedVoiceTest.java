@@ -105,6 +105,26 @@ public final class AlphaUnifiedVoiceTest {
   assertEquals(1, humanTriggers);
  }
 
+ @Test public void vadSoftDucksBeforeConfirmingBargeInAndRestoresOnTransient() {
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  vad.onPlaybackStarted();
+  byte[] transientBurst = AlphaDebugAudioFeed.synthesizeSpeechBurst(60, 0.70f);
+  byte[] silence = new byte[AlphaUnifiedVoiceWire.PCM_FRAME_BYTES];
+  boolean sawDuck = false;
+  boolean sawHardCut = false;
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= transientBurst.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   AlphaVoiceVad.Decision d = vad.processPcm16(transientBurst, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.20f, 300L + (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS);
+   if (d.softDuck) sawDuck = true;
+   if (d.bargeInTriggered) sawHardCut = true;
+  }
+  assertTrue(sawDuck);
+  assertFalse(sawHardCut);
+  AlphaVoiceVad.Decision restored = vad.processPcm16(silence, 0, silence.length, true, 0.20f, 400L);
+  assertFalse(restored.softDuck);
+  assertFalse(restored.bargeInTriggered);
+ }
+
  @Test public void vadDetectsEndOfSpeechSilenceForHandsFreeHttpFallback() {
   AlphaVoiceVad vad = new AlphaVoiceVad();
   byte[] speech = AlphaDebugAudioFeed.synthesizeSpeechBurst(256, 0.35f);
@@ -156,7 +176,7 @@ public final class AlphaUnifiedVoiceTest {
   assertEquals(20, AlphaUnifiedVoiceWire.PCM_FRAME_MS);
   assertEquals(640, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES);
   assertEquals(8_192, AlphaUnifiedVoiceWire.BURST_FLUSH_FRAME_BYTES);
-  assertEquals(35, AlphaVoiceVad.SILENCE_ENDPOINT_FRAMES);
+  assertEquals(22, AlphaVoiceVad.SILENCE_ENDPOINT_FRAMES);
   assertFalse(AlphaUnifiedVoiceWire.isAllowedOrigin("http://127.0.0.1:8787", false));
   assertTrue(AlphaUnifiedVoiceWire.isAllowedOrigin("http://10.0.2.2:8787", true));
   assertFalse(AlphaUnifiedVoiceWire.isAllowedOrigin("http://evil.example", true));

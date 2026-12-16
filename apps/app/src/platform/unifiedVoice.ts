@@ -197,32 +197,51 @@ interface SpeechOnsetVadOptions {
   readonly requiredFrames?: number;
   readonly minRmsThreshold?: number;
   readonly floorMultiplier?: number;
+  readonly playbackLeakFactor?: number;
+  readonly warmupFrames?: number;
+  readonly warmupRmsFloor?: number;
 }
 
 /**
  * Adaptive speech-onset detector operating on 32 ms PCM16 frames from an AEC-filtered mic stream.
- * Requires sustained speech energy (default 4 consecutive frames ≈ 128 ms) within the human voice
- * zero-crossing band before triggering barge-in once per playback turn.
+ * Applies a 250-3600 Hz speech bandpass, AEC warmup floor, and playback-RMS leak gating before
+ * triggering barge-in once per playback turn.
  */
 export class SpeechOnsetVad {
   readonly #requiredFrames: number;
   readonly #minRmsThreshold: number;
   readonly #floorMultiplier: number;
+  readonly #playbackLeakFactor: number;
+  readonly #warmupFrames: number;
+  readonly #warmupRmsFloor: number;
   #noiseFloor = 0.008;
   #consecutiveActive = 0;
   #latched = false;
+  #wasPlaying = false;
+  #playbackFrames = 0;
+  #prevIn = 0;
+  #hpPrev = 0;
+  #lpPrev = 0;
 
   /** @throws {never} */
   constructor(options: SpeechOnsetVadOptions = {}) {
     this.#requiredFrames = Math.max(1, options.requiredFrames ?? 4);
     this.#minRmsThreshold = options.minRmsThreshold ?? 0.022;
     this.#floorMultiplier = options.floorMultiplier ?? 2.8;
+    this.#playbackLeakFactor = options.playbackLeakFactor ?? 0.45;
+    this.#warmupFrames = Math.max(0, options.warmupFrames ?? 5);
+    this.#warmupRmsFloor = options.warmupRmsFloor ?? 0.16;
   }
 
   /** Reset consecutive-frame streak and latch when playback stops or a new playback turn starts. @throws {never} */
   reset(): void {
     this.#consecutiveActive = 0;
     this.#latched = false;
+    this.#wasPlaying = false;
+    this.#playbackFrames = 0;
+    this.#prevIn = 0;
+    this.#hpPrev = 0;
+    this.#lpPrev = 0;
   }
 
   /**
@@ -230,25 +249,47 @@ export class SpeechOnsetVad {
    * Returns `true` on the exact frame where sustained voice onset crosses the barge-in threshold.
    * @throws {never}
    */
-  observePcm16(frame: Uint8Array, playbackActive: boolean): boolean {
+  observePcm16(frame: Uint8Array, playbackActive: boolean, playbackRms = 0): boolean {
     const sampleCount = Math.floor(frame.byteLength / 2);
     if (sampleCount < 2) return false;
+    if (playbackActive && !this.#wasPlaying) {
+      this.#playbackFrames = 0;
+      this.#consecutiveActive = 0;
+    } else if (!playbackActive && this.#wasPlaying) {
+      this.#playbackFrames = 0;
+      this.#consecutiveActive = 0;
+      this.#latched = false;
+    }
+    this.#wasPlaying = playbackActive;
+    if (playbackActive) this.#playbackFrames += 1;
+
     const view = new DataView(frame.buffer, frame.byteOffset, sampleCount * 2);
     let sumSq = 0;
     let crossings = 0;
-    let prev = view.getInt16(0, true);
-    const firstNorm = prev / 32768;
-    sumSq += firstNorm * firstNorm;
-    for (let index = 1; index < sampleCount; index += 1) {
-      const sample = view.getInt16(index * 2, true);
-      if ((sample >= 0 && prev < 0) || (sample < 0 && prev >= 0)) crossings += 1;
-      const norm = sample / 32768;
-      sumSq += norm * norm;
-      prev = sample;
+    let prevFiltered = 0;
+    let prevIn = this.#prevIn;
+    let hpPrev = this.#hpPrev;
+    let lpPrev = this.#lpPrev;
+    for (let index = 0; index < sampleCount; index += 1) {
+      const raw = view.getInt16(index * 2, true) / 32768;
+      const hp = raw - prevIn + 0.90 * hpPrev;
+      const lp = lpPrev + 0.65 * (hp - lpPrev);
+      prevIn = raw;
+      hpPrev = hp;
+      lpPrev = lp;
+      if (index > 0 && ((lp >= 0 && prevFiltered < 0) || (lp < 0 && prevFiltered >= 0))) crossings += 1;
+      sumSq += lp * lp;
+      prevFiltered = lp;
     }
+    this.#prevIn = prevIn;
+    this.#hpPrev = hpPrev;
+    this.#lpPrev = lpPrev;
+
     const rms = Math.sqrt(sumSq / sampleCount);
     const zcr = crossings / (sampleCount - 1);
-    const threshold = Math.max(this.#minRmsThreshold, this.#noiseFloor * this.#floorMultiplier);
+    const leakFloor = playbackActive && playbackRms > 0 ? playbackRms * this.#playbackLeakFactor : 0;
+    const warmupFloor = playbackActive && this.#playbackFrames <= this.#warmupFrames ? this.#warmupRmsFloor : 0;
+    const threshold = Math.max(this.#minRmsThreshold, this.#noiseFloor * this.#floorMultiplier, leakFloor, warmupFloor);
     const speechLike = rms >= threshold && zcr >= 0.012 && zcr <= 0.42;
 
     if (!speechLike) {
@@ -267,14 +308,80 @@ export class SpeechOnsetVad {
   }
 }
 
+/** Route an AudioContext gain node through a MediaStreamDestination + HTMLAudioElement when supported so Chromium feeds WebRTC AEC. @throws {never} */
+export function connectAecAudioSink(context: AudioContext, gain: GainNode): HTMLAudioElement | undefined {
+  if (typeof context.createMediaStreamDestination === "function" && typeof Audio !== "undefined") {
+    try {
+      const dest = context.createMediaStreamDestination();
+      gain.connect(dest);
+      const element = new Audio();
+      element.autoplay = true;
+      element.srcObject = dest.stream;
+      void element.play?.().catch(() => undefined);
+      return element;
+    } catch {
+      gain.connect(context.destination);
+      return undefined;
+    }
+  }
+  gain.connect(context.destination);
+  return undefined;
+}
+
+/** Release an HTMLAudioElement sink created by `connectAecAudioSink`. @throws {never} */
+export function closeAecAudioSink(sink: HTMLAudioElement | undefined): void {
+  if (sink === undefined) return;
+  try {
+    sink.pause?.();
+    sink.srcObject = null;
+  } catch {
+    return;
+  }
+}
+
+/** Smoothly ramp down and disconnect a retired per-turn GainNode to eliminate barge-in click/pop artifacts. @throws {never} */
+export function fadeOutGainNode(context: AudioContext | undefined, gain: GainNode | undefined): void {
+  if (gain === undefined) return;
+  try {
+    const now = context?.currentTime ?? 0;
+    const param = gain.gain;
+    if (typeof param.cancelScheduledValues === "function" && typeof param.linearRampToValueAtTime === "function") {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime?.(param.value, now);
+      param.linearRampToValueAtTime(0, now + 0.005);
+    } else {
+      param.value = 0;
+    }
+    gain.disconnect?.();
+  } catch {
+    return;
+  }
+}
+
+/** Compute normalized PCM16 LE RMS in [0, 1] for playback leak gating. @throws {never} */
+export function pcm16Rms(bytes: Uint8Array): number {
+  const sampleCount = Math.floor(bytes.byteLength / 2);
+  if (sampleCount === 0) return 0;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+  let sumSq = 0;
+  for (let index = 0; index < sampleCount; index += 1) {
+    const norm = view.getInt16(index * 2, true) / 32768;
+    sumSq += norm * norm;
+  }
+  return Math.sqrt(sumSq / sampleCount);
+}
+
 /**
  * Zero-gap Web Audio PCM16 queue that schedules back-to-back AudioBufferSourceNodes at
- * `Math.max(playhead, currentTime)` without artificial padding and stops in under 10 ms on barge-in.
+ * `Math.max(playhead, currentTime)` without artificial padding and stops cleanly via per-turn gain ramp.
  */
 export class StreamingPcmPlayer {
   #context: AudioContext | undefined;
-  #gain: GainNode | undefined;
+  #masterGain: GainNode | undefined;
+  #turnGain: GainNode | undefined;
+  #audioSink: HTMLAudioElement | undefined;
   #playhead = 0;
+  #playbackRms = 0;
   #muted = false;
   #started = false;
   #streamComplete = false;
@@ -287,6 +394,16 @@ export class StreamingPcmPlayer {
   /** Whether any TTS audio buffer is currently sounding or queued to play. */
   get playing(): boolean {
     return this.#sources.size > 0;
+  }
+
+  /** Recent output RMS in [0, 1] while playback is active, or 0 when silent/muted. */
+  get playbackRms(): number {
+    return this.#muted || this.#sources.size === 0 ? 0 : this.#playbackRms;
+  }
+
+  /** Whether playback is routed through a MediaStream `<audio>` element for Chromium WebRTC AEC reference. */
+  get aecRouted(): boolean {
+    return this.#audioSink !== undefined;
   }
 
   /** Whether speaker output is currently muted. */
@@ -305,6 +422,7 @@ export class StreamingPcmPlayer {
     this.#turnGen += 1;
     this.#started = false;
     this.#streamComplete = false;
+    this.#playbackRms = 0;
     this.#onStart = onStart;
     this.#onEnd = onEnd;
     this.#drainResolve = undefined;
@@ -313,7 +431,7 @@ export class StreamingPcmPlayer {
   /** Mute or unmute playback gain immediately. @throws {never} */
   setMuted(muted: boolean): void {
     this.#muted = muted;
-    if (this.#gain !== undefined) this.#gain.gain.value = muted ? 0 : 1;
+    if (this.#masterGain !== undefined) this.#masterGain.gain.value = muted ? 0 : 1;
   }
 
   /** Queue one mono Int16 LE PCM chunk for immediate, gapless playback. @throws {never} */
@@ -321,16 +439,24 @@ export class StreamingPcmPlayer {
     const sampleCount = Math.floor(pcmBytes.byteLength / 2);
     if (sampleCount === 0) return;
     const output = this.#ensureContext();
-    if (output === undefined || this.#gain === undefined) return;
+    const turnGain = this.#ensureTurnGain();
+    if (output === undefined || turnGain === undefined) return;
     const rate = sampleRate > 0 ? sampleRate : VOICE_SAMPLE_RATE;
     const buffer = output.createBuffer(1, sampleCount, rate);
     const channel = buffer.getChannelData(0);
     const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, sampleCount * 2);
-    for (let index = 0; index < sampleCount; index += 1) channel[index] = view.getInt16(index * 2, true) / 32768;
+    let sumSq = 0;
+    for (let index = 0; index < sampleCount; index += 1) {
+      const sample = view.getInt16(index * 2, true) / 32768;
+      channel[index] = sample;
+      sumSq += sample * sample;
+    }
+    const chunkRms = Math.sqrt(sumSq / sampleCount);
+    this.#playbackRms = Math.max(chunkRms, this.#playbackRms * 0.8);
 
     const source = output.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.#gain);
+    source.connect(turnGain);
     const at = Math.max(this.#playhead, output.currentTime);
     this.#playhead = at + buffer.duration;
     this.#sources.add(source);
@@ -369,10 +495,12 @@ export class StreamingPcmPlayer {
     });
   }
 
-  /** Cut audio immediately (<10 ms) by zeroing gain, stopping every queued source, and resetting the playhead. @throws {never} */
+  /** Cut audio immediately without pops by ramping/disconnecting the per-turn gain node, stopping every queued source, and resetting the playhead. @throws {never} */
   stopNow(): void {
     this.#turnGen += 1;
-    if (this.#gain !== undefined) this.#gain.gain.value = 0;
+    const retiringGain = this.#turnGain;
+    this.#turnGain = undefined;
+    fadeOutGainNode(this.#context, retiringGain);
     const active = [...this.#sources];
     this.#sources.clear();
     for (const source of active) {
@@ -385,17 +513,21 @@ export class StreamingPcmPlayer {
       }
     }
     this.#playhead = this.#context?.currentTime ?? 0;
-    if (this.#gain !== undefined) this.#gain.gain.value = this.#muted ? 0 : 1;
+    this.#playbackRms = 0;
     this.#streamComplete = true;
     this.#finishTurn();
   }
 
-  /** Stop all playback and release the underlying AudioContext. */
+  /** Stop all playback and release the underlying AudioContext and AEC audio element. */
   async close(): Promise<void> {
     this.stopNow();
+    const sink = this.#audioSink;
+    this.#audioSink = undefined;
+    closeAecAudioSink(sink);
     const context = this.#context;
     this.#context = undefined;
-    this.#gain = undefined;
+    this.#masterGain = undefined;
+    this.#turnGain = undefined;
     if (context !== undefined) await context.close().catch(() => undefined);
   }
 
@@ -403,16 +535,26 @@ export class StreamingPcmPlayer {
     if (typeof AudioContext === "undefined") return undefined;
     if (this.#context === undefined) {
       const context = new AudioContext();
-      const gain = context.createGain();
-      gain.gain.value = this.#muted ? 0 : 1;
-      gain.connect(context.destination);
+      const masterGain = context.createGain();
+      masterGain.gain.value = this.#muted ? 0 : 1;
+      this.#audioSink = connectAecAudioSink(context, masterGain);
       void context.resume?.().catch(() => undefined);
       this.#context = context;
-      this.#gain = gain;
+      this.#masterGain = masterGain;
     } else if (this.#context.state === "suspended") {
       void this.#context.resume?.().catch(() => undefined);
     }
     return this.#context;
+  }
+
+  #ensureTurnGain(): GainNode | undefined {
+    if (this.#turnGain !== undefined) return this.#turnGain;
+    if (this.#context === undefined || this.#masterGain === undefined) return undefined;
+    const gain = this.#context.createGain();
+    gain.gain.value = 1;
+    gain.connect(this.#masterGain);
+    this.#turnGain = gain;
+    return gain;
   }
 
   #finishTurn(): void {
@@ -420,6 +562,7 @@ export class StreamingPcmPlayer {
     const end = this.#onEnd;
     const resolve = this.#drainResolve;
     this.#started = false;
+    this.#playbackRms = 0;
     this.#onStart = undefined;
     this.#onEnd = undefined;
     this.#drainResolve = undefined;

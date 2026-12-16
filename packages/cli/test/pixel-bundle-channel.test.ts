@@ -220,6 +220,7 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
     let raceBarrier: Promise<void> | undefined;
     let raced = 0;
     const published: number[] = [];
+    const admittedBuilds: number[] = [];
     const port = {
       receipts: stablePublicationReceipts(() => "test-publisher"),
       channel: () => Promise.resolve(live && { ota: String(live.manifest.sha256), manifest: live.manifest }),
@@ -229,6 +230,7 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
         return seen.has(String(current.manifest.sha256)) ? Promise.resolve() : Promise.reject(new Error("The published download is missing"));
       },
       admit: async (next: PixelPublication, prior?: PixelPublication) => {
+        admittedBuilds.push(Number(next.manifest.buildTimestamp));
         if (raceBarrier && prior === undefined) throw new Error("Concurrent bootstrap was not expected");
         if (raceBarrier && raced < 2) {
           raced++;
@@ -305,7 +307,9 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
 
       const nativeSuite = { schema: "alpha-pixel-suite/v1", headlessCoreSha256: shaOf("headless-core-9") };
       const nativeCandidate: PixelPublication = { ...candidate(9), suite: nativeSuite };
+      admittedBuilds.length = 0;
       await publishStable(nativeCandidate, port);
+      expect(admittedBuilds).toEqual([9]);
       expect(live?.suite).toEqual(nativeSuite);
       await publishStable(nativeCandidate, port);
       expect(readbacks).toBe(3);

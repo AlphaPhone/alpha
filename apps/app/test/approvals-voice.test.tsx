@@ -195,13 +195,14 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.ask.nextActions = () => bindDirectRead(world, review);
     await sendTyped(alpha, area, "Did I miss any calls today?");
 
-    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Share recent calls")));
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Check recent calls")));
     await later(alpha, 300);
     expect([review.claims, review.completions]).toEqual([[], []]);
 
     await drawn(() => approveButtons()[0]?.click());
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
     await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request.")));
+    expect([document.body.textContent?.includes("Checking your missed calls."), document.querySelector("[data-alpha-device-receipt]")]).toEqual([false, null]);
 
     await setAskFirst(alpha, false);
     nextProposal(review, "typed-calls", { type: "calls_read_recent", window: "today" });
@@ -211,6 +212,8 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await sendTyped(alpha, area, "Who called and texted me today?");
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(3), { timeout: 10_000 }));
     expect(review.claims.slice(-2).toSorted()).toEqual(["typed-calls", "typed-texts"]);
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking your calls and texts.")));
+    expect(document.querySelector("[data-alpha-device-receipt]")).toBeNull();
   });
 
   // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
@@ -280,6 +283,8 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-calls" }));
     expect(world.voice.spoken.slice(beforeCalls).some((said) => said.text.includes("The reviewed read answered the original request."))).toBe(true);
     await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request.")));
+    expect(document.body.textContent).not.toContain("Checking your recent calls.");
+    expect(document.querySelector("[data-alpha-device-receipt]")).toBeNull();
 
     nextProposal(review, "voice-texts", { type: "messages_read_recent", window: "today", unreadOnly: true });
     const beforeTexts = world.voice.spoken.length;
@@ -346,6 +351,8 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     });
     expect([approveButtons(), world.calendar.reviewed]).toEqual([[], []]);
     expect(world.voice.spoken.map((said) => said.text)).toContain(review.completionReply);
+    expect(document.body.textContent).not.toContain("Checking your phone's calendar.");
+    expect(document.body.textContent).not.toContain("Read your phone’s calendar.");
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
@@ -396,7 +403,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => speak(world, "Did anyone call me today?"));
     await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.reviewPending && s.phase === "Listening" && s.mic === "On");
     await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
-    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Share recent calls")));
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Check recent calls")));
     expect([review.claims, review.completions]).toEqual([[], []]);
 
     await drawn(() => declineButtons()[0]?.click());

@@ -1,0 +1,247 @@
+{
+  "recoveryEvidence": {
+    "symbols": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49706150788/1/build/recovery/update_engine_sideload.symbols",
+      "generation": "1797396137069774",
+      "bytes": 14191736,
+      "sha256": "ced16b2df4630109314dc14df256805f22c5ce0c5821ba87427b419fb90a0ff4"
+    },
+    "postinstallSource": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49706150788/1/build/recovery/postinstall_runner_action.cc",
+      "generation": "1797396137196087",
+      "bytes": 18576,
+      "sha256": "4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625"
+    }
+  },
+  "schema": "alpha-pixel-build/v1",
+  "commit": "369948102b922c21286cd182d5dffc892c99588d",
+  "sdkCommit": "82dbba513dda9bb16cab56b67f44da9ba0805560",
+  "run": "49706150788",
+  "attempt": "1",
+  "buildAttempt": "1",
+  "purpose": "qualification",
+  "qualificationSha256": "42e258e4f9d8b6711c05a080042883333f1551279168e5e51b2757365b7d075c",
+  "buildNumber": "alpha.qual.49706150788.1",
+  "sourceLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
+  "launcherSha256": "09d8c66c4df4a3d2054b68c5262edb9cb2f56b45124db9523f25ef9735461111",
+  "mapping": {
+    "keyMap": {
+      "build/make/target/product/security/media": "media",
+      "build/make/target/product/security/networkstack": "networkstack",
+      "build/make/target/product/security/nfc": "nfc",
+      "build/make/target/product/security/platform": "platform",
+      "build/make/target/product/security/sdk_sandbox": "sdk_sandbox",
+      "build/make/target/product/security/shared": "shared",
+      "build/make/target/product/security/testkey": "releasekey",
+      "packages/modules/AdServices/adservices/apk/com.android.adservices.api": "adservices_api",
+      "packages/modules/AppSearch/apk/com.android.appsearch.apk": "appsearch",
+      "packages/modules/Bluetooth/android/app/certs/com.android.bluetooth": "bluetooth",
+      "packages/modules/Connectivity/service/ServiceConnectivityResources/resources-certs/com.android.connectivity.resources": "connectivity_resources",
+      "packages/modules/HealthFitness/apk/com.android.healthconnect.controller": "healthconnect_controller",
+      "packages/modules/HealthFitness/backuprestore/com.android.health.connect.backuprestore": "healthconnect_backuprestore",
+      "packages/modules/OnDevicePersonalization/federatedcompute/apk/com.android.federatedcompute": "federatedcompute",
+      "packages/modules/Permission/SafetyCenter/Resources/com.android.safetycenter.resources": "safetycenter_resources",
+      "packages/modules/Telephony/apex/com.android.telecom.resources": "telecom_resources",
+      "packages/modules/Telephony/apex/com.android.telecomui": "telecom_ui",
+      "packages/modules/Uwb/service/ServiceUwbResources/resources-certs/com.android.uwb.resources": "uwb_resources",
+      "packages/modules/WebApp/apex/com.android.webapp": "webapp",
+      "packages/modules/Wifi/OsuLogin/certs/com.android.hotspot2.osulogin": "hotspot2_osulogin",
+      "packages/modules/Wifi/WifiDialog/certs/com.android.wifi.dialog": "wifi_dialog",
+      "packages/modules/Wifi/service/ServiceWifiResources/resources-certs/com.android.wifi.resources": "wifi_resources"
+    },
+    "apexKeys": {
+      "com.android.adbd.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.adservices.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.appsearch.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.art.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.bt.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.cellbroadcast.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.compos.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.configinfrastructure.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.conscrypt.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.crashrecovery.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.devicelock.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.extservices.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.hardware.biometrics.face.virtual.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.hardware.biometrics.fingerprint.virtual.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.hardware.cas.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.healthfitness.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.i18n.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.ipsec.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.media.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.media.swcodec.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.mediaprovider.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.neuralnetworks.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.nfcservices.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.npumanager.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.ondevicepersonalization.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.os.statsd.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.permission.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.profiling.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.resolv.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.rkpd.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.runtime.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.scheduling.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.sdkext.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.telephonycore.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.tethering.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.tzdata.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.uprobestats.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.uwb.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.virt.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.webapp.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      },
+      "com.android.wifi.apex": {
+        "container": "apex",
+        "payload": "apex_payload"
+      }
+    }
+  },
+  "mappingSha256": "194be87c1c351a7a5261d954e4750897596c387c607c75e5b4c704f798deb120",
+  "targetFiles": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/build/target-files.zip",
+    "generation": "1797396136740388",
+    "bytes": 3919808706,
+    "sha256": "0b96f38472ecf0c4b5f4012e17f1299edf34b08f169df6ddc212a344d6fd5cfa"
+  },
+  "inputDefaultsTargetFilesSha256": "0b96f38472ecf0c4b5f4012e17f1299edf34b08f169df6ddc212a344d6fd5cfa",
+  "product": {
+    "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+    "object": "pixel-qualification/49706150788/1/build/physical-product.json",
+    "generation": "1797396137323586",
+    "bytes": 18952,
+    "sha256": "49034ba9c61252e218f7aa4088de428387c4aa5a60453cf7b579c6b3499672d5"
+  },
+  "enrollment": {
+    "qualificationSha256": "42e258e4f9d8b6711c05a080042883333f1551279168e5e51b2757365b7d075c",
+    "receipt": {
+      "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+      "object": "pixel-qualification/49706150788/1/build/enrollment.json",
+      "generation": "1797396137471162",
+      "bytes": 1240,
+      "sha256": "1f787dc577b96f9d23bbb5984b5b0a1f2bc459f3df0b769325b88a8f66bd59c5"
+    }
+  }
+}

@@ -388,6 +388,28 @@ export function guardFilesPlaces(runtime: IAgentRuntime): void {
       success: false, transcriptVisibility: "internal", text: `Nothing was pressed or opened. ${place}`,
       data: { code: "FILES_VIEW_REQUIRED", coachingFailure: true, proposalCreated: false, executed: false, retryable: true, executionStatus: "not_started" },
     };
+    if (typeof op?.type === "string" && op.type.startsWith("files_")) {
+      const turn = deviceTurnFor(agent, message);
+      if (turn === undefined || !turn.capabilities.includes("files.browser.v1")) {
+        const canOpenFiles = readTurnContext(message).voiceUi?.uiViews?.includes("files") === true
+          && agent.actions.some((candidate) => candidate.name === "VIEWS");
+        if (canOpenFiles) {
+          return {
+            success: false,
+            transcriptVisibility: "internal",
+            text: "Local Files storage actions are unavailable on this device. Call VIEWS with view=files to open Files, or tell the owner you can't list their local files from here.",
+            data: { code: "FILES_STORAGE_UNAVAILABLE", coachingFailure: true, proposalCreated: false, executed: false, retryable: true, executionStatus: "not_started" },
+          };
+        }
+        return {
+          success: false,
+          text: "I can't access local files on this device from here.",
+          userFacingText: "I can't access local files on this device from here.",
+          verifiedUserFacing: true,
+          data: { code: "FILES_STORAGE_UNAVAILABLE", proposalCreated: false, executed: false, retryable: false, executionStatus: "not_started" },
+        };
+      }
+    }
     return propose(agent, message, state, options, callback, responses);
   };
 }

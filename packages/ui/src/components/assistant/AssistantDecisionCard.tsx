@@ -1,5 +1,5 @@
 import { CalendarClock, ClipboardCheck } from "lucide-react";
-import { cn } from "../../lib/cn.ts";
+import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Card } from "../Card.tsx";
 import { AssistantCardFrame, type AssistantCardFrameProps } from "./AssistantCardFrame.tsx";
@@ -46,7 +46,7 @@ export function AssistantDecisionCard({ variant, title, detail, action = "Review
       {settled ? null : (
         <div className="flex items-center justify-end gap-2 border-t border-border/60 px-4 py-2.5">
           <button type="button" disabled={declineDisabled} onClick={onDecline}
-            className="inline-flex min-h-9 shrink-0 items-center rounded-action bg-accent px-4 text-sm font-semibold text-foreground disabled:cursor-default disabled:opacity-50">Decline</button>
+            className={cn(focusRing, "inline-flex min-h-9 shrink-0 items-center rounded-full bg-accent px-4 text-sm font-semibold text-secondary-foreground transition-colors duration-fast ease-standard hover:bg-accent/80 active:bg-accent/70 disabled:cursor-default disabled:opacity-50")}>Decline</button>
           {onHandOn ? <Button variant="primary" size="sm" loading={waiting} onClick={onHandOn}>{action}</Button> : null}
         </div>
       )}

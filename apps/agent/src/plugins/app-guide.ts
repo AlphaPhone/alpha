@@ -76,6 +76,7 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "NOTES_LIST",
   "NOTES_MOVE",
   "NOTES_RESTORE",
+  "NOTES_UPDATE",
   "OWNER_GOALS",
   "OWNER_ROUTINES",
   "PROPOSE_DEVICE_ACTION",
@@ -433,7 +434,7 @@ export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
       "fill password",
       "passwords"
     ],
-    "content": "Browser: Menu > Bookmark; Menu > Share; Menu > Library > History > Clear history with a Time range, or Reset browser data for everything; the tabs' Private opens a New private tab; on a site's sign-in field, Fill password fills a password saved for that exact site."
+    "content": "Browser: Menu > Bookmark; Menu > Share; Menu > Library > History > Clear history with a Time range, or Reset browser data for everything; the tabs' Private opens a New private tab; on a site's sign-in field, Fill password fills a password saved for that exact site. To open or search a website use browser_navigate or browser_search; to inspect links and interact step by step inside Alpha Browser (ai.alphacompute.native.browser) under an owner-approved lease, use DEVICE_CONTROL browser DOM operations (browser_snapshot, browser_click, browser_fill, browser_select, browser_scroll, browser_follow) and pause whenever a handoff asks the owner to sign in, complete MFA or CAPTCHA, upload a file, or approve a payment or submission."
   },
   {
     "id": "guide.inbox",

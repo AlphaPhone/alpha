@@ -6,10 +6,10 @@ export interface FakeDriveAccount {
   configured: boolean;
   connected: boolean;
   reason: string;
-  identity: { id?: string; email: string; name?: string | null } | null;
+  identity: { id?: string | null; email: string; name?: string | null } | null;
+  linkedAt?: string | null;
   grantedCapabilities: string[];
   connectionId: string | null;
-  linkedAt?: string | null;
 }
 
 export interface FakeDriveFile {

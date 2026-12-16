@@ -68,13 +68,13 @@ which `pnpm install` makes where the checkout is built, on this package's one co
 
 ## Practice in the Android browser
 
-With the shared [website simulators](https://github.com/SlopDotCash/vibestack-emulators) running in device mode, set `TWINS` to that checkout and `SESSION` to its local session record. Run these commands in the Alpha repository with Android SDK 36 and the API 35 default emulator image installed.
+With the shared [website simulators](https://github.com/lalalune/vibestack-emulators) running in device mode, set `TWINS` to that checkout and `SESSION` to its local session record. Run these commands in the Alpha repository with Android SDK 36 and the API 35 default emulator image installed.
 
 ```sh
 pnpm android:twins "$(node "$TWINS/qa/android.mjs" --certificate "$SESSION")"
-node "$TWINS/qa/android.mjs" alpha "$SESSION" apps/app/artifacts/website-twins/browser-debug.apk --hold
+node "$TWINS/qa/android.mjs" link "$SESSION" apps/app/artifacts/website-twins/browser-debug.apk ai.alphacompute.native.browser.twins/ai.alphacompute.nativeapp.browser.BrowserActivity --journeys
 ```
 
-The first command builds a debug-only Browser APK with package suffix `.twins`. Its temporary public certificate applies only to `127.0.0.1`. The second command creates a disposable virtual phone, opens the directory in Alpha and visits the 17 local websites. Press Enter to discard the device. Omit `--hold` for the automated read-only tour. It opens a demo account on each site, searches, checks the selected result against the visible page and saved state, then closes the device. Sessions use separate certificates, so rebuild when starting a new device server.
+The first command builds a debug-only Browser APK with package suffix `.twins`. Its temporary public certificate applies only to `127.0.0.1`. The second command creates a disposable virtual phone, opens each of the 17 local websites in Alpha Browser, runs all 17 interactive journeys (including HTML5 video/audio media verification), and verifies completion before closing the device. Pass `--hold` instead of `--journeys` to keep the virtual phone open for manual exploration (press Enter to discard it), or omit both for the automated read-only tour. Sessions use separate certificates, so rebuild when starting a new device server.
 
 For a hosted run, choose **Android emulator evidence** in GitHub Actions and select **Run the local website tour only**. The default manual run and the nightly schedule still exercise the launcher.

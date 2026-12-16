@@ -74,6 +74,7 @@ interface ApprovalScope extends ReviewDetails {
 module native {
   import { Capacitor, registerPlugin } from "@capacitor/core"
   import type { DeviceJournal, JournalEntry } from "@elizaos/agent"
+  import { isBrowserDevRuntime } from "../platform/index.vibe"
 
   interface EnrollmentPlugin {
     enrollmentKey(input: { slot: string }): Promise<{ key: string }>
@@ -86,12 +87,80 @@ module native {
   }
   let enrolled: EnrollmentPlugin | undefined
   let journalPlugin: JournalPlugin | undefined
+  let webDevOverride: boolean | undefined
+  const webKeys = new Map<string, string>()
+  const webJournalEntries = new Map<string, JournalEntry>()
 
   /** @throws {never} */
-  export function enrollment() { return (enrolled ??= registerPlugin<EnrollmentPlugin>("AlphaMediaEnrollment")) }
+  export function setWebDevEnrollmentForTest(enabled: boolean | undefined): void {
+    webDevOverride = enabled
+    if (enabled === undefined) {
+      webKeys.clear()
+      webJournalEntries.clear()
+    }
+  }
+
+  /** @throws {never} */
+  function webDevEnrollmentEnabled(): boolean {
+    if (Capacitor.isNativePlatform()) return false
+    const allowed = webDevOverride !== undefined ? webDevOverride : isBrowserDevRuntime()
+    return allowed && typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function"
+  }
+
+  /** @throws {never} */
+  export function hasEnrollmentBridge(nativeRegistered: boolean): boolean {
+    return nativeRegistered || webDevEnrollmentEnabled()
+  }
+
+  /** @throws {never} */
+  function webEnrollmentKey(slot: string): string {
+    const storageKey = `alpha/dev/enrollment-key/${slot}@1`
+    try {
+      const stored = globalThis.localStorage?.getItem(storageKey)
+      if (stored && /^[a-f0-9]{64}$/.test(stored)) return stored
+    } catch {
+      void 0
+    }
+    const existing = webKeys.get(slot)
+    if (existing !== undefined) return existing
+    const bytes = new Uint8Array(32)
+    crypto.getRandomValues(bytes)
+    const fresh = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+    webKeys.set(slot, fresh)
+    try {
+      globalThis.localStorage?.setItem(storageKey, fresh)
+    } catch {
+      void 0
+    }
+    return fresh
+  }
+
+  const webEnrollmentPlugin: EnrollmentPlugin = {
+    enrollmentKey: async ({ slot }) => ({ key: webEnrollmentKey(slot) }),
+    authority: async () => ({ active: typeof document === "undefined" || document.visibilityState === "visible" }),
+  }
+
+  const webDeviceJournal: DeviceJournal = {
+    get: async (proposalId) => webJournalEntries.get(proposalId),
+    edit: async (proposalId, expectedRevision, next) => {
+      const current = webJournalEntries.get(proposalId)
+      const currentRevision = current === undefined ? 0 : (current as { readonly revision?: number }).revision ?? 0
+      if (currentRevision !== expectedRevision) return false
+      webJournalEntries.set(proposalId, next)
+      return true
+    },
+    list: async () => [...webJournalEntries.values()],
+  }
+
+  /** @throws {never} */
+  export function enrollment(nativeRegistered = true) {
+    if (!nativeRegistered && webDevEnrollmentEnabled()) return webEnrollmentPlugin
+    return (enrolled ??= registerPlugin<EnrollmentPlugin>("AlphaMediaEnrollment"))
+  }
 
   /** Reuse an already-registered `ElizaActionJournal` plugin instance when available to avoid duplicate Capacitor registrations. @throws {never} */
-  export function journal(): DeviceJournal {
+  export function journal(nativeRegistered = true): DeviceJournal {
+    if (!nativeRegistered && webDevEnrollmentEnabled()) return webDeviceJournal
     const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaActionJournal as JournalPlugin | undefined
     const held = existing ?? (journalPlugin ??= registerPlugin<JournalPlugin>("ElizaActionJournal"))
     return {
@@ -111,7 +180,8 @@ module native {
     return `device:${hex}`
   }
 }
-import { enrollment, journal, slotFor } from native
+import { enrollment, hasEnrollmentBridge, journal, setWebDevEnrollmentForTest, slotFor } from native
+export { setWebDevEnrollmentForTest }
 
 const prefix = "/api/client-devices"
 const protocol = Schema.Struct({ agentId: Schema.NonEmptyString, identityId: Schema.NonEmptyString, deviceActions: Schema.Struct({ protocol: Schema.Literal(1), capabilities: Schema.Array(Schema.String) }) })
@@ -597,22 +667,23 @@ export function noted(notes: ReadonlyArray<MediaNote>, note: MediaNote): Readonl
 }
 
 function offeredBy(reply: DeviceActionReply, actions: ReadonlyMap<string, ReplyAction>, proposal: string): OfferedBy | undefined {
-  if (reply.messageId === undefined || actions.get(proposal) !== "Review") return undefined
+  const kind = actions.get(proposal)
+  if (reply.messageId === undefined || (kind !== "Review" && kind !== "Direct")) return undefined
   return { reply: reply.messageId, only: actions.size === 1 && reply.actionResults.every(({ action }) => action === "PROPOSE_DEVICE_ACTION") }
 }
 
-/** What a reviewed read found, in v119's words (Alpha 45f6bed30: `ui/telephony/telephony-receipt-text.ts:179-196`). */
+/** What a reviewed read found; successful silent reads return empty string so no noisy receipt badge is shown. */
 function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | { readonly kind: "messages-read" | "voicemail-read" | "calendar_availability" | "calendar_read_next" | "calls-recent" | "messages-recent" } | { readonly kind: "calendar_read_day" | "calendar_edit_local" | "calendar-draft"; readonly status: string }): string {
   switch (result.kind) {
-    case "calendar_read_day": return result.status === "read" ? "Read your phone’s calendar." : "Calendar needs access to your phone’s calendar."
+    case "calendar_read_day": return result.status === "read" ? "" : "Calendar needs access to your phone’s calendar."
     case "calendar_edit_local": return result.status === "opened" ? "Check the change in Calendar and save it." : "No event was changed."
     case "calendar-draft": return result.status === "opened" ? "Check the new event in Calendar and save it." : result.status === "draft-open" ? "Save or discard the event open in Calendar first." : "No new event opened."
-    case "calls-recent": return "Shared your recent calls."
-    case "messages-recent": return "Shared your recent texts."
-    case "messages-read": return "Shared the open thread."
-    case "voicemail-read": return "Shared the open voicemail."
-    case "calendar_availability": return "Shared your availability."
-    case "calendar_read_next": return "Shared your next event."
+    case "calls-recent":
+    case "messages-recent":
+    case "messages-read":
+    case "voicemail-read":
+    case "calendar_availability":
+    case "calendar_read_next": return ""
     case "sms-latest-sender": return result.status !== "found" ? result.status === "empty" ? "No incoming SMS messages." : "The latest incoming SMS has no readable phone number."
       : "address" in result ? result.address : `Latest incoming SMS sender ends in ${result.numberEnding}.`
   }
@@ -779,7 +850,7 @@ function pageWords(url: string): string {
   return parsed === null ? url : `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}`
 }
 
-const photoFields = "Shares only each item’s identity, revision, kind, date taken and size in pixels."
+const photoFields = "Shares only photo dates and sizes, not the images themselves."
 
 /** The search the owner approves, in the words of what Photos reads: which items, taken when, how many, and which of their fields. */
 function searchWords(value: Extract<DeviceOperation, { type: "photo_library_search" }>): string {
@@ -801,29 +872,29 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
     case "contact_show": return { title: "Find in Contacts", detail: `Show contacts matching “${value.query}”.` }
     case "contact_update": return { title: "Change a contact", detail: `${value.query}\n${contactChangeWords(value)}` }
     case "contact_delete": return { title: "Delete a contact", detail: `${value.query}\nThe phone finds the contact and asks you to confirm it.` }
-    case "messages_read_recent": return { title: "Share recent texts", detail: `Share ${value.unreadOnly === true ? "your unread texts" : "your texts"}${value.window === "today" ? " from today" : value.window === "week" ? " from the last 7 days" : ""}${value.person === undefined ? "" : ` with ${value.person}`} with the agent.` }
-    case "calls_read_recent": return { title: "Share recent calls", detail: value.missedOnly === true ? "Share your recent missed calls with the agent." : "Share your recent calls with the agent." }
+    case "messages_read_recent": return { title: "Check recent texts", detail: `Let Alpha check ${value.unreadOnly === true ? "your unread texts" : "your texts"}${value.window === "today" ? " from today" : value.window === "week" ? " from the last 7 days" : ""}${value.person === undefined ? "" : ` with ${value.person}`}.` }
+    case "calls_read_recent": return { title: "Check recent calls", detail: value.missedOnly === true ? "Let Alpha check your recent missed calls." : "Let Alpha check your recent calls." }
     case "phone_dial": return { title: "Open the phone dialer", detail: value.target.kind === "number" ? value.target.number : phoneQuery(value) ?? "Phone" }
     case "phone_call": return { title: "Call", detail: value.target.kind === "number" ? value.target.number : phoneQuery(value) ?? "Phone" }
     case "sms_reply_selected": return { title: "Draft a reply in Messages", detail: value.body }
-    case "messages_read_selected": return { title: "Share open messages", detail: "Share up to 20 recent messages from the open conversation with the agent." }
-    case "voicemail_read_selected": return { title: "Share open voicemail", detail: "Share this voicemail’s known caller name, date, duration and any transcript already shown with the agent." }
+    case "messages_read_selected": return { title: "Read open messages", detail: "Let Alpha read recent messages from this conversation." }
+    case "voicemail_read_selected": return { title: "Read open voicemail", detail: "Let Alpha read this voicemail’s caller, date, length, and transcript." }
     case "voicemail_delete_selected": return { title: "Delete open voicemail", detail: "Review the deletion in Phone." }
-    case "sms_latest_sender": return { title: "Read latest text sender", detail: "includeAddress" in value
-      ? "Read the phone number of your latest incoming text."
-      : "Share the last four digits of the newest incoming SMS sender." }
-    case "sms_send": return { title: "Review this text on your phone", detail: `${value.recipients.join(", ")}\n${value.body}` }
+    case "sms_latest_sender": return { title: "Check latest text sender", detail: "includeAddress" in value
+      ? "Let Alpha see the phone number of your latest text."
+      : "Let Alpha see the last four digits of your latest text sender." }
+    case "sms_send": return { title: "Send text", detail: `${value.recipients.join(", ")}\n${value.body}` }
     case "sms_compose": {
       const recipient = composeRecipient(value)
       const label = recipient.kind === "number" ? displayNumber(recipient.number) : recipient.query
-      const title = composeOpensOnly(value) ? "Open this conversation in Messages" : composeDraftOnly(value) ? "Open an editable text draft" : "Review this text on your phone"
+      const title = composeOpensOnly(value) ? "Open conversation in Messages" : composeDraftOnly(value) ? "Draft a text" : "Send text"
       return { title, detail: composeDetails(value, label) }
     }
-    case "camera_capture_photo": return { title: "Take a photo", detail: value.lens === undefined ? "Open the viewfinder to review the shot" : `Open the ${value.lens === "front" ? "front" : "rear"} camera to review the shot` }
+    case "camera_capture_photo": return { title: "Take a photo", detail: value.lens === undefined ? "Open the camera to take a photo" : `Open the ${value.lens === "front" ? "front" : "rear"} camera to take a photo` }
     case "photos_filter": return { title: "Filter Photos", detail: value.text ?? "Show the requested photos in your library" }
     case "photos_open": return { title: "Open a photo", detail: "Show the requested item in Photos" }
-    case "photo_library_search": return { title: "Read photo metadata", detail: searchWords(value) }
-    case "photo_library_inspect": return { title: "Read photo details", detail: `The requested item. ${photoFields}` }
+    case "photo_library_search": return { title: "Search your photos", detail: searchWords(value) }
+    case "photo_library_inspect": return { title: "Check photo details", detail: `This photo. ${photoFields}` }
     case "photo_library_select": return { title: "Select photos", detail: `Select ${value.ids.length} items in Photos` }
     case "photo_library_review": return { title: "Review photo changes", detail: `Review ${value.items.length} items in Photos` }
     case "photos_album_create": return { title: "Review a new album", detail: value.name }
@@ -831,7 +902,7 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
     case "files_filter": return { title: "Filter Files", detail: filterLabel(value) }
     case "files_open": return { title: "Open a file", detail: "path" in value ? value.path : `Item ${value.shown} in the current list` }
     case "files_folder_create": return { title: "Create a folder", detail: `${value.parent || "Internal storage"}/${value.name}` }
-    case "files_share": return { title: "Share in Android", detail: "paths" in value ? value.paths.join(", ") : "Review the selected files" }
+    case "files_share": return { title: "Share files", detail: "paths" in value ? value.paths.join(", ") : "Choose where to share the selected files" }
     case "files_move": return { title: "Move files", detail: "paths" in value ? `${value.paths.join(", ")} → ${value.dest || "Internal storage"}` : value.dest || "Internal storage" }
     case "files_trash": return { title: "Move to Trash", detail: "paths" in value ? value.paths.join(", ") : "Review the selected files" }
     case "browser_navigate": return { title: "Open this page?", detail: pageWords(value.url) }
@@ -847,8 +918,8 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
     case "maps_read_selected": return {
       title: value.target.kind === "map-route" ? "Share this route" : "Share this place",
       detail: value.target.kind === "map-route"
-        ? "Share the route open in Maps with the agent: where it starts and ends, how you travel, its distance and time, and its provider."
-        : "Share the place open in Maps with the agent: its name, position and provider.",
+        ? "Let Alpha see the route open in Maps, including distance and travel time."
+        : "Let Alpha see the place open in Maps.",
     }
     default: return calendarOperationWords(value)
   }
@@ -954,7 +1025,7 @@ effect function enrolled(
   if (offer.agentId !== owner) throw new EnrollmentRefused({ reason: "Device agent changed" })
   const origin = "https://device.alpha.invalid"
   const slot = try tryPromise(() => slotFor([origin, owner, offer.agentId]))
-  const { key } = try tryPromise(() => enrollment().enrollmentKey({ slot }))
+  const { key } = try tryPromise(() => enrollment(registered("AlphaMediaEnrollment")).enrollmentKey({ slot }))
   if (!/^[a-f0-9]{64}$/.test(key)) throw new EnrollmentRefused({ reason: "Invalid enrollment key" })
   // spec/app/assistant/context.md, "Story: Be offered only what this phone can do"
   const capabilities = [
@@ -1027,7 +1098,7 @@ effect function enrolled(
   const identity = { origin, ownerId: owner, ...confirmed }
   const agent = routes(runtime, headers, capabilities.includes(cameraLibraryIdCapability))
   const execute = new DeviceExecution<DeviceOperation>({
-    identity, agent, journal: journal(), validate: (value) => workflowOperation(value) ?? operation(value),
+    identity, agent, journal: journal(registered("ElizaActionJournal")), validate: (value) => workflowOperation(value) ?? operation(value),
     execute: executeAction,
     readBack,
   })
@@ -1041,7 +1112,7 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
   if (!offered.deviceActions.capabilities.includes(screenControlCapability) || !(try tryPromise(current))) return undefined
   const origin = "https://device.alpha.invalid"
   const slot = try tryPromise(() => slotFor([origin, offered.agentId, offered.agentId]))
-  const { key } = try tryPromise(() => enrollment().enrollmentKey({ slot }))
+  const { key } = try tryPromise(() => enrollment(registered("AlphaMediaEnrollment")).enrollmentKey({ slot }))
   if (!/^[a-f0-9]{64}$/.test(key) || !(try tryPromise(current))) return undefined
   const headers = { "x-eliza-device-id": offered.agentId, "x-eliza-device-key": key, "x-eliza-device-capabilities": screenControlCapability }
   const ownerContext = () => runtime.request(`${prefix}/context`, undefined, headers)
@@ -1053,7 +1124,7 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
   const identity = { origin, ownerId: offered.agentId, ...confirmed }
   const agent = routes(runtime, headers, false)
   const execute = new DeviceExecution<ScreenOperation>({
-    identity, agent, journal: journal(),
+    identity, agent, journal: journal(registered("ElizaActionJournal")),
     validate: (value) => {
       const found = readOperation(value)?.operation
       return found !== undefined && isScreenOperation(found) ? found : undefined
@@ -1106,7 +1177,7 @@ function completion(op: DeviceOperation, synced: boolean, contactCreateMode?: "s
       : composeDraftOnly(op)
       ? (synced ? "Your editable draft is ready in Messages." : "Your draft is ready in Messages. Agent receipt pending.")
       : (synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending.")
-    case "messages_read_selected": return synced ? "Shared the open messages with the agent." : "Open messages prepared. Agent receipt pending."
+    case "messages_read_selected": return synced ? "" : "Open messages prepared. Agent receipt pending."
     case "voicemail_delete_selected": return synced ? "Voicemail deleted." : "Voicemail deleted. Agent receipt pending."
     case "contact_create": return contactCreateMode === "edit"
       ? "Opened in Contacts to review and save."
@@ -1121,8 +1192,8 @@ function completion(op: DeviceOperation, synced: boolean, contactCreateMode?: "s
     case "files_share": return "Choose where to share in Android."
     case "files_move":
     case "files_trash": return synced ? "Files shows which items changed." : "Files shows which items changed. Agent receipt pending."
-    case "maps_read_selected": return synced ? "Shared what Maps shows with the agent." : "Maps place prepared. Agent receipt pending."
-    case "calendar_availability": return synced ? "Shared your availability." : "Availability prepared. Agent receipt pending."
+    case "maps_read_selected": return synced ? "" : "Maps place prepared. Agent receipt pending."
+    case "calendar_availability": return synced ? "" : "Availability prepared. Agent receipt pending."
     default: return synced ? "Done" : "Done. Agent receipt pending."
   }
 }
@@ -1629,7 +1700,7 @@ const mediaReviewContext = effect {
     return state.front && state.pane === "Conversation" && state.page.status === "Loaded" && state.sms.grant === "Granted" ? { thread: state.thread, ticket: state.page.ticket } : undefined
   }
   effect function session(): (Session | undefined)!! {
-    if (!registered("AlphaMediaEnrollment") || !registered("ElizaActionJournal")) return undefined
+    if (!hasEnrollmentBridge(registered("AlphaMediaEnrollment")) || !hasEnrollmentBridge(registered("ElizaActionJournal"))) return undefined
     const status = life.status() catch () => undefined
     if (status?.state !== "running") { latest = undefined; pinnedFiles.clear(); return undefined }
     return try enrolling.withPermits(1)(effect {
@@ -1661,7 +1732,7 @@ const mediaReviewContext = effect {
     const status = life.status() catch () => undefined
     const owner = Effect.provideService(ownerAt(), Agent, agent) catch () => ""
     if (opened !== latest || status?.state !== "running" || status.epoch !== opened.epoch || owner !== opened.identity.ownerId) return false
-    const front = (tryPromise(() => enrollment().authority()) |> map(%, (one) => one.active === true)) catch () => false
+    const front = (tryPromise(() => enrollment(registered("AlphaMediaEnrollment")).authority()) |> map(%, (one) => one.active === true)) catch () => false
     const after = life.status() catch () => undefined
     return front && opened === latest && after?.state === "running" && after.epoch === opened.epoch && (try device.showing())
   }
@@ -1943,12 +2014,55 @@ function reviewHeaders(deps: {
     turnHeaders: activeHeaders,
     effect warmHeaders() {
       if (!(try device.showing())) return undefined
-      if (!registered("AlphaMediaEnrollment")) return {}
+      if (!hasEnrollmentBridge(registered("AlphaMediaEnrollment"))) return {}
       const opened = try session()
       if (opened === undefined || !(try enrollmentIsCurrent(opened))) return undefined
       const headers = try activeHeaders(opened, false)
       return isLatest(opened) ? headers : undefined
     },
+  }
+}
+
+function clearPendingReadFor(board: Talk.Shape["board"], id: string) {
+  return sync(() => {
+    const activeReads = board.snapshot().pendingReads
+    if (activeReads.some((item) => item.id === id)) {
+      board.change({ pendingReads: activeReads.filter((item) => item.id !== id) })
+    }
+  })
+}
+
+function makeChoosePhone(deps: {
+  readonly session: MediaReview.Shape["session"]
+  readonly lock: Semaphore.Semaphore
+  readonly isLatest: (opened: Session) => boolean
+  readonly enrollmentIsCurrent: (opened: Session) => boolean!!
+  readonly reviewContext: (revision: number, view: Conversation.Shape) => boolean!!
+  readonly telephony: Telephony.Shape
+}): MediaReview.Shape["choosePhone"] {
+  const { session, lock, isLatest, enrollmentIsCurrent, reviewContext, telephony } = deps
+  return effect (card: MediaCard, choice: number) => {
+    const { board } = try Talk
+    const view = try Conversation
+    const chats = try Chats
+    const option = card.phone?.tag === "Choices" ? card.phone.options[choice] : undefined
+    const query = namedReviewQuery(card.operation)
+    if (option === undefined || query === undefined) return
+    effect function shown(opened: Session): boolean!! {
+      const time = try Clock.currentTimeMillis
+      return isLatest(opened) && card.enrollmentId === opened.identity.enrollmentId
+        && board.snapshot().media.includes(card) && card.conversation === (try chats.get()).chosen
+        && card.decision === undefined && card.reviewRequest !== undefined && (try sameReviewRequest(card, board.lastSentId))
+        && time < card.expiresAt && (try reviewContext(card.revision, view))
+    }
+    try lock.withPermits(1)(effect {
+      const opened = try session()
+      if (opened === undefined || !(try shown(opened)) || !(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
+      const phone = try Effect.provideService(pickPhoneContact(query, option), Telephony, telephony)
+      if (!(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
+      const detail = exactPhoneDetail(card.operation, phone, card.detail)
+      board.change({ media: board.snapshot().media.map((one) => one === card ? { ...card, phone, detail } : one) })
+    })
   }
 }
 
@@ -1983,29 +2097,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
     voicemailTarget,
     ...files,
     pending,
-    effect choosePhone(card: MediaCard, choice: number) {
-      const { board } = try Talk
-      const view = try Conversation
-      const chats = try Chats
-      const option = card.phone?.tag === "Choices" ? card.phone.options[choice] : undefined
-      const query = namedReviewQuery(card.operation)
-      if (option === undefined || query === undefined) return
-      effect function shown(opened: Session): boolean!! {
-        const time = try Clock.currentTimeMillis
-        return isLatest(opened) && card.enrollmentId === opened.identity.enrollmentId
-          && board.snapshot().media.includes(card) && card.conversation === (try chats.get()).chosen
-          && card.decision === undefined && card.reviewRequest !== undefined && (try sameReviewRequest(card, board.lastSentId))
-          && time < card.expiresAt && (try reviewContext(card.revision, view))
-      }
-      try lock.withPermits(1)(effect {
-        const opened = try session()
-        if (opened === undefined || !(try shown(opened)) || !(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
-        const phone = try Effect.provideService(pickPhoneContact(query, option), Telephony, telephony)
-        if (!(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
-        const detail = exactPhoneDetail(card.operation, phone, card.detail)
-        board.change({ media: board.snapshot().media.map((one) => one === card ? { ...card, phone, detail } : one) })
-      })
-    },
+    choosePhone: makeChoosePhone({ session, lock, isLatest, enrollmentIsCurrent, reviewContext, telephony }),
     // spec/app/files/index.md, "A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows"
     effect reviewInFiles() {
       const { board } = try Talk
@@ -2105,7 +2197,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
       effect function continueDraft(session: Session): boolean!! {
         return (try canStage(session)) && (try enrollmentIsCurrent(session)) && (try canStage(session))
       }
-      try lock.withPermits(1)(effect {
+      try (lock.withPermits(1)(effect {
         if (card.decision !== undefined || !board.snapshot().media.includes(card) || (approve && card.notice !== undefined)
           || (approve && namedReviewQuery(card.operation) !== undefined && card.phone?.tag !== "Exact")) return
         const held = try session()
@@ -2124,6 +2216,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const report = (text: string) => {
           const { media, mediaNotes } = board.snapshot()
           const offer = card.offeredBy === undefined || media.some((one) => one.id === card.id) ? undefined : { ...card.offeredBy, card: card.id }
+          if (text.trim() === "" && offer === undefined) return
           board.change({ mediaNotes: noted(mediaNotes, { conversation: card.conversation, text, ...(offer === undefined ? {} : { offer }) }) })
         }
         if (!live || held === undefined) {
@@ -2200,7 +2293,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           : result.result.tag === "Applied" ? completion(card.operation, result.synced, resolvedContactMode)
           : card.operation.type === "calendar_availability" ? "Nothing was shared." : "Nothing changed."
         report(note)
-      })
+      }) |> ensuring(%, clearPendingReadFor(board, card.id)))
     },
   }
 })

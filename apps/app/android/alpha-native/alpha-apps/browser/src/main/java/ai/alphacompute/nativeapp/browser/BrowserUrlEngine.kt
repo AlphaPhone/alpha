@@ -1,7 +1,12 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.alphaphone.browser.BrowserDesktopSite
+import ai.alphacompute.alphaphone.browser.TabNavigation
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
+import ai.eliza.plugins.browsersurface.BrowserAutofillExtras
+import ai.eliza.plugins.browsersurface.BrowserExternalHandoff
+import ai.eliza.plugins.browsersurface.BrowserTabHostConfig
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -41,10 +46,41 @@ data class ParsedBrowserIntent(
 
 object BrowserUrlEngine {
     const val MAX_INPUT_LENGTH = 8_192
+    const val PERSISTENT_PROFILE = "alpha_native_browser_v1"
+    const val PRIVATE_PROFILE_PREFIX = "alpha_private_"
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
     const val MOBILE_FALLBACK_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
+
+    val HOST_CONFIG: BrowserTabHostConfig = BrowserTabHostConfig
+        .builder(PERSISTENT_PROFILE, PRIVATE_PROFILE_PREFIX, "alpha-native-browser")
+        .names("Alpha Browser", "Alpha", "Alpha Browser")
+        .hostScheme("alpha")
+        .hostScheme("alphaphone")
+        .autofillExtras(
+            BrowserAutofillExtras(
+                "ai.alphacompute.autofill.FIELD_ORIGIN",
+                "ai.alphacompute.autofill.TOP_ORIGIN",
+            ),
+        )
+        .allowLoopback(false)
+        .appLinks(true)
+        .maxTabs(BrowserStore.MAX_POPUP_TABS)
+        .logTag("AlphaNativeBrowser")
+        .build()
+
+    fun desktopUserAgent(mobileUserAgent: String?): String =
+        BrowserDesktopSite.userAgent(sanitizeMobileUserAgent(mobileUserAgent))
+
+    fun httpsUpgrade(url: String?, cleartextPermitted: Boolean): String? =
+        TabNavigation.httpsUpgrade(url, cleartextPermitted, false)
+
+    fun httpHost(url: String?): String? =
+        TabNavigation.httpHost(url)
+
+    fun intentFallbackUrl(rawUrl: String?): String? =
+        BrowserExternalHandoff.fallback(rawUrl)?.let(::sanitizeWebUrl)
 
     private val SCHEME_PREFIX = Regex("^([A-Za-z][A-Za-z0-9+.-]*):(.*)$")
     private val WEBVIEW_WV_TOKEN_PATTERN = Regex(";\\s*wv(?=\\s*[;)])", RegexOption.IGNORE_CASE)

@@ -158,7 +158,7 @@ describe("Calendar availability review card in Ask Alpha", () => {
     await approveAndCompleteShare(review);
     await vi.waitFor(() => expect(review.completions).toHaveLength(1));
     await vi.waitFor(() => expect(document.body.textContent ?? "").toContain("The reviewed read answered the original request."));
-    expect(document.body.textContent ?? "").toContain("Shared your availability.");
+    expect(document.body.textContent ?? "").not.toContain("Shared your availability.");
     expect(review.decisions).toEqual([review.proposal.id]);
     expect(review.claims).toEqual([review.proposal.id]);
     expect(review.receipts[0]).toMatchObject({
@@ -185,7 +185,8 @@ describe("Calendar availability review card in Ask Alpha", () => {
     for (const originMode of ["none", "mismatch"] as const) {
       const { review } = await launchAndAsk({ screen: "home", originMode });
       await approveAndCompleteShare(review);
-      await vi.waitFor(() => expect(document.body.textContent ?? "").toContain("Shared your availability."));
+      await vi.waitFor(() => expect(document.body.textContent ?? "").not.toContain("Check availability"));
+      expect(document.body.textContent ?? "").not.toContain("Shared your availability.");
       expect(review.completions).toHaveLength(0);
       await closeAll();
     }

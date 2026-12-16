@@ -207,8 +207,8 @@ describe("observation.chatHeight", () => {
     expect(metaAt(world, 5)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "bar" });
   });
 
-  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"
-  it("a typed reply that goes Home or opens a view lowers a raised Ask Alpha only where it would hide that view", async () => {
+  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"
+  it("a typed reply that goes Home or opens a view keeps Ask Alpha at its current height without minimizing", async () => {
     const { world, alpha, area } = await openHeightWorld();
     await fill("Message Alpha", "Hello");
     await press("Send");
@@ -224,23 +224,23 @@ describe("observation.chatHeight", () => {
       return shell();
     };
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": Full at Home lowers so Home shows.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Full at Home stays Full.
     await setShell(alpha, undefined, "Full");
-    expect(await navigating("go home", "home", 2)).toMatchObject({ trail: [], drawer: false, assistant: "Bar" });
+    expect(await navigating("go home", "home", 2)).toMatchObject({ trail: [], drawer: false, assistant: "Full" });
     expect(metaAt(world, 1)?.observation).toMatchObject({ view: "home", chatHeight: "full" });
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": a sheet over Home asked for Home lowers too.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Sheet over Home stays Sheet.
     await setShell(alpha, undefined, "Sheet");
-    expect(await navigating("go home", "home", 3)).toMatchObject({ trail: [], assistant: "Bar" });
+    expect(await navigating("go home", "home", 3)).toMatchObject({ trail: [], assistant: "Sheet" });
     expect(metaAt(world, 2)?.observation).toMatchObject({ view: "home", chatHeight: "sheet" });
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": a sheet over Calendar asked for Calendar lowers; Full over Calendar asked for Notes opens Notes with Ask Alpha lowered.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Sheet over Calendar stays Sheet; Full over Calendar asked for Notes opens Notes while keeping Full.
     await setShell(alpha, "Calendar", "Sheet");
-    expect(await navigating("show my calendar", "calendar", 4)).toMatchObject({ trail: ["Calendar"], assistant: "Bar" });
+    expect(await navigating("show my calendar", "calendar", 4)).toMatchObject({ trail: ["Calendar"], assistant: "Sheet" });
     await setShell(alpha, "Calendar", "Full");
-    expect(await navigating("Could you open Notes?", "notes", 5)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Bar" });
+    expect(await navigating("Could you open Notes?", "notes", 5)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Full" });
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": a sheet stays raised when the view it opens is in sight above it, as in v119.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Sheet stays raised when opening Notes or going Home.
     await setShell(alpha, "Calendar", "Sheet");
     expect(await navigating("Could you open Notes?", "notes", 6)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
     await setShell(alpha, "Calendar", "Sheet");

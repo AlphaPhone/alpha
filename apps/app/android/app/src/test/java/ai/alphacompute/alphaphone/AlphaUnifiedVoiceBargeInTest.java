@@ -1298,6 +1298,24 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertEquals("voiceOnset", emittedPayloads.get(idx).getString("reason"));
  }
 
+ @Test public void localBargeInGateArmsOnSentenceOneWithoutResettingHoldoffOnAppendedSentences() {
+  AlphaLocalSpeechPlugin.LocalBargeInGate gate = new AlphaLocalSpeechPlugin.LocalBargeInGate();
+  assertTrue(gate.onPlaybackStarted(1_000L));
+  assertFalse(gate.observe(true, true, false, 0.25d, 1_100L));
+  assertFalse(gate.onPlaybackStarted(1_200L));
+  assertFalse(gate.observe(true, true, false, 0.14d, 1_250L));
+  assertTrue(gate.observe(true, false, false, 0.14d, 1_346L));
+  assertFalse(gate.observe(true, false, false, 0.14d, 1_442L));
+
+  gate.onPlaybackStopped();
+  gate.onCaptureReset();
+  assertTrue(gate.onPlaybackStarted(2_000L));
+  assertFalse(gate.observe(false, true, false, 0.30d, 2_250L));
+  assertFalse(gate.observe(false, false, false, 0.30d, 2_346L));
+  assertFalse(gate.observe(true, false, false, 0.25d, 2_400L));
+  assertFalse(gate.observe(true, false, false, 0.03d, 2_496L));
+ }
+
  private static void upgradeWebSocket(String[] headers, OutputStream out) throws Exception {
   String wsKey = findHeader(headers, "sec-websocket-key");
   if (wsKey == null) {

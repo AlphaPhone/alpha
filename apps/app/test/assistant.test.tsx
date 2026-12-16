@@ -3206,7 +3206,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       { timeout: 5000 },
     ).toEqual({ sensitive: false, selected: true, section: "Display" });
 
-    await sheet(alpha);
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (s) => s.get()))).assistant).toBe("Sheet");
     world.ask.nextReplyChunks = ["You said: Show my previous chats"];
     world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "chats", false)];
     await sendTurn({ alpha, runtime, close }, "Show my previous chats");
@@ -3523,5 +3523,37 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     expect(world.voice.unifiedTextTurns).toEqual([]);
     expect(world.ask.said).toEqual(["What is the capital of France?", "Show me the clock"]);
     expect((world.ask.metadata.at(-1) as { recentVoiceTurns?: unknown } | undefined)?.recentVoiceTurns).toBeUndefined();
+  });
+
+  // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
+  it("avoids bare subview false positives in openingReceipt and keeps tabs, my-requests, and overlay commands with the agent", () => {
+    const shown = screenViewIds(true, true);
+    expect([
+      openingReceipt("show me the world", shown),
+      openingReceipt("show me google", shown),
+      openingReceipt("show me ai", shown),
+      openingReceipt("pull up world clock view", shown),
+      openingReceipt("show google drive page", shown),
+    ]).toEqual([undefined, undefined, undefined, "Sure.", "Sure."]);
+    expect([
+      appCommand("take me to google drive", shown),
+      appCommand("navigate to notes", shown),
+      appCommand("open alarms", shown),
+      appCommand("open display settings", shown),
+      appCommand("open my calendar", shown),
+    ]).toEqual([
+      { kind: "app", root: "Drive", receipt: "Sure." },
+      { kind: "app", root: "Notes", receipt: "Sure." },
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, "", "?surface=overlay");
+    try {
+      expect(appCommand("open clock", shown)).toBeUndefined();
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
   });
 });

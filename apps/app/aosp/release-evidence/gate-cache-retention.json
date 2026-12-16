@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "gate": "cache-retention",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+  "sdk": {
+    "commit": "82dbba513dda9bb16cab56b67f44da9ba0805560",
+    "runId": 49611185974,
+    "jobId": 152780770488,
+    "jobName": "test (os 1/2)",
+    "conclusion": "success",
+    "testSuite": "test/system-updater.test.vibe (6 tests)",
+    "startedAt": "2026-12-15T18:08:51Z",
+    "completedAt": "2026-12-15T18:18:24Z",
+    "logSha256": "c4e542e2d9a8769f20e4e1b6f88c5c23c06451417e7f98a21b98f7542eb373f5"
+  },
+  "updaterPackage": "ai.eliza.systemupdater",
+  "updaterVersionCode": 219542054,
+  "updaterSha256": "c862cc01a6e058e8ce3fa234d67c68ad1b27e6ee3f7be9934cee6adbc314c69c",
+  "withdrawnOtaSha256": "b2b27509b233320bffab1f84df7bba079705ab96e722b44582230b180f982849",
+  "withdrawnOtaBytes": 1601120032,
+  "source": "Android Settings storage panel and /data filesystem readings on the spare",
+  "storage": {
+    "initial": {
+      "at": 1797390570003,
+      "bootIdSha256": "ff38a6523a3c411f00add149b61a5b6643d59c6f8ee1a4d76e1258816df26fe5",
+      "slot": "_b",
+      "appSize": {
+        "displayed": "162 kB",
+        "approximateBytes": 162000
+      },
+      "userData": {
+        "displayed": "4.10 kB",
+        "approximateBytes": 4100
+      },
+      "cache": {
+        "displayed": "8.19 kB",
+        "approximateBytes": 8190
+      },
+      "total": {
+        "displayed": "175 kB",
+        "approximateBytes": 175000
+      },
+      "readingSha256": "200d5e2a2da5fce1a6a5f6109a53993cd9a2840e8fd8c65a152661314f2f7c4f"
+    },
+    "appliedHeld": {
+      "at": 1797391772862,
+      "bootIdSha256": "ff38a6523a3c411f00add149b61a5b6643d59c6f8ee1a4d76e1258816df26fe5",
+      "slot": "_b",
+      "appSize": {
+        "displayed": "162 kB",
+        "approximateBytes": 162000
+      },
+      "userData": {
+        "displayed": "3.21 GB",
+        "approximateBytes": 3210000000
+      },
+      "cache": {
+        "displayed": "57.34 kB",
+        "approximateBytes": 57340
+      },
+      "total": {
+        "displayed": "3.21 GB",
+        "approximateBytes": 3210000000
+      },
+      "readingSha256": "76538a53beb4c17d38fde5278dd7fea518f32eab0786cf3ebb73264c713be0c3"
+    },
+    "originalReofferedRefused": {
+      "at": 1797393515508,
+      "bootIdSha256": "33123f4ea481100d725ff217387fedb574fa9ffaa3120fad6d72b0e2a76ee4f8",
+      "slot": "_b",
+      "appSize": {
+        "displayed": "162 kB",
+        "approximateBytes": 162000
+      },
+      "userData": {
+        "displayed": "12.29 kB",
+        "approximateBytes": 12290
+      },
+      "cache": {
+        "displayed": "86.02 kB",
+        "approximateBytes": 86020
+      },
+      "total": {
+        "displayed": "261 kB",
+        "approximateBytes": 261000
+      },
+      "readingSha256": "554c86c9958755ea80cd2378c527dfb8b67dd3dc4423cec68caa41004cdbda70"
+    }
+  },
+  "availability": {
+    "withdrawal": {
+      "samples": 597,
+      "sourceDataFreeKiB": 109610024,
+      "minimumDataFreeKiB": 106281276,
+      "lastDataFreeKiB": 106281448,
+      "historySha256": "253a46df4bd01c4753f031549d50c440b4e12d16321516d196638da0fda1cf08"
+    },
+    "rejection": {
+      "samples": 10,
+      "sourceDataFreeKiB": 106284604,
+      "minimumDataFreeKiB": 106284604,
+      "lastDataFreeKiB": 109414892,
+      "historySha256": "32fa2c5622a0cf73510fa59e53c4e38af16c695d72473714316776789b1b117a"
+    }
+  }
+}

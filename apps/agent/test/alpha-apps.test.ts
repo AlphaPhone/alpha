@@ -2740,6 +2740,23 @@ it('routes named Files places without substituting a category press (spec/agent/
     { pendingReviews: [{}] }, { viewClientId: "other" }, { voiceUi: { ...voiceUi, uiViews: ["files"] } }]) {
     expect((await ask("Show me downloads", "Downloads", changes)).note).toBe("Device note");
   }
+  const filesFilterResult = await (async () => {
+    const id = stringToUuid("list-my-files-no-files-cap");
+    const metadata = { observation, screen, viewDelivery: "completed-action", viewClientId: "phone", voiceUi };
+    const message = { id, roomId, agentId, entityId: owner, content: { source: "device", text: "List my files", metadata } };
+    const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+    if (!session) throw new Error("Expected a live device turn");
+    try {
+      return await session.run(() => proposed.handler(runtime, message, undefined, { parameters: { operation: { type: "files_filter", text: "" } } }));
+    } finally {
+      await session.end();
+    }
+  })();
+  expect(filesFilterResult).toMatchObject({
+    success: false,
+    transcriptVisibility: "internal",
+    data: { code: "FILES_STORAGE_UNAVAILABLE", coachingFailure: true, proposalCreated: false, executed: false },
+  });
 });
 
 describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {

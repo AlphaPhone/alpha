@@ -51,6 +51,7 @@ module page {
           clearance = total
           bar = floor
           root.style.setProperty("--alpha-dock-clearance", `${total}px`)
+          if (rest > 0) root.style.setProperty("--alpha-dock-bar-clearance", `${Math.min(total, rest)}px`)
           heard({ type: "dockMeasured", clearance: total, bar: floor })
         }
       }

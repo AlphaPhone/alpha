@@ -120,7 +120,7 @@ export const EmailDraftReview = memo(function EmailDraftReview({ runtime, board,
   };
 
   const note = availabilityNote(availability);
-  const actionClass = "inline-flex min-h-9 shrink-0 items-center rounded-action px-4 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50";
+  const actionClass = "inline-flex min-h-9 shrink-0 items-center rounded-full px-4 text-sm font-semibold transition-colors duration-fast ease-standard focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50";
 
   return (
     <section aria-label={title} data-screen-withheld="" data-alpha-email-review="pending"
@@ -153,7 +153,7 @@ export const EmailDraftReview = memo(function EmailDraftReview({ runtime, board,
           aria-label="Decline email draft"
           data-alpha-email-decline=""
           disabled={opening}
-          className={`${actionClass} bg-accent text-foreground`}
+          className={`${actionClass} bg-accent text-secondary-foreground hover:bg-accent/80 active:bg-accent/70`}
           onClick={() => settle("dismissed", from)}
         >
           Decline
@@ -163,7 +163,7 @@ export const EmailDraftReview = memo(function EmailDraftReview({ runtime, board,
           aria-label={ready ? "Open email draft" : "Open Inbox"}
           data-alpha-email-open={ready ? "draft" : "inbox"}
           disabled={opening}
-          className={`${actionClass} bg-alpha text-alpha-foreground`}
+          className={`${actionClass} bg-alpha text-alpha-foreground hover:bg-alpha/90 active:bg-alpha/80`}
           onClick={handleOpen}
         >
           {ready ? "Open draft" : "Open Inbox"}

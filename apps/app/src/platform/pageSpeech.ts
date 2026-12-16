@@ -3,6 +3,10 @@ import type { CloudSpeechListenerHandle, CloudSpeechStarted, CloudStreamEvent, C
 import { relaysPageSpeech } from "../../gen/app__voice.ts";
 import {
   BARGE_IN_PREROLL_BYTES,
+  closeAecAudioSink,
+  connectAecAudioSink,
+  fadeOutGainNode,
+  pcm16Rms,
   PcmFrameAssembler,
   PcmRingBuffer,
   SpeechOnsetVad,
@@ -45,6 +49,10 @@ interface Live {
   readonly capture: AudioContext;
   output: AudioContext | undefined;
   gain: GainNode | undefined;
+  turnGain: GainNode | undefined;
+  audioSink: HTMLAudioElement | undefined;
+  readonly echoCancelled: boolean;
+  localPlaybackRms: number;
   readonly utterances: Map<string, Utterance>;
   readonly ring: PcmRingBuffer;
   readonly turnRing: PcmRingBuffer;
@@ -151,16 +159,22 @@ function isLocalPlaying(own: Live): boolean {
 function ensureLegacyOutput(own: Live, unlocked?: AudioContext): { readonly output: AudioContext; readonly gain: GainNode } {
   if (own.output !== undefined && own.gain !== undefined) {
     if (own.output.state === "suspended") void own.output.resume().catch(() => undefined);
-    return { output: own.output, gain: own.gain };
+  } else {
+    const output = unlocked !== undefined && unlocked.state !== "closed" ? unlocked : new AudioContext();
+    own.output = output;
+    const gain = output.createGain();
+    gain.gain.value = own.outputMuted ? 0 : 1;
+    own.audioSink = connectAecAudioSink(output, gain);
+    void output.resume().catch(() => undefined);
+    own.gain = gain;
   }
-  const output = unlocked !== undefined && unlocked.state !== "closed" ? unlocked : new AudioContext();
-  own.output = output;
-  const gain = output.createGain();
-  gain.gain.value = own.outputMuted ? 0 : 1;
-  gain.connect(output.destination);
-  void output.resume().catch(() => undefined);
-  own.gain = gain;
-  return { output, gain };
+  if (own.turnGain === undefined) {
+    const turnGain = own.output.createGain();
+    turnGain.gain.value = 1;
+    turnGain.connect(own.gain);
+    own.turnGain = turnGain;
+  }
+  return { output: own.output, gain: own.turnGain };
 }
 
 function unlockPageAudioContext(current: AudioContext | undefined): AudioContext | undefined {
@@ -178,7 +192,9 @@ function unlockPageAudioContext(current: AudioContext | undefined): AudioContext
 }
 
 function stopLivePlayback(own: Live): void {
-  if (own.gain !== undefined) own.gain.gain.value = 0;
+  const retiringGain = own.turnGain;
+  own.turnGain = undefined;
+  fadeOutGainNode(own.output, retiringGain);
   for (const utterance of own.utterances.values()) {
     for (const source of utterance.sources) {
       source.onended = null;
@@ -193,7 +209,7 @@ function stopLivePlayback(own: Live): void {
     utterance.playing = 0;
   }
   own.playhead = own.output?.currentTime ?? 0;
-  if (own.gain !== undefined) own.gain.gain.value = own.outputMuted ? 0 : 1;
+  own.localPlaybackRms = 0;
   own.vad.reset();
 }
 
@@ -224,7 +240,10 @@ function flushLiveSocket(own: Live): void {
 function settleLiveUtterance(own: Live, id: string, utterance: Utterance, emit: EmitEvent): void {
   if (!utterance.complete || utterance.playing > 0 || own.utterances.get(id) !== utterance) return;
   own.utterances.delete(id);
-  if (!isLocalPlaying(own)) own.vad.reset();
+  if (!isLocalPlaying(own)) {
+    own.localPlaybackRms = 0;
+    own.vad.reset();
+  }
   emit(own.sessionId, { type: "audio-end", utteranceId: id });
 }
 
@@ -259,6 +278,7 @@ function playLiveFrame(own: Live, frame: Uint8Array, emit: EmitEvent): void {
   const pcm = frame.subarray(2 + size);
   if (frame[0] !== 1 || utterance === undefined || pcm.byteLength < 2) return;
   const { output, gain } = ensureLegacyOutput(own);
+  own.localPlaybackRms = Math.max(pcm16Rms(pcm), own.localPlaybackRms * 0.8);
   utterance.playing += 1;
   own.playhead = schedulePcmSource(output, gain, pcm, own.playhead, utterance.sources, () => {
     utterance.playing -= 1;
@@ -333,6 +353,8 @@ function closeLiveSession(own: Live, base: string, clearLive: () => void, emit: 
     own.socket.close(1000);
   }
   void own.capture.close().catch(() => undefined);
+  closeAecAudioSink(own.audioSink);
+  own.audioSink = undefined;
   if (own.output !== undefined) void own.output.close().catch(() => undefined);
   if (own.serverId !== undefined) revokeSession(base, own.serverId);
   if (code !== undefined) emit(own.sessionId, { type: "error", code });
@@ -357,8 +379,12 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
       if (own.ended || own.muted) return;
       options.onLevel?.(peak);
       own.preRollRing.push(frame);
-      if (isLocalPlaying(own)) {
-        if (own.vad.observePcm16(frame, true)) {
+      const localPlaying = isLocalPlaying(own);
+      if (localPlaying) {
+        const playbackAudible = !own.outputMuted;
+        const canBargeIn = own.echoCancelled || !playbackAudible;
+        const playbackRms = playbackAudible ? own.localPlaybackRms : 0;
+        if (canBargeIn && own.vad.observePcm16(frame, true, playbackRms)) {
           const preRoll = own.preRollRing.readAll();
           stopLivePlayback(own);
           const activeIds = [...own.utterances.keys()];
@@ -694,6 +720,10 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         capture,
         output: undefined,
         gain: undefined,
+        turnGain: undefined,
+        audioSink: undefined,
+        echoCancelled: input.getSettings().echoCancellation === true,
+        localPlaybackRms: 0,
         utterances: new Map(),
         ring: new PcmRingBuffer(),
         turnRing: new PcmRingBuffer(),

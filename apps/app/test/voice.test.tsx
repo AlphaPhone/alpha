@@ -1575,8 +1575,8 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     });
   });
 
-  // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
-  it("keeps voice and mic open across agent navigation to an app, to Home, and to Home again, keeping a raised Sheet where the view is in sight and lowering it or Full where they would hide it, and across the owner's own switch of apps and Home", async () => {
+  // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
+  it("keeps voice and mic open across agent navigation to an app, to Home, and to Home again without minimizing Ask Alpha, and across the owner's own switch of apps and Home", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);
     // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored": the turn is sent once this screen is told to an agent that takes it; raising the sheet tells nothing new, so its prepared view opens on that same screen.
@@ -1595,22 +1595,23 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.followed === placeOf(undefined) && s.claim === 0);
     expect(await getShell(runtime)).toMatchObject({ trail: [], assistant: "Sheet" });
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": asked for Home with the sheet over Home, Talk lowers it and keeps listening.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": asked for Home with the sheet over Home, Talk keeps Sheet raised and keeps listening.
     const route = (await getShell(runtime)).route;
     world.ask.nextReplyChunks = ["Here is Home."];
     world.ask.nextActions = preparedFor("home");
     speakUtterance(world, "Go home");
-    await until(runtime, Shell.Machine, (s) => s.route === route + 1);
     await until(runtime, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && s.claim === 0);
-    expect(await getShell(runtime)).toMatchObject({ trail: [], assistant: "Bar", spokenRoute: route + 1 });
+    expect(await getShell(runtime)).toMatchObject({ trail: [], assistant: "Sheet", route });
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": Full over Home hides any destination, so opening Calendar lowers it in the same move.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Full over Home stays Full when opening Calendar.
     await sendShell(runtime, { type: "raise", detent: "Full" });
     world.ask.nextReplyChunks = ["Opening Calendar."];
     world.ask.nextActions = preparedFor("calendar");
     speakUtterance(world, "Open my calendar");
     await until(runtime, Voice.Machine, (s) => s.sent === 4 && s.phase === "Listening" && s.mic === "On" && s.followed === placeOf("Calendar") && s.claim === 0);
-    expect(await getShell(runtime)).toMatchObject({ trail: ["Calendar"], assistant: "Bar" });
+    expect(await getShell(runtime)).toMatchObject({ trail: ["Calendar"], assistant: "Full" });
+    await sendShell(runtime, { type: "goBack" });
+    await sendShell(runtime, { type: "goBack" });
 
     // spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen": the words of a reply never move the shell, even ones shaped as an old navigation tag; only what its actions prepared does.
     world.ask.nextReplyChunks = ["[NAVIGATE:Home] Back on Home."];
@@ -3712,7 +3713,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await awaitFilesPageCard(world, alpha, area, "Make a Review folder, text Maya I am running late, and find me a page about Alpha.");
     expect(decline()).toHaveLength(1);
     expect(document.body.textContent).toContain("Open this page?");
-    for (const title of ["Create a folder", "Review this text on your phone", "Open an editable text draft"]) expect(document.body.textContent).not.toContain(title);
+    for (const title of ["Create a folder", "Send text", "Draft a text"]) expect(document.body.textContent).not.toContain(title);
     expect([review.decisions, review.claims]).toEqual([[], []]);
   });
 

@@ -165,7 +165,7 @@ module capacitor {
 
   /** eliza's Cloud speech relay with warm-up and timing records. */
   export interface CloudRelay extends ElizaCloudSpeechPlugin {
-    prewarmCloudSpeech(options: { environment: string }): Promise<unknown>
+    prewarmCloudSpeech(options: { environment: string; credentialId?: string }): Promise<unknown>
     cloudStreamTiming(options: Record<string, never>): Promise<unknown>
     addListener(event: "cloudSpeechEvent", listener: (data: Parameters<Parameters<ElizaCloudSpeechPlugin["addListener"]>[1]>[0]) => void): Promise<ListenerHandle>
   }
@@ -1233,6 +1233,14 @@ function tellCloudWords(owner: CloudSpeechOwner, config: CloudWordsConfig, text:
   return heard
 }
 
+effect function makeEffectClock() {
+  const context = try Effect.context<never>()
+  return {
+    set: (run: () => void, ms: number): unknown => runFork(Effect.provideContext(Effect.andThen(sleep(ms), sync(run)), context)),
+    clear: (fiber: unknown): void => { runFork(Fiber.interrupt(fiber as Fiber.Fiber<void>)) },
+  }
+}
+
 effect function attachCloudTurnGap(
   owner: CloudSpeechOwner,
   config: CloudGapConfig,
@@ -1243,11 +1251,7 @@ effect function attachCloudTurnGap(
   const previewOwner: CloudMicPreview = { session: owner.session, outlet: preview }
   config.setPreview(previewOwner)
   owner.gap?.cancel()
-  const context = try Effect.context<never>()
-  const clock = {
-    set: (run: () => void, ms: number): unknown => runFork(Effect.provideContext(Effect.andThen(sleep(ms), sync(run)), context)),
-    clear: (fiber: unknown): void => { runFork(Fiber.interrupt(fiber as Fiber.Fiber<void>)) },
-  }
+  const clock = try makeEffectClock()
   const gap = new TurnGap((text) => {
     const shown = config.getPreview()
     if (shown?.session === owner.session) shown.outlet?.clear()
@@ -1933,6 +1937,39 @@ effect function closePhoneLegacyOrLocalMic(
   return undefined
 }
 
+effect function prewarmPhoneCloud(
+  lifetime: Scope.Scope,
+  localVoiceActive: boolean!!,
+  current: () => boolean,
+  setKey: (next: CredentialId | undefined) => void,
+  requireSignedIn: boolean,
+): void!! {
+  if (!registered(CLOUD_STREAM_PLUGIN)) return
+  const localVoice = try localVoiceActive
+  if (localVoice || !current()) return
+  const relay = relayPlugin()
+  const accounts = signInAccounts()
+  try Effect.forkIn(ignore(timeout(effect {
+    if (!current()) return
+    const read = signedInKey(accounts) catch () => undefined
+    if (!current()) return
+    setKey(read)
+    if (requireSignedIn && read === undefined) return
+    try ignore(tryPromise(() => relay.prewarmCloudSpeech({
+      environment: CLOUD_ENVIRONMENT,
+      ...(read === undefined ? {} : { credentialId: read }),
+    })))
+  }, RELAY_WARMUP_BOUND)), lifetime)
+}
+
+function createVoiceEventHub() {
+  const subscribers = new Set<(event: VoiceEvent) => void>()
+  const publish = (event: VoiceEvent) => {
+    for (const emit of subscribers) emit(event)
+  }
+  return { subscribers, publish }
+}
+
 export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const lifetime = try Effect.scope
   const { probeStatus, warmDevice, invalidateStatus, awaitWarmup } = phoneSpeechStatus()
@@ -1954,10 +1991,12 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true), cloudReadCredential)
   const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session && !cloudSpeech.failed ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
-  const eventSubscribers = new Set<(event: VoiceEvent) => void>()
+  const { subscribers: eventSubscribers, publish } = createVoiceEventHub()
 
-  const publish = (event: VoiceEvent) => {
-    for (const emit of eventSubscribers) emit(event)
+  const currentAccount = () => {
+    const epoch = accountEpoch
+    const choice = localVoiceMode.revision()
+    return () => epoch === accountEpoch && choice === localVoiceMode.revision()
   }
 
   effect function prewarm(network: boolean): void!! {
@@ -1966,23 +2005,11 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
       try Deferred.await(prior.ready)
       return
     }
-    const epoch = accountEpoch
-    const choice = localVoiceMode.revision()
-    const current = () => epoch === accountEpoch && choice === localVoiceMode.revision()
+    const current = currentAccount()
     const flight = try Deferred.make<void>()
     prewarmFlight = { ready: flight, current, network }
     try ensuring(effect {
-      if (network && registered(CLOUD_STREAM_PLUGIN)) {
-        const localVoice = try localVoiceMode.active
-        const relay = relayPlugin()
-        const accounts = signInAccounts()
-        if (!localVoice && current()) {
-          try Effect.forkIn(ignore(timeout(Effect.all([
-            effect { if (!current()) return; const read = signedInKey(accounts) catch () => undefined; if (current()) cloudKey = read },
-            effect { if (current()) try ignore(tryPromise(() => relay.prewarmCloudSpeech({ environment: CLOUD_ENVIRONMENT }))) },
-          ], { concurrency: "unbounded" }), RELAY_WARMUP_BOUND)), lifetime)
-        }
-      }
+      if (network) try prewarmPhoneCloud(lifetime, localVoiceMode.active, current, (next) => { cloudKey = next }, false)
       try warmDevice()
     }, effect {
       if (prewarmFlight?.ready === flight) prewarmFlight = undefined
@@ -2084,6 +2111,9 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   return {
     ...phoneVoiceAccess,
     prewarm,
+    warmSocket: () => {
+      if (registered(CLOUD_STREAM_PLUGIN)) runFork(ignore(prewarmPhoneCloud(lifetime, localVoiceMode.active, currentAccount(), (next) => { cloudKey = next }, true)))
+    },
     probeStatus,
     invalidateCache: () => sync(() => {
       localVoiceMode.invalidate()
@@ -2132,13 +2162,10 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   const reference = new SpokenReference()
   const speech = cloudTurnSpeech(reference)
   const unconfirmed = try unconfirmedStops()
-  const eventSubscribers = new Set<(event: VoiceEvent) => void>()
-  const publish = (event: VoiceEvent) => {
-    for (const emit of eventSubscribers) emit(event)
-  }
+  const { subscribers: eventSubscribers, publish } = createVoiceEventHub()
   const relay = base === undefined ? undefined : pageSpeechRelay(base, {
     onBargeIn: () => {
-      cloudSpeech?.gap?.cancel()
+      cloudSpeech?.gap?.reset()
       if (activeSession !== 0) publish({ kind: "bargeIn", session: activeSession, heard: "VoiceDetected" })
     },
   })

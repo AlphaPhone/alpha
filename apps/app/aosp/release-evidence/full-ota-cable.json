@@ -1,0 +1,178 @@
+{
+  "mechanism": "recovery-sideload-full",
+  "from": {
+    "signer": {
+      "run": "49672936838",
+      "attempt": "1",
+      "signAttempt": "1",
+      "controllerCommit": "c208a5e6ac98aae58af5b0c2f3a368668eeaaf34",
+      "receipt": {
+        "stored": {
+          "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+          "object": "pixel-qualification/49672936838/1/sign/receipt.json",
+          "generation": "1797385409880268",
+          "bytes": 4277,
+          "sha256": "77639e35240f41341e6bb4676203cc092bec4f95a9de3740365df9cb60800259"
+        },
+        "review": {
+          "file": "aosp/release-evidence/qual-signer-49672936838.json",
+          "sha256": "77639e35240f41341e6bb4676203cc092bec4f95a9de3740365df9cb60800259"
+        }
+      }
+    },
+    "record": {
+      "file": "aosp/release-evidence/qual-release-49672936838.json",
+      "sha256": "e905369ae02a3f54b308f5e3fc2849225c1174a33ed77c711a858615e0d6c4fe"
+    }
+  },
+  "to": {
+    "signer": {
+      "run": "49706150788",
+      "attempt": "1",
+      "signAttempt": "1",
+      "controllerCommit": "369948102b922c21286cd182d5dffc892c99588d",
+      "receipt": {
+        "stored": {
+          "bucket": "alpha-aosp-lab-20261024-pixel-qualification",
+          "object": "pixel-qualification/49706150788/1/sign/receipt.json",
+          "generation": "1797398273665654",
+          "bytes": 4277,
+          "sha256": "4f85f5251ae27f4b5ecffc8cff529bf965c8e12c7275a4f7cb19691a6035f11a"
+        },
+        "review": {
+          "file": "aosp/release-evidence/qual-signer-49706150788.json",
+          "sha256": "4f85f5251ae27f4b5ecffc8cff529bf965c8e12c7275a4f7cb19691a6035f11a"
+        }
+      }
+    },
+    "record": {
+      "file": "aosp/release-evidence/qual-release-49706150788.json",
+      "sha256": "442af23beddcd258014ab23ffeeea522c727e4460458e2dc4191eb5203127c01"
+    }
+  },
+  "device": {
+    "before": {
+      "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "markerSha256": "1b28a1e4c5b5e19f1c20ee5a0838df2bb72e74bcd5008924b9d965ac3f583208",
+      "bootIdSha256": "d4ae6c50f558009e5ebee8e19df1e7c949ba818339abcffac961feada61e4f9e",
+      "at": "1797406121980",
+      "boot": {
+        "tag": "OnAndroid",
+        "device": "stallion",
+        "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+        "slot": "SlotB",
+        "selinux": "Enforcing",
+        "flashLocked": false,
+        "verifiedBoot": {
+          "tag": "BootRead",
+          "booted": "Orange"
+        }
+      }
+    },
+    "after": {
+      "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "markerSha256": "1b28a1e4c5b5e19f1c20ee5a0838df2bb72e74bcd5008924b9d965ac3f583208",
+      "bootIdSha256": "cdc3e875eef96eacd15cf6a8108990f963e8c5359c00267fc5e455ef89890489",
+      "at": "1797407112324",
+      "boot": {
+        "tag": "OnAndroid",
+        "device": "stallion",
+        "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49706150788.1:user/release-keys",
+        "slot": "SlotA",
+        "selinux": "Enforcing",
+        "flashLocked": false,
+        "verifiedBoot": {
+          "tag": "BootRead",
+          "booted": "Orange"
+        }
+      }
+    }
+  },
+  "sourceInput": {
+    "schemaVersion": 1,
+    "stage": "public-launcher-ask-input",
+    "home": "ai.alphacompute.alphaphone/.MainActivity",
+    "launcher": {
+      "activeSha256": "bb1b0682cb01618a568c97d3b40e5f09875227c1c1183130de59e49ef4ab9954",
+      "productSha256": "bb1b0682cb01618a568c97d3b40e5f09875227c1c1183130de59e49ef4ab9954",
+      "versionCode": 1621
+    },
+    "bootIdSha256": "d4ae6c50f558009e5ebee8e19df1e7c949ba818339abcffac961feada61e4f9e",
+    "conversationSheet": true,
+    "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+    "frame": [
+      0,
+      1526,
+      1080,
+      2424
+    ],
+    "densityDpi": 420,
+    "activeIme": "com.android.inputmethod.latin/.LatinIME",
+    "keyboardHeightDp": 342.0952380952381,
+    "keyboard": {
+      "theme": 4,
+      "width": 1080,
+      "height": 667
+    },
+    "configuredTheme": 4,
+    "contactsNotice": false,
+    "navigation": "2",
+    "button": [
+      916,
+      1354,
+      1034,
+      1475
+    ],
+    "buttonAboveKeyboard": true,
+    "promptSubmitted": true,
+    "ok": true
+  },
+  "input": {
+    "schemaVersion": 1,
+    "stage": "public-launcher-ask-input",
+    "home": "ai.alphacompute.alphaphone/.MainActivity",
+    "launcher": {
+      "activeSha256": "09d8c66c4df4a3d2054b68c5262edb9cb2f56b45124db9523f25ef9735461111",
+      "productSha256": "09d8c66c4df4a3d2054b68c5262edb9cb2f56b45124db9523f25ef9735461111",
+      "versionCode": 1646
+    },
+    "bootIdSha256": "cdc3e875eef96eacd15cf6a8108990f963e8c5359c00267fc5e455ef89890489",
+    "conversationSheet": true,
+    "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49706150788.1:user/release-keys",
+    "frame": [
+      0,
+      1526,
+      1080,
+      2424
+    ],
+    "densityDpi": 420,
+    "activeIme": "com.android.inputmethod.latin/.LatinIME",
+    "keyboardHeightDp": 342.0952380952381,
+    "keyboard": {
+      "theme": 4,
+      "width": 1080,
+      "height": 667
+    },
+    "configuredTheme": 4,
+    "contactsNotice": false,
+    "navigation": "2",
+    "button": [
+      916,
+      1354,
+      1034,
+      1475
+    ],
+    "buttonAboveKeyboard": true,
+    "promptSubmitted": true,
+    "ok": true
+  },
+  "journal": {
+    "file": "aosp/release-evidence/full-ota-cable-journal.json",
+    "sha256": "340b86ee89cb632f18c419984fdf77cc8b0ac95e9408f7a1eb0cb77588fbb2ed"
+  },
+  "channel": {
+    "file": "aosp/release-evidence/pixel10a-ota-channel.json",
+    "sha256": "3dd14c6748f148b77dfef92f2b0a52ec539bfbad793ab9ec29edc776ef7c7642"
+  },
+  "recoveryAttestationSha256": "1e17f235a67450c38a90bdd90e098f41e4af284cf12e53477363341dfd0fd47f"
+}
