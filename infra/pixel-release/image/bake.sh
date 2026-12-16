@@ -171,7 +171,7 @@ finish() {
     certs_json=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/casfs-db-certs --format='value(value)')
     [[ -n "$certs_json" ]] || { echo "Missing CASFS Secure Boot DB certificates from bake VM $name" >&2; exit 1; }
     uefi_dir=$(mktemp -d)
-    trap 'rm -rf "$uefi_dir"' RETURN EXIT
+    trap "rm -rf -- $(printf %q "$uefi_dir")" RETURN EXIT
     while IFS= read -r cert_b64; do
       cert_file="$uefi_dir/db-$idx.cer"
       printf '%s' "$cert_b64" | base64 --decode > "$cert_file"
