@@ -1,9 +1,9 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
-import { createWriteStream, existsSync, globSync, openAsBlob } from "node:fs";
+import { closeSync, createWriteStream, existsSync, globSync, openAsBlob, openSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -22,6 +22,10 @@ const productName = "alpha_stallion_phone";
 const deviceName = "stallion";
 const workRoot = "/srv/alpha-release";
 const aospRoot = "/srv/aosp";
+const abfsBinDir = "/opt/alpha-abfs/bin";
+const abfsCacheDevice = "/dev/disk/by-id/google-abfs-cache";
+const abfsCacheRoot = "/srv/abfs-cache";
+const abfsMountRoot = "/srv/aosp-abfs";
 const alphaApp = "apps/app";
 const otaTools = "/srv/releasetools";
 const sha256 = /^[a-f0-9]{64}$/;
@@ -766,6 +770,322 @@ export function pixelBuildMakeCommand(): string {
   return `source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m ${PIXEL_BUILD_MAKE_TARGETS.join(" ")}`;
 }
 
+/** Returns the build environment for `m`, activating ABFS ninjago and deterministic host/user metadata when ABFS is mounted. */
+export function pixelBuildEnvironment(options: {
+  readonly buildNumber: string;
+  readonly buildDateUtc: string;
+  readonly distDir: string;
+  readonly abfs: boolean;
+}): Record<string, string> {
+  return {
+    BUILD_NUMBER: options.buildNumber,
+    BUILD_DATETIME: options.buildDateUtc,
+    DIST_DIR: options.distDir,
+    ...(options.abfs ? {
+      SOONG_NINJA: "ninjago",
+      BUILD_HOSTNAME: "abfs-builder",
+      BUILD_USERNAME: "abfs-builder",
+      SKIP_ABFS_COERCE: "1",
+    } : {}),
+  };
+}
+
+type AbfsTreeEntry =
+  | { readonly path: string; readonly kind: "dir"; readonly hash: string }
+  | { readonly path: string; readonly kind: "file"; readonly hash: string; readonly mode: number }
+  | { readonly path: string; readonly kind: "symlink"; readonly target: string };
+
+type AbfsTreeManifest = {
+  readonly schema: "alpha-pixel-abfs-tree/v1";
+  readonly sourceKey: string;
+  readonly entries: readonly AbfsTreeEntry[];
+};
+
+const abfsBinary = path.join(abfsBinDir, "abfs");
+const abfsHashPattern = /^[0-9a-f]{40}$/;
+const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.socket", ".abfs.mount-details", ".ninjago.conf", "out"]);
+const abfsSkippedVendor = new Set(["alphaphone", "abfs"]);
+
+function abfsAvailable(): boolean {
+  return process.env.ALPHA_PIXEL_ABFS !== "0" &&
+    existsSync(abfsBinary) &&
+    existsSync(path.join(abfsBinDir, "ninjago")) &&
+    existsSync(abfsCacheDevice);
+}
+
+function abfsFlags(): readonly string[] {
+  return [
+    "--abfs-base-dir", path.join(abfsCacheRoot, "abfs"),
+    "--local-only",
+    "--cache-dir", path.join(abfsCacheRoot, "cache"),
+    "--log-dir", path.join(abfsCacheRoot, "logs"),
+  ];
+}
+
+function runAbfs(args: readonly string[], cwd = "/") {
+  runCommand(abfsBinary, [...abfsFlags(), ...args], cwd);
+}
+
+function captureAbfs(args: readonly string[], cwd = "/"): string {
+  return capture(abfsBinary, [...abfsFlags(), ...args], cwd);
+}
+
+async function abfsSourceKey(guest: Guest): Promise<string> {
+  const hash = createHash("sha256");
+  hash.update(`alpha-pixel-abfs-source/v1\n${guest.sourceLockSha256}\n`);
+  const patchIndexFile = path.join(guest.app, "aosp/branding/pixel-image-patches.json");
+  const patchIndexBytes = await readFile(patchIndexFile);
+  hash.update(patchIndexBytes);
+  const selected = JSON.parse(patchIndexBytes.toString("utf8"));
+  if (!Array.isArray(selected)) throw new Error("Invalid pixel-image-patches.json");
+  for (const rel of selected) {
+    const patchRel = stringFrom(rel, /^[a-zA-Z0-9._/-]+$/, "Pixel image patch path");
+    const patchFile = path.join(guest.app, "aosp/branding", patchRel);
+    const manifestFile = path.join(path.dirname(patchFile), "manifest.json");
+    hash.update(await readFile(manifestFile));
+    hash.update(await readFile(patchFile));
+  }
+  const abfsManifest = path.join("/opt/alpha-abfs", "manifest.json");
+  if (existsSync(abfsManifest)) hash.update(await readFile(abfsManifest));
+  return hash.digest("hex");
+}
+
+function isSafeAbfsEntryPath(rel: string): boolean {
+  if (!rel || rel.startsWith("/") || rel.includes("\0")) return false;
+  const parts = rel.split("/");
+  if (parts.length > 2) return false;
+  if (parts.some((part) => !part || part === "." || part === "..")) return false;
+  if (parts.length === 2 && parts[0] !== "vendor") return false;
+  return true;
+}
+
+async function captureAbfsTreeManifest(mountRoot: string, sourceKey: string): Promise<AbfsTreeManifest> {
+  const entries: AbfsTreeEntry[] = [];
+  const collect = async (dirRel: string, skip: ReadonlySet<string>) => {
+    const absDir = dirRel ? path.join(mountRoot, dirRel) : mountRoot;
+    const names = (await readdir(absDir)).sort();
+    for (const name of names) {
+      if (skip.has(name)) continue;
+      const rel = dirRel ? `${dirRel}/${name}` : name;
+      if (dirRel === "" && name === "vendor") {
+        await collect("vendor", abfsSkippedVendor);
+        continue;
+      }
+      const full = path.join(mountRoot, rel);
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) {
+        entries.push({ path: rel, kind: "symlink", target: await readlink(full) });
+      } else if (info.isDirectory()) {
+        const hash = stringFrom(captureAbfs(["hash", full], mountRoot), abfsHashPattern, `CASFS dir hash for ${rel}`);
+        entries.push({ path: rel, kind: "dir", hash });
+      } else if (info.isFile()) {
+        const hash = stringFrom(captureAbfs(["hash", full], mountRoot), abfsHashPattern, `CASFS file hash for ${rel}`);
+        entries.push({ path: rel, kind: "file", hash, mode: info.mode & 0o777 });
+      }
+    }
+  };
+  await collect("", abfsSkippedTopLevel);
+  return { schema: "alpha-pixel-abfs-tree/v1", sourceKey, entries };
+}
+
+function parseAbfsTreeManifest(raw: JsonRecord, expectedKey: string): AbfsTreeManifest {
+  if (raw.schema !== "alpha-pixel-abfs-tree/v1" || raw.sourceKey !== expectedKey || !Array.isArray(raw.entries)) {
+    throw new Error("Invalid cached ABFS tree manifest");
+  }
+  const entries: AbfsTreeEntry[] = raw.entries.map((item) => {
+    const row = objectFrom(item, "ABFS tree entry");
+    const entryPath = stringFrom(row.path, /^[^\0]+$/, "ABFS entry path");
+    if (!isSafeAbfsEntryPath(entryPath)) throw new Error(`Unsafe ABFS tree entry path: ${entryPath}`);
+    if (row.kind === "dir") {
+      return { path: entryPath, kind: "dir", hash: stringFrom(row.hash, abfsHashPattern, "ABFS dir hash") };
+    }
+    if (row.kind === "file") {
+      const mode = typeof row.mode === "number" && Number.isSafeInteger(row.mode) && row.mode >= 0 && row.mode <= 0o777 ? row.mode : 0o644;
+      return { path: entryPath, kind: "file", hash: stringFrom(row.hash, abfsHashPattern, "ABFS file hash"), mode };
+    }
+    if (row.kind === "symlink" && typeof row.target === "string" && row.target.length > 0) {
+      return { path: entryPath, kind: "symlink", target: row.target };
+    }
+    throw new Error(`Invalid ABFS tree entry for ${entryPath}`);
+  });
+  return { schema: "alpha-pixel-abfs-tree/v1", sourceKey: expectedKey, entries };
+}
+
+async function restoreAbfsTreeManifest(mountRoot: string, manifest: AbfsTreeManifest) {
+  for (const entry of manifest.entries) {
+    const full = path.join(mountRoot, entry.path);
+    await mkdir(path.dirname(full), { recursive: true });
+    if (entry.kind === "dir") {
+      await mkdir(full);
+      runAbfs(["hash", "--set", entry.hash, full], mountRoot);
+    } else if (entry.kind === "file") {
+      await writeFile(full, "");
+      await chmod(full, entry.mode);
+      runAbfs(["hash", "--set", entry.hash, full], mountRoot);
+    } else {
+      await symlink(entry.target, full);
+    }
+  }
+}
+
+async function waitForCacheman(child: ChildProcess, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`ABFS cacheman exited early with code ${child.exitCode}`);
+    try {
+      captureAbfs(["cacheman", "ping"]);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+  throw new Error("Timed out waiting for local-only ABFS cacheman to become ready");
+}
+
+async function stopCacheman(child: ChildProcess | undefined) {
+  if (!child || child.exitCode !== null) return;
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+  });
+  child.kill("SIGINT");
+  await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 30_000))]);
+  if (child.exitCode === null) {
+    child.kill("SIGKILL");
+    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 5_000))]);
+  }
+}
+
+function unmountCasfsQuietly(mountRoot: string) {
+  try {
+    runAbfs(["unmount", "-k", mountRoot]);
+    return;
+  } catch {
+    // Fall back to direct kernel unmount if the daemon already exited.
+  }
+  try {
+    runCommand("umount", ["-l", mountRoot], "/");
+  } catch {
+    // Ignore if already unmounted.
+  }
+}
+
+async function withAbfsWorkspace<T>(
+  guest: Guest,
+  perform: (workspace: {
+    readonly enabled: boolean;
+    readonly buildRoot: string;
+    readonly prepareForBuild: (stagedDir: string) => Promise<void>;
+  }) => Promise<T>,
+): Promise<T> {
+  if (!abfsAvailable()) {
+    return perform({
+      enabled: false,
+      buildRoot: aospRoot,
+      prepareForBuild: async () => {},
+    });
+  }
+
+  let cacheMounted = false;
+  let casfsMounted = false;
+  let cacheman: ChildProcess | undefined;
+  let logFd: number | undefined;
+
+  const mountCasfsFresh = async () => {
+    unmountCasfsQuietly(abfsMountRoot);
+    await rm(abfsMountRoot, { recursive: true, force: true });
+    await mkdir(abfsMountRoot, { recursive: true, mode: 0o755 });
+    runAbfs(["casfs-mount", "--daemon", abfsMountRoot]);
+    casfsMounted = true;
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      if (existsSync(path.join(abfsMountRoot, ".ctrl/tap")) && existsSync(path.join(abfsMountRoot, ".abfs.socket"))) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error("CASFS mount did not expose .ctrl/tap and .abfs.socket");
+  };
+
+  try {
+    console.error("[abfs] Enabling local-only CASFS + ninjago build acceleration on persistent cache disk");
+    runCommand("modprobe", ["casfs"], "/");
+    let fsType = "";
+    try {
+      fsType = capture("blkid", ["-s", "TYPE", "-o", "value", abfsCacheDevice], "/");
+    } catch {
+      fsType = "";
+    }
+    if (!fsType) {
+      console.error(`[abfs] Initializing ext4 filesystem on ${abfsCacheDevice}`);
+      runCommand("mkfs.ext4", ["-q", "-m", "1", "-L", "alpha-abfs-cache", abfsCacheDevice], "/");
+    }
+    await mkdir(abfsCacheRoot, { recursive: true, mode: 0o755 });
+    runCommand("mount", ["-o", "noatime,nosuid,nodev", abfsCacheDevice, abfsCacheRoot], "/");
+    cacheMounted = true;
+    for (const sub of ["abfs", "cache", "logs", "state"]) {
+      await mkdir(path.join(abfsCacheRoot, sub), { recursive: true, mode: 0o755 });
+    }
+    runAbfs(["--ignore-soong-env-avail", "--write-to-config", "init"]);
+    logFd = openSync(path.join(abfsCacheRoot, "logs/cacheman.log"), "a", 0o600);
+    cacheman = spawn(abfsBinary, [...abfsFlags(), "cacheman", "run"], {
+      cwd: "/",
+      env: environment(),
+      stdio: ["ignore", logFd, logFd],
+    });
+    await waitForCacheman(cacheman);
+
+    const sourceKey = await abfsSourceKey(guest);
+    const manifestPath = path.join(abfsCacheRoot, "state", `tree-${sourceKey}.json`);
+    await mountCasfsFresh();
+    let restored = false;
+    if (existsSync(manifestPath)) {
+      try {
+        console.error(`[abfs] Restoring warm CASFS source tree (${sourceKey.slice(0, 12)})`);
+        const manifest = parseAbfsTreeManifest(await readJson(manifestPath, "cached ABFS tree manifest"), sourceKey);
+        await restoreAbfsTreeManifest(abfsMountRoot, manifest);
+        restored = true;
+      } catch (err) {
+        console.error(`[abfs] Warm CASFS tree restore failed, re-importing clean source: ${err instanceof Error ? err.message : String(err)}`);
+        await rm(manifestPath, { force: true });
+        await mountCasfsFresh();
+      }
+    }
+    if (!restored) {
+      console.error(`[abfs] Cold CASFS import of pristine ${aospRoot} (${sourceKey.slice(0, 12)})`);
+      runAbfs(["importer", aospRoot, abfsMountRoot], "/");
+      const manifest = await captureAbfsTreeManifest(abfsMountRoot, sourceKey);
+      const tmpManifest = `${manifestPath}.${process.pid}.tmp`;
+      await writeFile(tmpManifest, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+      await rename(tmpManifest, manifestPath);
+    }
+
+    return await perform({
+      enabled: true,
+      buildRoot: abfsMountRoot,
+      prepareForBuild: async (stagedDir: string) => {
+        const targetStaged = path.join(abfsMountRoot, "vendor/alphaphone");
+        await rm(targetStaged, { recursive: true, force: true });
+        await mkdir(path.dirname(targetStaged), { recursive: true, mode: 0o755 });
+        await cp(stagedDir, targetStaged, { recursive: true, verbatimSymlinks: true });
+        runAbfs(["setup", "--compiled", abfsBinDir, "--no-ares=true", abfsMountRoot], abfsMountRoot);
+      },
+    });
+  } finally {
+    if (casfsMounted) unmountCasfsQuietly(abfsMountRoot);
+    await stopCacheman(cacheman);
+    if (logFd !== undefined) closeSync(logFd);
+    if (cacheMounted) {
+      try {
+        runCommand("sync", [], "/");
+      } finally {
+        try {
+          runCommand("umount", [abfsCacheRoot], "/");
+        } catch (err) {
+          console.error(`[abfs] Failed to cleanly unmount ${abfsCacheRoot}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+  }
+}
+
 async function build(
   guest: Guest,
   run: Run,
@@ -781,88 +1101,93 @@ async function build(
     "--certificate-sha256", guest.signerSha256, "--output", descriptor], guest.root);
   const buildDateUtc = String(Math.floor(Date.now() / 1000));
   const staged = path.join(aospRoot, "vendor/alphaphone");
-  runCommand("pnpm", ["--filter", "@repo/app", "aosp", "stage", "--target", "pixel10a", "--apk", apk, "--descriptor", descriptor,
-    "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged, "--updater-build-date-utc", buildDateUtc,
-    ...(guest.purpose === "qualification" ? ["--purpose", guest.purpose] : [])], guest.root);
-  const productFile = path.join(staged, "physical-product.json");
-  await assertProductionStage(productFile, guest, delivery.sha256);
-  const applied = path.join(staged, "enrollment.json");
-  await confirmEnrollmentReceipt(guest.enrollment, applied);
-  const nativeStage = nativeSuiteDir === undefined ? undefined : stagePixelNativeSuite({
-    repoRoot: guest.root,
-    stagedDir: staged,
-    suiteApksDir: nativeSuiteDir,
-    purpose: guest.purpose,
-    aospRoot,
-    aapt: "aapt",
-    apksigner: "apksigner",
+  return withAbfsWorkspace(guest, async ({ enabled: abfsActive, buildRoot, prepareForBuild }) => {
+    runCommand("pnpm", ["--filter", "@repo/app", "aosp", "stage", "--target", "pixel10a", "--apk", apk, "--descriptor", descriptor,
+      "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged, "--updater-build-date-utc", buildDateUtc,
+      ...(guest.purpose === "qualification" ? ["--purpose", guest.purpose] : [])], guest.root);
+    const productFile = path.join(staged, "physical-product.json");
+    await assertProductionStage(productFile, guest, delivery.sha256);
+    const applied = path.join(staged, "enrollment.json");
+    await confirmEnrollmentReceipt(guest.enrollment, applied);
+    const nativeStage = nativeSuiteDir === undefined ? undefined : stagePixelNativeSuite({
+      repoRoot: guest.root,
+      stagedDir: staged,
+      suiteApksDir: nativeSuiteDir,
+      purpose: guest.purpose,
+      aospRoot,
+      aapt: "aapt",
+      apksigner: "apksigner",
+    });
+    const effectiveApk = nativeStage?.headlessCoreApk ?? apk;
+    const effectiveLauncherSha256 = nativeStage?.headlessCoreSha256 ?? delivery.sha256;
+    if (nativeStage !== undefined) {
+      await assertProductionStage(productFile, guest, effectiveLauncherSha256);
+    }
+    await prepareForBuild(staged);
+    if (nativeStage !== undefined) {
+      stageNativeDependencies(guest.root, buildRoot, runCommand);
+    }
+    const dist = path.join(work, "dist");
+    await mkdir(dist);
+    const number = buildNumber(run);
+    runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()],
+      buildRoot, { env: pixelBuildEnvironment({ buildNumber: number, buildDateUtc, distDir: dist, abfs: abfsActive }) });
+    const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
+    if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
+    const targetFiles = path.join(dist, targets[0]);
+    const otaKey = capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app);
+    const misc = capture("unzip", ["-p", targetFiles, "META/misc_info.txt"], guest.app);
+    if (otaKey !== "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem" || /^extra_(?:ota|recovery)_keys=[ \t]*\S/m.test(misc)) {
+      throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
+    }
+    const productOut = path.join(buildRoot, "out/target/product/stallion");
+    runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", effectiveApk, "--aosp-source", aospRoot,
+      "--out", productOut, "--aapt2", path.join(buildRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
+    await verifyUpdaterEnrollment(targetFiles, work, guest, run);
+    const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
+    if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
+    await verifyPixelInputPackages(targetFiles, productOut);
+    if (nativeStage) {
+      verifyPixelBootAnimation(guest.root, targetFiles, nativeStage.bootAnimationSha256, environment());
+      verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
+    }
+    const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
+    const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
+      path.join(buildRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
+    );
+    const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
+    const sourceFile = "payload_consumer/postinstall_runner_action.cc";
+    const postinstallSource = path.join(aospRoot, "system/update_engine", sourceFile);
+    if (run.purpose === "qualification") {
+      if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
+        throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
+      }
+      const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
+      const patch = await readJson(manifest, "reviewed recovery patch");
+      const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
+      const matched = files.filter(file => file.path === sourceFile);
+      if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
+        throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
+      }
+    }
+    const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
+    const body: BuildReceipt = {
+      ...(symbols === undefined ? {} : { recoveryEvidence: {
+        symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+        postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+      } }),
+      schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
+      buildAttempt: run.jobAttempt,
+      ...qualificationBinding(guest),
+      buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: effectiveLauncherSha256,
+      ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256, suiteChecksums: nativeStage.suiteChecksums }),
+      mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
+      targetFiles: storedTargets, inputDefaultsTargetFilesSha256: storedTargets.sha256,
+      product: await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
+      enrollment: { qualificationSha256: guest.enrollment.qualificationSha256, receipt: await upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`) },
+    };
+    return receipt(path.join(workRoot, "build-receipt.json"), run.bucket, `${run.prefix}/build/receipt.json`, body);
   });
-  const effectiveApk = nativeStage?.headlessCoreApk ?? apk;
-  const effectiveLauncherSha256 = nativeStage?.headlessCoreSha256 ?? delivery.sha256;
-  if (nativeStage !== undefined) {
-    await assertProductionStage(productFile, guest, effectiveLauncherSha256);
-    stageNativeDependencies(guest.root, aospRoot, runCommand);
-  }
-  const dist = path.join(work, "dist");
-  await mkdir(dist);
-  const number = buildNumber(run);
-  runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()],
-    aospRoot, { env: { BUILD_NUMBER: number, BUILD_DATETIME: buildDateUtc, DIST_DIR: dist } });
-  const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
-  if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
-  const targetFiles = path.join(dist, targets[0]);
-  const otaKey = capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app);
-  const misc = capture("unzip", ["-p", targetFiles, "META/misc_info.txt"], guest.app);
-  if (otaKey !== "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem" || /^extra_(?:ota|recovery)_keys=[ \t]*\S/m.test(misc)) {
-    throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
-  }
-  const productOut = path.join(aospRoot, "out/target/product/stallion");
-  runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", effectiveApk, "--aosp-source", aospRoot,
-    "--out", productOut, "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
-  await verifyUpdaterEnrollment(targetFiles, work, guest, run);
-  const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
-  if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
-  await verifyPixelInputPackages(targetFiles, productOut);
-  if (nativeStage) {
-    verifyPixelBootAnimation(guest.root, targetFiles, nativeStage.bootAnimationSha256, environment());
-    verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
-  }
-  const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
-  const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
-    path.join(aospRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
-  );
-  const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
-  const sourceFile = "payload_consumer/postinstall_runner_action.cc";
-  const postinstallSource = path.join(aospRoot, "system/update_engine", sourceFile);
-  if (run.purpose === "qualification") {
-    if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
-      throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
-    }
-    const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
-    const patch = await readJson(manifest, "reviewed recovery patch");
-    const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
-    const matched = files.filter(file => file.path === sourceFile);
-    if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
-      throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
-    }
-  }
-  const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
-  const body: BuildReceipt = {
-    ...(symbols === undefined ? {} : { recoveryEvidence: {
-      symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-      postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
-    } }),
-    schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
-    buildAttempt: run.jobAttempt,
-    ...qualificationBinding(guest),
-    buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: effectiveLauncherSha256,
-    ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256, suiteChecksums: nativeStage.suiteChecksums }),
-    mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
-    targetFiles: storedTargets, inputDefaultsTargetFilesSha256: storedTargets.sha256,
-    product: await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
-    enrollment: { qualificationSha256: guest.enrollment.qualificationSha256, receipt: await upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`) },
-  };
-  return receipt(path.join(workRoot, "build-receipt.json"), run.bucket, `${run.prefix}/build/receipt.json`, body);
 }
 
 function readMapping(value: unknown): PixelReleaseMapping {

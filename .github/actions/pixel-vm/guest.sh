@@ -21,6 +21,9 @@ case "$1" in
     ;;
   build)
     test "$(git rev-parse HEAD)" = "$2"
+    if [[ -d /opt/alpha-abfs/bin ]]; then
+      export PATH="/opt/alpha-abfs/bin:$PATH"
+    fi
     pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" "${@:6}" --json
     ;;
   sign|historical|field)

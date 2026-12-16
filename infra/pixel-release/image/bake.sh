@@ -164,6 +164,18 @@ finish() {
     sleep 45
   done
   if [[ "$state" != ready ]]; then emit ready false; return 0; fi
+  local -a extra_image_args=()
+  local db_cert=""
+  if [[ "$(plan .role)" == build ]]; then
+    local cert_b64
+    cert_b64=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/casfs-db-cert --format='value(value)')
+    [[ -n "$cert_b64" ]] || { echo "Missing CASFS Secure Boot DB certificate from bake VM $name" >&2; exit 1; }
+    db_cert=$(mktemp)
+    trap 'rm -f "$db_cert"' RETURN
+    printf '%s' "$cert_b64" | base64 --decode > "$db_cert"
+    openssl x509 -inform DER -in "$db_cert" -noout >/dev/null
+    extra_image_args+=(--signature-database-file="$db_cert")
+  fi
   gcloud compute instances stop "$name" "${where[@]}" --quiet
   local family=$family
   if [[ "$(plan .role)" == signer ]]; then
@@ -172,8 +184,9 @@ finish() {
   fi
   if [[ "$(plan .role)" == signer ]] || ! gcloud compute images describe "$(plan .image)" --project="$project" --format='value(id)' >/dev/null 2>&1; then
     gcloud compute images create "$(plan .image)" --project="$project" --source-disk="$name" --source-disk-zone="$zone" \
-      --family="$family" --description="$(plan .description)"
+      --family="$family" --description="$(plan .description)" "${extra_image_args[@]}"
   fi
+  if [[ -n "$db_cert" ]]; then rm -f "$db_cert"; fi
   found=""
   for _ in {1..80}; do
     if found=$(existing "$(plan .image)" "$(plan .key)"); then break; fi

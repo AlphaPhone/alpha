@@ -128,13 +128,27 @@ data "google_compute_snapshot" "pixel_input" {
 data "google_client_openid_userinfo" "operator" {}
 
 locals {
-  boot_disk_gb = 1500
+  boot_disk_gb       = 1500
+  abfs_cache_disk_gb = 1000
   concurrent_compute = {
     release_vm    = { cpus = 64, ssd_gb = local.boot_disk_gb }
+    abfs_cache    = { cpus = 0, ssd_gb = local.abfs_cache_disk_gb }
     compiler_bake = { cpus = 32, ssd_gb = local.boot_disk_gb + data.google_compute_snapshot.pixel_input.disk_size_gb }
     signer_bake   = { cpus = 32, ssd_gb = local.boot_disk_gb + data.google_compute_snapshot.pixel_input.disk_size_gb }
   }
-  quota_justification = "Alpha Pixel releases: one release VM, one compiler bake and one owner signer bake can run at once in ${local.region}."
+  quota_justification = "Alpha Pixel releases: one release VM, one compiler bake, one owner signer bake and the persistent ABFS cache disk can coexist in ${local.region}."
+}
+
+resource "google_compute_disk" "abfs_cache" {
+  project = local.project
+  name    = "${local.name}-abfs-cache"
+  zone    = local.zone
+  type    = "pd-ssd"
+  size    = local.abfs_cache_disk_gb
+  labels = {
+    purpose = "pixel-abfs-cache"
+  }
+  depends_on = [google_project_service.release]
 }
 
 import {
@@ -272,5 +286,6 @@ output "pixel_release" {
     signer_image               = "alpha-pixel-signer-${local.signer_commit}"
     bake_service_account       = google_service_account.bake.email
     guest_service_accounts     = { for lane, account in google_service_account.guest : lane => account.email }
+    abfs_cache_disk            = google_compute_disk.abfs_cache.name
   }
 }

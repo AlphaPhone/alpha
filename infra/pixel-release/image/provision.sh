@@ -20,6 +20,9 @@ apt-get update -q
 apt-get install -y python3-protobuf bc bison build-essential ca-certificates curl file flex fontconfig git git-lfs jq \
   lib32z1-dev libc6-dev-i386 libgl1-mesa-dev liblz4-tool libncurses-dev libssl-dev libx11-dev \
   libxml2-utils lzop openjdk-21-jdk-headless python3 rsync unzip x11proto-dev xsltproc zip zlib1g-dev zstd
+if [[ "$role" == build ]]; then
+  apt-get install -y gettext-base libcap2-bin "linux-headers-$(uname -r)"
+fi
 dpkg-query -W google-compute-engine-oslogin
 install -d -m 755 /srv/aosp /srv/factory /srv/releasetools /srv/pnpm-store /mnt/pixel-source
 mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/disk/by-id/google-pixel-input /mnt/pixel-source
@@ -216,6 +219,74 @@ else
     unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$commit"
     rm /srv/alpha
   done
+
+  # Install pinned ABFS toolchain and Secure-Boot-signed casfs.ko on compiler images only.
+  go_version=1.26.6
+  go_sha256=708effb774be8237570d0add163225abbdfaf4fca28b2611df167beba4feef89
+  abfs_commit=cf026bcbdb5bf8bb49685c765ce5038da7577398
+  casfs_commit=08dc9af53a2fd3b1ed60d00abc0dbcde388069cd
+  cd "$stage"
+  curl -fSL --retry 4 -o go.tar.gz "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz"
+  echo "${go_sha256}  go.tar.gz" | sha256sum -c -
+  mkdir -p "$stage/go"
+  tar -xzf go.tar.gz -C "$stage/go" --strip-components=1
+  export PATH="$stage/go/bin:$PATH"
+  export GOPATH="$stage/gopath"
+  export GOCACHE="$stage/gocache"
+  export GOTOOLCHAIN=local
+
+  git init -q "$stage/abfs"
+  git -C "$stage/abfs" fetch --depth=1 https://github.com/google/abfs.git "$abfs_commit"
+  git -C "$stage/abfs" checkout --quiet --detach "$abfs_commit"
+  test "$(git -C "$stage/abfs" rev-parse HEAD)" = "$abfs_commit"
+  install -d -m 755 /opt/alpha-abfs/bin
+  make -C "$stage/abfs" \
+    DESTDIR=/opt/alpha-abfs/bin GOBIN=/opt/alpha-abfs/bin SKIP_SETCAP=1 \
+    abfs cacheman ninjago ninjago-no-cgo abfsbox abfsbox-no-cgo \
+    abfs-wrap-no-cgo tap-no-cgo abfs-cmd-map-no-cgo \
+    abfs-bazel-daemon-no-cgo rbetap-no-cgo casfs-mounter abfs-resources
+  setcap CAP_SYS_ADMIN,CAP_SYS_MODULE+ep /opt/alpha-abfs/bin/casfs-mounter
+  setcap cap_dac_override,cap_syslog+ep /opt/alpha-abfs/bin/abfs-resources
+  for tool in abfs cacheman casfs-mounter ninjago abfs-resources; do
+    test -x "/opt/alpha-abfs/bin/$tool"
+    ln -sf "/opt/alpha-abfs/bin/$tool" "/usr/local/bin/$tool"
+  done
+  /opt/alpha-abfs/bin/abfs --version
+  /opt/alpha-abfs/bin/ninjago --version
+
+  kernel_release=$(uname -r)
+  git init -q "$stage/abfs-casfs"
+  git -C "$stage/abfs-casfs" fetch --depth=1 https://github.com/google/abfs-casfs.git "$casfs_commit"
+  git -C "$stage/abfs-casfs" checkout --quiet --detach "$casfs_commit"
+  test "$(git -C "$stage/abfs-casfs" rev-parse HEAD)" = "$casfs_commit"
+  make -C "$stage/abfs-casfs" KERNEL_RELEASE="$kernel_release" ko
+  test -f "$stage/abfs-casfs/casfs.ko"
+
+  # Sign casfs.ko with an ephemeral RAM-only key so --shielded-secure-boot stays enforced
+  # and no private module-signing key ever persists in the image or outside this bake VM.
+  mod_key_dir=$(mktemp -d /dev/shm/alpha-casfs-key-XXXXXXXX)
+  chmod 700 "$mod_key_dir"
+  (
+    umask 077
+    openssl req -new -x509 -newkey rsa:4096 -nodes -sha256 -days 3650 \
+      -subj "/CN=Alpha Pixel Builder CASFS Module/" \
+      -keyout "$mod_key_dir/casfs.key" -outform DER -out "$mod_key_dir/casfs.der"
+  )
+  "/lib/modules/$kernel_release/build/scripts/sign-file" sha256 \
+    "$mod_key_dir/casfs.key" "$mod_key_dir/casfs.der" "$stage/abfs-casfs/casfs.ko"
+  shred -u "$mod_key_dir/casfs.key"
+  install -D -m 644 "$stage/abfs-casfs/casfs.ko" "/lib/modules/$kernel_release/extra/casfs.ko"
+  depmod -a "$kernel_release"
+  test "$(modinfo -k "$kernel_release" -F signer casfs)" = "Alpha Pixel Builder CASFS Module"
+  cert_sha256=$(sha256sum "$mod_key_dir/casfs.der" | cut -d' ' -f1)
+  curl -fsS --noproxy '*' -X PUT -H 'Metadata-Flavor: Google' \
+    --data-binary "$(base64 -w 0 "$mod_key_dir/casfs.der")" \
+    "$metadata/guest-attributes/alpha-release/casfs-db-cert"
+  rm -rf "$mod_key_dir"
+  jq -n --arg abfsCommit "$abfs_commit" --arg casfsCommit "$casfs_commit" \
+    --arg kernelRelease "$kernel_release" --arg certSha256 "$cert_sha256" \
+    '{schema: "alpha-pixel-abfs/v1", $abfsCommit, $casfsCommit, $kernelRelease, $certSha256}' \
+    > /opt/alpha-abfs/manifest.json
 fi
 cd /
 rm -rf "$stage"
