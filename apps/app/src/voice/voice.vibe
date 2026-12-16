@@ -15,7 +15,7 @@ import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
-import { Views, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
+import { Views, appCommand, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
@@ -140,7 +140,7 @@ export interface VoiceMemory {
   /** The first microphone opening owns the relay, including later unmute and automatic turns. */
   relayOwner: { readonly session: number; readonly signIn: number } | undefined
   activeController: TurnController | undefined
-  heardText: { readonly session: number; readonly turn: number; readonly text: string } | undefined
+  heardText: { readonly session: number; readonly turn: number; readonly text: string; readonly interim?: true } | undefined
   lastReply: string
   playbackTurn: number
   clearedThrough: number
@@ -168,7 +168,7 @@ export interface VoiceMemory {
   /** Audio in preparation or playback for the current action announcement. */
   cue: SpokenCue | undefined
   setDictated(text: string, durationMs: number | undefined): void
-  setHeard(value: { readonly session: number; readonly turn: number; readonly text: string } | undefined): void
+  setHeard(value: VoiceMemory["heardText"]): void
   abortTurn(): void!!
   enqueueSentence(turn: number, text: string, screenCurrent?: boolean!!): void
   enqueueStreamAudio(turn: number): (() => void) | undefined
@@ -320,7 +320,7 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
       memory.dictatedDurationMs = durationMs
       publish()
     },
-    setHeard(value: { readonly session: number; readonly turn: number; readonly text: string } | undefined) {
+    setHeard(value: VoiceMemory["heardText"]) {
       memory.heardText = value
       publish()
     },
@@ -698,6 +698,7 @@ interface VoicePost {
   readonly queue: Queue.Queue<Voice.Event, Cause.Done>
   readonly lease: SpokenChatLease
   readonly spoken: string
+  readonly finalized: boolean
 }
 
 type VoiceCompletion = Extract<Voice.Event, { type: "replyEnds" | "refusedForFunds" }>
@@ -1319,6 +1320,34 @@ function createVoiceTurnTransport(runtime: TurnTransport) {
   return { transport, state }
 }
 
+// spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
+effect function spokenApp(post: VoicePost, command: NonNullable<ReturnType<typeof appCommand>>, input: {
+  readonly output: ReturnType<typeof voiceTurnOutput>
+  readonly sourceRoute: number
+  readonly atSource: boolean!!
+  readonly chat: Talk.Shape["board"] | undefined
+  readonly memory: VoiceMemory
+  readonly voice: Voice.Machine.Shape
+  readonly shell: Shell.Machine.Shape
+}) {
+  const { session, turn, lease, spoken } = post
+  const { output, sourceRoute, atSource, chat, memory, voice, shell } = input
+  output.opening(command.receipt)
+  try finishActionCue(output.receipt, { session, sourceRoute, memory, voice, bridge: try VoiceBridge, shell })
+  const current = effect {
+    return (try shell.get()).route === sourceRoute && (try atSource) && !(try hasPendingVoiceReview(chat))
+  }
+  const completed = { type: "replyEnds", session, turn, asks: false, says: false } as const
+  const settled = try lease.settleCommand(spoken, succeed(command.receipt), current, false)
+  if (settled.kind !== "Kept") return completed
+  memory.retireSaid(session, turn)
+  memory.lastReply = settled.text
+  if (try openRouteForVoice(placeOf(command.root), sourceRoute, session, turn, current, memory, voice, shell)) return completed
+  if (!(try current)) return completed
+  output.finishSpeech(`I couldn't open ${command.root}.`)
+  return { ...completed, says: true }
+}
+
 effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceBridge | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, lease, spoken } = post
   const { runtime } = try Agent
@@ -1443,6 +1472,12 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const refused: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
   const refusedAt = (guard: TalkTurnGuard) => Effect.as(noteTalkTurn(guard, session, turn), refused)
   if (!leaseOk || !(try currentRequest)) return try refusedAt("LeaseRefused")
+  const app = post.finalized && sameScreen && views !== undefined && file === undefined && observation?.metadata?.observation?.sensitive !== true
+    && pendingBeforeTurn.summaries.length === 0 && priorSpokenSms.length === 0
+    ? appCommand(spoken, try views.shown()) : undefined
+  if (app !== undefined && !(try hasPendingVoiceReview(chat))) {
+    return try spokenApp(post, app, { output, sourceRoute, atSource, chat, memory, voice, shell })
+  }
   const targetsFiber = review === undefined || enrolled === undefined
     ? undefined
     : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
@@ -1891,7 +1926,7 @@ function sendVoiceTurn(session: number, turn: number, requestedNetwork: boolean)
           if (unified?.kind === "fallback") fork.detached Fiber.interrupt(unified.leaseFiber)
           return lease ?? "NoChat" as const
         }
-        return { completion: try postVoiceTurn({ session, turn, queue, lease, spoken: fallbackSpoken }, output) }
+        return { completion: try postVoiceTurn({ session, turn, queue, lease, spoken: fallbackSpoken, finalized: heard?.interim !== true }, output) }
       })
     }
     const posted = Effect.map(Stream.runHead(Stream.filter(Stream.mapEffect(shared.changes, () => taken), (outcome) => outcome !== undefined)),
@@ -2086,7 +2121,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
                 if (interimText !== "") memory.publishSaid({ session, turn: state.turn, text: interimText })
               } else if (interimText !== "") {
                 memory.clearLastInterim()
-                memory.setHeard({ session, turn: state.turn, text: interimText })
+                memory.setHeard({ session, turn: state.turn, text: interimText, interim: true })
                 memory.publishSaid({ session, turn: state.turn, text: interimText })
               } else if (!hasAudio && !pendingFinal) {
                 try contained(voice.send({ type: "utteranceEmpty", session }, (live) => Voice.canUtteranceEmpty(live, session)), "returning to listening on empty Send")
