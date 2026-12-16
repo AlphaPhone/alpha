@@ -48,7 +48,7 @@ const LIMITS = {
   firstClauseMinChars: 22,
   firstClauseMaxChars: 48,
   maxClauseChars: 240,
-  sttFinalizeTimeoutMs: 2_500,
+  sttFinalizeTimeoutMs: 1_000,
   sttHttpTimeoutMs: 15_000,
   llmTimeoutMs: 30_000,
   ttsTimeoutMs: 20_000,
@@ -341,6 +341,9 @@ class ClauseSplitter {
     const masked = maskNonBoundaryPunctuation(this.buffer);
     const sentence = /[.!?]\s|\n/.exec(masked);
     if (sentence !== null && sentence.index > 0) return sentence.index + 1;
+    if (!this.hasFlushedFirst && masked.length >= 8 && /(?:[!?]|(?<!\d|\.)\.)$/.test(masked)) {
+      return masked.length;
+    }
     if (!this.hasFlushedFirst && masked.length >= LIMITS.firstClauseMinChars) {
       const clause = /[,;:—]\s/.exec(masked.slice(LIMITS.firstClauseMinChars - 1));
       if (clause !== null) return LIMITS.firstClauseMinChars - 1 + clause.index + 1;
@@ -463,8 +466,13 @@ function buildConversationMessages(messages: ReadonlyArray<ChatMessage>, transcr
   return [...messages, { role: "user", content: clean }];
 }
 
-function hasNonSystemUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
-  return messages.some((msg) => msg.role === "user" && msg.content.trim().length > 0);
+function lastNonSystemIsUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
+  for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+    const entry = messages[idx];
+    if (entry.role === "system") continue;
+    return entry.role === "user" && entry.content.trim().length > 0;
+  }
+  return false;
 }
 
 async function readIncomingBounded(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -1361,7 +1369,7 @@ async function handleGatewayTurnHttp(state: GatewayState, req: IncomingMessage, 
     const maxTokens = clampMaxTokens(body.maxTokens);
     const ttsEnabled = body.tts !== false;
     const textInput = body.text?.trim() ?? "";
-    if (!audioPcm && textInput.length === 0 && !hasNonSystemUserMessage(messages)) throw new GatewayRefusal(400, "empty_turn");
+    if (!audioPcm && textInput.length === 0 && !lastNonSystemIsUserMessage(messages)) throw new GatewayRefusal(400, "empty_turn");
     if ((audioPcm || ttsEnabled) && !state.options.speech) throw new GatewayRefusal(503, "speech_unconfigured", 15);
 
     const turnId = body.turnId ?? randomUUID();
@@ -1404,7 +1412,7 @@ async function handleGatewayTurnHttp(state: GatewayState, req: IncomingMessage, 
         if (controller.signal.aborted) return;
         emit({ t: "transcript", turnId, text: transcript, ms: sttMs });
       }
-      if (transcript.trim().length === 0 && (audioPcm !== undefined || !hasNonSystemUserMessage(messages))) {
+      if (transcript.trim().length === 0 && (audioPcm !== undefined || !lastNonSystemIsUserMessage(messages))) {
         emit({
           t: "done",
           turnId,
@@ -1589,18 +1597,13 @@ function dropSessionTts(session: WsSession, target: OutboundSocket | undefined, 
 }
 
 function cancelSessionTurn(session: WsSession, emitCancelled: boolean, requestedTurnId?: string): void {
-  abortSessionSpeculative(session);
+  if (requestedTurnId === undefined || session.speculative?.armed.turnId === requestedTurnId) {
+    abortSessionSpeculative(session);
+  }
   const current = session.activeTurn;
-  session.activeTurn = undefined;
-  if (current) {
+  if (current && (requestedTurnId === undefined || current.turnId === requestedTurnId)) {
+    session.activeTurn = undefined;
     current.controller.abort();
-    if (session.ttsSocket && session.ttsSocket.readyState === 1) {
-      try {
-        session.ttsSocket.send(JSON.stringify({ context_id: current.ttsContextId, cancel: true }));
-      } catch {
-        dropSessionTts(session, session.ttsSocket, "broken");
-      }
-    }
     current.releaseSlot();
     if (emitCancelled) sendSessionJson(session, { t: "cancelled", turnId: current.turnId });
     return;
@@ -1749,8 +1752,9 @@ async function runSessionTurn(
     sendSessionJson(session, { t: "error", turnId, code: "speech_unconfigured" });
     return;
   }
-  if (transcript.trim().length === 0 && (fromAudio || !hasNonSystemUserMessage(messages))) {
+  if (transcript.trim().length === 0 && (fromAudio || !lastNonSystemIsUserMessage(messages))) {
     abortSessionSpeculative(session);
+    session.sttStreamedBytes = 0;
     sendSessionJson(session, {
       t: "turn_done",
       turnId,
@@ -2095,6 +2099,7 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
     if (session.ttsEnabled && speech) void ensureSessionWarmTts(session);
     sendSessionJson(session, {
       t: "ready",
+      pcm16Input: true,
       sampleRate: session.sampleRate,
       voiceId: session.voiceId,
       tts: session.ttsEnabled,
@@ -2108,10 +2113,16 @@ async function handleSessionControlFrame(session: WsSession, frame: WsClientFram
     return;
   }
   if (frame.t === "cancel") {
-    session.armed = undefined;
-    session.lastAutoTurnId = undefined;
-    clearSessionSttState(session, true);
-    cancelSessionTurn(session, true, frame.turnId);
+    const targetId = frame.turnId;
+    const matchesActive = targetId === undefined || session.activeTurn?.turnId === targetId;
+    const matchesArmed = targetId === undefined || session.armed?.turnId === targetId;
+    const matchesSpec = targetId === undefined || session.speculative?.armed.turnId === targetId;
+    if (matchesArmed) session.armed = undefined;
+    if (targetId === undefined || session.lastAutoTurnId === targetId) session.lastAutoTurnId = undefined;
+    if (targetId === undefined || (!matchesActive && (matchesArmed || matchesSpec))) {
+      clearSessionSttState(session, false);
+    }
+    cancelSessionTurn(session, true, targetId);
     return;
   }
   if (frame.t === "speak") {

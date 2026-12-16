@@ -2929,6 +2929,13 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       "Explain how a lithium battery works.",
       "Let us call it a day and relax.",
       "Read me a short poem about winter.",
+      "What is the volume of a sphere?",
+      "What are the notes of a C major chord?",
+      "Show me the history of Rome.",
+      "Find out why the sky is blue.",
+      "What is the current theory of dark matter?",
+      "Explain open source licensing.",
+      "What are the settings of Pride and Prejudice?",
     ];
     for (const phrase of conversational) expect(needsResidentAgent(phrase), phrase).toBe(false);
 
@@ -2944,6 +2951,14 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       "Remind me at five.",
       "What is on my screen?",
       "Save that for later.",
+      "Head to photos.",
+      "Jump to calendar.",
+      "Navigate to settings.",
+      "What is the price of bitcoin?",
+      "Who am I?",
+      "What's my balance?",
+      "Open browsing history.",
+      "Open display settings.",
     ];
     for (const phrase of residentNeeded) expect(needsResidentAgent(phrase), phrase).toBe(true);
 

@@ -1,6 +1,7 @@
 package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.PfdStreams;
 import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.Bundle;
@@ -11,27 +12,55 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
 /** Capacitor bridge to {@code AlphaPreferencesProvider} for cross-app appearance, preferences, text scale, and install id. */
 @CapacitorPlugin(name = "AlphaPreferences")
 public final class AlphaPreferencesPlugin extends Plugin {
-    private ContentObserver observer;
+    private static final int MAX_WORKERS = 2;
+    private static final int MAX_QUEUED_CALLS = 64;
+    private static final Object MISSING = new Object();
+
+    private final ConcurrentHashMap<String, Object> cache = new ConcurrentHashMap<>();
+    private final AtomicLong cacheEpoch = new AtomicLong();
+    private volatile ExecutorService workers;
+    private volatile boolean destroyed;
+    private volatile ContentObserver observer;
 
     @Override public void load() {
+        destroyed = false;
+        cacheEpoch.incrementAndGet();
+        cache.clear();
+        workers = PfdStreams.newBoundedDaemonPool(MAX_WORKERS, MAX_QUEUED_CALLS, "AlphaPreferences");
         if (!AlphaIpcContract.hasSameSignatureAsCore(getContext())) return;
         observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
             @Override public void onChange(boolean selfChange, Uri uri) {
-                if (observer == null) return;
+                if (destroyed || observer == null) return;
                 String key = uri == null ? null : uri.getLastPathSegment();
                 if (key == null || !AlphaIpcContract.isReadablePreferenceKey(key)) {
+                    cacheEpoch.incrementAndGet();
+                    cache.clear();
                     notifyListeners("changed", new JSObject().put("key", JSONObject.NULL));
                     return;
                 }
-                String value = readKey(key);
-                notifyListeners("changed", new JSObject()
-                    .put("key", key)
-                    .put("value", value == null ? JSONObject.NULL : value));
+                long epoch = cacheEpoch.incrementAndGet();
+                cache.remove(key);
+                runBackground(() -> {
+                    if (destroyed) return;
+                    Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_GET, key, null);
+                    if (destroyed) return;
+                    String value = reply == null ? null : valueOf(reply);
+                    if (reply != null && observer != null && cacheEpoch.get() == epoch) {
+                        cache.put(key, value == null ? MISSING : value);
+                    }
+                    notifyListeners("changed", new JSObject()
+                        .put("key", key)
+                        .put("value", value == null ? JSONObject.NULL : value));
+                });
             }
         };
         try {
@@ -46,13 +75,20 @@ public final class AlphaPreferencesPlugin extends Plugin {
     }
 
     @Override protected void handleOnDestroy() {
-        if (observer != null) {
+        destroyed = true;
+        cacheEpoch.incrementAndGet();
+        ContentObserver registered = observer;
+        observer = null;
+        if (registered != null) {
             try {
-                getContext().getContentResolver().unregisterContentObserver(observer);
+                getContext().getContentResolver().unregisterContentObserver(registered);
             } catch (RuntimeException ignored) {
             }
-            observer = null;
         }
+        cache.clear();
+        ExecutorService pool = workers;
+        workers = null;
+        PfdStreams.shutdownAndClosePending(pool);
         super.handleOnDestroy();
     }
 
@@ -62,15 +98,29 @@ public final class AlphaPreferencesPlugin extends Plugin {
             call.reject("Preference key not shared", AlphaIpcContract.FAIL_ROUTE_REFUSED);
             return;
         }
-        Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_GET, key, null);
-        if (reply == null) {
-            call.reject("AlphaPreferences unavailable", AlphaIpcContract.FAIL_NOT_READY);
+        Object cached = observer != null ? cache.get(key) : null;
+        if (cached != null) {
+            boolean found = cached != MISSING;
+            call.resolve(new JSObject()
+                .put("found", found)
+                .put("value", found ? cached : JSONObject.NULL));
             return;
         }
-        String value = valueOf(reply);
-        call.resolve(new JSObject()
-            .put("found", value != null)
-            .put("value", value == null ? JSONObject.NULL : value));
+        runOnWorker(call, () -> {
+            long epoch = cacheEpoch.get();
+            Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_GET, key, null);
+            if (reply == null) {
+                call.reject("AlphaPreferences unavailable", AlphaIpcContract.FAIL_NOT_READY);
+                return;
+            }
+            String value = valueOf(reply);
+            if (!destroyed && observer != null && cacheEpoch.get() == epoch) {
+                cache.put(key, value == null ? MISSING : value);
+            }
+            call.resolve(new JSObject()
+                .put("found", value != null)
+                .put("value", value == null ? JSONObject.NULL : value));
+        });
     }
 
     @PluginMethod public void set(PluginCall call) {
@@ -80,11 +130,18 @@ public final class AlphaPreferencesPlugin extends Plugin {
             call.reject("Preference key not writable", AlphaIpcContract.FAIL_ROUTE_REFUSED);
             return;
         }
-        Bundle extras = new Bundle();
-        extras.putString(AlphaIpcContract.PREF_ARG_VALUE, value);
-        Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_SET, key, extras);
-        boolean ok = reply != null && reply.getBoolean(AlphaIpcContract.PREF_RESULT_OK, false);
-        call.resolve(new JSObject().put("ok", ok));
+        runOnWorker(call, () -> {
+            long epoch = cacheEpoch.incrementAndGet();
+            cache.remove(key);
+            Bundle extras = new Bundle();
+            extras.putString(AlphaIpcContract.PREF_ARG_VALUE, value);
+            Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_SET, key, extras);
+            boolean ok = reply != null && reply.getBoolean(AlphaIpcContract.PREF_RESULT_OK, false);
+            if (ok && !destroyed && observer != null && cacheEpoch.get() == epoch) {
+                cache.put(key, value);
+            }
+            call.resolve(new JSObject().put("ok", ok));
+        });
     }
 
     @PluginMethod public void remove(PluginCall call) {
@@ -93,28 +150,61 @@ public final class AlphaPreferencesPlugin extends Plugin {
             call.reject("Preference key not writable", AlphaIpcContract.FAIL_ROUTE_REFUSED);
             return;
         }
-        Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_REMOVE, key, null);
-        boolean ok = reply != null && reply.getBoolean(AlphaIpcContract.PREF_RESULT_OK, false);
-        call.resolve(new JSObject().put("ok", ok));
+        runOnWorker(call, () -> {
+            long epoch = cacheEpoch.incrementAndGet();
+            cache.remove(key);
+            Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_REMOVE, key, null);
+            boolean ok = reply != null && reply.getBoolean(AlphaIpcContract.PREF_RESULT_OK, false);
+            if (ok && !destroyed && observer != null && cacheEpoch.get() == epoch) {
+                cache.put(key, MISSING);
+            }
+            call.resolve(new JSObject().put("ok", ok));
+        });
     }
 
     @PluginMethod public void snapshot(PluginCall call) {
-        Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_SNAPSHOT, null, null);
-        JSObject values = new JSObject();
-        if (reply != null) {
-            Bundle bundle = reply.getBundle(AlphaIpcContract.PREF_RESULT_SNAPSHOT);
-            if (bundle == null) bundle = reply;
-            for (String key : AlphaIpcContract.READABLE_PREFERENCE_KEYS) {
-                String value = bundle.getString(key);
-                if (value != null) values.put(key, value);
+        runOnWorker(call, () -> {
+            long epoch = cacheEpoch.get();
+            Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_SNAPSHOT, null, null);
+            JSObject values = new JSObject();
+            if (reply != null) {
+                Bundle bundle = reply.getBundle(AlphaIpcContract.PREF_RESULT_SNAPSHOT);
+                if (bundle == null) bundle = reply;
+                boolean canCache = !destroyed && observer != null && cacheEpoch.get() == epoch;
+                for (String key : AlphaIpcContract.READABLE_PREFERENCE_KEYS) {
+                    String value = bundle.getString(key);
+                    if (value != null) {
+                        values.put(key, value);
+                        if (canCache && cacheEpoch.get() == epoch) cache.put(key, value);
+                    } else if (canCache && cacheEpoch.get() == epoch) {
+                        cache.put(key, MISSING);
+                    }
+                }
             }
-        }
-        call.resolve(new JSObject().put("values", values));
+            call.resolve(new JSObject().put("values", values));
+        });
     }
 
-    private String readKey(String key) {
-        Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_GET, key, null);
-        return reply == null ? null : valueOf(reply);
+    private void runOnWorker(PluginCall call, Runnable work) {
+        ExecutorService pool = workers;
+        if (destroyed || pool == null) {
+            call.reject("AlphaPreferences unavailable", AlphaIpcContract.FAIL_NOT_READY);
+            return;
+        }
+        try {
+            pool.execute(work);
+        } catch (RejectedExecutionException closed) {
+            call.reject("AlphaPreferences unavailable", AlphaIpcContract.FAIL_NOT_READY);
+        }
+    }
+
+    private void runBackground(Runnable work) {
+        ExecutorService pool = workers;
+        if (destroyed || pool == null) return;
+        try {
+            pool.execute(work);
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private static String valueOf(Bundle reply) {
@@ -123,7 +213,7 @@ public final class AlphaPreferencesPlugin extends Plugin {
     }
 
     private Bundle callProvider(String method, String key, Bundle extras) {
-        if (!AlphaIpcContract.hasSameSignatureAsCore(getContext())) return null;
+        if (destroyed || !AlphaIpcContract.hasSameSignatureAsCore(getContext())) return null;
         try {
             return getContext().getContentResolver().call(
                 Uri.parse(AlphaIpcContract.PREFERENCES_URI_STRING),

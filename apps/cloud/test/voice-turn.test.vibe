@@ -405,6 +405,9 @@ module node {
   /** Verify route table invariants, clause splitter thresholds, and streaming `<think>` tag stripping. */
   export function testRoutesAndClauseSplitter(): void {
     assert.deepStrictEqual(tableProblems(), [])
+    assert.isAtMost(VOICE_LIMITS.sttFinalizeTimeoutMs, 1_000)
+    const strongFirst = new ClauseSplitter()
+    assert.deepStrictEqual(strongFirst.push("It is noon."), ["It is noon."])
     const splitter = new ClauseSplitter()
     assert.deepStrictEqual(splitter.push("Short, "), [])
     const clauses = splitter.push("but once this phrase passes twenty two characters, it flushes right away. Next sentence! ")
@@ -647,6 +650,9 @@ module node {
       client.send(JSON.stringify({ t: "commit", turnId: "ws-barge-2", text: "Tell me a long story." }))
       await pause.firstChunkSent
       await collected.waitFor(() => collected.binaryFrames.some((f) => f.turnId === "ws-barge-2"))
+      client.send(JSON.stringify({ t: "cancel", turnId: "ws-barge-stale" }))
+      await Effect.runPromise(Effect.sleep("25 millis"))
+      assert.isFalse(cerebras.requests[cerebras.requests.length - 1].aborted)
       client.send(JSON.stringify({ t: "cancel", turnId: "ws-barge-2" }))
       await pause.requestAborted
       await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "cancelled" && f.turnId === "ws-barge-2"))
@@ -1626,15 +1632,16 @@ module node {
         env,
         { waitUntil: (p) => { pendingTasks.push(p) } },
       )
+      const priorHistory = [
+        { role: "system", content: "You are Alpha." },
+        { role: "user", content: "Earlier question" },
+        { role: "assistant", content: "Earlier answer" },
+      ]
       const pcm = makePcm16(1600)
       const response = await postTurn({
         turnId: "empty-http-1",
         audio: { pcm16Base64: Buffer.from(pcm).toString("base64"), sampleRate: 16000 },
-        messages: [
-          { role: "system", content: "You are Alpha." },
-          { role: "user", content: "Earlier question" },
-          { role: "assistant", content: "Earlier answer" },
-        ],
+        messages: priorHistory,
         tts: true,
       })
       assert.strictEqual(response.status, 200)
@@ -1653,6 +1660,12 @@ module node {
         tts: false,
       })
       assert.strictEqual(rejected.status, 400)
+      const assistantEnded = await postTurn({
+        turnId: "assistant-ended-1",
+        messages: priorHistory,
+        tts: false,
+      })
+      assert.strictEqual(assistantEnded.status, 400)
       assert.strictEqual(cerebras.requests.length, 0)
     } finally {
       await cerebras.close()

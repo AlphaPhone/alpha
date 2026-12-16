@@ -313,7 +313,7 @@ it('Approve a photo requested by the resident agent (spec/app/camera/index.md, "
   await press("Send");
 
   await waitForScreen(() => {
-    expect(document.querySelector('[role="log"]')?.textContent).toContain("Open the rear camera to review the shot");
+    expect(document.querySelector('[role="log"]')?.textContent).toContain("Open the rear camera to take a photo");
     expect(button("Approve")?.disabled).toBe(false);
   });
   expect(world.camera.photos).toHaveLength(0);

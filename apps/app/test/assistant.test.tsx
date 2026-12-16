@@ -3562,7 +3562,103 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
 
     await press("Stop reply");
     await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Interrupted" && s.stopped);
+    await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
+    const stoppedConversation = await runtime.runPromise(Effect.flatMap(Conversation, (m) => m.get()));
+    expect(stoppedConversation.check).toBe("StoppedForSure");
     expect(world.voice.unifiedTextCancels).toContain(active.turnId);
     expect(writingReply()).toBe("Quantum mechanics describes");
+  });
+
+  // spec/app/assistant/index.md, "Story: Ask Alpha something"
+  it("short-circuits resident pre-flight on fast unified text turns, ignores leading whitespace deltas, and isolates streaming renders", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.unifiedCloud = true;
+    world.ask.metadata = [];
+    const { alpha, runtime } = await openAssistant(world);
+    const agent = await alpha.runtime.runPromise(Agent);
+    const { board } = await runtime.runPromise(Talk);
+
+    write("What is 7 times 8?");
+    await press("Send");
+    await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(1)));
+    const warm = world.voice.unifiedTextTurns[0];
+    if (warm === undefined) throw new Error("expected warm unified text turn");
+    await drawn(() => {
+      world.voice.emitUnified?.({ type: "turnDone", sessionId: warm.sessionId, turnId: warm.turnId, text: "56." });
+    });
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
+
+    write("What is 9 times 9?");
+    await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
+    const statusSpy = vi.spyOn(agent.life, "status");
+    const pageSpy = vi.spyOn(board, "page");
+    try {
+      await press("Send");
+      await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(2)));
+      const second = world.voice.unifiedTextTurns[1];
+      if (second === undefined) throw new Error("expected second unified text turn");
+      expect(statusSpy.mock.calls.length).toBe(1);
+
+      await drawn(() => {
+        world.voice.emitUnified?.({ type: "llmDelta", sessionId: second.sessionId, turnId: second.turnId, delta: "   \n" });
+      });
+      expect(writingReply()).toBeUndefined();
+
+      await drawn(() => {
+        world.voice.emitUnified?.({ type: "llmDelta", sessionId: second.sessionId, turnId: second.turnId, delta: "Eighty" });
+      });
+      await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Eighty")));
+
+      pageSpy.mockClear();
+      for (const piece of ["-one", " is", " the", " product", " of", " nine", " times", " nine", "."]) {
+        await drawn(() => {
+          world.voice.emitUnified?.({ type: "llmDelta", sessionId: second.sessionId, turnId: second.turnId, delta: piece });
+        });
+      }
+      await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Eighty-one is the product of nine times nine.")));
+      expect(pageSpy.mock.calls.length).toBe(0);
+
+      await drawn(() => {
+        world.voice.emitUnified?.({ type: "turnDone", sessionId: second.sessionId, turnId: second.turnId, text: "Eighty-one is the product of nine times nine." });
+      });
+      await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+      expect(statusSpy.mock.calls.length).toBe(2);
+    } finally {
+      statusSpy.mockRestore();
+      pageSpy.mockRestore();
+    }
+  });
+
+  // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
+  it("avoids bare subview false positives in openingReceipt and keeps tabs, my-requests, and overlay commands with the agent", () => {
+    const shown = screenViewIds(true, true);
+    expect([
+      openingReceipt("show me the world", shown),
+      openingReceipt("show me google", shown),
+      openingReceipt("show me ai", shown),
+      openingReceipt("pull up world clock view", shown),
+      openingReceipt("show google drive page", shown),
+    ]).toEqual([undefined, undefined, undefined, "Sure.", "Sure."]);
+    expect([
+      appCommand("take me to google drive", shown),
+      appCommand("navigate to notes", shown),
+      appCommand("open alarms", shown),
+      appCommand("open display settings", shown),
+      appCommand("open my calendar", shown),
+    ]).toEqual([
+      { kind: "app", root: "Drive", receipt: "Sure." },
+      { kind: "app", root: "Notes", receipt: "Sure." },
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, "", "?surface=overlay");
+    try {
+      expect(appCommand("open clock", shown)).toBeUndefined();
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
   });
 });

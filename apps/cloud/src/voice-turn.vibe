@@ -45,7 +45,7 @@ module voiceWire {
     firstClauseMinChars: 22,
     firstClauseMaxChars: 48,
     maxClauseChars: 240,
-    sttFinalizeTimeoutMs: 2_500,
+    sttFinalizeTimeoutMs: 1_000,
     sttHttpTimeoutMs: 15_000,
     llmTimeoutMs: 30_000,
     ttsTimeoutMs: 20_000,
@@ -427,6 +427,9 @@ module voiceWire {
       const masked = maskNonBoundaryPunctuation(this.buffer)
       const sentence = /[.!?]\s|\n/.exec(masked)
       if (sentence !== null && sentence.index > 0) return sentence.index + 1
+      if (!this.hasFlushedFirst && masked.length >= 8 && /(?:[!?]|(?<!\d|\.)\.)$/.test(masked)) {
+        return masked.length
+      }
       if (!this.hasFlushedFirst && masked.length >= VOICE_LIMITS.firstClauseMinChars) {
         const clause = /[,;:—]\s/.exec(masked.slice(VOICE_LIMITS.firstClauseMinChars - 1))
         if (clause !== null) return VOICE_LIMITS.firstClauseMinChars - 1 + clause.index + 1
@@ -1529,12 +1532,12 @@ module voiceWire {
         enqueueFallbackText(clause)
       },
       cancel(): void {
+        if (sessionClosed) return
         if (socket && socket.readyState === 1) {
           try {
             socket.send(JSON.stringify({ context_id: contextId, cancel: true }))
           } catch {
             if (!ownedSocket) sharedSocket?.onBroken?.(socket)
-            settleDone()
           }
         }
         settleDone()
@@ -1578,8 +1581,13 @@ module voiceWire {
     return [...messages, { role: "user", content: cleanTranscript }]
   }
 
-  function hasNonSystemUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
-    return messages.some((msg) => msg.role === "user" && msg.content.trim().length > 0)
+  function lastNonSystemIsUserMessage(messages: ReadonlyArray<ChatMessage>): boolean {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const msg = messages[index]
+      if (msg.role === "system") continue
+      return msg.role === "user" && msg.content.trim().length > 0
+    }
+    return false
   }
 
   interface SharedTtsSocketBinding {
@@ -1851,7 +1859,7 @@ module voiceWire {
     const maxTokens = clampMaxTokens(body.maxTokens)
     const ttsEnabled = body.tts !== false
     const textInput = body.text?.trim() ?? ""
-    if (!audioPcm && textInput.length === 0 && !hasNonSystemUserMessage(messages)) throw new VoiceRefusal(400, "empty_turn")
+    if (!audioPcm && textInput.length === 0 && !lastNonSystemIsUserMessage(messages)) throw new VoiceRefusal(400, "empty_turn")
     assertPrincipalFunded(auth.principal, Boolean(audioPcm) || ttsEnabled, (runtime.deps.now ?? Date.now)())
 
     const turnId = body.turnId ?? generateTurnId()
@@ -1873,21 +1881,21 @@ module voiceWire {
       try {
         let transcript = textInput
         let sttMs = 0
+        if (ttsEnabled) {
+          preconnectedTts = connectWs(
+            ttsWebSocketUrl(config),
+            ttsWebSocketHeaders(config),
+            combineWithTimeout(abortController.signal, VOICE_LIMITS.ttsTimeoutMs),
+          ).catch(() => undefined)
+        }
         if (audioPcm) {
-          if (ttsEnabled) {
-            preconnectedTts = connectWs(
-              ttsWebSocketUrl(config),
-              ttsWebSocketHeaders(config),
-              combineWithTimeout(abortController.signal, VOICE_LIMITS.ttsTimeoutMs),
-            ).catch(() => undefined)
-          }
           const sttStart = now()
           transcript = await runCartesiaStt(audioPcm, audioSampleRate, config, send, abortController.signal)
           sttMs = Math.max(0, now() - sttStart)
           if (abortController.signal.aborted) return
           emit({ t: "transcript", turnId, text: transcript, ms: sttMs })
         }
-        if (transcript.trim().length === 0 && (audioPcm !== undefined || !hasNonSystemUserMessage(messages))) {
+        if (transcript.trim().length === 0 && (audioPcm !== undefined || !lastNonSystemIsUserMessage(messages))) {
           emit({
             t: "done",
             turnId,
@@ -2280,21 +2288,13 @@ module voiceWire {
   }
 
   function cancelWsTurn(ctx: WsSessionContext, emitCancelled: boolean, requestedTurnId?: string): void {
-    abortSpeculativeWsTurn(ctx)
+    if (requestedTurnId === undefined || ctx.speculative?.armed.turnId === requestedTurnId) {
+      abortSpeculativeWsTurn(ctx)
+    }
     const active = ctx.activeTurn
-    ctx.activeTurn = undefined
-    if (active) {
+    if (active && (requestedTurnId === undefined || active.turnId === requestedTurnId)) {
+      ctx.activeTurn = undefined
       active.controller.abort()
-      if (ctx.ttsSocket && ctx.ttsSocket.readyState === 1) {
-        try {
-          ctx.ttsSocket.send(JSON.stringify({ context_id: active.ttsContextId, cancel: true }))
-        } catch {
-          const broken = ctx.ttsSocket
-          ctx.ttsSocket = undefined
-          ctx.ttsOpening = undefined
-          closeSocketQuietly(broken, 1000, "broken")
-        }
-      }
       active.releaseSlot()
       if (emitCancelled) sendWsJson(ctx.server, { t: "cancelled", turnId: active.turnId })
       return
@@ -2492,7 +2492,7 @@ module voiceWire {
     const principal = await authorizeWsTurn(ctx, turnId, ttsEnabled || ctx.sttStreamedBytes > 0)
     if (!principal) return
     const hasAudio = commitHadAudio || ctx.sttStreamedBytes > 0 || ctx.sttBufferBytes > 0 || ctx.sttTurnPcmBytes > 0
-    if (transcript.trim().length === 0 && (hasAudio || !hasNonSystemUserMessage(messages))) {
+    if (transcript.trim().length === 0 && (hasAudio || !lastNonSystemIsUserMessage(messages))) {
       abortSpeculativeWsTurn(ctx)
       sendWsJson(ctx.server, {
         t: "turn_done",
@@ -3025,10 +3025,16 @@ module voiceWire {
       return
     }
     if (frame.t === "cancel") {
-      ctx.armed = undefined
-      ctx.lastAutoCommittedTurnId = undefined
-      clearSttTurnState(ctx, true)
-      cancelWsTurn(ctx, true, frame.turnId)
+      const targetId = frame.turnId
+      const matchesActive = targetId === undefined || ctx.activeTurn?.turnId === targetId
+      const matchesArmed = targetId === undefined || ctx.armed?.turnId === targetId
+      const matchesSpec = targetId === undefined || ctx.speculative?.armed.turnId === targetId
+      if (matchesArmed) ctx.armed = undefined
+      if (targetId === undefined || ctx.lastAutoCommittedTurnId === targetId) ctx.lastAutoCommittedTurnId = undefined
+      if (targetId === undefined || (!matchesActive && (matchesArmed || matchesSpec))) {
+        clearSttTurnState(ctx, false)
+      }
+      cancelWsTurn(ctx, true, targetId)
       return
     }
     if (frame.t === "speak") {
