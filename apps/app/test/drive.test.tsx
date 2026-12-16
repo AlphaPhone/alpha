@@ -1265,12 +1265,7 @@ describe("Alpha Phone Google Drive app", () => {
     expect(parseCsvToDisplayCells('Item,"Notes, Q4"\r\n"Alpha ""One""",42')).toEqual([
       ["Item", "Notes, Q4", "", "", ""],
       ['Alpha "One"', "42", "", "", ""],
-      ["", "", "", "", ""],
-      ["", "", "", "", ""],
-      ["", "", "", "", ""],
-      ["", "", "", "", ""],
-      ["", "", "", "", ""],
-      ["", "", "", "", ""],
+      ...Array.from({ length: 6 }, () => ["", "", "", "", ""]),
     ]);
 
     const hugeCsv = `${Array.from({ length: 120 }, (_, i) => `c${i}`).join(",")}\n${"x".repeat(5_000)}`;
@@ -1285,41 +1280,30 @@ describe("Alpha Phone Google Drive app", () => {
       w.drive.sheets.delete("sheet-budget");
     });
     const store = rt.runSync(DriveStore);
+    const viewer = rt.runSync(Viewer);
 
-    await rt.runPromise(Viewer.use((m) => m.send({
-      type: "openViewer",
-      account: 1,
-      itemId: store.fileNumber("doc-q4"),
-      kind: "GoogleDoc",
-      writable: false,
-      offlineAvailable: false,
-      sizeBytes: 31_130,
-      revision: 1,
-    }, From.owner)));
-    await until(alpha, rt, Viewer, (v) => v.content.status === "Loaded");
-    await afterDraw(() => {
-      expect(document.body.textContent).toContain("exported:doc-q4:text/plain");
-      expect(document.body.textContent).not.toContain("You are offline");
-    });
+    for (const [fileId, kind, sizeBytes, expectedText] of [
+      ["doc-q4", "GoogleDoc", 31_130, "exported:doc-q4:text/plain"],
+      ["sheet-budget", "GoogleSheet", 4_096, "exported:sheet-budget:text/csv"],
+    ] as const) {
+      await rt.runPromise(viewer.send({
+        type: "openViewer",
+        account: 1,
+        itemId: store.fileNumber(fileId),
+        kind,
+        writable: false,
+        offlineAvailable: false,
+        sizeBytes,
+        revision: 1,
+      }, From.owner));
+      await until(alpha, rt, Viewer, (v) => v.content.status === "Loaded");
+      await afterDraw(() => {
+        expect(document.body.textContent).toContain(expectedText);
+        expect(document.body.textContent).not.toContain("You are offline");
+      });
+      await rt.runPromise(viewer.send({ type: "closeViewer" }, From.owner));
+    }
     expect(world.drive.recordedRequests.some((r) => r.method === "GET" && r.path.startsWith("/files/doc-q4/export"))).toBe(true);
-
-    await rt.runPromise(Viewer.use((m) => m.send({ type: "closeViewer" }, From.owner)));
-    await rt.runPromise(Viewer.use((m) => m.send({
-      type: "openViewer",
-      account: 1,
-      itemId: store.fileNumber("sheet-budget"),
-      kind: "GoogleSheet",
-      writable: false,
-      offlineAvailable: false,
-      sizeBytes: 4_096,
-      revision: 1,
-    }, From.owner)));
-    await until(alpha, rt, Viewer, (v) => v.content.status === "Loaded");
-    await afterDraw(() => {
-      expect(document.body.textContent).toContain("exported:sheet-budget:text/csv");
-      expect(document.body.textContent).not.toContain("You are offline");
-    });
-    await rt.runPromise(Viewer.use((m) => m.send({ type: "closeViewer" }, From.owner)));
 
     let releaseList!: () => void;
     world.drive.listGate = new Promise<void>((resolve) => { releaseList = resolve; });
