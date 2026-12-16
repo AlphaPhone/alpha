@@ -211,7 +211,12 @@ class BrowserStore(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
     private val privateBrowsingSupported: Boolean = true,
+    private val maxPopupTabs: Int = MAX_POPUP_TABS,
 ) {
+    companion object {
+        // spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled"
+        const val MAX_POPUP_TABS = 8
+    }
     private val ownerSession = transport.ownerSession
     private var draftOwner = ownerSession.value
     private val _uiState: MutableStateFlow<BrowserUiState>
@@ -612,6 +617,52 @@ class BrowserStore(
         }
         persistNormalTabs()
         return tab.id
+    }
+
+    // spec/app/browser/index.md, "A tab a page opens is as private as the page, is shown, and is closed again when eight are open or the tabs are not settled"
+    fun openPopupTab(openerTabId: String): BrowserTab? {
+        val stateBefore = _uiState.value
+        val opener = stateBefore.tabs.firstOrNull { it.id == openerTabId } ?: return null
+        if (!opener.isPrivate && stateBefore.clearing) return null
+        if (stateBefore.tabs.size >= maxPopupTabs) {
+            _uiState.update { it.copy(statusBanner = "Close a tab to open this link in a new tab.") }
+            return null
+        }
+        if (opener.isPrivate && !privateBrowsingSupported) return null
+        searchReview = null
+        val stamp = nowMs()
+        val popup = BrowserTab(
+            id = "tab-${java.util.UUID.randomUUID()}",
+            title = if (opener.isPrivate) "Private Tab" else "New Tab",
+            isPrivate = opener.isPrivate,
+            isLoading = true,
+            progress = 10,
+            updatedEpochMs = stamp,
+            ownerScope = if (opener.isPrivate) null else opener.ownerScope ?: ownerSession.value?.ownerScope,
+        )
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs + popup,
+                activeTabId = popup.id,
+                omniboxText = "",
+                isEditingOmnibox = false,
+                activeSheet = BrowserSheet.NONE,
+                tabSwitcherPrivateFilter = opener.isPrivate,
+                findState = FindInPageState(),
+                statusBanner = null,
+            )
+        }
+        persistNormalTabs()
+        return popup
+    }
+
+    fun onWebRendererGone(tabId: String) {
+        onWebNavigationError(tabId, "Browser renderer stopped. Reload or open a new tab.", null)
+    }
+
+    fun showNotice(message: String) {
+        if (message.isBlank()) return
+        _uiState.update { it.copy(statusBanner = message) }
     }
 
     internal fun releaseBackgroundPage(tabId: String): BrowserTab? {
