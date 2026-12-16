@@ -53,8 +53,8 @@ import org.json.JSONObject;
 
 /**
  * Downloads from Alpha's Browser (normal and private tabs), always after Alpha's own native
- * review, and the Downloads list it shows. Fork of the shared plugin-native-browser-surface
- * download host; the download rules ({@link BrowserDownloadPolicy}) stay shared.
+ * review, and the Downloads list it shows. The download rules ({@link BrowserDownloadPolicy}) stay
+ * shared.
  *
  * <p>HTTPS files without a sign-in go to the OS DownloadManager. A file that uses the requesting
  * tab's own profile cookie (exact same origin as its committed page, read at confirmation while
@@ -181,7 +181,7 @@ public final class AlphaBrowserDownloads {
 
   /**
    * True when the saved download list could not be read at construction. The host should tell the
-   * user that earlier downloads are not listed (the files themselves are untouched).
+   * user that prior downloads are not listed (the files themselves are untouched).
    */
   public boolean historyUnreadable() {
     return historyUnreadable;

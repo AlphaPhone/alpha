@@ -147,16 +147,14 @@ pure def remember(s: Recent, key: int, by: Actor): Moved =
   { state: updated, out: dropped(s, updated) }
 ```
 
-### The earlier Alpha's Recent is carried over once, while this one is still empty: each document it held access to becomes a row of its own, the newest first; one it held without access, and the document it had open, are not carried
+### Stored Recent selections are imported once, while Recent is still empty: each document with access becomes a row of its own, the newest first; one held without access, and any open document, are not carried
 
-The earlier Alpha kept each picked document by the selection Android gave
-it, which the phone still holds; the shell gives the earlier selections,
-the oldest first, at most twenty-four, each document once, by its newest
-row. A restart closes the viewer, so the document open when the earlier
-Alpha stopped is not shown again. Once the carried rows are in, Android's
-access to every earlier document that was not carried, the one it had
-open among them, is given back, so that Alpha holds no access it does not
-list; while this Recent is in use the earlier one is left as it is.
+The phone's stored picked-document selections are imported oldest first,
+at most twenty-four, each document once, by its newest row. A restart closes
+the viewer, so no open document is reopened on import. Once the imported rows
+are in, Android's access to every stored document that was not carried, any
+open one among them, is given back, so that Alpha holds no access it does not
+list; while Recent is already in use, stored selections are left as they are.
 
 ```quint
 pure val keptValues = Set(List(), List("a"), List("a", "b"))
@@ -166,7 +164,7 @@ pure def canAdopt(s: Recent, kept: List[str], by: Actor): bool =
 
 pure def adopt(s: Recent, kept: List[str], by: Actor): Recent = kept.foldl(s, (acc, selection) => given(Picked, 0, acc))
 
-pure def sometimesTheEarlierRecentWasCarried(s: Recent): bool = s.rows.length() > 1 and s.rows.every(r => r.origin == Picked and r.grant != 0)
+pure def sometimesImportedRecentWasCarried(s: Recent): bool = s.rows.length() > 1 and s.rows.every(r => r.origin == Picked and r.grant != 0)
 ```
 
 ### The recent list never holds more than twenty-four rows

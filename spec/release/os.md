@@ -5,8 +5,8 @@ updater reads the approved HTTPS manifest for that image's channel and accepts
 updates for its product, device and signing identity. The OS channel is separate
 from the [launcher update channel](./index.md). The release owner qualifies the
 channel on a spare before building a fleet image. Missing qualification stops
-the build. Previously shipped images with a disabled updater are the starting
-point for recovery drills and field migration.
+the build. Shipped images with a disabled updater are the starting
+point for recovery drills and field enrolment.
 
 ## Story: Enrol the image's updater
 
@@ -174,7 +174,7 @@ pure def qualifiedForPrivateQualification(s: Os, baseline: ImageRecord, publishe
 ### A private bridge qualifies only the retained v1508 to public v1532 installation
 
 The owner may apply a separately signed, source-specific incremental package to
-the designated spare to qualify this one historical pair. Its source is the
+the designated spare to qualify this one retained pair. Its source is the
 retained v1508 signed release. Its complete installed target must equal the
 original public v1532 signed release. The public manifest and its publisher's
 receipt still name the original full OTA. The installer journal records the
@@ -183,9 +183,9 @@ existing drill and gate continues to apply. Compatible rollback can restore the 
 unconfirmed slot with data preserved. Once v1532 has booted and slot fallback is
 unavailable, the owner may instead wipe the spare with the signed compatible
 v1508 factory and verify that v1508 boots. An intentional factory wipe counts
-only as known-good recovery. The historical installation still must preserve data.
+only as known-good recovery. The retained installation still must preserve data.
 Fleet enrolment using this
-historical bridge additionally requires two independent preserving, successful
+retained bridge additionally requires two independent preserving, successful
 full updates: a cable sideload from a signed image with the corrected recovery,
 and an unattended update from Android's scheduled system updater.
 
@@ -480,9 +480,9 @@ pure val stableOsChannelTag = "os-stable"
 pure val osChannelManifest = "alpha-os-update.json"
 pure val maxOsRedirects = 3
 pure val maxOsBytes = 12884901888
-pure val osEarlierRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
+pure val osAlternateRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
 
-pure def osKeptBy(repository: str): bool = repository == osChannelRepository or osEarlierRepositories.contains(repository)
+pure def osKeptBy(repository: str): bool = repository == osChannelRepository or osAlternateRepositories.contains(repository)
 
 pure def osPredecessorMatches(tag: str, expected: str, observed: str): bool =
   if (expected == "") tag != stableOsChannelTag else expected == observed

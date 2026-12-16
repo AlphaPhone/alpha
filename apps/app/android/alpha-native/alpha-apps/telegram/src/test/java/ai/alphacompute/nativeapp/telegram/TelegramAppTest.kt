@@ -1062,7 +1062,7 @@ class TelegramAppTest {
     }
 
     @Test
-    fun delayedPublicLookupCannotReplaceOwnerEditsOrFollowAnObsoleteVisit() = runTest {
+    fun delayedPublicLookupCannotReplaceOwnerEditsOrFollowAStaleVisit() = runTest {
         val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
         val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "tg-link-resolve")))
         store.refreshStatusAndData()

@@ -29,9 +29,9 @@ export async function relay(answer: Answering, incoming: IncomingMessage, outgoi
 }
 
 /**
- * What the dev server shows beyond the journeys' empty world, as develop's browser fixture does: the agent's calendar
- * holds develop's reference week, "Design review" at 3:00 PM today among it, "Design sync" keeps its recording, as
- * the fake phone's dev page holds it (`developedRecording`), so it plays as v119's did, its cloud sells eliza's plans, and its clock reads wall time instead of epoch 0.
+ * What the dev server shows beyond the journeys' empty world: the agent's calendar
+ * holds the reference week, "Design review" at 3:00 PM today among it, "Design sync" keeps its recording
+ * (`developedRecording`), its cloud sells eliza's plans, and its clock reads wall time instead of epoch 0.
  * Where a journey still holds a fake's default to another answer, it answers as eliza's agent and cloud do.
  */
 export function developed(world: Scene): Scene {

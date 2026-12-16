@@ -39,10 +39,10 @@ internal object AssistantOnboardingGate {
     ): Boolean {
         val hasDirectPayload = intent != null && (
             !intent.getStringExtra(AssistantActivity.EXTRA_PROMPT).isNullOrBlank() ||
-                !intent.getStringExtra(AssistantActivity.EXTRA_LEGACY_INITIAL_QUERY).isNullOrBlank() ||
+                !intent.getStringExtra(AssistantActivity.EXTRA_OVERLAY_INITIAL_QUERY).isNullOrBlank() ||
                 !intent.getStringExtra(Intent.EXTRA_TEXT).isNullOrBlank() ||
                 intent.getBooleanExtra(AssistantActivity.EXTRA_START_VOICE, false) ||
-                intent.getBooleanExtra(AssistantActivity.EXTRA_LEGACY_START_VOICE, false) ||
+                intent.getBooleanExtra(AssistantActivity.EXTRA_OVERLAY_START_VOICE, false) ||
                 intent.clipData != null ||
                 intent.data != null
             )

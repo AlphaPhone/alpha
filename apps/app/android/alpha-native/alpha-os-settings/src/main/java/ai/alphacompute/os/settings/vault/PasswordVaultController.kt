@@ -296,7 +296,7 @@ class AndroidPasswordSystemAdapter(
 
     companion object {
         private const val ROLE_CREDENTIAL_MANAGER = "android.app.role.CREDENTIAL_MANAGER"
-        private const val LEGACY_CORE_PACKAGE = "ai.alphacompute.alphaphone"
+        private const val ALPHA_CORE_PACKAGE = "ai.alphacompute.alphaphone"
 
         internal fun resolveAutofillSelection(
             hasEnabledThisApp: Boolean,
@@ -317,7 +317,7 @@ class AndroidPasswordSystemAdapter(
             return when {
                 activePkg.isEmpty() -> "none" to ""
                 activePkg == appPackage -> "this-app" to activePkg
-                activePkg == LEGACY_CORE_PACKAGE -> "legacy-core" to activePkg
+                activePkg == ALPHA_CORE_PACKAGE -> "alpha-core" to activePkg
                 activePkg == AlphaVaultContract.PROTON_PASS_PACKAGE -> "proton" to activePkg
                 else -> "other" to activePkg
             }

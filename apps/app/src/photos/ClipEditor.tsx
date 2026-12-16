@@ -69,7 +69,7 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, previ
     <div className="max-h-[55%] shrink-0 overflow-y-auto bg-foreground/[0.066667] px-6 pt-2 pb-[max(--spacing(5),var(--alpha-safe-bottom,0px))] [@media(max-height:480px)]:pt-1">
       <div className="mb-2 flex justify-center">
         <Button variant="ghost" size="icon" className="size-11" aria-label={playing ? "Pause preview" : "Preview trim"}
-          ref={previewControl} data-alpha-thin-control={previewControl === undefined ? undefined : ""} disabled={onPreview === undefined} onClick={onPreview}>
+          ref={previewControl} data-alpha-suite-control={previewControl === undefined ? undefined : ""} disabled={onPreview === undefined} onClick={onPreview}>
           {playing ? <Pause /> : <Play />}
         </Button>
       </div>
@@ -84,7 +84,7 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, previ
           const min = start ? 0 : Math.min(duration, edit.start + 1);
           const max = start ? Math.max(0, edit.end - 1) : duration;
           return <div key={handle} role="slider" tabIndex={!canTrim ? -1 : 0} aria-label={handleLabel[handle]}
-            data-alpha-thin-control={thinEditReady ? "" : undefined}
+            data-alpha-suite-control={thinEditReady ? "" : undefined}
             ref={(node) => node && canTrim ? bindScreenFill(node, (text) => {
               const requested = clipTenths(text);
               const timeline = timelineRef.current;
@@ -131,10 +131,10 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, previ
       </div>
       <div className="flex justify-center gap-6 [@media(max-height:480px)]:gap-3">
         <Button variant="ghost" aria-label="Rotate video" className={tool} disabled={onRotate === undefined}
-          data-alpha-thin-control={rotateControl === undefined ? undefined : ""} data-screen-press-receipt={pressReceipt ? "" : undefined}
+          data-alpha-suite-control={rotateControl === undefined ? undefined : ""} data-screen-press-receipt={pressReceipt ? "" : undefined}
           ref={rotateControl} onClick={(event) => onRotate?.(event.currentTarget)}><RotateCw />Rotate</Button>
         <Button variant="ghost" aria-label="Crop video" aria-pressed={edit.cropped} className={cn(tool, edit.cropped && "bg-foreground/[0.142857]")}
-          ref={cropControl} data-alpha-thin-control={cropControl === undefined ? undefined : ""} data-screen-press-receipt={pressReceipt ? "" : undefined}
+          ref={cropControl} data-alpha-suite-control={cropControl === undefined ? undefined : ""} data-screen-press-receipt={pressReceipt ? "" : undefined}
           disabled={onCrop === undefined} onClick={(event) => onCrop?.(event.currentTarget)}><Crop />Center crop</Button>
       </div>
       {status && <p role="status" className="mt-3 text-sm text-foreground/[0.857143]">{status}</p>}

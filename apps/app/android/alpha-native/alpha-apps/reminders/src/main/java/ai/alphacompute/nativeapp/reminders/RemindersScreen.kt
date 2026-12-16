@@ -129,7 +129,7 @@ import kotlinx.coroutines.delay
 
 internal val DockClearanceBottom = 112.dp
 
-private data class OgRemindersPalette(
+private data class RemindersPalette(
     val isDark: Boolean,
     val background: Color,
     val foreground: Color,
@@ -153,8 +153,8 @@ private data class OgRemindersPalette(
     val allBadgeFg: Color,
 )
 
-private fun ogRemindersPalette(isDark: Boolean): OgRemindersPalette = if (isDark) {
-    OgRemindersPalette(
+private fun remindersPalette(isDark: Boolean): RemindersPalette = if (isDark) {
+    RemindersPalette(
         isDark = true,
         background = Color(0xFF000000),
         foreground = Color(0xFFFFFFFF),
@@ -178,7 +178,7 @@ private fun ogRemindersPalette(isDark: Boolean): OgRemindersPalette = if (isDark
         allBadgeFg = Color(0xFF000000),
     )
 } else {
-    OgRemindersPalette(
+    RemindersPalette(
         isDark = false,
         background = Color(0xFFFFFFFF),
         foreground = Color(0xFF000000),
@@ -203,14 +203,14 @@ private fun ogRemindersPalette(isDark: Boolean): OgRemindersPalette = if (isDark
     )
 }
 
-private val OG_LIST_COLORS = listOf("accent", "blue", "green", "amber", "rose", "violet")
-private val OG_LIST_ICONS = listOf("list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt")
+private val LIST_COLORS = listOf("accent", "blue", "green", "amber", "rose", "violet")
+private val LIST_ICONS = listOf("list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt")
 
 private fun alertLabelFor(minutes: Int?): String =
     reminderAlertChoices.firstOrNull { it.minutes == minutes }?.label
         ?: if (minutes == null) "No alert" else "$minutes minutes before"
 
-private fun listColorBadge(colorKey: String, isDefault: Boolean, palette: OgRemindersPalette): Pair<Color, Color> {
+private fun listColorBadge(colorKey: String, isDefault: Boolean, palette: RemindersPalette): Pair<Color, Color> {
     if (isDefault && colorKey == "accent") {
         return palette.infoBlue to palette.onInfoBlue
     }
@@ -255,7 +255,7 @@ private fun listIconLabel(iconKey: String): String = when (iconKey.lowercase()) 
     else -> "List"
 }
 
-private fun smartViewBadge(view: ReminderSmartView, palette: OgRemindersPalette): Triple<ImageVector, Color, Color> =
+private fun smartViewBadge(view: ReminderSmartView, palette: RemindersPalette): Triple<ImageVector, Color, Color> =
     when (view) {
         ReminderSmartView.TODAY -> Triple(Icons.Rounded.DateRange, palette.alphaBlue, palette.onAlphaBlue)
         ReminderSmartView.SCHEDULED -> Triple(Icons.Rounded.CalendarToday, palette.infoBlue, palette.onInfoBlue)
@@ -311,7 +311,7 @@ internal fun RemindersScreen(
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
-    val palette = remember(isDark) { ogRemindersPalette(isDark) }
+    val palette = remember(isDark) { remindersPalette(isDark) }
     val nowMs = remember(uiState.items, uiState.navView, uiState.smartCounts) { System.currentTimeMillis() }
     val zone = remember { ZoneId.systemDefault() }
 
@@ -451,7 +451,7 @@ internal fun RemindersScreen(
                             )
                         }
                     }
-                    OgSearchBar(
+                    SearchBar(
                         accountActive = accountActive,
                         query = uiState.searchQuery,
                         placeholder = REMINDERS_SEARCH_LABEL,
@@ -492,7 +492,7 @@ internal fun RemindersScreen(
                         val searchMatches = groups.single().items
                         if (searchMatches.isEmpty()) {
                             trackedItem("search-empty", reportControl) { placed ->
-                                OgEmptyState(
+                                EmptyState(
                                     icon = Icons.Rounded.Search,
                                     title = REMINDERS_NO_MATCHES,
                                     modifier = Modifier.onRemindersControlPlaced(REMINDERS_NO_MATCHES, placed),
@@ -502,7 +502,7 @@ internal fun RemindersScreen(
                         } else {
                             val matchHeading = "${searchMatches.size} ${if (searchMatches.size == 1) "match" else "matches"}"
                             trackedItem("search-results", reportRow) { placed ->
-                                OgListGroup(heading = matchHeading, palette = palette) {
+                                ListGroup(heading = matchHeading, palette = palette) {
                                     searchMatches.forEachIndexed { idx, item ->
                                         if (idx > 0) {
                                             HorizontalDivider(
@@ -511,7 +511,7 @@ internal fun RemindersScreen(
                                                 color = palette.border,
                                             )
                                         }
-                                        OgReminderRow(
+                                        ReminderItemRow(
                                             row = ReminderRow(idx + 1, item),
                                             onRowPlaced = placed,
                                             listName = listNames[item.listId] ?: "Reminders",
@@ -585,7 +585,7 @@ internal fun RemindersScreen(
 
                         trackedItem("my-lists-group", reportControl) { placed ->
                             val defaultList = uiState.defaultListControl()
-                            OgListGroup(palette = palette) {
+                            ListGroup(palette = palette) {
                                 uiState.lists.forEachIndexed { idx, list ->
                                     if (idx > 0) {
                                         HorizontalDivider(
@@ -611,8 +611,8 @@ internal fun RemindersScreen(
                         }
                         if (!accountActive && openAccountLists != null) {
                             item(key = "alpha-reminders") {
-                                OgListGroup(palette = palette) {
-                                    OgNavigationRow(
+                                ListGroup(palette = palette) {
+                                    NavigationRow(
                                         title = "Alpha reminders",
                                         value = "",
                                         palette = palette,
@@ -630,7 +630,7 @@ internal fun RemindersScreen(
 
                         if (!isCompletedView) {
                             trackedItem("quick-add", reportControl) { placed ->
-                                OgQuickAddCard(
+                                QuickAddCard(
                                     title = uiState.quickTitle,
                                     preset = uiState.quickPreset,
                                     onPresetChange = onQuickPresetChange,
@@ -682,7 +682,7 @@ internal fun RemindersScreen(
                                     null -> Icons.Rounded.Checklist
                                     else -> smartViewBadge(smartView, palette).first
                                 }
-                                OgEmptyState(
+                                EmptyState(
                                     icon = emptyIcon,
                                     title = if (isCompletedView) "No completed" else "All clear",
                                     palette = palette,
@@ -694,7 +694,7 @@ internal fun RemindersScreen(
                                 val firstPosition = offset + 1
                                 offset += group.items.size
                                 trackedItem("group-${group.key}", reportRow) { placed ->
-                                    OgListGroup(heading = group.heading, palette = palette) {
+                                    ListGroup(heading = group.heading, palette = palette) {
                                         group.items.forEachIndexed { idx, item ->
                                             if (idx > 0) {
                                                 HorizontalDivider(
@@ -703,7 +703,7 @@ internal fun RemindersScreen(
                                                     color = palette.border,
                                                 )
                                             }
-                                            OgReminderRow(
+                                            ReminderItemRow(
                                                 row = ReminderRow(firstPosition + idx, item),
                                                 onRowPlaced = placed,
                                                 listName = listNames[item.listId] ?: "Reminders",
@@ -795,7 +795,7 @@ internal fun RemindersScreen(
     }
 
     uiState.listDraft?.let { listDraft ->
-        OgListEditorDialog(
+        ListEditorDialog(
             draft = listDraft,
             palette = palette,
             onUpdate = { onUpdateListDraft(listDraft.visit, it) },
@@ -808,7 +808,7 @@ internal fun RemindersScreen(
 
     deletingList?.let { target ->
         val count = uiState.items.count { it.listId == target.id }
-        OgDeleteListDialog(
+        DeleteListDialog(
             list = target,
             itemCount = count,
             palette = palette,
@@ -821,7 +821,7 @@ internal fun RemindersScreen(
     }
 
     if (confirmClearCompleted) {
-        OgConfirmDialog(
+        ConfirmDialog(
             title = "Clear completed?",
             message = "${uiState.smartCounts.completed} ${if (uiState.smartCounts.completed == 1) "item" else "items"}",
             confirmLabel = "Clear",
@@ -860,7 +860,7 @@ private fun android.app.Dialog.showRemindersPicker(report: (Any, RemindersCover?
 private fun RemindersTopHeader(
     title: String,
     drilledIn: Boolean,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     sortKey: ReminderSortKey,
     sortAscending: Boolean,
     showCompleted: Boolean,
@@ -1046,11 +1046,11 @@ private fun RemindersTopHeader(
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun OgSearchBar(
+private fun SearchBar(
     accountActive: Boolean,
     query: String,
     placeholder: String,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onQueryChange: (String) -> Unit,
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier,
@@ -1129,7 +1129,7 @@ private fun OgSearchBar(
 @Composable
 private fun SmartListsGrid(
     counts: RemindersSmartCounts,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onOpenSmartView: (ReminderSmartView) -> Unit,
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
@@ -1169,7 +1169,7 @@ private fun SmartListsGrid(
 private fun SmartListTile(
     view: ReminderSmartView,
     count: Int,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -1236,8 +1236,8 @@ private fun SmartListTile(
 }
 
 @Composable
-private fun OgListGroup(
-    palette: OgRemindersPalette,
+private fun ListGroup(
+    palette: RemindersPalette,
     heading: String? = null,
     content: @Composable () -> Unit,
 ) {
@@ -1272,7 +1272,7 @@ private fun OgListGroup(
 private fun MyListRow(
     list: ReminderList,
     activeCount: Int,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -1363,11 +1363,11 @@ private fun MyListRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OgQuickAddCard(
+private fun QuickAddCard(
     title: String,
     preset: QuickReminderDay?,
     onPresetChange: (QuickReminderDay?) -> Unit,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onTitleChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
@@ -1397,7 +1397,7 @@ private fun OgQuickAddCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OgInsetTextField(
+                InsetTextField(
                     value = title,
                     onValueChange = onTitleChange,
                     placeholder = REMINDERS_QUICK_ADD_LABEL,
@@ -1432,7 +1432,7 @@ private fun OgQuickAddCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (day in QuickReminderDay.entries) {
-                    OgToggleChip(
+                    ToggleChip(
                         label = day.label,
                         selected = preset == day,
                         canClear = true,
@@ -1447,10 +1447,10 @@ private fun OgQuickAddCard(
 }
 
 @Composable
-private fun OgToggleChip(
+private fun ToggleChip(
     label: String,
     selected: Boolean,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     modifier: Modifier = Modifier,
     containerColor: Color = palette.secondary,
     canClear: Boolean = false,
@@ -1480,14 +1480,14 @@ private fun OgToggleChip(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OgReminderRow(
+private fun ReminderItemRow(
     row: ReminderRow,
     onRowPlaced: (ReminderRow, LayoutCoordinates) -> Unit,
     listName: String,
     showListBadge: Boolean,
     nowMs: Long,
     zone: ZoneId,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onToggleComplete: () -> Unit,
     onOpenEdit: () -> Unit,
     onSnooze: (Int) -> Unit,
@@ -1497,7 +1497,7 @@ private fun OgReminderRow(
     onCoverChanged: (Any, RemindersCover?) -> Unit,
 ) {
     val item = row.item
-    val overdue = RemindersOrganizer.isOgOverdue(item, nowMs, zone)
+    val overdue = RemindersOrganizer.isOverdue(item, nowMs, zone)
     val dueText = ReminderTimeMath.formatDueBadge(item, nowMs, zone)
     val snoozed = item.snoozedUntilMs != null && item.snoozedUntilMs > nowMs
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1622,7 +1622,7 @@ private fun OgReminderRow(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = item.recurrence.ogLabel,
+                                text = item.recurrence.displayLabel,
                                 color = palette.mutedForeground,
                                 fontSize = 12.sp,
                             )
@@ -1777,7 +1777,7 @@ private fun OgReminderRow(
 @Composable
 private fun PriorityMarkText(
     priority: ReminderPriority,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
 ) {
     val mark = when (priority) {
         ReminderPriority.NONE -> return
@@ -1794,10 +1794,10 @@ private fun PriorityMarkText(
 }
 
 @Composable
-private fun OgEmptyState(
+private fun EmptyState(
     icon: ImageVector,
     title: String,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1832,7 +1832,7 @@ private fun OgEmptyState(
 
 @Composable
 private fun CustomListFooterOptions(
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onCoverChanged: (Any, RemindersCover?) -> Unit,
@@ -1898,7 +1898,7 @@ private fun ReminderEditorFullPage(
     subPage: ReminderEditorPage,
     original: ReminderItem?,
     lists: List<ReminderList>,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     today: String,
     zone: ZoneId,
     onUpdateDraft: ((ReminderEditorDraft) -> ReminderEditorDraft) -> Unit,
@@ -1937,7 +1937,7 @@ private fun ReminderEditorFullPage(
                     .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = DockClearanceBottom)
                     .selectableGroup(),
             ) {
-                OgListGroup(palette = palette) {
+                ListGroup(palette = palette) {
                     subPage.choices(lists).forEachIndexed { index, choice ->
                         if (index > 0) {
                             HorizontalDivider(
@@ -2010,7 +2010,7 @@ private fun ReminderEditorFullPage(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OgInsetTextField(
+                    InsetTextField(
                         value = draft.title,
                         onValueChange = { value -> onUpdateDraft { it.copy(title = value) } },
                         placeholder = REMINDERS_TITLE_LABEL,
@@ -2020,7 +2020,7 @@ private fun ReminderEditorFullPage(
                         onImeAction = {},
                         modifier = Modifier.onRemindersControlPlaced(REMINDERS_TITLE_LABEL, onControlPlaced),
                     )
-                    OgInsetTextField(
+                    InsetTextField(
                         value = draft.notes,
                         onValueChange = { value -> onUpdateDraft { it.copy(notes = value) } },
                         placeholder = REMINDERS_NOTES_LABEL,
@@ -2034,8 +2034,8 @@ private fun ReminderEditorFullPage(
                 }
             }
 
-            OgListGroup(palette = palette) {
-                OgSwitchRow(
+            ListGroup(palette = palette) {
+                SwitchRow(
                     title = REMINDERS_DATE_LABEL,
                     onControlPlaced = onControlPlaced,
                     detail = null,
@@ -2099,7 +2099,7 @@ private fun ReminderEditorFullPage(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for ((label, date) in reminderDatePresets(today)) {
-                                OgToggleChip(
+                                ToggleChip(
                                     label = label,
                                     selected = activeDate == date,
                                     palette = palette,
@@ -2112,7 +2112,7 @@ private fun ReminderEditorFullPage(
                     }
                 }
 
-                OgSwitchRow(
+                SwitchRow(
                     title = REMINDERS_TIME_LABEL,
                     onControlPlaced = onControlPlaced,
                     detail = if (dated && !timed) ReminderTimeMath.formatMinute(DEFAULT_MORNING_MINUTE) else null,
@@ -2174,7 +2174,7 @@ private fun ReminderEditorFullPage(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             for ((label, presetMin) in reminderTimePresets) {
-                                OgToggleChip(
+                                ToggleChip(
                                     label = label,
                                     modifier = Modifier.onRemindersControlPlaced(label, onControlPlaced),
                                     selected = activeMinute == presetMin,
@@ -2188,14 +2188,14 @@ private fun ReminderEditorFullPage(
                 }
 
                 if (dated) {
-                    OgNavigationRow(
+                    NavigationRow(
                         title = ReminderEditorPage.REPEAT.title,
-                        value = draft.recurrence.ogLabel,
+                        value = draft.recurrence.displayLabel,
                         palette = palette,
                         onClick = { onSetEditorPage(ReminderEditorPage.REPEAT) },
                         onControlPlaced = onControlPlaced,
                     )
-                    OgNavigationRow(
+                    NavigationRow(
                         title = ReminderEditorPage.ALERT.title,
                         value = alertLabelFor(draft.alertMinutes),
                         palette = palette,
@@ -2205,15 +2205,15 @@ private fun ReminderEditorFullPage(
                 }
             }
 
-            OgListGroup(palette = palette) {
-                OgNavigationRow(
+            ListGroup(palette = palette) {
+                NavigationRow(
                     title = ReminderEditorPage.LIST.title,
                     value = selectedListName,
                     palette = palette,
                     onClick = { onSetEditorPage(ReminderEditorPage.LIST) },
                     onControlPlaced = onControlPlaced,
                 )
-                OgNavigationRow(
+                NavigationRow(
                     title = ReminderEditorPage.PRIORITY.title,
                     value = draft.priority.label,
                     palette = palette,
@@ -2272,7 +2272,7 @@ private fun ReminderEditorFullPage(
 @Composable
 private fun EditorTopBar(
     title: String,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     showSave: Boolean,
     saveEnabled: Boolean,
     onBack: () -> Unit,
@@ -2335,11 +2335,11 @@ private fun EditorTopBar(
 }
 
 @Composable
-private fun OgInsetTextField(
+private fun InsetTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     singleLine: Boolean,
     imeAction: ImeAction,
     onImeAction: () -> Unit,
@@ -2392,12 +2392,12 @@ private fun OgInsetTextField(
 }
 
 @Composable
-private fun OgSwitchRow(
+private fun SwitchRow(
     title: String,
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
     detail: String?,
     checked: Boolean,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -2424,19 +2424,19 @@ private fun OgSwitchRow(
                 )
             }
         }
-        OgPillSwitch(checked = checked, palette = palette)
+        PillSwitch(checked = checked, palette = palette)
     }
 }
 
 @Composable
-private fun OgPillSwitch(checked: Boolean, palette: OgRemindersPalette) {
+private fun PillSwitch(checked: Boolean, palette: RemindersPalette) {
     val trackColor by animateColorAsState(
         targetValue = if (checked) palette.alphaBlue else palette.accentSurface,
-        label = "ogSwitchTrack",
+        label = "switchTrack",
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 20.dp else 0.dp,
-        label = "ogSwitchThumb",
+        label = "switchThumb",
     )
     Box(
         modifier = Modifier
@@ -2457,10 +2457,10 @@ private fun OgPillSwitch(checked: Boolean, palette: OgRemindersPalette) {
 }
 
 @Composable
-private fun OgNavigationRow(
+private fun NavigationRow(
     title: String,
     value: String,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onClick: () -> Unit,
     onControlPlaced: (String, LayoutCoordinates) -> Unit,
 ) {
@@ -2502,7 +2502,7 @@ private fun OgNavigationRow(
 private fun ChoiceOptionRow(
     label: String,
     selected: Boolean,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     modifier: Modifier,
     onClick: () -> Unit,
 ) {
@@ -2533,9 +2533,9 @@ private fun ChoiceOptionRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OgListEditorDialog(
+private fun ListEditorDialog(
     draft: ReminderListDraft,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onUpdate: ((ReminderListDraft) -> ReminderListDraft) -> Unit,
     onDismiss: () -> Unit,
     onSave: () -> Unit,
@@ -2627,7 +2627,7 @@ private fun OgListEditorDialog(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )
-                    OgInsetTextField(
+                    InsetTextField(
                         value = name,
                         onValueChange = { value -> onUpdate { it.copy(name = value) } },
                         placeholder = REMINDERS_LIST_NAME_LABEL,
@@ -2653,7 +2653,7 @@ private fun OgListEditorDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OG_LIST_COLORS.forEach { swatch ->
+                        LIST_COLORS.forEach { swatch ->
                             val (swatchBg, _) = listColorBadge(swatch, isDefault = false, palette = palette)
                             val selected = color == swatch
                             Box(
@@ -2695,13 +2695,13 @@ private fun OgListEditorDialog(
                         modifier = Modifier.selectableGroup(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (rowIndex in OG_LIST_ICONS.indices step 4) {
+                        for (rowIndex in LIST_ICONS.indices step 4) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 for (col in 0 until 4) {
-                                    val choice = OG_LIST_ICONS[rowIndex + col]
+                                    val choice = LIST_ICONS[rowIndex + col]
                                     val selected = icon == choice
                                     Surface(
                                         modifier = Modifier
@@ -2772,10 +2772,10 @@ private fun OgListEditorDialog(
 }
 
 @Composable
-private fun OgDeleteListDialog(
+private fun DeleteListDialog(
     list: ReminderList,
     itemCount: Int,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onDismiss: () -> Unit,
     onConfirmDelete: (ListDeleteMode) -> Unit,
 ) {
@@ -2869,12 +2869,12 @@ private fun OgDeleteListDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OgConfirmDialog(
+private fun ConfirmDialog(
     title: String,
     message: String,
     confirmLabel: String,
     destructive: Boolean,
-    palette: OgRemindersPalette,
+    palette: RemindersPalette,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {

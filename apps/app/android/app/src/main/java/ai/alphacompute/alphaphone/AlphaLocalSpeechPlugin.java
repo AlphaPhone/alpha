@@ -329,8 +329,8 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   boolean triggered = false;
   float maxPeak = 0f;
   localBargeInVad.onPlaybackStarted();
-  for (int offset = 0; offset + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= pcm16.length; offset += AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
-   AlphaVoiceVad.Decision decision = localBargeInVad.processPcm16(pcm16, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, speakingNow);
+  for (int offset = 0; offset + AlphaVoiceWire.PCM_FRAME_BYTES <= pcm16.length; offset += AlphaVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision decision = localBargeInVad.processPcm16(pcm16, offset, AlphaVoiceWire.PCM_FRAME_BYTES, speakingNow);
    if (decision.peak > maxPeak) maxPeak = decision.peak;
    if (decision.bargeInTriggered) triggered = true;
   }

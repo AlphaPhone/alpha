@@ -239,7 +239,7 @@ class AlphaOsClientEnginesTest {
     }
 
     @Test
-    fun sandboxedPlayEnforcesPartitionFlagSystemChecksAndPhase1Audit() {
+    fun sandboxedPlayEnforcesPartitionFlagSystemChecksAndPlayBridgeAudit() {
         assertEquals(
             "ai.alphacompute.playinstaller.IAlphaPlayInstaller",
             SandboxedPlayStateMachine.INSTALLER_BINDER_DESCRIPTOR,
@@ -621,7 +621,7 @@ class AlphaOsClientEnginesTest {
     }
 
     @Test
-    fun themeOverlayControllerDelegatesAtomicRollbackToPhase1AlphaThemeBridge() {
+    fun themeOverlayControllerDelegatesAtomicRollbackToAlphaThemeBridge() {
         val storeMap = mutableMapOf<String, String>()
         val calls = mutableListOf<String>()
         var failPackage: String? = null
@@ -644,7 +644,7 @@ class AlphaOsClientEnginesTest {
         val controller = AlphaThemeOverlayController(backend, store)
         assertEquals(AlphaThemeMode.MaterialYou, controller.currentState().activeThemeMode)
 
-        // Apply Ink Dark cleanly across all 4 targets via Phase 1 AlphaThemeBridge.
+        // Apply Ink Dark cleanly across all 4 targets via AlphaThemeBridge.
         val ink = controller.selectTheme(AlphaThemeMode.InkDark)
         assertEquals(AlphaThemeMode.InkDark, ink.activeThemeMode)
         assertEquals(4, ink.activeSystemOverlayCount)
@@ -686,7 +686,7 @@ class AlphaOsClientEnginesTest {
                 return true
             }
         }
-        val controller = AlphaThemeOverlayController(backend, prefs, phase1Bridge = null) { notified.add(it) }
+        val controller = AlphaThemeOverlayController(backend, prefs, themeBridge = null) { notified.add(it) }
 
         assertFalse(controller.canApplyReviewedAppearance(AlphaThemeMode.CrispLight))
         assertFalse(controller.applyReviewedAppearance(AlphaThemeMode.CrispLight))

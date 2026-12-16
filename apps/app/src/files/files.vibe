@@ -599,7 +599,7 @@ function carry(fx: Out): Job<Event, Files | Handles | Browser.Machine | Bin.Mach
 }
 
 // spec/app/files/index.md, "A restart closes Files, keeps the access, the place, the layout and the sort, reports a change cut off as unknown, and tells the agent its waiting requests failed"
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** Files kept before its counts, its trash, its details, its date filter, or each item's size and contents: each is read as a fresh Files has it, or as an item not yet sized or counted. */
 function stored(key: string, start = Browser.initial) {
   const { tally, partial, trash, details, handed, begun } = Browser.initial
@@ -822,7 +822,7 @@ function carryBin(fx: Bin.Effect): Job<Bin.Event, Files | Handles | Bin.Machine 
 
 // spec/app/files/trash.md, "A restart closes the Trash, reports a job cut off as unknown, drops what was waiting and what was read, and closes the confirmation and the moment to undo"
 // spec/app/files/trash.md, "When the moment to undo has passed, the phone ends it, and Undo is no longer offered"
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** A Trash kept before entries could be marked or their details shown: read with none marked and no details open. */
 function storedTrash(key: string, start = Bin.initial) {
   const { marked, details } = Bin.initial

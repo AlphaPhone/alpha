@@ -1,4 +1,4 @@
-// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/adoption.md, "A journal of the phone that keeps its earlier slot's name is moved into this Alpha's store the first time it is read, and one held only in the earlier store that cannot be moved is never read as empty"; spec/app/messages/sending.md, "The phone's journal begins from the earlier Alpha's, so a send that Alpha journaled is read back and never sent again"
+// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/adoption.md, "A journal of the phone that keeps its source slot's name is moved into Alpha's secure store the first time it is read, and one held only in the source store that cannot be moved is never read as empty"; spec/app/messages/sending.md, "The phone's journal imports any stored send journal, so a journaled send is read back and never sent again"
 package ai.alphacompute.alphaphone;
 
 import ai.eliza.plugins.securestore.nativeonly.NativeSecureStore;
@@ -12,13 +12,13 @@ import java.util.regex.Pattern;
 
 final class AlphaSecureSlots {
  private static final SecureSlotPolicy POLICY = SecureSlotPolicy.parse(Map.of(
-  "nativeOnly", List.of("action-journal", "device-execution", InboxNoticeDelivery.SLOT, AlphaLegacySms.LEDGER),
+  "nativeOnly", List.of("action-journal", "device-execution", InboxNoticeDelivery.SLOT, AlphaImportedSms.LEDGER),
   "slots", List.of(Map.of(
    "pattern", Pattern.quote(DeviceExecutionJournal.SLOT),
    "access", "nativeOnly",
    "limit", DeviceExecutionJournal.SLOT_BYTES
   ), Map.of("pattern", Pattern.quote(InboxNoticeDelivery.SLOT), "access", "nativeOnly", "limit", 1_048_576),
-   Map.of("pattern", Pattern.quote(AlphaLegacySms.LEDGER), "access", "nativeOnly", "limit", AlphaLegacySms.LEDGER_BYTES))
+   Map.of("pattern", Pattern.quote(AlphaImportedSms.LEDGER), "access", "nativeOnly", "limit", AlphaImportedSms.LEDGER_BYTES))
  ));
  private static AlphaSecureSlots shared;
  private final Context context;
@@ -37,19 +37,19 @@ final class AlphaSecureSlots {
 
  synchronized String read(String slot) throws Exception {
   String current = store.get(slot);
-  if (settled.contains(slot) || !AlphaEarlier.JOURNALS.matcher(slot).matches()) return current;
-  String earlier;
+  if (settled.contains(slot) || !AlphaStoredState.JOURNALS.matcher(slot).matches()) return current;
+  String stored;
   try {
-   earlier = AlphaEarlier.read(context, slot);
+   stored = AlphaStoredState.read(context, slot);
   } catch (Exception unreadable) {
    if (current == null && slot.equals(AlphaTelephony.JOURNAL_SLOT)) throw unreadable;
-   earlier = null;
+   stored = null;
   }
-  if (earlier != null && current == null && !copied(slot, earlier)) return earlier;
+  if (stored != null && current == null && !copied(slot, stored)) return stored;
   settled.add(slot);
-  if (earlier == null) return current;
-  try { AlphaEarlier.clear(context, slot, earlier); } catch (Exception clearedOnTheNextRun) { }
-  return current == null ? earlier : current;
+  if (stored == null) return current;
+  try { AlphaStoredState.clear(context, slot, stored); } catch (Exception clearedOnTheNextRun) { }
+  return current == null ? stored : current;
  }
 
  private boolean copied(String slot, String value) {
@@ -67,6 +67,6 @@ final class AlphaSecureSlots {
    return;
   }
   store.remove(slot);
-  if (AlphaEarlier.JOURNALS.matcher(slot).matches()) AlphaEarlier.remove(context, slot);
+  if (AlphaStoredState.JOURNALS.matcher(slot).matches()) AlphaStoredState.remove(context, slot);
  }
 }

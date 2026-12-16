@@ -109,7 +109,7 @@ internal val WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE = 108.dp
 private val AlphaElectricBlue = Color(0xFF0000FF)
 
 @Immutable
-private data class OgWorkflowsPalette(
+private data class WorkflowsPalette(
     val isDark: Boolean,
     val background: Color,
     val foreground: Color,
@@ -124,11 +124,11 @@ private data class OgWorkflowsPalette(
 )
 
 @Composable
-private fun rememberOgWorkflowsPalette(): OgWorkflowsPalette {
+private fun rememberWorkflowsPalette(): WorkflowsPalette {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     return remember(isDark) {
         if (isDark) {
-            OgWorkflowsPalette(
+            WorkflowsPalette(
                 isDark = true,
                 background = Color(0xFF000000),
                 foreground = Color(0xFFFFFFFF),
@@ -142,7 +142,7 @@ private fun rememberOgWorkflowsPalette(): OgWorkflowsPalette {
                 destructive = Color(0xFFFF453A),
             )
         } else {
-            OgWorkflowsPalette(
+            WorkflowsPalette(
                 isDark = false,
                 background = Color(0xFFFFFFFF),
                 foreground = Color(0xFF000000),
@@ -199,7 +199,7 @@ internal fun WorkflowsScreen(
     onClearNotice: () -> Unit,
     onNoticeReview: (ApprovalReview?) -> Unit = {},
 ) {
-    val palette = rememberOgWorkflowsPalette()
+    val palette = rememberWorkflowsPalette()
     val snackbarHostState = remember { SnackbarHostState() }
     val showAddPage = uiState.panel == WorkflowsPanel.ADD || uiState.panel == WorkflowsPanel.MORE
 
@@ -227,7 +227,7 @@ internal fun WorkflowsScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         when {
-            selected != null -> OgRoutineDetailView(
+            selected != null -> RoutineDetailView(
                 actionsMenuOpen = uiState.panel == WorkflowsPanel.ROUTINE_MENU,
                 onMenu = { onPanel(if (it) WorkflowsPanel.ROUTINE_MENU else WorkflowsPanel.LIST) },
                 routine = selected,
@@ -249,7 +249,7 @@ internal fun WorkflowsScreen(
                 onEditTrigger = { onOpenEditTrigger(selected.id) },
                 onDeleteTrigger = { onReviewRoutine(RoutineAction.DELETE) },
             )
-            showAddPage -> OgAddToWorkflowsView(
+            showAddPage -> AddToWorkflowsView(
                 palette = palette,
                 onBack = { onPanel(WorkflowsPanel.LIST) },
                 showMore = uiState.panel == WorkflowsPanel.MORE,
@@ -259,7 +259,7 @@ internal fun WorkflowsScreen(
                 onOpenAlarms = onOpenClockAlarms,
                 onOpenReminders = onOpenPhoneReminders,
             )
-            else -> OgWorkflowsHomeView(
+            else -> WorkflowsHomeView(
                 uiState = uiState,
                 palette = palette,
                 snackbarHostState = snackbarHostState,
@@ -274,7 +274,7 @@ internal fun WorkflowsScreen(
         }
 
         if (uiState.showsFilters) {
-            OgWorkflowsFilterSheetOverlay(
+            WorkflowsFilterSheetOverlay(
                 onSearchPlaced = onSearchPlaced,
                 filters = uiState.filters,
                 picks = uiState.pickedFilters,
@@ -378,7 +378,7 @@ internal fun WorkflowsScreen(
 
         val draft = uiState.editorDraft
         if (draft != null) {
-            OgScheduledWorkflowEditorOverlay(
+            ScheduledWorkflowEditorOverlay(
                 draft = draft,
                 saving = uiState.savingEditor,
                 notice = uiState.statusNotice,
@@ -392,9 +392,9 @@ internal fun WorkflowsScreen(
 }
 
 @Composable
-private fun OgWorkflowsHomeView(
+private fun WorkflowsHomeView(
     uiState: WorkflowsUiState,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     snackbarHostState: SnackbarHostState,
     onOpenAdd: () -> Unit,
     onOpenFilters: () -> Unit,
@@ -414,7 +414,7 @@ private fun OgWorkflowsHomeView(
     val filterHeading = when (uiState.activeTab) {
         WorkflowsTab.ROUTINES -> {
             val base = kindFilter.label
-            if (statusFilter == OgStatusFilter.ALL) base else "$base \u00B7 ${statusFilter.label}"
+            if (statusFilter == StatusFilter.ALL) base else "$base \u00B7 ${statusFilter.label}"
         }
         WorkflowsTab.APPROVALS -> "Approvals"
         WorkflowsTab.RUN_LOGS -> "Run history"
@@ -569,12 +569,12 @@ private fun OgWorkflowsHomeView(
                     if (visibleRoutines.isEmpty()) {
                         val emptyTitle = when {
                             uiState.searchQuery.isNotBlank() ||
-                                kindFilter != OgKindFilter.ALL ||
-                                statusFilter != OgStatusFilter.ALL -> "No matches"
+                                kindFilter != KindFilter.ALL ||
+                                statusFilter != StatusFilter.ALL -> "No matches"
                             !uiState.agentLive -> "No workflows"
                             else -> "No workflows"
                         }
-                        OgWorkflowsEmptyState(
+                        WorkflowsEmptyState(
                             icon = Icons.Outlined.AccountTree,
                             title = emptyTitle,
                             actionLabel = if (emptyTitle == "No workflows") "Add to Workflows" else null,
@@ -596,7 +596,7 @@ private fun OgWorkflowsHomeView(
                             ),
                         ) {
                             itemsIndexed(visibleRoutines, key = { _, routine -> routine.listKey }) { index, routine ->
-                                OgWorkflowListRow(
+                                WorkflowListRow(
                                     routine = routine,
                                     waitingApproval = uiState.approvals.any { it.workflowId == routine.id },
                                     palette = palette,
@@ -611,7 +611,7 @@ private fun OgWorkflowsHomeView(
                 }
                 WorkflowsTab.APPROVALS -> {
                     if (uiState.approvals.isEmpty()) {
-                        OgWorkflowsEmptyState(
+                        WorkflowsEmptyState(
                             icon = Icons.Outlined.NotificationsNone,
                             title = if (uiState.incomplete) "Approval list incomplete" else "No pending approvals",
                             actionLabel = null,
@@ -632,7 +632,7 @@ private fun OgWorkflowsHomeView(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(uiState.approvals, key = { it.id }) { approval ->
-                                OgApprovalPanel(
+                                ApprovalPanel(
                                     item = approval,
                                     isBusy = approval.busy(uiState.busyItemIds),
                                     palette = palette,
@@ -644,7 +644,7 @@ private fun OgWorkflowsHomeView(
                 }
                 WorkflowsTab.RUN_LOGS -> {
                     if (uiState.runLogs.isEmpty()) {
-                        OgWorkflowsEmptyState(
+                        WorkflowsEmptyState(
                             icon = Icons.Outlined.Schedule,
                             title = "No run history",
                             actionLabel = null,
@@ -664,7 +664,7 @@ private fun OgWorkflowsHomeView(
                             ),
                         ) {
                             items(uiState.runLogs, key = { it.id }) { log ->
-                                OgExecutionLogRow(
+                                ExecutionLogRow(
                                     log = log,
                                     isBusy = log.id in uiState.busyItemIds,
                                     palette = palette,
@@ -684,10 +684,10 @@ private fun OgWorkflowsHomeView(
 }
 
 @Composable
-private fun OgWorkflowListRow(
+private fun WorkflowListRow(
     routine: RoutineItem,
     waitingApproval: Boolean,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -696,7 +696,7 @@ private fun OgWorkflowListRow(
         AutomationKind.TRIGGER -> Icons.Outlined.Repeat
         AutomationKind.WORKFLOW -> Icons.Outlined.AccountTree
     }
-    val statusText = ogStatusLabel(routine, waitingApproval)
+    val statusText = workflowStatusLabel(routine, waitingApproval)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -756,7 +756,7 @@ private fun OgWorkflowListRow(
 }
 
 @Composable
-private fun OgRoutineDetailView(
+private fun RoutineDetailView(
     actionsMenuOpen: Boolean,
     onMenu: (Boolean) -> Unit,
     routine: RoutineItem,
@@ -765,7 +765,7 @@ private fun OgRoutineDetailView(
     isLoadingDetail: Boolean,
     unavailable: Boolean,
     busyIds: Set<String>,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onToggleEnabled: () -> Unit,
@@ -841,7 +841,7 @@ private fun OgRoutineDetailView(
                         checked = routine.enabled,
                         onCheckedChange = { onToggleEnabled() },
                         enabled = !isBusy,
-                        colors = ogWorkflowSwitchColors(palette),
+                        colors = workflowSwitchColors(palette),
                     )
                 }
             }
@@ -894,7 +894,7 @@ private fun OgRoutineDetailView(
                             AutomationKind.TRIGGER -> "Agent automation"
                             AutomationKind.WORKFLOW -> "Workflow"
                         }
-                        val statusWord = ogStatusLabel(routine, approvals.isNotEmpty())
+                        val statusWord = workflowStatusLabel(routine, approvals.isNotEmpty())
                         Text(
                             text = "$sourceLabel \u00B7 $statusWord",
                             fontSize = 14.sp,
@@ -1060,7 +1060,7 @@ private fun OgRoutineDetailView(
 
                 if (approvals.isNotEmpty()) {
                     items(approvals, key = { it.id }) { apr ->
-                        OgApprovalPanel(
+                        ApprovalPanel(
                             item = apr,
                             isBusy = apr.busy(busyIds),
                             palette = palette,
@@ -1078,7 +1078,7 @@ private fun OgRoutineDetailView(
                         )
                     }
                     items(logs, key = { it.id }) { log ->
-                        OgExecutionLogRow(
+                        ExecutionLogRow(
                             log = log,
                             isBusy = log.id in busyIds,
                             palette = palette,
@@ -1096,10 +1096,10 @@ private fun OgRoutineDetailView(
 }
 
 @Composable
-private fun OgAddToWorkflowsView(
+private fun AddToWorkflowsView(
     showMore: Boolean,
     onShowMore: (Boolean) -> Unit,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onBack: () -> Unit,
     onAddAutomation: () -> Unit,
     onAddDigest: () -> Unit,
@@ -1158,19 +1158,19 @@ private fun OgAddToWorkflowsView(
                     ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OgWorkflowChoiceTile(
+                WorkflowChoiceTile(
                     icon = Icons.Outlined.Repeat,
                     label = "Automation",
                     palette = palette,
                     onClick = onAddAutomation,
                 )
-                OgWorkflowChoiceTile(
+                WorkflowChoiceTile(
                     icon = Icons.Outlined.WbSunny,
                     label = "Scheduled digest",
                     palette = palette,
                     onClick = onAddDigest,
                 )
-                OgWorkflowChoiceTile(
+                WorkflowChoiceTile(
                     icon = Icons.Outlined.Schedule,
                     label = "Alarm",
                     palette = palette,
@@ -1190,7 +1190,7 @@ private fun OgAddToWorkflowsView(
                 )
 
                 if (showMore) {
-                    OgWorkflowChoiceTile(
+                    WorkflowChoiceTile(
                         icon = Icons.Outlined.NotificationsNone,
                         label = "Phone reminder",
                         palette = palette,
@@ -1203,10 +1203,10 @@ private fun OgAddToWorkflowsView(
 }
 
 @Composable
-private fun OgWorkflowChoiceTile(
+private fun WorkflowChoiceTile(
     icon: ImageVector,
     label: String,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1249,10 +1249,10 @@ private fun OgWorkflowChoiceTile(
 }
 
 @Composable
-private fun OgApprovalPanel(
+private fun ApprovalPanel(
     item: PendingApprovalItem,
     isBusy: Boolean,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onReview: () -> Unit,
 ) {
     Surface(
@@ -1299,10 +1299,10 @@ private fun OgApprovalPanel(
 }
 
 @Composable
-private fun OgExecutionLogRow(
+private fun ExecutionLogRow(
     log: WorkflowExecutionLog,
     isBusy: Boolean,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onStop: (() -> Unit)? = null,
 ) {
     val lower = log.status.lowercase()
@@ -1394,7 +1394,7 @@ private fun OgExecutionLogRow(
 }
 
 @Composable
-private fun OgWorkflowsFilterSheetOverlay(
+private fun WorkflowsFilterSheetOverlay(
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
     filters: WorkflowFilters,
     picks: WorkflowFilters,
@@ -1402,7 +1402,7 @@ private fun OgWorkflowsFilterSheetOverlay(
     approvalsCount: Int,
     runLogsCount: Int,
     isLoading: Boolean,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onPick: (WorkflowFilters) -> Unit,
@@ -1593,11 +1593,11 @@ private fun OgWorkflowsFilterSheetOverlay(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OgScheduledWorkflowEditorOverlay(
+private fun ScheduledWorkflowEditorOverlay(
     draft: ScheduledWorkflowDraft,
     saving: Boolean,
     notice: String?,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onUpdateDraft: ((ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
@@ -1685,8 +1685,8 @@ private fun OgScheduledWorkflowEditorOverlay(
                         }
                     }
 
-                    OgWorkflowTextField(WorkflowEditorField.NAME, draft, onUpdateDraft, palette)
-                    OgWorkflowTextField(WorkflowEditorField.INSTRUCTIONS, draft, onUpdateDraft, palette, minHeight = 96)
+                    WorkflowTextField(WorkflowEditorField.NAME, draft, onUpdateDraft, palette)
+                    WorkflowTextField(WorkflowEditorField.INSTRUCTIONS, draft, onUpdateDraft, palette, minHeight = 96)
 
                     Text(
                         text = "Schedule",
@@ -1720,9 +1720,9 @@ private fun OgScheduledWorkflowEditorOverlay(
                     }
 
                     if (WorkflowEditorField.DATE.available(draft)) {
-                        OgWorkflowTextField(WorkflowEditorField.DATE, draft, onUpdateDraft, palette)
+                        WorkflowTextField(WorkflowEditorField.DATE, draft, onUpdateDraft, palette)
                     }
-                    OgWorkflowTextField(WorkflowEditorField.TIME, draft, onUpdateDraft, palette)
+                    WorkflowTextField(WorkflowEditorField.TIME, draft, onUpdateDraft, palette)
 
                     Text(
                         text = "Time zone ${draft.timezone}" +
@@ -1788,11 +1788,11 @@ private fun OgScheduledWorkflowEditorOverlay(
 }
 
 @Composable
-private fun OgWorkflowTextField(
+private fun WorkflowTextField(
     field: WorkflowEditorField,
     draft: ScheduledWorkflowDraft,
     onUpdateDraft: ((ScheduledWorkflowDraft) -> ScheduledWorkflowDraft) -> Unit,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     minHeight: Int = 50,
 ) {
     val value = field.text(draft)
@@ -1837,11 +1837,11 @@ private fun OgWorkflowTextField(
 }
 
 @Composable
-private fun OgWorkflowsEmptyState(
+private fun WorkflowsEmptyState(
     icon: ImageVector,
     title: String,
     actionLabel: String?,
-    palette: OgWorkflowsPalette,
+    palette: WorkflowsPalette,
     onAction: () -> Unit,
 ) {
     Column(
@@ -1890,7 +1890,7 @@ private fun OgWorkflowsEmptyState(
     }
 }
 
-private fun ogStatusLabel(routine: RoutineItem, waitingApproval: Boolean): String {
+private fun workflowStatusLabel(routine: RoutineItem, waitingApproval: Boolean): String {
     if (waitingApproval) return "Waiting for you"
     if (routine.removed) return "Removed"
     return when (routine.kind) {
@@ -1900,7 +1900,7 @@ private fun ogStatusLabel(routine: RoutineItem, waitingApproval: Boolean): Strin
 }
 
 @Composable
-private fun ogWorkflowSwitchColors(palette: OgWorkflowsPalette) = SwitchDefaults.colors(
+private fun workflowSwitchColors(palette: WorkflowsPalette) = SwitchDefaults.colors(
     checkedTrackColor = AlphaElectricBlue,
     checkedThumbColor = Color.White,
     checkedBorderColor = Color.Transparent,

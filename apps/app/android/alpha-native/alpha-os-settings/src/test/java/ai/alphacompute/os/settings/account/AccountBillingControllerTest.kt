@@ -855,10 +855,10 @@ class AccountBillingControllerTest {
             assertFalse(funded.copy(profile = wrong).cloudChatReady)
         }
         assertFalse(free.copy(signIn = free.signIn.copy(credentialId = null)).needsCloudPlan)
-        val legacy = requireNotNull(AccountBillingController.parseBillingSnapshot(freePlan))
-        val credits = legacy.copy(balanceUsdMicros = 1000L, fundingInference = "creditsOnly")
+        val freeSnapshot = requireNotNull(AccountBillingController.parseBillingSnapshot(freePlan))
+        val credits = freeSnapshot.copy(balanceUsdMicros = 1000L, fundingInference = "creditsOnly")
         assertTrue(credits.canFundChat)
-        assertFalse(free.copy(plan = legacy).needsCloudPlan)
+        assertFalse(free.copy(plan = freeSnapshot).needsCloudPlan)
         assertFalse(funded.copy(plan = credits).cloudChatReady)
         controller.close()
     }
@@ -1539,7 +1539,7 @@ class AccountBillingControllerTest {
             val calls = mutableListOf<String>()
             val agent = bridge.agentHandler
             bridge.agentHandler = { method, path, body ->
-                if (path != "/api/lifeops/calendar/sync-control") agent(method, path, body)
+                if (path != "/api/calendar/sync-control") agent(method, path, body)
                 else if (scenario == "control unavailable") SettingsBrokerReply(errorCode = "network")
                 else {
                     if (method == "POST") {
@@ -2184,7 +2184,7 @@ class AccountBillingControllerTest {
     }
 
     @Test
-    fun aSignedOutReceiptRetiresLegacyBillingStatusUntilANewCredentialArrives() = runTest {
+    fun aSignedOutReceiptRetiresStaleBillingStatusUntilANewCredentialArrives() = runTest {
         for (answer in listOf("""{"account":{"signedIn":false}}""", """{"ok":true,"kind":"signedOut","signedIn":false}""")) {
             val bridge = populatedAccountBridge()
             val original = bridge.signInHandler
@@ -3509,7 +3509,7 @@ class AccountBillingControllerTest {
 
     // spec/app/account/billing.md, "Story: Keep billing to its sign-in"
     @Test
-    fun aSignInDuringCheckoutReleaseCannotRestoreTheEarlierOwner() = runTest {
+    fun aSignInDuringCheckoutReleaseCannotRestoreTheReplacedOwner() = runTest {
         val bridge = freeAccountBridge()
         val cloud = bridge.cloudHandler
         val store = CheckoutReservations(write = {

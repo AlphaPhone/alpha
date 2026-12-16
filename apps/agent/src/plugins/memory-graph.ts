@@ -2,13 +2,13 @@
 import { randomUUID } from "node:crypto";
 import { type AgentAction, type AgentProvider, type AgentRoute, asRecord, readBoolean, readNumber, readString } from "./types.ts";
 
-/** Action name exposed to the model for unified Safari and Photo Graph memory lookup. */
+/** Action name exposed to the model for Safari and Photo Graph memory lookup. */
 export const MEMORY_GRAPH_ACTION_NAME = "MEMORY_GRAPH";
 
 /** Action name exposed to the model for Safari active-tab inspection and owner-approved action proposals. */
 export const SAFARI_COPILOT_ACTION_NAME = "SAFARI_COPILOT";
 
-/** One unified Safari or Photo Graph memory record held in the resident agent store. */
+/** One Safari or Photo Graph memory record held in the resident agent store. */
 export interface AlphaMemoryRecord {
   readonly id: string;
   readonly source: "safariPage" | "screenshot" | "photo";
@@ -102,7 +102,7 @@ function normalizeRecord(raw: unknown): AlphaMemoryRecord | undefined {
   };
 }
 
-/** In-memory coordinator for unified Safari and Photo Graph records, active tab context, and owner-approved Safari proposals. */
+/** In-memory coordinator for Safari and Photo Graph records, active tab context, and owner-approved Safari proposals. */
 export class AlphaMemoryGraphCoordinator {
   private readonly records = new Map<string, AlphaMemoryRecord>();
   private readonly proposals = new Map<string, AlphaSafariActionProposal>();
@@ -213,11 +213,11 @@ export class AlphaMemoryGraphCoordinator {
   }
 }
 
-/** Alpha unified memory and Safari Co-Pilot actions (`MEMORY_GRAPH`, `SAFARI_COPILOT`). */
+/** Alpha memory and Safari Co-Pilot actions (`MEMORY_GRAPH`, `SAFARI_COPILOT`). */
 export function memoryGraphActions(coordinator: AlphaMemoryGraphCoordinator): readonly AgentAction[] {
   const memoryGraphAction: AgentAction = {
     name: MEMORY_GRAPH_ACTION_NAME,
-    description: "Search the owner's unified on-device Safari and Photo Graph memory for saved places, receipts, recipes, tickets, and upcoming return deadlines.",
+    description: "Search the owner's on-device Safari and Photo Graph memory for saved places, receipts, recipes, tickets, and upcoming return deadlines.",
     similes: ["SEARCH_PHOTO_GRAPH", "SEARCH_SAFARI_MEMORY", "LIST_SAVED_PLACES", "LIST_RETURN_DEADLINES"],
     validate: () => Promise.resolve(true),
     handler: async (_runtime, message, _state, options, callback) => {
@@ -294,11 +294,11 @@ export function memoryGraphActions(coordinator: AlphaMemoryGraphCoordinator): re
   return [memoryGraphAction, safariCopilotAction];
 }
 
-/** Provider injecting unified Safari active-tab, saved places, and upcoming return deadlines into Ask Alpha turns. */
+/** Provider injecting Safari active-tab, saved places, and upcoming return deadlines into Ask Alpha turns. */
 export function memoryGraphProvider(coordinator: AlphaMemoryGraphCoordinator): AgentProvider {
   return {
     name: "MEMORY_GRAPH_CONTEXT",
-    description: "Unified on-device Safari Co-Pilot and Photo Graph summary (active non-sensitive tab, saved places, and upcoming deadlines).",
+    description: "On-device Safari Co-Pilot and Photo Graph summary (active non-sensitive tab, saved places, and upcoming deadlines).",
     get: () => {
       const tab = coordinator.getActiveTab();
       const places = coordinator.savedPlaces().slice(0, 5);
@@ -325,7 +325,7 @@ export function memoryGraphProvider(coordinator: AlphaMemoryGraphCoordinator): A
   };
 }
 
-/** HTTP routes for syncing and querying unified Safari and Photo Graph memory on the resident agent; the page's host route list does not admit them. */
+/** HTTP routes for syncing and querying Safari and Photo Graph memory on the resident agent; the page's host route list does not admit them. */
 export function memoryGraphRoutes(coordinator: AlphaMemoryGraphCoordinator): readonly AgentRoute[] {
   return [
     {

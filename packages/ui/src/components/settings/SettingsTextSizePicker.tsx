@@ -41,7 +41,7 @@ export function SettingsTextSizePicker({ size, busy = false, onChoose, choiceRef
               aria-label={`${percent} percent`}
               aria-pressed={size === percent}
               ref={choiceRef?.(percent)}
-              data-alpha-thin-control={choiceRef ? "" : undefined}
+              data-alpha-suite-control={choiceRef ? "" : undefined}
               disabled={busy || !onChoose}
               className={cn(
                 focusRing,

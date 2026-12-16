@@ -349,7 +349,7 @@ finish (eliza may store a reply's settled text before it stores the
 reply). Any other aborted reply with the cause `stop` or `client_left`
 says only that it did not finish, never the text eliza stored, which was
 never shown: a dropped stream, a Stop from another device, or the owner's
-Stop before Alpha last started. v119 likewise drew its failure line in
+Stop before Alpha last started. The failure line is drawn in
 place of an aborted reply's text. One the runtime ended or a restart cut
 reads as before, its text with the notice.
 
@@ -604,7 +604,7 @@ pure def lawAWrittenToolCallIsNeverShown(line: Line): bool = line == ToolCallBlo
 
 The agent stores a system notice (no model provider, a runtime error) as
 its own text; the conversation recognizes that exact text and shows it as
-one line in Alpha's words instead, as v119 did: "No AI provider · Open
+one line in Alpha's words instead: "No AI provider · Open
 Settings" for no provider; "Agent error · Send again" for a runtime error
 that answered the owner's message, else "Agent degraded"; and both, "No AI
 provider · Open Settings" over "Agent degraded", for the two together.

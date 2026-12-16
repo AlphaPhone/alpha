@@ -61,11 +61,11 @@ function checkLauncherChannel(rootDir: string): DoctorCheck {
       typeof entry === "object" && entry !== null && (entry as Record<string, unknown>).name === "ALPHA_UPDATE_MANIFEST_URL",
   );
   const hostUrl = typeof hostField?.value === "string" ? hostField.value : undefined;
-  const keepsEarlier = spec.includes('"eliza-research/alpha"') && spec.includes('"eliza-research/alphaphone"');
+  const keepsAlternates = spec.includes('"eliza-research/alpha"') && spec.includes('"eliza-research/alphaphone"');
   const issues: string[] = [];
   if (repo !== "AlphaPhone/alpha") issues.push(`spec channelRepository is ${String(repo)}, expected AlphaPhone/alpha`);
   if (repoId !== 1396333361) issues.push(`spec channelRepositoryId is ${String(repoId)}, expected 1396333361`);
-  if (!keepsEarlier) issues.push("spec earlierRepositories must keep eliza-research/alpha and eliza-research/alphaphone");
+  if (!keepsAlternates) issues.push("spec alternateRepositories must keep eliza-research/alpha and eliza-research/alphaphone");
   if (coreUrl !== coreManifestUrl || coreUrl === expectedUrl) issues.push("Core must pin its own public manifest");
   if (expectedUrl === undefined || capUrl !== expectedUrl) issues.push(`capacitor.config.ts updateManifestUrl (${String(capUrl)}) differs from spec (${String(expectedUrl)})`);
   if (expectedUrl === undefined || hostUrl !== expectedUrl) issues.push(`android/host.json ALPHA_UPDATE_MANIFEST_URL (${String(hostUrl)}) differs from spec (${String(expectedUrl)})`);
@@ -98,12 +98,12 @@ function checkProducerScript(rootDir: string): DoctorCheck {
   const issues: string[] = [];
   if (!producer.includes("REPOSITORY_ID = 1396333361")) issues.push("missing REPOSITORY_ID = 1396333361");
   if (!producer.includes('"alphaphone/alpha"')) issues.push("does not admit alphaphone/alpha");
-  if (!producer.includes('"eliza-research/alpha"')) issues.push("does not retain eliza-research/alpha compatibility");
+  if (!producer.includes('"eliza-research/alpha"')) issues.push("does not retain eliza-research/alpha");
   if (producer.includes('["full_name"].lower() == REPOSITORY')) issues.push("still compares full_name strictly against single REPOSITORY string");
   if (issues.length > 0) {
     return { id: "producer-repo-id", status: "fail", summary: "app_update_producer.py repository check needs update", detail: issues.join("; ") };
   }
-  return { id: "producer-repo-id", status: "pass", summary: "app_update_producer.py binds repo ID 1396333361 and admits AlphaPhone/alpha + earlier names" };
+  return { id: "producer-repo-id", status: "pass", summary: "app_update_producer.py binds repo ID 1396333361 and admits AlphaPhone/alpha + alternate names" };
 }
 
 function checkReleaseSigner(rootDir: string): DoctorCheck {

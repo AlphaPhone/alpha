@@ -146,22 +146,22 @@ function unpaddedBase64url32(value: string): Buffer | undefined {
 }
 
 /**
- * Canonical 44-character standard base64 encoding for an earlier 43-character unpadded base64url
- * 32-byte sealing key, preserving the exact 32 bytes; returns undefined if already canonical or invalid.
+ * Standard 44-character base64 encoding for a 43-character unpadded base64url
+ * 32-byte sealing key, preserving the exact 32 bytes; returns undefined if already standard base64 or invalid.
  * @throws {never}
  */
-export function canonicalUnpaddedSealingKey(value: string): string | undefined {
+export function normalizeUnpaddedSealingKey(value: string): string | undefined {
   if (sealingKeyBytes(value) === 32) return undefined;
   const bytes = unpaddedBase64url32(value);
   return bytes === undefined ? undefined : bytes.toString("base64");
 }
 
 /**
- * Canonical 64-character lowercase hex encoding for an earlier 43-character unpadded base64url
- * 32-byte Google connect token key, preserving the exact 32 bytes; returns undefined if already canonical or invalid.
+ * Standard 64-character lowercase hex encoding for a 43-character unpadded base64url
+ * 32-byte Google connect token key, preserving the exact 32 bytes; returns undefined if already hex or invalid.
  * @throws {never}
  */
-export function canonicalUnpaddedHexKey(value: string): string | undefined {
+export function normalizeUnpaddedHexKey(value: string): string | undefined {
   if (isHexKey(value)) return undefined;
   const bytes = unpaddedBase64url32(value);
   return bytes === undefined ? undefined : bytes.toString("hex");

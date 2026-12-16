@@ -5,7 +5,7 @@ import { page } from "vitest/browser";
 import { defaults } from "../gen/app__home__tiles.effect.vibe";
 import { savedKey, written } from "../src/home/saved.vibe";
 import { button, closeAll, coverLifted, only, openOver } from "./alpha.tsx";
-import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
+import { saveDefaultHomeRecord } from "./fakes/launcher.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import "../src/main.css";
@@ -152,7 +152,7 @@ describe("Messaging E2E", () => {
     await expect.element(telegramSwitch).toHaveAttribute("aria-checked", "true");
 
     await closeAll();
-    saveEarlierDefaultHome();
+    saveDefaultHomeRecord();
     await openMessagingAlpha({ cleanDefaults: true });
     await expectFrontTiles();
   });
@@ -169,7 +169,7 @@ describe("Messaging E2E", () => {
     ];
     world.telegram.messages.set("user:2", [
       tgMsg(24, "user:2", "Looks super crisp now! Full width bubbles feel way better on mobile.", { date: nowSec - 30 }),
-      tgMsg(23, "user:2", "Just pushed the unified bottom bar and bubble geometry cleanup across Telegram and Slack.", { out: true, date: nowSec - 60 }),
+      tgMsg(23, "user:2", "Just pushed the shared bottom bar and bubble geometry cleanup across Telegram and Slack.", { out: true, date: nowSec - 60 }),
       tgMsg(22, "user:2", "Second consecutive incoming message in the same run.", { date: nowSec - 120 }),
       tgMsg(21, "user:2", "Hey, did the centered bubble gutter fix land yet?", { date: nowSec - 140 }),
       tgMsg(20, "user:2", "Catching up from yesterday's build notes.", { date: nowSec - 86_400 }),
@@ -257,8 +257,8 @@ describe("Messaging E2E", () => {
     const restingDock = document.querySelector<HTMLElement>('section[aria-label="Ask Alpha"][data-alpha-detent="bar"]');
     expect(restingDock).not.toBeNull();
     expect(getComputedStyle(restingDock!).visibility).toBe("hidden");
-    const unifiedBar = document.querySelector<HTMLElement>("[data-alpha-unified-composer]")!;
-    expect(unifiedBar.getBoundingClientRect().bottom).toBeGreaterThan(860);
+    const composerBar = document.querySelector<HTMLElement>("[data-alpha-composer]")!;
+    expect(composerBar.getBoundingClientRect().bottom).toBeGreaterThan(860);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 
     await page.getByRole("button", { name: "Ask Alpha" }).click();
@@ -303,7 +303,7 @@ describe("Messaging E2E", () => {
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
     await slackInput.fill("");
 
-    const slackComposer = document.querySelector<HTMLElement>("[data-alpha-unified-composer]")!;
+    const slackComposer = document.querySelector<HTMLElement>("[data-alpha-composer]")!;
     const slackAttach = page.getByRole("button", { name: "Attach media" });
     await expect.element(slackAttach).toBeVisible();
     expect(slackComposer.contains(slackAttach.element())).toBe(true);
@@ -319,7 +319,7 @@ describe("Messaging E2E", () => {
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
-  it("Telegram Stage 2 full-client sheets and pinned banner layout", async () => {
+  it("Telegram full-client sheets and pinned banner layout", async () => {
     await page.viewport(412, 915);
     const { world, nowSec, tgMsg, tgChat, photo } = makeBrowserTelegramFixtures(
       new Date(2026, 11, 3, 15, 0, 0).getTime(),
@@ -395,7 +395,7 @@ describe("Messaging E2E", () => {
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
-  it("Telegram Stage 3B rich entities, link previews, inline bot buttons, slash commands, Mini App launcher, and user:777000 withholding", async () => {
+  it("Telegram rich entities, link previews, inline bot buttons, slash commands, Mini App launcher, and user:777000 withholding", async () => {
     await page.viewport(412, 915);
     const { world, nowSec, tgMsg, tgChat, photo } = makeBrowserTelegramFixtures(
       new Date(2026, 11, 5, 16, 0, 0).getTime(),
@@ -423,13 +423,13 @@ describe("Messaging E2E", () => {
         entities: [
           { type: "bold", ...spanOf("Release notes") },
           { type: "spoiler", ...spanOf("secret") },
-          { type: "textUrl", ...spanOf("Alpha Docs"), url: "https://docs.alpha.test/stage3b" },
+          { type: "textUrl", ...spanOf("Alpha Docs"), url: "https://docs.alpha.test/rich-entities" },
           { type: "blockquote", ...spanOf("quoted summary."), collapsed: true },
         ],
         webPage: {
-          url: "https://docs.alpha.test/stage3b",
+          url: "https://docs.alpha.test/rich-entities",
           siteName: "Alpha Docs",
-          title: "Telegram Stage 3B",
+          title: "Telegram Rich Entities",
           description: "Entities, link cards, inline callbacks, and Mini Apps.",
           photo: { kind: "photo", id: "601", mime: "image/jpeg", size: 298, width: 16, height: 16 },
         },
@@ -456,7 +456,7 @@ describe("Messaging E2E", () => {
     await page.getByRole("button", { name: /^Telegram( \d+ unread)?$/ }).click();
     await page.getByRole("button", { name: /^Alpha Bot/ }).click();
 
-    await expect.element(page.getByText("Telegram Stage 3B")).toBeVisible();
+    await expect.element(page.getByText("Telegram Rich Entities")).toBeVisible();
     await expect.poll(() => document.querySelector<HTMLImageElement>("[data-telegram-webpage-card] img")?.naturalWidth).toBe(16);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
 

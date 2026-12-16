@@ -16,7 +16,7 @@ import java.util.concurrent.Executors;
 
 /**
  * Translucent intake activity receiving SystemUI ADD_SCREENSHOT_TO_CHAT and Android ACTION_SEND
- * image handoffs and staging them into the unified Ask Alpha composer attachment pipeline.
+ * image handoffs and staging them into the Ask Alpha composer attachment pipeline.
  */
 public final class AlphaScreenshotIntakeActivity extends Activity {
     private static final ExecutorService INTAKE_WORKER = Executors.newSingleThreadExecutor();

@@ -13,7 +13,7 @@ agent, numbers its generations and reads a refusal; and how eliza's cloud
 client reads the cloud's refusals.
 
 - [Feed](./feed.md): a live feed of the agent's events for one screen
-- [Adoption](./adoption.md): what the earlier Alpha kept, carried into the new stores
+- [Storage import](./adoption.md): stored device state imported into Alpha's stores
 
 ## Story: Reach the phone's native capabilities
 
@@ -639,7 +639,7 @@ pure def lawAnotherAccountWaitsForTheRetirement(shown: int, signedIn: int): bool
 
 ### The phone shows only agent notices whose links the installed build can open
 
-Both Classic and the split image admit a Slack conversation, thread or
+Both the launcher and the split image admit a Slack conversation, thread or
 draft, a Telegram chat or proposal, and the owner's chat with the agent
 (eliza's `/chat` link, with the conversation and message when named).
 The chat link is how a scheduled prompt's result and a check-in reach
@@ -720,22 +720,22 @@ pure def lawAHeldCopyIsNeverWrittenOver(kept: Kept): bool = not(setAside(kept, t
 pure def lawOnlyAnUnreadableValueIsSetAside(kept: Kept, placeHeld: bool): bool = setAside(kept, placeHeld) implies kept == KeptUnreadable
 ```
 
-### A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it
+### A state kept in a partial shape is read in the current shape, with what the owner kept in it
 
 A machine's state gains and loses fields while its version stays the same.
-A state an earlier build kept is read with each field it lacks at the value
-a fresh machine starts with, or at the value its record's own spec reads
-from the rest of the state, and without each field the state no longer
-has; nothing else in it changes, so the owner's choices in it are there
-after the restart. Only a value that is still not a state after that is set
-aside, as a value of a wrong kind always is.
+A persisted state written with a different field set is read with each field
+it lacks at the value a fresh machine starts with, or at the value its
+record's own spec reads from the rest of the state, and without each field
+the state no longer has; nothing else in it changes, so the owner's choices
+in it are there after the restart. Only a value that is still not a state
+after that is set aside, as a value of a wrong kind always is.
 
 ```quint
-type Written = InTodaysShape | InAnEarlierShape | NotAState
+type Written = InCurrentShape | InPartialShape | NotAState
 
 pure def keptAs(written: Written): Kept = if (written == NotAState) KeptUnreadable else KeptState
 
-pure def lawAnEarlierShapeIsNeverSetAside(placeHeld: bool): bool = not(setAside(keptAs(InAnEarlierShape), placeHeld))
+pure def lawAPartialShapeIsNeverSetAside(placeHeld: bool): bool = not(setAside(keptAs(InPartialShape), placeHeld))
 
 pure def lawAValueOfAWrongKindIsStillSetAside(placeHeld: bool): bool = setAside(keptAs(NotAState), placeHeld) iff not(placeHeld)
 ```

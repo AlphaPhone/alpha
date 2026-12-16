@@ -73,13 +73,13 @@ const elizaBuilds = readdirSync(new URL("node_modules/@elizaos/", import.meta.ur
   .map((name) => path.join(realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)), "dist", path.sep));
 const elizaSideEffects = (id: string) => (elizaBuilds.some((built) => id.startsWith(built)) ? false : undefined);
 
-/** Prune unreachable `areas.ts` mount entries during targeted overlay or single-app builds so thin APKs stay lean. */
+/** Prune unreachable `areas.ts` mount entries during targeted overlay or single-app builds so suite APKs stay lean. */
 function pruneSurfaceMounts(surface: AlphaSurface): Plugin {
   return {
     name: "alpha-prune-surface-mounts",
     apply: "build",
     transform(code, id) {
-      if (surface.mode === "monolith") return null;
+      if (surface.mode === "integrated") return null;
       const normalized = id.replace(/\\/g, "/");
       if (!normalized.endsWith("/src/areas.ts")) return null;
       const filteredLines = code.split("\n").filter((line) => {

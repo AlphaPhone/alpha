@@ -333,47 +333,47 @@ describe("Inbox story specifications", () => {
     expect(world.inbox.receiptReads.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('adopts earlier Alpha drafts onto the shelf and preserves send-status safety for unsettled records (spec/app/inbox/drafts.md, "Story: Keep the drafts the earlier Alpha kept")', async () => {
+  it('imports stored drafts onto the shelf and preserves send-status safety for unsettled records (spec/app/inbox/drafts.md, "Story: Keep imported drafts")', async () => {
     const world = { ...scene(), phone: true };
     const grantId = world.inbox.google!.connection;
     const owner = JSON.stringify(["production", fakeAccount.id, fakeAccount.organization_id]);
     const draftOwner = JSON.stringify(["production", fakeAccount.id, fakeAccount.organization_id, grantId]);
     const opKey = await Effect.runPromise(inboxOperationKey(owner, grantId));
 
-    world.platform.earlier.set(opKey, JSON.stringify({
+    world.platform.storedSlots.set(opKey, JSON.stringify({
       version: 1,
       owner,
       grantId,
-      requestId: "req-earlier-1",
+      requestId: "req-imported-1",
       proposal: {
         kind: "send",
         to: ["pat@example.test"],
-        subject: "Earlier draft",
+        subject: "Imported draft",
         bodyText: "Sent before update",
       },
       phase: "dispatching",
       receipt: { state: "outcome-unknown" },
-      source: { draftId: "legacy-draft-1" },
+      source: { draftId: "imported-draft-1" },
     }));
-    world.platform.earlier.set(`inbox-drafts:v1:${draftOwner}`, JSON.stringify({
+    world.platform.storedSlots.set(`inbox-drafts:v1:${draftOwner}`, JSON.stringify({
       version: 1,
-      id: "legacy-draft-1",
+      id: "imported-draft-1",
       owner: draftOwner,
       to: ["pat@example.test"],
-      subject: "Earlier draft",
+      subject: "Imported draft",
       body: "Sent before update",
       mode: "compose",
     }));
 
     const { runtime, wait } = await openInboxRuntime(world);
-    const adopted = await wait(Drafts.Machine, (s) => s.shelf.shelved.length === 1);
-    const draftId = adopted.shelf.shelved[0];
-    const keptLetter = Shelf.held(adopted.shelf, draftId);
+    const imported = await wait(Drafts.Machine, (s) => s.shelf.shelved.length === 1);
+    const draftId = imported.shelf.shelved[0];
+    const keptLetter = Shelf.held(imported.shelf, draftId);
     expect(Letter.mayHaveGone(keptLetter)).toBe(true);
-    expect(world.platform.earlier.has(`inbox-drafts:v1:${draftOwner}`)).toBe(false);
+    expect(world.platform.storedSlots.has(`inbox-drafts:v1:${draftOwner}`)).toBe(false);
 
     const words = runtime.runSync(Letters).words(draftId);
-    expect(words.subject).toBe("Earlier draft");
+    expect(words.subject).toBe("Imported draft");
     expect(words.to).toEqual(["pat@example.test"]);
   });
 

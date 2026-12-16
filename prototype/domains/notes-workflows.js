@@ -96,8 +96,8 @@ function initialNotesState() {
       {
         id: "tr-1",
         type: "text",
-        title: "Old Sprint Scratchpad",
-        body: "Superseded by v0.5 checklist.",
+        title: "Sprint Scratchpad",
+        body: "Replaced by Q4 checklist.",
         folder: "Work",
         deletedOn: "Deleted Dec 6",
         hasRecording: true,
@@ -105,7 +105,7 @@ function initialNotesState() {
       },
     ],
     previousNotes: [
-      { id: "prev-1", title: "Alpha Prototype v0.3 Architecture", body: "Archived before modular domain refactor.", date: "Nov 22, 2026" },
+      { id: "prev-1", title: "Alpha Architecture Notes", body: "Early architecture overview.", date: "Nov 22, 2026" },
       { id: "prev-2", title: "Tokyo Field Test Log", body: "GPS lock and offline maps validated in Shibuya.", date: "Nov 10, 2026" },
     ],
     openPrevId: null,
@@ -272,7 +272,7 @@ function initialWorkflowsState() {
       sources: [
         { id: "src-1", revision: 1, label: "Calendar + Mail + Reminders", kind: "Phone & Agent", expiresAt: "2027-01-08", revoked: false },
         { id: "src-2", revision: 1, label: "Slack + Inbox", kind: "Connected accounts", expiresAt: "2027-01-15", revoked: false },
-        { id: "src-3", revision: 1, label: "Old Telegram Feed", kind: "Messaging", expiresAt: "", revoked: true },
+        { id: "src-3", revision: 1, label: "Archived Telegram Feed", kind: "Messaging", expiresAt: "", revoked: true },
       ],
       results: [
         {

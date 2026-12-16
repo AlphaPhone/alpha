@@ -21,7 +21,7 @@ import type { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { type Incoming, handOver } from "../inbox/adding.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
-import { earlierCleared } from "../../gen/app__platform__adoption.effect.vibe"
+import { sourceCleared } from "../../gen/app__platform__adoption.effect.vibe"
 import { Documents, type Files, adopt, called, keptAt, previewUrl } from "../platform/index.vibe"
 import { type Job, type Shelf, answer, createShelf, filledStore, following, reacting, run, started, together, type SentBy } from "../runtime/index.vibe"
 import { Handles, type Spot } from "./handles.vibe"
@@ -131,19 +131,19 @@ module kept {
     }
   }
 
-  /** A document the earlier Alpha's Recent held access to. */
-  export interface Earlier {
+  /** A stored Recent document entry with retained access. */
+  export interface ImportedRecent {
     readonly selection: string
     readonly name: string
     readonly mimeType: string
     readonly at: number
   }
-  /** The documents the earlier Alpha's Recent kept with access, the oldest first, at most `most` of the newest. @throws {never} */
-  export function earlierOf(raw: string, most: number): Earlier[] {
+  /** Stored Recent documents with access, oldest first, at most `most` of the newest. @throws {never} */
+  export function importedRecentOf(raw: string, most: number): ImportedRecent[] {
     try {
       const found: unknown = JSON.parse(raw)
       if (!Array.isArray(found)) return []
-      const rows = found.flatMap((row): Earlier[] => typeof row?.selectionId === "string" && /^[A-Za-z0-9:._/-]{1,100}$/.test(row.selectionId) && row.kind === "selected"
+      const rows = found.flatMap((row): ImportedRecent[] => typeof row?.selectionId === "string" && /^[A-Za-z0-9:._/-]{1,100}$/.test(row.selectionId) && row.kind === "selected"
         && row.status === "ready" && typeof row.name === "string" && typeof row.mimeType === "string" && Number.isFinite(row.openedAt)
         ? [{ selection: row.selectionId, name: row.name, mimeType: row.mimeType, at: Number(row.openedAt) }] : [])
       const newest = rows.sort((a, b) => a.at - b.at).filter((row, at, all) => !all.slice(at + 1).some((later) => later.selection === row.selection))
@@ -153,8 +153,8 @@ module kept {
     }
   }
 
-  /** Every selection the earlier Alpha's Recent and open document name, held with access or not. @throws {never} */
-  export function earlierHeld(raw: string, open: string | undefined): string[] {
+  /** Every selection named by stored Recent and open document entries, held with access or not. @throws {never} */
+  export function importedRecentHeld(raw: string, open: string | undefined): string[] {
     const selection = /^[A-Za-z0-9:._/-]{1,100}$/
     try {
       const found: unknown = JSON.parse(raw)
@@ -165,7 +165,7 @@ module kept {
     }
   }
 }
-import { base64, earlierHeld, earlierOf, grantsOf, namesOf, pageImage, textFromBase64 } from kept
+import { base64, importedRecentHeld, importedRecentOf, grantsOf, namesOf, pageImage, textFromBase64 } from kept
 
 /**
  * The documents Recent holds access to, each by its grant's number, kept across restarts with what the owner calls
@@ -934,7 +934,7 @@ function carryRecent(fx: Recent.Effect): Job<Recent.Event, Files | Documents | O
 }
 
 // spec/app/files/preview.md, "A restart closes the viewer and reports an insert cut off as unknown, so no answer from before it is taken"
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 /** A viewer kept while it inserted into mail itself, or before it offered an item or renamed one: read without that mail, offering and renaming nothing. */
 function storedPreview(key: string, start = Shown.initial) {
   const { offered, renaming } = Shown.initial
@@ -976,35 +976,35 @@ const revisions = started(effect {
   })
 }, "the previewed file's revision")
 
-// spec/app/files/recent.md, "The earlier Alpha's Recent is carried over once, while this one is still empty: each document it held access to becomes a row of its own, the newest first; one it held without access, and the document it had open, are not carried"; spec/app/platform/adoption.md, "A value is moved by copying it only where the new place is still empty, and its earlier place is cleared only once the new place holds a value"
+// spec/app/files/recent.md, "Stored Recent selections are imported once, while Recent is still empty: each document with access becomes a row of its own, the newest first; one held without access, and any open document, are not carried"; spec/app/platform/adoption.md, "A value is moved by copying it only where the target place is still empty, and its source place is cleared only once the target place holds a value"
 const adopting = started(effect {
   const recent = try Recent.Machine
   const holder = try Opened
   const current = {
     effect read() {
       const s = try recent.get()
-      return s.rows.length === 0 && s.issued === 0 ? Option.none<ReadonlyArray<ReturnType<typeof earlierOf>[number]>>() : Option.some([])
+      return s.rows.length === 0 && s.issued === 0 ? Option.none<ReadonlyArray<ReturnType<typeof importedRecentOf>[number]>>() : Option.some([])
     },
-    effect write(rows: ReadonlyArray<ReturnType<typeof earlierOf>[number]>) {
+    effect write(rows: ReadonlyArray<ReturnType<typeof importedRecentOf>[number]>) {
       try recent.send({ type: "adopt", kept: rows.map((row) => row.selection) }, From.phone)
       for (const [at, row] of rows.entries()) try holder.give(at + 1, { selection: row.selection, key: at + 1, name: row.name, mimeType: row.mimeType, revision: row.at })
     },
     clear: () => Effect.void,
   }
-  const earlier = try keptAt("alpha.files.recent.v1")
+  const stored = try keptAt("alpha.files.recent.v1")
   const open = try keptAt("alpha.files.open.v1")
-  const raw = earlier.read() catch () => Option.none<string>()
+  const raw = stored.read() catch () => Option.none<string>()
   const wasOpen = open.read() catch () => Option.none<string>()
-  const adoption = try adopt(earlier, current, (value: string) => { const rows = earlierOf(value, Recent.limit); return rows.length === 0 ? Option.none() : Option.some(rows) })
-  if (Option.isSome(raw) && earlierCleared(adoption)) {
-    const kept = new Set(earlierOf(raw.value, Recent.limit).map((row) => row.selection))
+  const adoption = try adopt(stored, current, (value: string) => { const rows = importedRecentOf(value, Recent.limit); return rows.length === 0 ? Option.none() : Option.some(rows) })
+  if (Option.isSome(raw) && sourceCleared(adoption)) {
+    const kept = new Set(importedRecentOf(raw.value, Recent.limit).map((row) => row.selection))
     const docs = documents() catch () => undefined
-    for (const selection of earlierHeld(raw.value, Option.getOrUndefined(wasOpen))) {
+    for (const selection of importedRecentHeld(raw.value, Option.getOrUndefined(wasOpen))) {
       if (docs !== undefined && !kept.has(selection)) try ignore(tryPromise(() => docs.forget(selection as SelectionId)))
     }
   }
   try ignore(open.clear())
-}, "adopting")
+}, "importing recent files")
 
 /** The viewer and Recent, kept across restarts, over the documents the phone holds for Alpha. */
 export const preview = Layer.provideMerge(together(previewing, recenting, hiding, hidePicker, revisions, adopting), opened)

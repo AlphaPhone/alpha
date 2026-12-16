@@ -133,7 +133,7 @@ case "$1" in
             tar -czf - -C "$3" . | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha-release/suite-apks'
           fi
         fi
-        if [[ "$PIXEL_ROLE" == sign && "${PIXEL_LEGACY_OTA:-none}" != none ]]; then
+        if [[ "$PIXEL_ROLE" == sign && "${PIXEL_OTA:-none}" != none ]]; then
           test "$#" = 1
         else
           "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"
@@ -166,10 +166,10 @@ case "$1" in
         ;;
       sign)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == sign ]]
-        if [[ "${PIXEL_LEGACY_OTA:-none}" != none ]]; then
+        if [[ "${PIXEL_OTA:-none}" != none ]]; then
           [[ "$purpose" == release && "$PIXEL_SOURCE" == "$GITHUB_SHA" ]]
           action=historical
-          if [[ "$PIXEL_LEGACY_OTA" == field ]]; then action=field; fi
+          if [[ "$PIXEL_OTA" == field ]]; then action=field; fi
           command="$action $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $GITHUB_RUN_ATTEMPT"
         else
           [[ "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]

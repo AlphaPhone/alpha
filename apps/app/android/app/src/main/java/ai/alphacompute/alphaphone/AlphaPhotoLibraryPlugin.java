@@ -25,16 +25,15 @@ import java.util.concurrent.Executors;
 /**
  * Alpha's agent album facade (plugin name AlphaPhotoLibrary) over AlphaPhotos' catalog and review:
  * one epoch, one observer, one review at a time ({@link AlphaMediaReview}), no index of its own and
- * no URI-only destructive requests. Forked from the shared DeviceLibraryPlugin (elizaOS
- * plugin-native-media) so its changes go through Alpha's own review dialog, with the same checks in
- * the same order. Pages are bounded and carry no thumbnails unless asked; {@code inspect} chooses
+ * no URI-only destructive requests. Changes go through Alpha's own review dialog. Pages are bounded
+ * and carry no thumbnails unless asked; {@code inspect} chooses
  * preview pixels; {@code validate} rechecks up to 200 named rows under one fence. Changes are
  * favorite, unfavorite and trash, each through the native review; permanent deletion stays in the
  * system photos app. Capacitor queues permission calls by originating plugin, so this registration
  * declares the library aliases itself. AlphaPhotos must load first.
  */
 @CapacitorPlugin(name="AlphaPhotoLibrary",permissions={
- @Permission(alias="libraryLegacy",strings={"android.permission.READ_EXTERNAL_STORAGE"}),
+ @Permission(alias="libraryExternal",strings={"android.permission.READ_EXTERNAL_STORAGE"}),
  @Permission(alias="libraryImages",strings={"android.permission.READ_MEDIA_IMAGES"}),
  @Permission(alias="libraryVideos",strings={"android.permission.READ_MEDIA_VIDEO"}),
  @Permission(alias="librarySelected",strings={"android.permission.READ_MEDIA_VISUAL_USER_SELECTED"})

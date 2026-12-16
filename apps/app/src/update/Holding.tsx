@@ -30,7 +30,7 @@ export function UpdateHolding({ runtime }: UpdateHoldingProps) {
         aria-describedby={undefined}
         onEscapeKeyDown={kept}
         onInteractOutside={kept}
-        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the theme class keeps this panel white in both themes, as develop draws it
+        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the theme class keeps this panel white in both themes
         className="light inset-0 top-0 grid max-h-none max-w-none translate-y-0 content-center justify-items-center gap-4 rounded-none bg-background p-6 text-md text-foreground shadow-none motion-safe:animate-none"
       >
         <DialogTitle className="font-sans text-md font-normal">Updating Alpha…</DialogTitle>

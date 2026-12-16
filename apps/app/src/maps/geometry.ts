@@ -115,7 +115,7 @@ interface Settled {
   readonly zoom: number;
 }
 
-/** North America, as develop opens it, a little closer on the provider's raster tiles. */
+/** Default initial North America framing, slightly closer on raster tiles. */
 const firstOpenings = { raster: { at: { lat: 45, lng: -98 }, zoom: 2 }, vector: { at: { lat: 45, lng: -98 }, zoom: 2.4 } } as const;
 
 const mercatorLimit = 85.051129;

@@ -80,9 +80,9 @@ class InboxLogicTest {
     // spec/app/inbox/access.md, "Story: Do only what the grant allows"
     @Test
     fun onlyAnOwnerGoogleLinkCanReachMailEvenWithAReadCapability() = runTest {
-        val legacy = """{"connected":true,"connectionId":"mail","grantedCapabilities":["google.gmail.triage"]}"""
-        val owner = org.json.JSONObject(legacy).put("configured", true).put("side", "owner").put("provider", "google")
-        var roster = "[$legacy]"
+        val minimal = """{"connected":true,"connectionId":"mail","grantedCapabilities":["google.gmail.triage"]}"""
+        val owner = org.json.JSONObject(minimal).put("configured", true).put("side", "owner").put("provider", "google")
+        var roster = "[$minimal]"
         val search = mutableListOf<String?>()
         val probe = FakeCloudProbe { frame ->
             val body = when (frame.path) {
@@ -108,7 +108,7 @@ class InboxLogicTest {
             assertTrue(search.isEmpty())
             assertNull(store.uiState.value.activeAccount)
             assertTrue(store.uiState.value.messages.isEmpty())
-            assertNull(InboxJsonCodec.parseAccounts("[$refused,$legacy]"))
+            assertNull(InboxJsonCodec.parseAccounts("[$refused,$minimal]"))
             roster = """[${refused.put("connectionId", "other")},$owner]"""
             assertTrue(store.refreshAll())
             assertEquals(listOf("mail"), search)

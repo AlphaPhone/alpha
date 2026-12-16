@@ -1,4 +1,4 @@
-// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"
+// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram through my agent"
 import {
   AppHeader,
   AssistantMessageDraftCard,
@@ -53,7 +53,7 @@ import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search
 import { type ReactNode, type Ref, type RefCallback, type RefObject, memo, use, useCallback, useMemo, useRef, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { bindScreenControlVisit, bindScreenFill, screenControlVisit } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenMenu, useChatSheet } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenMenu, useChatSheet } from "../assistant/suite-web-screen.ts";
 import { sized } from "../files/entries.vibe";
 import { CopyToast, backButton, hasMessagingListVisit, messagingClockNow, openMessagingAlpha, useCopyToast, useMessagingListVisit } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
@@ -70,7 +70,7 @@ import {
   SavedMessagesBadge,
   type TelegramProfileTarget,
   cleanHandle,
-} from "./Stage2Sheets.tsx";
+} from "./ChatActionSheets.tsx";
 import {
   TELEGRAM_SERVICE_ACCOUNT,
   TelegramBotCommandMenu,
@@ -388,7 +388,7 @@ function AccountMenu({
 }: {
   owner: Person | undefined;
   avatarSrc: string | undefined;
-  options: ReturnType<typeof thinScreenMenu> | undefined;
+  options: ReturnType<typeof suiteScreenMenu> | undefined;
   onEditProfile: () => void;
   onNewChat: () => void;
   onSignOut: () => void;
@@ -477,7 +477,7 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
           <TabsTrigger
             key={tab.value}
             value={tab.value}
-            data-alpha-thin-control=""
+            data-alpha-suite-control=""
             onClick={(event) => {
               event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
               const current = desk.shown.get().list.state.selected;
@@ -648,7 +648,7 @@ function useTelegramChatsThinBindings({
   };
   const bindClearSearch = (button: HTMLButtonElement | null) => {
     if (!button) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const input = button.parentElement?.querySelector<HTMLInputElement>("input[type='search']");
       const pending = input && prepareSearch(input, "");
       if (!pending || !pending.panel.contains(button)) return undefined;
@@ -658,7 +658,7 @@ function useTelegramChatsThinBindings({
   };
   const bindLoadMore = (button: HTMLButtonElement | null) => {
     if (!button || !offersLoadMore) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const panel = button.closest("[data-alpha-telegram-list]");
       const list = panel?.querySelector("ul[data-alpha-telegram-list-read]");
       if (!panel || !list || list.getAttribute("data-alpha-telegram-list-read") !== readTicket) return undefined;
@@ -700,7 +700,7 @@ function useTelegramChatsThinBindings({
       && telegramListVisit(latest) === visit && latest.proposal === undefined && latest.conversation.state.chat === "";
   };
   const options = finderVisit !== undefined && searchRevision !== undefined && newChat === undefined
-    ? thinScreenMenu({
+    ? suiteScreenMenu({
       layer: "telegram-options",
       source: JSON.stringify([finderVisit, searchRevision]),
       current(button) {
@@ -711,12 +711,12 @@ function useTelegramChatsThinBindings({
     }) : undefined;
   const bindOpenNewChat = (button: HTMLButtonElement | null) => {
     if (!button || finderVisit === undefined) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const list = listFrameRef.current;
       if (!list || !list.contains(button) || !sameChats(list, finderVisit) || newChat !== undefined) return undefined;
       return (sheet) => sameChats(list, finderVisit) && sheet.hasAttribute("data-alpha-telegram-new-chat")
         && sheet.getAttribute("data-state") === "open" && sheet.querySelector<HTMLInputElement>("#telegram-person")?.value === ""
-        && sheet.querySelector("[data-alpha-thin-control='telegram-chat-filters']") !== null;
+        && sheet.querySelector("[data-alpha-suite-control='telegram-chat-filters']") !== null;
     }, finderVisit);
   };
   const currentFinder = (element: HTMLElement) => {
@@ -734,7 +734,7 @@ function useTelegramChatsThinBindings({
   });
   const bindCloseNewChat = (button: HTMLButtonElement | null) => {
     if (!button) return undefined;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const held = currentFinder(button);
       if (!held || held.sheet.querySelector<HTMLInputElement>("#telegram-person")?.value !== name) return undefined;
       return (anchor) => anchor === held.list && sameChats(held.list, held.visit) && !held.sheet.isConnected;
@@ -847,7 +847,7 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
           ) : null}
           <Button variant="ghost" size="icon" aria-label="New chat" onClick={openNewChat}
             ref={finderVisit !== undefined && newChat === undefined ? bindOpenNewChat : undefined}
-            data-alpha-thin-control={finderVisit !== undefined && newChat === undefined ? "telegram-new-chat" : undefined}>
+            data-alpha-suite-control={finderVisit !== undefined && newChat === undefined ? "telegram-new-chat" : undefined}>
             <SquarePen aria-hidden />
           </Button>
           <AccountMenu owner={owner} avatarSrc={ownerAvatarSrc} options={options} onEditProfile={openEditProfile} onNewChat={openNewChat} onSignOut={() => setLeaving(true)} />
@@ -855,7 +855,7 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
       )}
       className={launcherTop}
       data-alpha-telegram-list
-      data-alpha-thin-layer="telegram-chat-filters"
+      data-alpha-suite-layer="telegram-chat-filters"
       data-alpha-draft-revision={searchRevision}
     >
       <Proposal runtime={runtime} shown={shown} />
@@ -865,9 +865,9 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
         placeholder="Search"
         value={query}
         clearLabel="Clear search"
-        clearButtonProps={offersSearch && searching ? { ref: bindClearSearch, "data-alpha-thin-control": "telegram-chat-filters", "data-consequence": "none" } : undefined}
+        clearButtonProps={offersSearch && searching ? { ref: bindClearSearch, "data-alpha-suite-control": "telegram-chat-filters", "data-consequence": "none" } : undefined}
         className="-mx-1 [&_input]:h-10"
-        data-alpha-thin-control={offersSearch ? "" : undefined}
+        data-alpha-suite-control={offersSearch ? "" : undefined}
         data-screen-value-withheld=""
         onValueChange={changeSearch}
       />
@@ -920,7 +920,7 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
       {canLoadMore ? (
         <div className="flex justify-center pt-1">
           <Button variant="secondary" onClick={loadNextPage} ref={offersLoadMore ? bindLoadMore : undefined}
-            data-alpha-thin-control={offersLoadMore ? "telegram-chat-filters" : undefined}>Load more</Button>
+            data-alpha-suite-control={offersLoadMore ? "telegram-chat-filters" : undefined}>Load more</Button>
         </div>
       ) : null}
       <Sheet open={newChat !== undefined} onOpenChange={(open) => { if (open) openNewChat(); else setNewChat(undefined); }}>
@@ -929,10 +929,10 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
           title="New chat"
           closeLabel="Close new chat"
           data-alpha-telegram-new-chat=""
-          data-alpha-thin-layer={finderRevision === undefined ? undefined : "telegram-new-chat"}
+          data-alpha-suite-layer={finderRevision === undefined ? undefined : "telegram-new-chat"}
           data-alpha-draft-revision={finderRevision}
           closeButtonProps={finderRevision === undefined ? bindLauncherDraft && { ref: bindLauncherDraft }
-            : { ref: bindCloseNewChat, "data-alpha-thin-control": "telegram-chat-filters" }}
+            : { ref: bindCloseNewChat, "data-alpha-suite-control": "telegram-chat-filters" }}
           actions={(
             <Button
               variant="primary"
@@ -949,7 +949,7 @@ function Chats({ runtime, desk, shown, photos, onBack }: {
         >
           <Field id="telegram-person" label="Username or phone number">
             <Input id="telegram-person" aria-label="Username or phone number" placeholder="@username" value={name}
-              ref={finderRevision === undefined ? bindLauncherDraft : bindNewChatName} data-alpha-thin-control={finderRevision === undefined ? undefined : ""}
+              ref={finderRevision === undefined ? bindLauncherDraft : bindNewChatName} data-alpha-suite-control={finderRevision === undefined ? undefined : ""}
               data-screen-value-withheld="" onChange={(event) => typeNewChat(event.target.value)} />
           </Field>
         </SheetContent>
@@ -1101,8 +1101,8 @@ function DocumentSheet({ runtime, target, entry, onRetry, onClose, closeForAlpha
         aria-label="File"
         closeLabel="Close file"
         data-screen-withheld={saving ? "" : undefined}
-        data-alpha-thin-layer={close === undefined ? undefined : "telegram-file"}
-        closeButtonProps={close === undefined ? undefined : { ref: close, "data-alpha-thin-control": "telegram-composer" }}
+        data-alpha-suite-layer={close === undefined ? undefined : "telegram-file"}
+        closeButtonProps={close === undefined ? undefined : { ref: close, "data-alpha-suite-control": "telegram-composer" }}
         className="bottom-0"
         actions={ready === undefined ? undefined : <Button variant="primary" data-screen-withheld="" onClick={saveFile}>Save copy</Button>}
       >
@@ -1161,7 +1161,7 @@ function InChatSearchBar({
   const trimmed = query.trim();
   const hits = matches ?? [];
   return (
-    <div ref={thin?.panel} data-alpha-telegram-chat-search="" data-alpha-thin-layer={thin ? "telegram-chat-search" : undefined}
+    <div ref={thin?.panel} data-alpha-telegram-chat-search="" data-alpha-suite-layer={thin ? "telegram-chat-search" : undefined}
       data-alpha-draft-revision={thin?.revision} className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 flex-col gap-2 border-b border-border/60 bg-background px-3 py-2">
       <div className="flex items-center gap-1.5">
         <div className="min-w-0 flex-1">
@@ -1170,15 +1170,15 @@ function InChatSearchBar({
             aria-label="Search in chat"
             placeholder="Search in chat"
             clearLabel="Clear chat search"
-            clearButtonProps={thin ? { ref: thin.clear, "data-alpha-thin-control": "telegram-chat-search", "data-consequence": "none" } : undefined}
+            clearButtonProps={thin ? { ref: thin.clear, "data-alpha-suite-control": "telegram-chat-search", "data-consequence": "none" } : undefined}
             value={query}
             onValueChange={onQueryChange}
-            data-alpha-thin-control={thin ? "" : undefined}
+            data-alpha-suite-control={thin ? "" : undefined}
             data-screen-value-withheld={thin ? "" : undefined}
           />
         </div>
         <Button ref={thin?.close} variant="ghost" size="icon" aria-label="Close chat search"
-          data-alpha-thin-control={thin?.chatLayer} onClick={onClose}>
+          data-alpha-suite-control={thin?.chatLayer} onClick={onClose}>
           <X aria-hidden />
         </Button>
       </div>
@@ -1468,10 +1468,10 @@ function ChatOptionsMenu({
     <Menu>
       <MenuTrigger asChild>
         <Button ref={thin?.trigger} variant="ghost" size="icon" aria-label="Chat options"
-          data-alpha-thin-control={thin ? "telegram-chat-options" : undefined}><Ellipsis aria-hidden /></Button>
+          data-alpha-suite-control={thin ? "telegram-chat-options" : undefined}><Ellipsis aria-hidden /></Button>
       </MenuTrigger>
-      <MenuContent ref={thin?.menu} sideOffset={8} data-alpha-thin-layer={thin ? "telegram-chat-options" : undefined}>
-        <MenuItem ref={thin?.search} data-alpha-thin-control={thin ? "telegram-chat-search" : undefined} onSelect={onOpenSearch}>
+      <MenuContent ref={thin?.menu} sideOffset={8} data-alpha-suite-layer={thin ? "telegram-chat-options" : undefined}>
+        <MenuItem ref={thin?.search} data-alpha-suite-control={thin ? "telegram-chat-search" : undefined} onSelect={onOpenSearch}>
           <Search aria-hidden />
           <span>Search in chat</span>
         </MenuItem>
@@ -1633,7 +1633,7 @@ function ChatFooter({
         </div>
       ) : null}
       <ChatComposer
-        unified
+        floatingDock
         thinDraft={thinDraft}
         thinAttach={thinAttach}
         onSwapTarget={onOpenAlpha}
@@ -1808,7 +1808,7 @@ function ChatOverlays({
   );
 }
 
-function useChatStage2Actions({
+function useChatPrimaryActions({
   runtime,
   desk,
   session,
@@ -1887,7 +1887,7 @@ function useChatStage2Actions({
   return { pinBusy, pinNotice, openPeerDm, handlePinMessage, handleForwardTo, handleSendMedia };
 }
 
-function useChatStage3Actions({
+function useChatExtendedActions({
   runtime,
   desk,
   session,
@@ -2096,7 +2096,7 @@ function useChatProfileActions({
 function bindTelegramBack(desk: Desk, state: TelegramShown["conversation"]["state"], close: { readonly type: "closeChat" }, thinList?: string) {
   return (button: HTMLButtonElement | null) => {
     if (button === null || thinList === undefined) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const source = button.closest("[data-alpha-telegram-conversation]");
       const parent = source?.closest("[data-alpha-view='Telegram']");
       const current = desk.shown.get();
@@ -2105,7 +2105,7 @@ function bindTelegramBack(desk: Desk, state: TelegramShown["conversation"]["stat
         || conversation.chat !== state.chat || conversation.read.ticket !== state.read.ticket || conversation.read.status !== "Loaded"
         || current.openedFrom?.chat !== state.chat || current.proposal !== undefined || current.chatSearching
         || conversation.replyTo !== 0 || conversation.op.outcome === "Sent" || conversation.deleteReview.showing
-        || source.querySelector<HTMLTextAreaElement>("textarea[data-alpha-thin-control]")?.value !== "") return undefined;
+        || source.querySelector<HTMLTextAreaElement>("textarea[data-alpha-suite-control]")?.value !== "") return undefined;
       return (anchor) => {
         const restored = desk.shown.get();
         const list = anchor.closest("[data-alpha-telegram-list]");
@@ -2149,8 +2149,8 @@ function useTelegramChatThinBindings({
     ? telegramChatVisit(shown) : undefined;
   const bindProfileClose = (button: HTMLButtonElement | null) => {
     if (!button || profileVisit === undefined || profile === undefined) return undefined;
-    return thinScreenDestination(button, () => {
-      const sheet = button.closest("[data-alpha-thin-layer='telegram-profile'][data-state='open']");
+    return suiteScreenDestination(button, () => {
+      const sheet = button.closest("[data-alpha-suite-layer='telegram-profile'][data-state='open']");
       const chat = chatRef.current;
       const timeline = chat?.querySelector("[data-alpha-chat-scroller]");
       const composer = chat?.querySelector<HTMLTextAreaElement>("textarea");
@@ -2175,8 +2175,8 @@ function useTelegramChatThinBindings({
         id === file.messageId && media?.id === file.media.id && media.kind === file.media.kind
         && media.name === file.media.name && media.mime === file.media.mime && media.size === file.media.size);
     };
-    return thinScreenDestination(button, () => {
-      const sheet = button.closest("[data-alpha-thin-layer='telegram-file'][data-state='open']");
+    return suiteScreenDestination(button, () => {
+      const sheet = button.closest("[data-alpha-suite-layer='telegram-file'][data-state='open']");
       const chat = chatRef.current;
       const timeline = chat?.querySelector("[data-alpha-chat-scroller]");
       const row = timeline?.querySelector(`[data-message-id="${file.messageId}"]`);
@@ -2190,7 +2190,7 @@ function useTelegramChatThinBindings({
   const searchCurrent = () => searchVisit !== undefined && telegramChatVisit(desk.shown.get()) === searchVisit;
   const bindSearchStage = (control: HTMLElement | null, from: ChatSearchStage, to: ChatSearchStage) => {
     if (control === null || searchVisit === undefined) return undefined;
-    return thinScreenDestination(control, () => {
+    return suiteScreenDestination(control, () => {
       const chat = chatRef.current;
       const timeline = chat?.querySelector("[data-alpha-chat-scroller]");
       const source = searchStage(from);
@@ -2198,10 +2198,10 @@ function useTelegramChatThinBindings({
       return (anchor) => {
         if (chatRef.current !== chat || !chat.contains(timeline) || anchor !== searchStage(to) || !searchCurrent()
           || (from !== "chat" && source.isConnected && source.dataset.state !== "closed")) return false;
-        if (to === "menu") return anchor.getAttribute("data-state") === "open" && anchor.querySelector("[data-alpha-thin-control='telegram-chat-search']") !== null;
-        if (to === "search") return chat.contains(anchor) && anchor.querySelector("input[data-alpha-thin-control]") !== null;
+        if (to === "menu") return anchor.getAttribute("data-state") === "open" && anchor.querySelector("[data-alpha-suite-control='telegram-chat-search']") !== null;
+        if (to === "search") return chat.contains(anchor) && anchor.querySelector("input[data-alpha-suite-control]") !== null;
         const latest = desk.shown.get();
-        return !latest.chatSearching && latest.chatFound === undefined && anchor.querySelector("[data-alpha-thin-control='telegram-chat-options']") !== null;
+        return !latest.chatSearching && latest.chatFound === undefined && anchor.querySelector("[data-alpha-suite-control='telegram-chat-options']") !== null;
       };
     }, JSON.stringify([searchVisit, from, to]));
   };
@@ -2216,7 +2216,7 @@ function useTelegramChatThinBindings({
   const bindClearChatQuery = (button: HTMLButtonElement | null) => {
     if (!button || !chatSearch || chatSearch.query === "" || searchVisit === undefined) return undefined;
     const revision = String(chatSearch.revision);
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const chat = chatRef.current;
       const panel = searchRef.current;
       const timeline = chat?.querySelector("[data-alpha-chat-scroller]");
@@ -2267,14 +2267,14 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
   const { profile, canMessageProfile, closeProfile, openChatProfile, openSenderProfile } = useChatProfileActions({
     runtime, shown, photos, chatId: state.chat, kind: state.kind, title, handle, avatarSrc, saved, muted, selfUserId, ownerPeer,
   });
-  const { pinBusy, pinNotice, openPeerDm, handlePinMessage, handleForwardTo, handleSendMedia } = useChatStage2Actions({
+  const { pinBusy, pinNotice, openPeerDm, handlePinMessage, handleForwardTo, handleSendMedia } = useChatPrimaryActions({
     runtime, desk, session, chatId: state.chat, replyTo: state.replyTo, selfUserId, forwarding, notify,
   });
   const searchTagInChat = useCallback((tag: string) => {
     setChatSearch((search) => ({ query: tag, revision: (search?.revision ?? 0) + 1 }));
     run(runtime, (d) => d.searchChat(state.chat, tag));
   }, [runtime, state.chat]);
-  const stage3 = useChatStage3Actions({
+  const extended = useChatExtendedActions({
     runtime, desk, session, chatId: state.chat, title, handle, messages, notify, openPeerDm, onSetDraft: setDraft, onSearchTag: searchTagInChat,
   });
   const startEdit = useCallback((id: number) => {
@@ -2346,7 +2346,7 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
     <div
       ref={chatRef}
       data-alpha-telegram-conversation
-      data-alpha-thin-layer={thinDraft ? chatLayer : !searchingInChat && searchVisit !== undefined ? chatLayer : undefined}
+      data-alpha-suite-layer={thinDraft ? chatLayer : !searchingInChat && searchVisit !== undefined ? chatLayer : undefined}
       className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
       <span role="status" aria-live="polite" className="sr-only">{announcement}</span>
@@ -2433,8 +2433,8 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
             title={title}
             highlightedId={highlightedId}
             pinnedId={pinnedId}
-            pendingBotActionKey={stage3.pendingBotActionKey}
-            entityHandlers={stage3.entityHandlers}
+            pendingBotActionKey={extended.pendingBotActionKey}
+            entityHandlers={extended.entityHandlers}
             onCopy={copyMessage}
             onForward={setForwarding}
             onPin={handlePinMessage}
@@ -2443,9 +2443,9 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
             onOpenPhoto={openPhoto}
             onOpenDocument={openDocument}
             onOpenSender={openSenderProfile}
-            onBotCallback={stage3.handleBotCallback}
-            onBotWebApp={stage3.handleBotWebApp}
-            onSwitchInline={stage3.handleSwitchInline}
+            onBotCallback={extended.handleBotCallback}
+            onBotWebApp={extended.handleBotWebApp}
+            onSwitchInline={extended.handleSwitchInline}
           />
           <div data-alpha-scroll-sentinel="" aria-hidden className="h-0 w-0 shrink-0" />
         </div>
@@ -2453,20 +2453,20 @@ function Chat({ runtime, desk, shown, photos, media, thinList, standalone }: {
       </div>
       <ChatFooter runtime={runtime} desk={desk} state={state} title={title} avatarSrc={avatarSrc} composable={composable}
         muted={muted} muting={muting} draft={draft} editing={editing} replying={replying} thinDraft={thinDraft}
-        botCommands={state.chat === TELEGRAM_SERVICE_ACCOUNT ? [] : shown.botCommands} replyKeyboard={stage3.activeReplyKeyboard}
-        replyPlaceholder={stage3.replyPlaceholder} commandsOpen={stage3.commandsOpen} onCommandsOpenChange={stage3.setCommandsOpen}
-        onSendQuickText={stage3.sendQuickText} onDismissReplyKeyboard={stage3.dismissReplyKeyboard} onDraftChange={setDraft}
+        botCommands={state.chat === TELEGRAM_SERVICE_ACCOUNT ? [] : shown.botCommands} replyKeyboard={extended.activeReplyKeyboard}
+        replyPlaceholder={extended.replyPlaceholder} commandsOpen={extended.commandsOpen} onCommandsOpenChange={extended.setCommandsOpen}
+        onSendQuickText={extended.sendQuickText} onDismissReplyKeyboard={extended.dismissReplyKeyboard} onDraftChange={setDraft}
         onClearEdit={() => setEditing(undefined)} onOpenAlpha={openAlpha} onOpenAttach={attachments.onOpen}
         thinAttach={attachments.trigger} />
       <ChatOverlays runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} title={title} selfUserId={selfUserId}
         ownerPeer={ownerPeer} muted={muted} muting={muting} profile={profile} canMessageProfile={canMessageProfile} forwarding={forwarding}
         attaching={attachments.open} thinClose={attachments.close} replying={replying} toast={toast} photoPreview={photoPreview} openedDocument={openedDocument}
-        webAppLaunch={stage3.webAppLaunch} callbackAlert={stage3.callbackAlert}
+        webAppLaunch={extended.webAppLaunch} callbackAlert={extended.callbackAlert}
         closeDocumentForAlpha={fileVisit === undefined ? undefined : bindFileClose} onCloseProfile={closeProfile}
         closeProfileForAlpha={profileVisit === undefined ? undefined : bindProfileClose} onOpenPeerDm={openPeerDm}
         onCopyHandle={copyHandle} onCopyUrl={copyUrl} onForward={handleForwardTo} onCloseForward={() => setForwarding(undefined)}
         onSendMedia={handleSendMedia} onCloseAttach={attachments.onClose} onClosePhotoPreview={() => setPhotoPreview(undefined)}
-        onCloseDocument={() => setOpenedDocument(undefined)} onCloseWebApp={stage3.closeWebApp} onCloseCallbackAlert={stage3.closeCallbackAlert} />
+        onCloseDocument={() => setOpenedDocument(undefined)} onCloseWebApp={extended.closeWebApp} onCloseCallbackAlert={extended.closeCallbackAlert} />
     </div>
   );
 }

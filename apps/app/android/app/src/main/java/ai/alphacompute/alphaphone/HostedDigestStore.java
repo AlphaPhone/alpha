@@ -8,14 +8,14 @@ import java.util.UUID;
 import org.json.JSONObject;
 
 final class HostedDigestStore {
- private static final String LEGACY = "hosted-digests:v1:";
+ private static final String INDEX_PREFIX = "hosted-digests:v1:";
  private static final String CURRENT = "hosted-digests:v2:";
  private static final String ACTIVATION = CURRENT + "activation";
  private static final String PRESENTATION = CURRENT + "presentation";
  private static final Set<String> NOTICE_KEYS = Set.of(
   "hosted-notices:v1", "hosted-notices:pending:v1", "hosted-notices:owner:v1"
  );
- private static final int LEGACY_BYTES = 256 * 1024;
+ private static final int DEFAULT_BYTES = 256 * 1024;
  private static final int PREPARED_BYTES = 4 * 1024 * 1024;
  private final JsonCredentialSlots slots;
 
@@ -25,7 +25,7 @@ final class HostedDigestStore {
   slots = new JsonCredentialSlots(
    new File(context.getNoBackupFilesDir(), "connection-credentials"),
    "alpha.connection.aes.v1",
-   slot -> slot.startsWith(CURRENT) && slot.endsWith(":prepared") ? PREPARED_BYTES : LEGACY_BYTES
+   slot -> slot.startsWith(CURRENT) && slot.endsWith(":prepared") ? PREPARED_BYTES : DEFAULT_BYTES
   );
  }
 
@@ -38,15 +38,15 @@ final class HostedDigestStore {
 
   private Bound(String digest) { this.digest = digest; }
 
-  String readIndex() throws HostedStorageFault { return read(LEGACY + digest); }
-  void writeIndex(String contents) throws HostedStorageFault { write(LEGACY + digest, contents); }
+  String readIndex() throws HostedStorageFault { return read(INDEX_PREFIX + digest); }
+  void writeIndex(String contents) throws HostedStorageFault { write(INDEX_PREFIX + digest, contents); }
   String readPrepared() throws HostedStorageFault { return read(CURRENT + digest + ":prepared"); }
   void writePrepared(String contents) throws HostedStorageFault { write(CURRENT + digest + ":prepared", contents); }
   String readRow(String run) throws HostedStorageFault { return read(rowKey(run)); }
   void writeRow(String run, String contents) throws HostedStorageFault { write(rowKey(run), contents); }
   void removeRow(String run) throws HostedStorageFault { write(rowKey(run), null); }
 
-  private String rowKey(String run) { return LEGACY + digest + ":" + HostedInbox.id(run); }
+  private String rowKey(String run) { return INDEX_PREFIX + digest + ":" + HostedInbox.id(run); }
   private String preference() { return CURRENT + digest + ":enabled"; }
  }
 

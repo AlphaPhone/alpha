@@ -1619,44 +1619,44 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     }
   }
 
-  async function earlierDraftSlot() {
+  async function importedDraftSlot() {
     const world = scene();
     world.phone = true;
     const identity = await Effect.runPromise(workflowSha(["https://device.alpha.invalid", world.notes.ownerIdentity, world.notes.owner]));
     const slot = `workflow-draft:v1:${identity}`;
-    const earlierSpec = await Effect.runPromise(validatePhoneWorkflowSpec({
+    const importedSpec = await Effect.runPromise(validatePhoneWorkflowSpec({
       version: 1,
       name: "Morning note",
       description: "",
       trigger: { kind: "manual" },
       steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }],
     }));
-    return { world, identity, slot, earlierSpec };
+    return { world, identity, slot, importedSpec };
   }
 
-  async function openEarlierDraft(world: Scene, name: string) {
+  async function openImportedDraft(world: Scene, name: string) {
     const first = await onList(world);
     await openStepsBuilder(first.alpha, first.area);
     await until(first.alpha, first.area, Builder, (state) => state.offer.status === "Loaded" && state.name === name.length && state.steps.length === 1);
     return first;
   }
 
-  // spec/app/workflows/builder.md, "Story: Keep the workflow draft I was writing before this version"
-  // spec/app/workflows/builder.md, "The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
-  it("keeps an imported draft retired after saving it when cleanup of its old slot failed", async () => {
-    // spec/app/workflows/builder.md, "The previous version's draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
-    const { world, identity, slot } = await earlierDraftSlot();
+  // spec/app/workflows/builder.md, "Story: Keep an imported workflow draft"
+  // spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
+  it("keeps an imported draft retired after saving it when cleanup of its source slot failed", async () => {
+    // spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back"
+    const { world, identity, slot } = await importedDraftSlot();
     const spec = {
       version: 1, name: "Early plan", description: "",
       trigger: { kind: "time", localTime: "07:15", timeZone: "America/New_York", days: [1, 5] },
       steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Check the plants" }],
     };
-    const prior = JSON.stringify({ format: 1, identity, spec });
-    world.platform.earlier.set(slot, prior);
+    const stored = JSON.stringify({ format: 1, identity, spec });
+    world.platform.storedSlots.set(slot, stored);
     const { alpha, area } = await onList(world);
     const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
     const store = area.runSync(KeyValueStore.KeyValueStore);
-    const cleanup = vi.spyOn(world.platform.earlier, "delete").mockReturnValueOnce(false);
+    const cleanup = vi.spyOn(world.platform.storedSlots, "delete").mockReturnValueOnce(false);
     try {
       await openStepsBuilder(alpha, area);
       await until(alpha, area, Builder, (state) => state.offer.status === "Loaded" && state.steps.length === 1);
@@ -1664,78 +1664,78 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     } finally {
       cleanup.mockRestore();
     }
-    expect(world.platform.earlier.get(slot)).toBe(prior);
+    expect(world.platform.storedSlots.get(slot)).toBe(stored);
     await press("Review workflow");
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Monday, Friday at 07:15 in America/New_York");
     await pressOnTop("Save workflow");
     await until(alpha, area, Builder, (state) => state.saved === 1 && !state.open);
     expect(await area.runPromise(store.get(key))).toBeUndefined();
-    expect(await area.runPromise(store.get(key + "/adopted"))).toBe(await Effect.runPromise(workflowSha(prior)));
+    expect(await area.runPromise(store.get(key + "/adopted"))).toBe(await Effect.runPromise(workflowSha(stored)));
     await press(/^Steps/);
     await until(alpha, area, Builder, (state) => state.open && state.offer.status === "Loaded");
     expect((await area.runPromise(DraftWords)).snapshot()).toMatchObject({ name: "", steps: [] });
     expect(await area.runPromise(store.get(key))).toBeUndefined();
-    expect(world.platform.earlier.has(slot)).toBe(false);
+    expect(world.platform.storedSlots.has(slot)).toBe(false);
     expect(world.workflows.saves.size).toBe(1);
   });
 
-  // spec/app/workflows/builder.md, "Story: Keep the workflow draft I was writing before this version"
-  it.each(["read", "receipt", "draft", "older draft only", "adoption receipt"])("resumes a submitted workflow after an interrupted migration (%s)", async (interrupted) => {
-    const { world, identity, slot } = await earlierDraftSlot();
+  // spec/app/workflows/builder.md, "Story: Keep an imported workflow draft"
+  it.each(["read", "receipt", "draft", "stored draft only", "import receipt"])("resumes a submitted workflow after an interrupted import (%s)", async (interrupted) => {
+    const { world, identity, slot } = await importedDraftSlot();
     const spec = await Effect.runPromise(validatePhoneWorkflowSpec({
-      version: 1, name: "Earlier submission", description: "", trigger: { kind: "manual" },
+      version: 1, name: "Imported submission", description: "", trigger: { kind: "manual" },
       steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }],
     }));
     const pending = { mutationId: "696fe827-5223-4752-8e84-b3d9939e6249", specDigest: await Effect.runPromise(workflowSha(spec)), compilerRevision: "fake-compiler-1" };
-    const earlier = JSON.stringify({ format: 1, identity, spec, pending });
-    world.platform.earlier.set(slot, earlier);
+    const stored = JSON.stringify({ format: 1, identity, spec, pending });
+    world.platform.storedSlots.set(slot, stored);
     const { alpha, area } = await onList(world);
     const key = `alpha/workflows/draft/${encodeURIComponent(await area.runPromise(ownerAt()))}`;
     const submit = key + "/submit";
     const store = area.runSync(KeyValueStore.KeyValueStore);
-    const prior = interrupted === "older draft only" ? JSON.stringify(spec) : undefined;
-    if (prior !== undefined) await area.runPromise(store.set(key, prior));
+    const existing = interrupted === "stored draft only" ? JSON.stringify(spec) : undefined;
+    if (existing !== undefined) await area.runPromise(store.set(key, existing));
     const { get, set } = store;
     const fail = (method: string, slotKey: string) => Effect.fail(new KeyValueStore.KeyValueStoreError({ method, key: slotKey, message: "Interrupted" }));
     const read = vi.spyOn(store, "get").mockImplementation((slotKey) => interrupted === "read" && slotKey === key ? fail("get", key) : get(slotKey));
     const write = vi.spyOn(store, "set").mockImplementation((slotKey, value) =>
-      slotKey === (interrupted === "adoption receipt" ? key + "/adopted" : interrupted === "draft" ? key : submit)
+      slotKey === (interrupted === "import receipt" ? key + "/adopted" : interrupted === "draft" ? key : submit)
         ? fail("set", slotKey) : set(slotKey, value));
     await expectUnavailableSteps(alpha, area, read, write);
-    expect(await area.runPromise(store.get(key))).toBe(interrupted === "adoption receipt" ? JSON.stringify(spec) : prior);
-    expect(world.platform.earlier.get(slot)).toBe(earlier);
-    if (interrupted === "draft" || interrupted === "adoption receipt") expect(await area.runPromise(store.get(submit))).toContain(pending.mutationId);
+    expect(await area.runPromise(store.get(key))).toBe(interrupted === "import receipt" ? JSON.stringify(spec) : existing);
+    expect(world.platform.storedSlots.get(slot)).toBe(stored);
+    if (interrupted === "draft" || interrupted === "import receipt") expect(await area.runPromise(store.get(submit))).toContain(pending.mutationId);
     else expect(await area.runPromise(store.get(submit))).toBeUndefined();
 
     await reopenSteps(alpha, area);
     await until(alpha, area, Builder, (state) => state.offer.status === "Loaded" && state.steps.length === 1);
     expect(await area.runPromise(store.get(key))).toBe(JSON.stringify(spec));
     expect(await area.runPromise(store.get(submit))).toContain(pending.mutationId);
-    expect(world.platform.earlier.has(slot)).toBe(false);
+    expect(world.platform.storedSlots.has(slot)).toBe(false);
     expect(world.workflows.saves.size).toBe(0);
   });
 
-  it('Leaves an earlier workflow outside the builder name limit in its own slot (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
-    const { world, identity, slot, earlierSpec } = await earlierDraftSlot();
+  it('Leaves an imported workflow outside the builder name limit in its own slot (spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
+    const { world, identity, slot, importedSpec } = await importedDraftSlot();
 
-    const original = JSON.stringify({ format: 1, identity, spec: { ...earlierSpec, name: "x".repeat(81) } });
-    world.platform.earlier.set(slot, original);
+    const original = JSON.stringify({ format: 1, identity, spec: { ...importedSpec, name: "x".repeat(81) } });
+    world.platform.storedSlots.set(slot, original);
     const { alpha, area } = await onList(world);
     await openStepsBuilder(alpha, area);
     await until(alpha, area, Builder, (state) => state.offer.status === "Loaded");
-    expect(world.platform.earlier.get(slot)).toBe(original);
+    expect(world.platform.storedSlots.get(slot)).toBe(original);
     const state = await area.runPromise(Effect.flatMap(Builder, (machine) => machine.get()));
     expect(state.name).toBe(0);
     expect(state.steps).toHaveLength(0);
   });
 
-  it('Checks a previously submitted draft before allowing another save (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
-    const { world, identity, slot, earlierSpec } = await earlierDraftSlot();
+  it('Checks a submitted imported draft before allowing another save (spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
+    const { world, identity, slot, importedSpec } = await importedDraftSlot();
 
-    const pending = { mutationId: "c1b49bcd-260f-4220-b516-38dbead28199", specDigest: await Effect.runPromise(workflowSha(earlierSpec)), compilerRevision: "fake-compiler-1" };
-    world.platform.earlier.set(slot, JSON.stringify({ format: 1, identity, spec: earlierSpec, pending }));
-    const { alpha, area } = await openEarlierDraft(world, earlierSpec.name);
-    expect(world.platform.earlier.has(slot)).toBe(false);
+    const pending = { mutationId: "c1b49bcd-260f-4220-b516-38dbead28199", specDigest: await Effect.runPromise(workflowSha(importedSpec)), compilerRevision: "fake-compiler-1" };
+    world.platform.storedSlots.set(slot, JSON.stringify({ format: 1, identity, spec: importedSpec, pending }));
+    const { alpha, area } = await openImportedDraft(world, importedSpec.name);
+    expect(world.platform.storedSlots.has(slot)).toBe(false);
     const state = await area.runPromise(Builder.use((machine) => machine.get()));
     expect(state.save.attempt.outcome).toBe("Sent");
     expect(state.save.live).toBe(false);
@@ -1750,7 +1750,7 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
 
   // spec/app/workflows/builder.md, "Each save is applied at most once: a draft is cleared once per save the agent applied"; spec/app/workflows/builder.md, "A save with no answer stays kept, and is settled by the agent's record of it, or let go once checked"
   it.each(["confirmed", "resend", "different content"])("keeps a later draft when the original submission lacked a revision (%s)", async (answer) => {
-    const { world, earlierSpec: spec } = await earlierDraftSlot();
+    const { world, importedSpec: spec } = await importedDraftSlot();
     const expected = { mutationId: "696fe827-5223-4752-8e84-b3d9939e6249", specDigest: await Effect.runPromise(workflowSha(spec)), compilerRevision: "fake-compiler-1" };
     if (answer === "confirmed") world.workflows.saves.set(expected.mutationId, {
       ...expected, workflowId: "saved-1", operation: "create", previousVersionId: null, versionId: "saved-1-v1", appliedAt: "2026-11-24T09:00:00.000Z",
@@ -1782,21 +1782,21 @@ const openStepsBuilder = async (alpha: Alpha, area: ReturnType<typeof workflows.
     expect(await area.runPromise(store.get(key))).toBe(replacement);
   });
 
-  it('Adopts an earlier Alpha workflow draft once, clears its slot after readback, and never overwrites a kept draft (spec/app/workflows/builder.md, "The previous version\'s draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
-    const { world, identity, slot, earlierSpec } = await earlierDraftSlot();
-    world.platform.earlier.set(slot, JSON.stringify({ format: 1, identity, spec: earlierSpec }));
+  it('Imports a stored workflow draft once, clears its slot after readback, and never overwrites a kept draft (spec/app/workflows/builder.md, "An imported workflow draft comes in once, only while none is kept, and its slot clears only after the kept draft reads back")', async () => {
+    const { world, identity, slot, importedSpec } = await importedDraftSlot();
+    world.platform.storedSlots.set(slot, JSON.stringify({ format: 1, identity, spec: importedSpec }));
 
-    const { close } = await openEarlierDraft(world, earlierSpec.name);
-    expect(world.platform.earlier.has(slot)).toBe(false);
-    world.platform.earlier.set(slot, JSON.stringify({ format: 1, identity, spec: { ...earlierSpec, name: "Another draft" } }));
+    const { close } = await openImportedDraft(world, importedSpec.name);
+    expect(world.platform.storedSlots.has(slot)).toBe(false);
+    world.platform.storedSlots.set(slot, JSON.stringify({ format: 1, identity, spec: { ...importedSpec, name: "Another draft" } }));
     await close();
 
     const { alpha: second } = await open(world, only("home", "view:Workflows", "notice"));
     const secondArea = workflows.runtime(second);
     await until(second, secondArea, Listing, (state) => state.list.status === "Loaded");
     await openStepsBuilder(second, secondArea);
-    await until(second, secondArea, Builder, (state) => state.offer.status === "Loaded" && state.name === earlierSpec.name.length && state.steps.length === 1);
-    expect(world.platform.earlier.has(slot)).toBe(true);
+    await until(second, secondArea, Builder, (state) => state.offer.status === "Loaded" && state.name === importedSpec.name.length && state.steps.length === 1);
+    expect(world.platform.storedSlots.has(slot)).toBe(true);
   });
 
   it('Surfaces a failed Morning check-in reason, reopens it in one tap, and runs it once ready (spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control"; spec/app/workflows/automations.md, "Nothing is changed until the whole list was read, nor while another change is kept"; spec/app/workflows/automations.md, "Story: Keep automations through a restart and to their owner")', async () => {

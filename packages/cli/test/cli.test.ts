@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
+import { executePixelDeploy } from "../src/commands/suite-pixel-deploy-exec.ts";
 import { PIXEL_NATIVE_SUITE_ENTRIES } from "../src/commands/pixel-native-suite.ts";
 import { coreManifestPin, coreManifestUrl, launcherManifestUrl } from "../src/commands/ota/channel.ts";
 import { compareOsBuild, installedManifestUrl, launcherReport, osReportForDevice } from "../src/commands/ota/device.ts";
@@ -36,7 +36,7 @@ import {
   cssLengthToDp,
   defineCommand,
   discoverLocalModels,
-  evaluatePixelCompatibility,
+  evaluatePixelReadiness,
   extractPackageUid,
   findWoff2Decompressor,
   inspectAccessibilityDump,
@@ -45,7 +45,7 @@ import {
   inspectCrossAppIpcLog,
   inspectLauncherActivities,
   inspectLocalSelfTestLog,
-  inspectThinAppLaunchLog,
+  inspectSuiteAppLaunchLog,
   inspectVoiceAndOverlayDump,
   mergeLocalSelfTestStages,
   oklchToHex,
@@ -124,7 +124,7 @@ function makeValidSuiteManifest() {
         allowedAgentRoutePrefixes: ["/api/health", "/api/status"],
         allowedCloudRoutePrefixes: [],
         allowedSecureStoreSlots: [],
-        assetsProfile: view === "Camera" || view === "Files" ? "ocr" : "thin",
+        assetsProfile: view === "Camera" || view === "Files" ? "ocr" : "suite",
       })),
     ],
   };
@@ -136,7 +136,7 @@ describe("project CLI", () => {
     expect(await runCli({ argv: ["--help"], commands, rootDir: templateRoot, cwd: templateRoot, io: human.io })).toBe(0);
     expect(human.out()).toContain("Usage: pnpm cli <command> [options]");
     expect(human.out()).toContain("status");
-    expect(human.out()).toContain("alpha-next");
+    expect(human.out()).toContain("suite");
 
     const structured = createRecorder();
     expect(await runCli({ argv: ["help", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: structured.io })).toBe(0);
@@ -154,7 +154,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "capture", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate", "themes"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "capture", "suite", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate", "themes"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -167,20 +167,20 @@ describe("project CLI", () => {
         },
       },
     });
-    const [alphaNextHelp] = helpPayload.data.commands.filter((entry) => entry.name === "alpha-next");
-    expect(alphaNextHelp).toBeDefined();
-    expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
-    expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
+    const [suiteHelp] = helpPayload.data.commands.filter((entry) => entry.name === "suite");
+    expect(suiteHelp).toBeDefined();
+    expect(suiteHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
+    expect(Object.keys(suiteHelp.flags).sort()).toEqual([
       "aapt2", "apk-dir", "avd", "bucket", "builder-image", "builder-image-id", "check", "development", "disk-type", "dry-run", "execute",
       "instance", "launcher-apk", "launcher-manifest", "machine", "models-dir", "native-plan", "out", "overlay-lab", "project", "receipt", "serial", "service-account", "spot",
       "suite", "target", "timeout", "tokens", "url", "with-fonts", "write", "zone",
     ]);
-    expect(alphaNextHelp.flags.target?.short).toBe("t");
-    expect(alphaNextHelp.flags.out?.short).toBe("o");
-    expect(alphaNextHelp.flags.check?.kind).toBe("boolean");
-    expect(alphaNextHelp.flags["native-plan"]?.kind).toBe("boolean");
-    expect(alphaNextHelp.flags.timeout?.kind).toBe("string");
-    for (const flag of Object.values(alphaNextHelp.flags)) {
+    expect(suiteHelp.flags.target?.short).toBe("t");
+    expect(suiteHelp.flags.out?.short).toBe("o");
+    expect(suiteHelp.flags.check?.kind).toBe("boolean");
+    expect(suiteHelp.flags["native-plan"]?.kind).toBe("boolean");
+    expect(suiteHelp.flags.timeout?.kind).toBe("string");
+    for (const flag of Object.values(suiteHelp.flags)) {
       expect(["boolean", "string"]).toContain(flag.kind);
       expect(flag.description.length).toBeGreaterThan(0);
     }
@@ -581,8 +581,8 @@ esac
         toolCommit: tool, productSdk, builderImageId: "101", signerImageId: "102",
       });
       const refused: Record<string, string>[] = [
-        { PIXEL_LEGACY_OTA: "arbitrary-source" }, { PIXEL_LEGACY_OTA: "field", PIXEL_NATIVE_UI: "true" },
-        { PIXEL_LEGACY_OTA: "original-v1508-v1532", PIXEL_PURPOSE: "qualification" },
+        { PIXEL_OTA: "arbitrary-source" }, { PIXEL_OTA: "field", PIXEL_NATIVE_UI: "true" },
+        { PIXEL_OTA: "original-v1508-v1532", PIXEL_PURPOSE: "qualification" },
         { PIXEL_SOURCE: otherKey, GITHUB_SHA: otherKey }, { PIXEL_SOURCE: otherChannel, GITHUB_SHA: otherChannel },
         { PIXEL_SOURCE: otherBoard, GITHUB_SHA: otherBoard }, { PIXEL_SOURCE: otherSourceLock, GITHUB_SHA: otherSourceLock },
         { PIXEL_SOURCE: addedEnrollment, GITHUB_SHA: addedEnrollment },
@@ -803,7 +803,7 @@ sys.exit(2)
         assets: [{ id: 10, name: "alpha-release-source.json", state: "uploaded", size: marker.length, digest: "sha256:" + digest(marker) }] }],
         runs: [{ ...base, id: 12, run_number: 9, path: ".github/workflows/release.yml", head_sha: source },
           { ...base, id: 41, path: ".github/workflows/ci.yml", head_sha: source }, { ...base, id: 42, path: ".github/workflows/ci.yml", head_sha: pixel }] });
-      const start = "2026-12-03T19:13:05Z", end = "2026-12-03T19:55:23Z", earlier = "2026-12-03T19:08:40Z";
+      const start = "2026-12-03T19:13:05Z", end = "2026-12-03T19:55:23Z", beforeStart = "2026-12-03T19:08:40Z";
       const signJob = (download: string, upload: string) => put("sign-job.json", {
         id: 88, run_id: 77, head_sha: pixel, started_at: start, completed_at: end,
         steps: [`download-artifact@${download}`, `download-artifact@${download}`, `upload-artifact@${upload}`]
@@ -813,8 +813,8 @@ sys.exit(2)
       const artifact = (kind: string, id: number, created_at: string) => ({ id, name: "pixel-" + kind + "-1", created_at,
         digest: "sha256:" + digest(Buffer.from(String(id))), size_in_bytes: 90, expired: false,
         workflow_run: { id: 77, head_sha: pixel, head_branch: "main", repository_id: owner.id, head_repository_id: owner.id } });
-      const input = artifact("build", 42, earlier), delivered = artifact("delivery", 41, earlier), signedReceipt = artifact("sign", 45, end);
-      const suiteArtifact = { ...artifact("suite", 43, earlier), size_in_bytes: 600_000_000 };
+      const input = artifact("build", 42, beforeStart), delivered = artifact("delivery", 41, beforeStart), signedReceipt = artifact("sign", 45, end);
+      const suiteArtifact = { ...artifact("suite", 43, beforeStart), size_in_bytes: 600_000_000 };
       const receipts = (rows: (typeof input)[]) => put("artifacts.json", [{ artifacts: rows }]);
       const select = (kind: string): unknown => {
         const chosen = parseJson(execFileSync("python3", [path.join(templateRoot, "scripts/ci/app_update_producer.py"),
@@ -826,8 +826,8 @@ sys.exit(2)
       receipts([{ ...input, size_in_bytes: 2_000_000 }, delivered, suiteArtifact, signedReceipt]);
       expect(() => select("build")).toThrow();
       receipts([input, delivered, signedReceipt]);
-      const previousSign = artifact("sign", 44, earlier);
-      const stale = [artifact("build", 40, earlier), artifact("delivery", 39, earlier), previousSign];
+      const previousSign = artifact("sign", 44, beforeStart);
+      const stale = [artifact("build", 40, beforeStart), artifact("delivery", 39, beforeStart), previousSign];
       receipts([...stale, input, delivered, signedReceipt]);
       expect(() => select("sign")).toThrow();
       for (const [step, item] of [delivered, input].entries()) {
@@ -837,8 +837,8 @@ sys.exit(2)
         ].join("\n"));
       }
       const uploadStep = path.join(dir, "job-88-step-3.log");
-      const legacyLog = `${end} SHA256 digest of uploaded artifact zip is ${signedReceipt.digest.slice(7)}\n${end} Artifact pixel-sign-1.zip successfully finalized. Artifact ID ${signedReceipt.id}\n`;
-      fs.writeFileSync(uploadStep, legacyLog);
+      const zipUploadLog = `${end} SHA256 digest of uploaded artifact zip is ${signedReceipt.digest.slice(7)}\n${end} Artifact pixel-sign-1.zip successfully finalized. Artifact ID ${signedReceipt.id}\n`;
+      fs.writeFileSync(uploadStep, zipUploadLog);
       expect([select("build"), select("delivery"), select("sign")]).toEqual([42, 41, 45]);
       const uploadLog = `${end} SHA256 digest of uploaded artifact is ${signedReceipt.digest.slice(7)}\n${end} Artifact pixel-sign-1 successfully finalized. Artifact ID ${signedReceipt.id}\n`;
       signJob("a".repeat(40), "v7");
@@ -997,7 +997,7 @@ sys.exit(2)
       expect(githubState().writes).toEqual(final.writes);
       await expect(openStable(templateRoot, pixel)).rejects.toThrow("A versioned Pixel release already exists");
       expect(githubState().writes).toEqual(final.writes);
-      const fingerprint = (flavor: string) => "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/legacy:" + flavor;
+      const fingerprint = (flavor: string) => "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/pilot:" + flavor;
       const pilot = (flavor: string) => {
         const pointer = Buffer.from(JSON.stringify({ sha256: digest(ota), buildFingerprint: fingerprint(flavor), product: "alpha_stallion_phone", device: "stallion" }));
         fs.writeFileSync(path.join(dir, "252"), pointer);
@@ -1929,17 +1929,17 @@ sys.exit(2)
     expect(() => cssLengthToDp("10em")).toThrow("Invalid CSS length value");
   });
 
-  test("alpha-next sync-tokens, sync-fonts, and aapt2 compile work end-to-end without touching design-system fonts", async () => {
+  test("suite sync-tokens, sync-fonts, and aapt2 compile work end-to-end without touching design-system fonts", async () => {
     const fontsBefore = fs.readdirSync(path.join(templateRoot, "packages/design-system/fonts")).sort();
-    const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-tokens-"));
+    const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-suite-tokens-"));
     const requireWoff2 = Boolean(process.env.CI) || findWoff2Decompressor() !== undefined;
     const requireAapt2 = Boolean(process.env.CI) || resolveAapt2Path() !== undefined;
     try {
       const writeRun = createRecorder();
       expect(await runCli({
         argv: requireWoff2
-          ? ["alpha-next", "sync-tokens", "--write", "--with-fonts", "--out", tmpOut, "--json"]
-          : ["alpha-next", "sync-tokens", "--write", "--out", tmpOut, "--json"],
+          ? ["suite", "sync-tokens", "--write", "--with-fonts", "--out", tmpOut, "--json"]
+          : ["suite", "sync-tokens", "--write", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -1962,8 +1962,8 @@ sys.exit(2)
       const checkTokens = createRecorder();
       expect(await runCli({
         argv: requireWoff2
-          ? ["alpha-next", "sync-tokens", "--check", "--with-fonts", "--out", tmpOut, "--json"]
-          : ["alpha-next", "sync-tokens", "--check", "--out", tmpOut, "--json"],
+          ? ["suite", "sync-tokens", "--check", "--with-fonts", "--out", tmpOut, "--json"]
+          : ["suite", "sync-tokens", "--check", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -1973,7 +1973,7 @@ sys.exit(2)
       if (requireWoff2) {
         const checkFonts = createRecorder();
         expect(await runCli({
-          argv: ["alpha-next", "sync-fonts", "--check", "--out", tmpOut, "--json"],
+          argv: ["suite", "sync-fonts", "--check", "--out", tmpOut, "--json"],
           commands,
           rootDir: templateRoot,
           cwd: templateRoot,
@@ -1987,8 +1987,8 @@ sys.exit(2)
       const validateAapt2 = createRecorder();
       expect(await runCli({
         argv: requireAapt2
-          ? ["alpha-next", "validate", "--aapt2", "--out", tmpOut, "--json"]
-          : ["alpha-next", "validate", "--out", tmpOut, "--json"],
+          ? ["suite", "validate", "--aapt2", "--out", tmpOut, "--json"]
+          : ["suite", "validate", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -2007,7 +2007,7 @@ sys.exit(2)
       fs.writeFileSync(dimensPath, "<resources/>\n", "utf8");
       const staleCheck = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "sync-tokens", "--check", "--out", tmpOut, "--json"],
+        argv: ["suite", "sync-tokens", "--check", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -2046,7 +2046,7 @@ sys.exit(2)
   });
 
   test("scans security invariants and flags sharedUserId, proprietary APKs, loopback IPC, and captureSecureLayers", () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-sec-"));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-suite-sec-"));
     try {
       const manifestFile = path.join(tmpRoot, "apps/app/android/alpha-ipc/src/main/AndroidManifest.xml");
       const playApk = path.join(tmpRoot, "apps/app/aosp/sandboxed-play/gms.apk");
@@ -2093,12 +2093,12 @@ sys.exit(2)
 
   test("emulator-e2e --dry-run inspects SDK plan cleanly without launching an emulator", async () => {
     const dryRun = createRecorder();
-    const exitCode = await runCli({ argv: ["alpha-next", "emulator-e2e", "--dry-run", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: dryRun.io });
+    const exitCode = await runCli({ argv: ["suite", "emulator-e2e", "--dry-run", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: dryRun.io });
     expect(exitCode).toBe(0);
     const parsed = parseJson(dryRun.out()) as { readonly ok: boolean; readonly data: EmulatorE2eReport };
     expect(parsed.ok).toBe(true);
     expect(parsed.data.mode).toBe("dry-run");
-    expect(parsed.data.plan.avdName).toBe("alpha_next_api35");
+    expect(parsed.data.plan.avdName).toBe("alpha_api35");
     expect(parsed.data.plan.apkDirs).toEqual(["apps/app/artifacts", "apps/app/android/suite/out"]);
     expect(parsed.data.plan.emulatorArgs).toContain("-no-window");
     expect(parsed.data.plan.emulatorArgs).toContain("swiftshader_indirect");
@@ -2110,7 +2110,7 @@ sys.exit(2)
       "verify-ipc-and-provider",
       "verify-voice-interaction",
       "verify-cross-app-ipc",
-      "verify-all-thin-apps",
+      "verify-all-suite-apps",
       "verify-accessibility-and-browser-control",
       "teardown",
     ]);
@@ -2121,7 +2121,7 @@ sys.exit(2)
       fs.mkdirSync(path.join(sdk, "platform-tools"));
       fs.writeFileSync(path.join(sdk, "platform-tools", "adb"), "");
       vi.stubEnv("ANDROID_HOME", sdk);
-      expect(await runCli({ argv: ["alpha-next", "emulator-e2e", "--dry-run", "--serial", "emulator-5586", "--json"],
+      expect(await runCli({ argv: ["suite", "emulator-e2e", "--dry-run", "--serial", "emulator-5586", "--json"],
         commands, rootDir: templateRoot, cwd: templateRoot, io: attached.io })).toBe(0);
       const result = parseJson(attached.out()) as { readonly data: EmulatorE2eReport };
       expect(result.data.ready).toBe(true);
@@ -2134,7 +2134,7 @@ sys.exit(2)
 
     const missingSub = createRecorder();
     expect(await runCli({
-      argv: ["alpha-next", "--json"],
+      argv: ["suite", "--json"],
       commands,
       rootDir: templateRoot,
       cwd: templateRoot,
@@ -2169,7 +2169,7 @@ sys.exit(2)
     ].join("\n"));
     expect(launcher.passed).toBe(true);
     expect(launcher.coreActivities).toEqual(["ai.alphacompute.alphaphone/.MainActivity"]);
-    expect(launcher.thinAlphaActivities).toEqual([
+    expect(launcher.suiteAlphaActivities).toEqual([
       "ai.alphacompute.notes/.NotesActivity",
       "ai.alphacompute.browser/.BrowserActivity",
     ]);
@@ -2200,16 +2200,16 @@ sys.exit(2)
     expect(missingAccessibility.missingComponents).toEqual(["ai.alphacompute.control.AlphaAccessibilityService"]);
 
     const ipcOk = inspectCrossAppIpcLog(
-      "11-27 00:40:01.120 4120 4120 I AlphaThinApp: event=launch app=notes view=Notes coreSignatureMatch=true prefsConnected=true prefsKeys=2 agentBrokerBound=true agentState=running",
+      "11-27 00:40:01.120 4120 4120 I AlphaSuiteApp: event=launch app=notes view=Notes coreSignatureMatch=true prefsConnected=true prefsKeys=2 agentBrokerBound=true agentState=running",
       10201,
       10209,
     );
     expect(ipcOk.passed).toBe(true);
     expect(ipcOk.distinctUids).toBe(true);
-    expect(inspectCrossAppIpcLog("I AlphaThinApp: coreSignatureMatch=true prefsConnected=true agentBrokerBound=true", 10201, 10201).passed).toBe(false);
-    expect(inspectCrossAppIpcLog("I AlphaThinApp: coreSignatureMatch=false prefsConnected=true agentBrokerBound=true", 10201, 10209).passed).toBe(false);
-    expect(inspectCrossAppIpcLog("I AlphaThinApp: coreSignatureMatch=true prefsConnected=false agentBrokerBound=true", 10201, 10209).passed).toBe(false);
-    expect(inspectCrossAppIpcLog("I AlphaThinApp: coreSignatureMatch=true prefsConnected=true agentBrokerBound=false", 10201, 10209).passed).toBe(false);
+    expect(inspectCrossAppIpcLog("I AlphaSuiteApp: coreSignatureMatch=true prefsConnected=true agentBrokerBound=true", 10201, 10201).passed).toBe(false);
+    expect(inspectCrossAppIpcLog("I AlphaSuiteApp: coreSignatureMatch=false prefsConnected=true agentBrokerBound=true", 10201, 10209).passed).toBe(false);
+    expect(inspectCrossAppIpcLog("I AlphaSuiteApp: coreSignatureMatch=true prefsConnected=false agentBrokerBound=true", 10201, 10209).passed).toBe(false);
+    expect(inspectCrossAppIpcLog("I AlphaSuiteApp: coreSignatureMatch=true prefsConnected=true agentBrokerBound=false", 10201, 10209).passed).toBe(false);
 
     const enabledSetting = "ai.alphacompute.alphaphone/ai.alphacompute.control.AlphaAccessibilityService";
     const boundDump = [
@@ -2224,14 +2224,14 @@ sys.exit(2)
     expect(inspectAccessibilityDump(android35BoundDump, enabledSetting).passed).toBe(true);
     expect(inspectAccessibilityDump(`Enabled services:{${enabledSetting}}\nservices:{}`, enabledSetting).passed).toBe(false);
 
-    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-avd-home-"));
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-suite-avd-home-"));
     try {
       const xdgConfig = path.join(tmpHome, ".config");
       const xdgAvdDir = path.join(xdgConfig, ".android/avd");
       fs.mkdirSync(xdgAvdDir, { recursive: true });
-      fs.writeFileSync(path.join(xdgAvdDir, "alpha_next_api35.ini"), "path=/tmp/fake\n", "utf8");
-      expect(resolveAndroidAvdHome({ XDG_CONFIG_HOME: xdgConfig }, "alpha_next_api35", tmpHome)).toBe(xdgAvdDir);
-      expect(resolveAndroidAvdHome({ ANDROID_AVD_HOME: "/custom/avd", XDG_CONFIG_HOME: xdgConfig }, "alpha_next_api35", tmpHome)).toBe("/custom/avd");
+      fs.writeFileSync(path.join(xdgAvdDir, "alpha_api35.ini"), "path=/tmp/fake\n", "utf8");
+      expect(resolveAndroidAvdHome({ XDG_CONFIG_HOME: xdgConfig }, "alpha_api35", tmpHome)).toBe(xdgAvdDir);
+      expect(resolveAndroidAvdHome({ ANDROID_AVD_HOME: "/custom/avd", XDG_CONFIG_HOME: xdgConfig }, "alpha_api35", tmpHome)).toBe("/custom/avd");
       expect(resolveAndroidAvdHome({ XDG_CONFIG_HOME: xdgConfig }, "other_avd", tmpHome)).toBe(path.join(tmpHome, ".android/avd"));
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -2281,18 +2281,18 @@ sys.exit(2)
       "",
     ).passed).toBe(false);
 
-    const healthyThinLog = "11-27 15:00:01.000 500 500 I AlphaThinApp: event=launch app=notes coreSignatureMatch=true prefsConnected=true agentBrokerBound=true";
-    expect(inspectThinAppLaunchLog(healthyThinLog, "ai.alphacompute.notes", 10201, 10211).passed).toBe(true);
-    expect(inspectThinAppLaunchLog(`${healthyThinLog}\nFATAL EXCEPTION: main\nProcess: ai.alphacompute.notes, PID: 500`, "ai.alphacompute.notes", 10201, 10211).passed).toBe(false);
-    expect(inspectThinAppLaunchLog(`${healthyThinLog}\nE ActivityManager: ANR in ai.alphacompute.notes`, "ai.alphacompute.notes", 10201, 10211).passed).toBe(false);
+    const healthySuiteLog = "11-27 15:00:01.000 500 500 I AlphaSuiteApp: event=launch app=notes coreSignatureMatch=true prefsConnected=true agentBrokerBound=true";
+    expect(inspectSuiteAppLaunchLog(healthySuiteLog, "ai.alphacompute.notes", 10201, 10211).passed).toBe(true);
+    expect(inspectSuiteAppLaunchLog(`${healthySuiteLog}\nFATAL EXCEPTION: main\nProcess: ai.alphacompute.notes, PID: 500`, "ai.alphacompute.notes", 10201, 10211).passed).toBe(false);
+    expect(inspectSuiteAppLaunchLog(`${healthySuiteLog}\nE ActivityManager: ANR in ai.alphacompute.notes`, "ai.alphacompute.notes", 10201, 10211).passed).toBe(false);
   });
 
-  test("alpha-next walkthrough --dry-run plans all 18 views and generates deterministic Alpha Compute storyboard HTML", async () => {
+  test("suite walkthrough --dry-run plans all 18 views and generates deterministic Alpha Compute storyboard HTML", async () => {
     expect(WALKTHROUGH_VIEWS.map((entry) => entry.view).sort()).toEqual([...ALL_18_VIEWS].sort());
 
     const dryRun = createRecorder();
     expect(await runCli({
-      argv: ["alpha-next", "walkthrough", "all", "--dry-run", "--json"],
+      argv: ["suite", "walkthrough", "all", "--dry-run", "--json"],
       commands,
       rootDir: templateRoot,
       cwd: templateRoot,
@@ -2310,14 +2310,14 @@ sys.exit(2)
 
     const badAction = createRecorder();
     expect(await runCli({
-      argv: ["alpha-next", "walkthrough", "bogus", "--dry-run", "--json"],
+      argv: ["suite", "walkthrough", "bogus", "--dry-run", "--json"],
       commands,
       rootDir: templateRoot,
       cwd: templateRoot,
       io: badAction.io,
     })).toBe(2);
 
-    const chapters = buildWalkthroughStoryboard(path.join(os.tmpdir(), "alpha-next-walkthrough-nonexistent"));
+    const chapters = buildWalkthroughStoryboard(path.join(os.tmpdir(), "alpha-suite-walkthrough-nonexistent"));
     expect(chapters).toHaveLength(8);
     const introChapter = chapters[0];
     const overlayChapter = chapters[5];
@@ -2332,13 +2332,13 @@ sys.exit(2)
     expect(overlayHtml).toContain("AGENT_IPC Binder");
   });
 
-  test("alpha-next validate --check --aapt2 passes against the live repository artifacts", async () => {
+  test("suite validate --check --aapt2 passes against the live repository artifacts", async () => {
     const requireAapt2 = Boolean(process.env.CI) || resolveAapt2Path() !== undefined;
     const liveValidate = createRecorder();
     expect(await runCli({
       argv: requireAapt2
-        ? ["alpha-next", "validate", "--check", "--aapt2", "--json"]
-        : ["alpha-next", "validate", "--check", "--json"],
+        ? ["suite", "validate", "--check", "--aapt2", "--json"]
+        : ["suite", "validate", "--check", "--json"],
       commands,
       rootDir: templateRoot,
       cwd: templateRoot,
@@ -2357,14 +2357,14 @@ sys.exit(2)
     }
   });
 
-  test("alpha-next gcp-aosp native plans describe Pixel and Cuttlefish without an executable bootstrap or image", async () => {
-    const retired = spawnSync("bash", [path.join(templateRoot, "packages/cli/src/commands/alpha-next-gcp-guest.sh")], { encoding: "utf8" });
+  test("suite gcp-aosp native plans describe Pixel and Cuttlefish without an executable bootstrap or image", async () => {
+    const retired = spawnSync("bash", [path.join(templateRoot, "packages/cli/src/commands/suite-gcp-guest.sh")], { encoding: "utf8" });
     expect(retired.status).toBe(2);
     expect(retired.stderr).toContain("protected release-pixel workflow");
     for (const target of ["pixel10a", "cuttlefish"]) {
       const rec = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "gcp-aosp", "plan", "--native-plan", "--target", target, "--spot", "--json"],
+        argv: ["suite", "gcp-aosp", "plan", "--native-plan", "--target", target, "--spot", "--json"],
         commands, rootDir: templateRoot, cwd: templateRoot, io: rec.io,
       })).toBe(0);
       const { data } = parseJson(rec.out()) as { readonly data: GcpAospReport };
@@ -2373,7 +2373,7 @@ sys.exit(2)
       expect(data).not.toHaveProperty("bootstrapScript");
       const cf = target === "cuttlefish";
       expect(data.plan).toMatchObject({
-        target, project: "alpha-aosp-build", spot: true, zone: "us-east1-b", instanceName: `alpha-next-${target}-builder`,
+        target, project: "alpha-aosp-build", spot: true, zone: "us-east1-b", instanceName: `alpha-${target}-builder`,
         machine: { machineType: "n2-highmem-64", diskGb: 1500 },
         aospTag: "android-17.0.0_r1", deviceCodename: cf ? "vsoc_x86_64_only" : "stallion",
         lunchTarget: cf ? "alpha_cf_x86_64_phone-trunk_staging-userdebug" : "alpha_stallion_phone-cp2a-userdebug",
@@ -2386,11 +2386,11 @@ sys.exit(2)
     }
   });
 
-  test(`alpha-next gcp-aosp routes image requests to an enrolled release before cloud access and keeps teardown (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
+  test(`suite gcp-aosp routes image requests to an enrolled release before cloud access and keeps teardown (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     async function invoke(...args: string[]) {
       const rec = createRecorder();
       const code = await runCli({
-        argv: ["alpha-next", "gcp-aosp", ...args, "--json"],
+        argv: ["suite", "gcp-aosp", ...args, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -2414,11 +2414,11 @@ sys.exit(2)
     expect(cuttlefish.data.plan.commands.sshTunnel).toEqual(expect.arrayContaining(["16520:127.0.0.1:6520", "8443:127.0.0.1:8443"]));
 
     const output = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-gcp-image-"));
-    const oldPath = process.env.PATH;
+    const savedPath = process.env.PATH;
     const attempted = path.join(output, "gcloud-attempt");
     try {
       fs.writeFileSync(path.join(output, "gcloud"), '#!/bin/sh\ntouch "$(dirname "$0")/gcloud-attempt"\nexit 19\n', { mode: 0o755 });
-      process.env.PATH = [output, oldPath].filter(Boolean).join(path.delimiter);
+      process.env.PATH = [output, savedPath].filter(Boolean).join(path.delimiter);
       const script = path.join(output, "bootstrap.sh");
       for (const { data: { plan } } of [pixel, cuttlefish]) {
         for (const action of ["bootstrap-script", "provision", "fetch"]) {
@@ -2436,15 +2436,15 @@ sys.exit(2)
         expect(teardown.data.plan.commands.teardown).toContain(plan.target === "pixel10a" ? "delete" : "stop");
       }
     } finally {
-      if (oldPath === undefined) delete process.env.PATH;
-      else process.env.PATH = oldPath;
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
       fs.rmSync(output, { recursive: true, force: true });
     }
     expect((await invoke("invalid")).code).toBe(2);
     expect((await invoke("plan", "--target", "bogus")).code).toBe(2);
   });
 
-  test('alpha-next pixel-deploy distinguishes installed native IDs from APK candidates on the selected owner (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
+  test('suite pixel-deploy distinguishes installed native IDs from APK candidates on the selected owner (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
     const sdk = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-inventory-"));
     const tools = path.join(sdk, "platform-tools");
     const ids = PIXEL_NATIVE_SUITE_ENTRIES.map((app) => app.applicationId);
@@ -2455,7 +2455,7 @@ sys.exit(2)
       write("calls", "");
       const recorder = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "pixel-deploy", "--dry-run", "--json", "--apk-dir", sdk, "--models-dir", sdk, ...args],
+        argv: ["suite", "pixel-deploy", "--dry-run", "--json", "--apk-dir", sdk, "--models-dir", sdk, ...args],
         commands, rootDir: templateRoot, cwd: templateRoot, io: recorder.io,
       })).toBe(0);
       const { data } = parseJson(recorder.out()) as { readonly data: PixelDeployReport };
@@ -2493,7 +2493,7 @@ sys.exit(2)
       const unknown = { userId: 0, expectedCount: ids.length, installed: null, missing: null };
       const local = await inspect();
       expect(calls()).toBe("");
-      expect(local.localApks.thinApkPaths).toHaveLength(1);
+      expect(local.localApks.suiteApkPaths).toHaveLength(1);
       expect(local.device.nativePackages).toEqual(unknown);
       const onDevice = () => inspect("--serial", serial);
       for (const [field, value, original] of [["product", "other", "stallion"], ["serial", "OTHER", serial], ["user", "10", "0"]] as const) {
@@ -2524,7 +2524,7 @@ sys.exit(2)
     }
   });
 
-  test(`alpha-next pixel-deploy inspects the installed Pixel and preserves OS updates during deployment (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
+  test(`suite pixel-deploy inspects the installed Pixel and preserves OS updates during deployment (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     const parsedCore = parsePixelPackageSummary([
       "Package [ai.alphacompute.alphaphone] (abc):",
       "  codePath=/product/priv-app/AlphaPhone",
@@ -2554,9 +2554,9 @@ sys.exit(2)
       coreApkPath: "apps/app/artifacts/launcher-debug.apk",
       coreVersionCode: 121,
       coreCertSha256: "227ddd0bf51116a69fb6f8f8ceb32ee2df9ed086471bceec4f9a26f48f31d5d5",
-      thinApkPaths: ["apps/app/android/suite/out/notes-debug.apk"],
+      suiteApkPaths: ["apps/app/android/suite/out/notes-debug.apk"],
     };
-    const tmpModels = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-models-"));
+    const tmpModels = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-suite-models-"));
     try {
       fs.writeFileSync(path.join(tmpModels, "gemma-4-E2B-it-Q4_0.gguf"), "gemma4-bytes", "utf8");
       fs.writeFileSync(path.join(tmpModels, "mtp-gemma-4-E2B-it-Q4_0.gguf"), "mtp-bytes", "utf8");
@@ -2574,15 +2574,15 @@ sys.exit(2)
       });
       expect(resolveBackupPaths(null).apkPath).toBe("/data/local/tmp/AlphaPhone.v0.bak.apk");
 
-      const compat = evaluatePixelCompatibility(device, localApks, discovered);
-      expect(compat.directAdbInstallPossible).toBe(false);
-      expect(compat.overlayfsRemountAvailable).toBe(true);
-      expect(compat.certMismatch).toBe(true);
-      expect(compat.versionDowngrade).toBe(true);
-      expect(compat.modelsReady).toBe(true);
-      expect(compat.minRequiredVersionCode).toBe(704);
+      const readiness = evaluatePixelReadiness(device, localApks, discovered);
+      expect(readiness.directAdbInstallPossible).toBe(false);
+      expect(readiness.overlayfsRemountAvailable).toBe(true);
+      expect(readiness.certMismatch).toBe(true);
+      expect(readiness.versionDowngrade).toBe(true);
+      expect(readiness.modelsReady).toBe(true);
+      expect(readiness.minRequiredVersionCode).toBe(704);
 
-      const steps = buildPixelDeploySteps("67091JEA313850", localApks, compat, discovered);
+      const steps = buildPixelDeploySteps("67091JEA313850", localApks, readiness, discovered);
       expect(steps.some((step) => step.includes("AlphaPhone.v703.bak.apk"))).toBe(true);
       expect(steps.some((step) => step.includes("ai.eliza.systemupdater"))).toBe(false);
       const adbPath = path.join(tmpModels, "adb");
@@ -2605,7 +2605,7 @@ sys.exit(2)
       const observed = (file: string) => fs.readFileSync(path.join(tmpModels, file), "utf8").trim();
       const engine = path.join(tmpModels, "update-status");
       fs.writeFileSync(engine, "onStatusUpdate(UPDATE_STATUS_DOWNLOADING (3), 0.5)");
-      const deployment = { adbPath, serial: device.serial, rootDir: templateRoot, device, localApks, compatibility: compat, discoveredModels: discovered, screenshotDir: tmpModels };
+      const deployment = { adbPath, serial: device.serial, rootDir: templateRoot, device, localApks, readiness, discoveredModels: discovered, screenshotDir: tmpModels };
       for (const ownerState of ["enabled", "disabled"]) {
         fs.writeFileSync(path.join(tmpModels, "updater-state"), ownerState);
         fs.writeFileSync(path.join(tmpModels, "updater-job"), "scheduled");
@@ -2623,7 +2623,7 @@ sys.exit(2)
       expect(unknownStage?.detail).toContain("no update status");
 
       const signed = { ...localApks, coreCertSha256: parsedCore.certSha256, coreVersionCode: 704 };
-      const directInstall = { ...deployment, localApks: signed, compatibility: evaluatePixelCompatibility(device, signed, discovered) };
+      const directInstall = { ...deployment, localApks: signed, readiness: evaluatePixelReadiness(device, signed, discovered) };
       const overlay = path.join(tmpModels, "overlay-package");
       const request = [
         "Packages:",
@@ -2635,11 +2635,11 @@ sys.exit(2)
       fs.writeFileSync(overlay, request);
       const denied = await executePixelDeploy(directInstall);
       expect(denied.stages.at(-1)).toMatchObject({
-        stage: "install-thin-apks", status: "failed", detail: "Missing ai.alphacompute.permission.AGENT_IPC install grant for ai.alphacompute.os.overlay. Verify Core's signer and reinstall matching APKs after Core.",
+        stage: "install-suite-apks", status: "failed", detail: "Missing ai.alphacompute.permission.AGENT_IPC install grant for ai.alphacompute.os.overlay. Verify Core's signer and reinstall matching APKs after Core.",
       });
       fs.appendFileSync(overlay, "\n      ai.alphacompute.permission.AGENT_IPC: granted=true\n");
       const direct = await executePixelDeploy(directInstall);
-      expect(direct.stages).toContainEqual(expect.objectContaining({ stage: "install-thin-apks", status: "passed" }));
+      expect(direct.stages).toContainEqual(expect.objectContaining({ stage: "install-suite-apks", status: "passed" }));
       expect([observed("local-install"), observed("updater-state"), observed("updater-job")]).toEqual(["installed", "disabled", "scheduled"]);
       expect(steps.some((step) => step.includes("set-bypassing-role-qualification true"))).toBe(true);
       expect(steps.some((step) => step.includes("AlphaPhone.auth.bak"))).toBe(true);
@@ -2724,7 +2724,7 @@ sys.exit(2)
 
     const dryRun = createRecorder();
     expect(await runCli({
-      argv: ["alpha-next", "pixel-deploy", "--serial", "nonexistent-device-000", "--dry-run", "--json"],
+      argv: ["suite", "pixel-deploy", "--serial", "nonexistent-device-000", "--dry-run", "--json"],
       commands,
       rootDir: templateRoot,
       cwd: templateRoot,
@@ -2776,7 +2776,7 @@ sys.exit(2)
       execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(platforms, platform, "android.jar"), "-o", apk]);
       return installedApkVariant(apk, aapt);
     };
-    const legacy = await read(true, autofill);
+    const launcherVariant = await read(true, autofill);
     expect((await installedApkIdentity(apk, aapt)).home).toBe(false);
     await read(true, autofill, ".MainActivity", home);
     expect(await installedApkIdentity(apk, aapt)).toMatchObject({ variant: "launcher", home: true });
@@ -2785,7 +2785,7 @@ sys.exit(2)
     const core = await read(false, overlay + autofill, pkg + ".MainActivity");
     expect(await installedApkIdentity(apk, aapt)).toMatchObject({ variant: "core", home: false });
     const mixed = await read(true, overlay + autofill);
-    expect([legacy, core, mixed, await read(false, overlay), await read(false, overlay.replace("AGENT_IPC", "OTHER") + autofill),
+    expect([launcherVariant, core, mixed, await read(false, overlay), await read(false, overlay.replace("AGENT_IPC", "OTHER") + autofill),
       await read(true, autofill, ".OtherActivity")]).toEqual(["launcher", "core", "unknown", "unknown", "unknown", "unknown"]);
 
     expect(await installedApkVariant(manifest, aapt)).toBe("unknown");
@@ -2795,21 +2795,21 @@ sys.exit(2)
       apkUrl: "https://example.test/alpha.apk", sha256: "3".repeat(64), sizeBytes: 123 };
     const next = { ...launcher, variant: "core", versionCode: 1564 };
     expect(installedManifestUrl({ ...installed, variant: core })).toBe(launcherManifestUrl);
-    expect(installedManifestUrl({ ...installed, variant: legacy, updateManifestSha256: coreManifestPin })).toBe(launcherManifestUrl);
+    expect(installedManifestUrl({ ...installed, variant: launcherVariant, updateManifestSha256: coreManifestPin })).toBe(launcherManifestUrl);
     const native = { ...installed, variant: core, updateManifestSha256: coreManifestPin };
     expect(installedManifestUrl(native)).toBe(coreManifestUrl);
     expect(launcherReport(native, { parsed: next })).toMatchObject({ manifestUrl: coreManifestUrl, verdict: { kind: "update-offered" } });
     const check = (variant: typeof core, parsed: unknown) => launcherReport({ ...installed, variant }, { parsed });
     expect(check(core, launcher)).toMatchObject({ standing: "fail", verdict: { kind: "no-compatible-variant" } });
-    expect(check(legacy, launcher)).toMatchObject({ standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1563 } });
+    expect(check(launcherVariant, launcher)).toMatchObject({ standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1563 } });
     const index = { schema: "alpha-update/index-v1", releases: [launcher, next] };
     expect(check(core, index)).toMatchObject({ standing: "warn", verdict: { kind: "update-offered", channelVersionCode: 1564 } });
     expect(check(core, index).summary).toContain("native Settings");
     expect(launcherReport({ ...installed, variant: core, selfUpdatePermission: true }, { parsed: index })).toMatchObject({
       standing: "pass", verdict: { kind: "update-offered", channelVersionCode: 1564 },
     });
-    expect(check(legacy, next).verdict.kind).toBe("no-compatible-variant");
-    expect(check(legacy, index).verdict).toEqual({ kind: "update-offered", channelVersionCode: 1563 });
+    expect(check(launcherVariant, next).verdict.kind).toBe("no-compatible-variant");
+    expect(check(launcherVariant, index).verdict).toEqual({ kind: "update-offered", channelVersionCode: 1563 });
     expect(check(mixed, { ...next, variant: "unknown" })).toMatchObject({ standing: "fail", verdict: { kind: "unknown-variant" } });
     expect(check(core, { ...index, releases: [launcher, { ...next, signerSha256: "4".repeat(64) }] }).verdict.kind).toBe("other-signer");
     expect(check(core, { ...next, versionCode: 1552, sha256: installed.sha256 }).verdict).toEqual({ kind: "current", channelVersionCode: 1552, sameArtifact: true });

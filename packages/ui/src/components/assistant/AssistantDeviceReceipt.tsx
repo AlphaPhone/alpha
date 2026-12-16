@@ -7,10 +7,9 @@ export type AssistantDeviceReceiptProps = {
 };
 
 /**
- * The result of a phone step the owner approved, as Sunday's v119 drew it under the review (Alpha 45f6bed30:
- * `prototype/agent-adapter.ts:2840`, `prototype/template.html:4534`, `prototype/phone.css:442-444` and `:953`): one of
- * Alpha's lines, its 18 px mark and then a quiet grey chip with an Alpha blue bar at its start that fills the rest of the
- * row, so it starts in the column of Alpha's reply text. It is not a reply of the agent's: it opens nothing and asks nothing.
+ * The result of a phone step the owner approved, drawn under the review: one of Alpha's lines, its 18 px mark and
+ * then a quiet grey chip with an Alpha blue bar at its start that fills the rest of the row, so it starts in the
+ * column of Alpha's reply text. It is not a reply of the agent's: it opens nothing and asks nothing.
  */
 export const AssistantDeviceReceipt = memo(function AssistantDeviceReceipt({ text }: AssistantDeviceReceiptProps) {
   return (

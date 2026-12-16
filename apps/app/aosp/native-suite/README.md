@@ -88,13 +88,13 @@ pure-native staging with `--with-native-ui` on `pnpm aosp suite validate` and
 `pnpm aosp suite stage` (optionally passing `--native-apks-dir DIR` when the
 21 native APKs live in a separate directory from the Headless Core APK). When
 `--with-native-ui` is enabled, `pnpm aosp suite stage` verifies that every
-native APK matches Alpha Core's APK signing certificate for `AGENT_IPC` parity,
-skips all 18 legacy thin Capacitor apps (zero thin APKs staged), sets
+native APK matches Alpha Core's APK signing certificate for `AGENT_IPC`,
+skips all 18 Capacitor suite apps (zero suite APKs staged), sets
 `config_defaultBrowser` to `ai.alphacompute.native.browser` and
 `config_defaultNotes` to `ai.alphacompute.native.notes`, and ships the pure-native
 Launcher3 `partner_default_layout.xml`.
 Without `--with-native-ui`, `pnpm aosp suite stage` continues to package all
-legacy apps listed in [`android/suite/apps.json`](../../android/suite/apps.json).
+suite apps listed in [`android/suite/apps.json`](../../android/suite/apps.json).
 
 ## Phone Use HUD and Android Assist
 

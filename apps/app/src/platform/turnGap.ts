@@ -3,8 +3,8 @@
 /** A Cloud streaming turn is sent this long after the relay's final words, unless speech starts again or Send flushes it first. */
 export const CLOUD_TURN_GAP_MS = 250;
 
-/** Shorter automatic turn gap used on unified low-latency voice streams when the owner does not tap Send. */
-export const UNIFIED_TURN_GAP_MS = 150;
+/** Shorter automatic turn gap used on low-latency voice streams when the owner does not tap Send. */
+export const STREAM_TURN_GAP_MS = 150;
 
 export interface TurnClock {
   readonly set: (run: () => void, ms: number) => unknown;
@@ -12,8 +12,7 @@ export interface TurnClock {
 }
 
 /**
- * One utterance over the Cloud relay, joined from its finals as v119's voice session joined its segments
- * (45f6bed30 .eliza/client-features/packages/voice/src/voice-assistant-session.ts:15-16): each final starts the
+ * One utterance over the Cloud relay, joined from its finals: each final starts the
  * gap again, speech before it ends keeps the utterance open, and the gap or an explicit Send sends the joined words once.
  */
 export class TurnGap {

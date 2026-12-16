@@ -19,13 +19,13 @@ import { changedOn, folderLocation, parentPath, sized, validFileName } from "./e
 import { Handles } from "./handles.vibe";
 import { type Content, type Grant, type ListedPreviewKind, Opened, emailAccount, pictureFits } from "./preview.vibe";
 import { bindScreenControlVisit, claimScreenPress, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenConfirmation, suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { isAndroidNative } from "../platform/index.vibe";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { shallow, useStore } from "../runtime/ui.tsx";
 import { From, type Shelf } from "../runtime/index.vibe";
 
-/** Develop's File actions: a 220px panel under the header, ringed, with 44px rows and 20px icons. */
+/** File actions menu: a 220px panel under the header, ringed, with 44px rows and 20px icons. */
 const actionsPanel = "w-55 min-w-0 rounded-tile p-1.5 ring-1 ring-border shadow-popup dark:shadow-popup-dark";
 const actionRow = "min-h-11 rounded-lg px-3.5 py-2 [&_svg]:size-5";
 const fully = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -64,8 +64,8 @@ function pdfPageDrawn(preview: Element, mark: string): boolean {
 /** Whether this preview has drawn the requested viewer's first PDF page. @throws {never} */
 function firstPdfPageDrawn(preview: Element, state: PreviewState): boolean {
   return state.kind === "Pdf" && !state.secret && state.page === 1 && loaded(state) && state.drawing.status === "Loaded"
-    && preview.getAttribute("data-alpha-thin-layer") === "files-preview"
-    && preview.getAttribute("data-alpha-thin-ready") === JSON.stringify([state.viewer, state.revision])
+    && preview.getAttribute("data-alpha-suite-layer") === "files-preview"
+    && preview.getAttribute("data-alpha-suite-ready") === JSON.stringify([state.viewer, state.revision])
     && pdfPageDrawn(preview, pdfPageMark(state));
 }
 
@@ -73,21 +73,21 @@ function firstPdfPageDrawn(preview: Element, state: PreviewState): boolean {
 export function listedPreviewDrawn(preview: Element, state: PreviewState, kind: ListedPreviewKind, content: Content): boolean {
   if (kind === "Pdf") return firstPdfPageDrawn(preview, state);
   if (state.secret || !loaded(state) || content.viewer !== state.viewer
-    || preview.getAttribute("data-alpha-thin-ready") !== JSON.stringify([state.viewer, state.revision])) return false;
+    || preview.getAttribute("data-alpha-suite-ready") !== JSON.stringify([state.viewer, state.revision])) return false;
   if (kind === "Text") {
     const first = preview.querySelector("[data-alpha-files-text-card]");
     return state.kind === "Text" && content.listedText !== undefined && content.text !== undefined
-      && preview.getAttribute("data-alpha-thin-layer") === "files-preview" && first !== null && screenFullyVisible(first);
+      && preview.getAttribute("data-alpha-suite-layer") === "files-preview" && first !== null && screenFullyVisible(first);
   }
   if (content.uri === undefined) return false;
   if (kind === "Image") {
     const image = preview.querySelector<HTMLImageElement>("img[data-alpha-files-preview-image]");
-    return state.kind === "Photo" && preview.getAttribute("data-alpha-thin-layer") === "files-preview"
+    return state.kind === "Photo" && preview.getAttribute("data-alpha-suite-layer") === "files-preview"
       && image !== null && image.getAttribute("src") === content.uri && image.currentSrc === image.src && image.complete
       && image.naturalWidth > 0 && image.naturalHeight > 0 && screenFullyVisible(image);
   }
   const media = kind === "Audio" ? "audio" : "video";
-  if (state.kind !== "Media" || state.playing || preview.getAttribute("data-alpha-thin-layer") !== `files-preview-${media}`) return false;
+  if (state.kind !== "Media" || state.playing || preview.getAttribute("data-alpha-suite-layer") !== `files-preview-${media}`) return false;
   const player = preview.querySelector<HTMLMediaElement>(media);
   return player !== null && player.getAttribute("src") === content.uri && player.currentSrc === player.src && player.paused
     && player.currentTime === 0 && !player.error && player.readyState >= HTMLMediaElement.HAVE_METADATA && screenFullyVisible(player)
@@ -106,8 +106,8 @@ function createTextCloseBinding(input: {
   const { listedText } = content;
   const captureTextClose = (button: HTMLButtonElement) => {
     const preview = previewRef.current;
-    const library = preview?.parentElement?.querySelector<HTMLElement>("[data-alpha-thin-layer='files-library']");
-    const visit = library?.dataset.alphaThinReady;
+    const library = preview?.parentElement?.querySelector<HTMLElement>("[data-alpha-suite-layer='files-library']");
+    const visit = library?.dataset.alphaSuiteReady;
     if (!listedText || !preview?.contains(button) || !library?.inert || visit === undefined
       || listedText.grant !== grant || !file || seeScreen(button.ownerDocument)?.root !== preview) return undefined;
     const current = runtime.runSync(Effect.gen(function* () {
@@ -120,12 +120,12 @@ function createTextCloseBinding(input: {
     }));
     if (!current) return undefined;
     return (anchor: Element) => !preview.isConnected && anchor.contains(library) && !library.inert
-      && library.dataset.alphaFilesNavigation === visit && library.dataset.alphaThinReady === visit;
+      && library.dataset.alphaFilesNavigation === visit && library.dataset.alphaSuiteReady === visit;
   };
   const bindTextClose = (button: HTMLButtonElement | null) => {
     if (!button || !listedText) return;
     const release = bindScreenControlVisit(button, listedText);
-    const unbind = thinScreenDestination(button, () => captureTextClose(button), listedText);
+    const unbind = suiteScreenDestination(button, () => captureTextClose(button), listedText);
     return () => { release(); unbind(); };
   };
   return { captureTextClose, bindTextClose };
@@ -162,7 +162,7 @@ function createDetailsCloseBinding(input: {
   };
   const bindDetailsClose = (button: HTMLButtonElement | null) => {
     if (!button || !detailsOpen || thinDetails === undefined) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const confirmed = readDetailsClose(button);
       return confirmed === undefined ? undefined : (anchor) => anchor === previewRef.current && confirmed();
     }, details, "local-draft");
@@ -237,16 +237,16 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     if (!owner(event)) return null;
     const bind = (element: HTMLButtonElement | null) => {
       if (!element || !offeredPdf) return undefined;
-      return thinScreenDestination(element, () => {
-        const preview = element.closest("[data-alpha-thin-layer='files-preview']");
-        if (!preview || preview.getAttribute("data-alpha-thin-ready") !== previewVisit || !pdfPageDrawn(preview, offeredPdf.mark)) return undefined;
+      return suiteScreenDestination(element, () => {
+        const preview = element.closest("[data-alpha-suite-layer='files-preview']");
+        if (!preview || preview.getAttribute("data-alpha-suite-ready") !== previewVisit || !pdfPageDrawn(preview, offeredPdf.mark)) return undefined;
         const target = pdfPageMark(turnTo(state, event.page, "Owner").state);
         return (anchor) => anchor === preview && pdfPageDrawn(anchor, target);
       });
     };
     const Icon = previous ? ChevronLeft : ChevronRight;
     return <Button ref={bind} variant="ghost" size="icon" aria-label={`${direction} page`}
-      data-alpha-thin-control={offeredPdf ? "files-preview" : undefined} data-alpha-thin-ready={offeredPdf ? previewVisit : undefined}
+      data-alpha-suite-control={offeredPdf ? "files-preview" : undefined} data-alpha-suite-ready={offeredPdf ? previewVisit : undefined}
       onClick={() => tell(event)}><Icon /></Button>;
   };
   const ownFile = file !== undefined && recent.state.shown.origin === "InFolder" && files?.ready === true;
@@ -279,9 +279,9 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   };
   return (
     <section ref={focusOnOpen} role="dialog" aria-label={photo && !privateFile ? "Image preview" : mediaLayer === undefined ? "Preview" : media === "audio" ? "Audio preview" : "Video preview"} tabIndex={-1} data-alpha-subview="files-preview"
-      data-alpha-thin-layer={previewLayer} data-alpha-thin-describe={mediaLayer === undefined ? undefined : ""}
+      data-alpha-suite-layer={previewLayer} data-alpha-suite-describe={mediaLayer === undefined ? undefined : ""}
       data-alpha-files-local-preview={(photo || listedText !== undefined) && !privateFile ? "" : undefined}
-      data-alpha-thin-ready={previewVisit}
+      data-alpha-suite-ready={previewVisit}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.contains(event.target as Node) || !owner({ type: "close" })) return;
         event.stopPropagation();
@@ -289,7 +289,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
       }}
       className={cn("absolute inset-0 z-20 flex flex-col overflow-hidden bg-background text-foreground focus-visible:outline-none motion-safe:animate-rise", launcherTop)}>
         <div className={cn("flex min-h-13 shrink-0 items-center gap-0.5 px-2 [&_button]:size-13", launcherInnerHeader)}>
-          {owner({ type: "close" }) && <Button variant="ghost" size="icon" aria-label="Close" data-alpha-thin-control="files-library"
+          {owner({ type: "close" }) && <Button variant="ghost" size="icon" aria-label="Close" data-alpha-suite-control="files-library"
             ref={listedText ? bindTextClose : undefined} data-screen-press-receipt={listedText ? "" : undefined}
             onClick={(event) => {
               const button = event.currentTarget;
@@ -307,17 +307,17 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           <div className="flex-1" />
           {(askAlpha || openElsewhere || forget || email || owner(picture) || share || showDetails || (showRename && !renameTitle) || owner(move) || owner(trash)) && (
             <Menu withheld={privateFile}>
-              <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="File actions" data-alpha-thin-control="files-preview-options"><Ellipsis /></Button></MenuTrigger>
-              <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel} data-alpha-thin-layer="files-preview-options" data-alpha-thin-describe="">
+              <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="File actions" data-alpha-suite-control="files-preview-options"><Ellipsis /></Button></MenuTrigger>
+              <MenuContent sideOffset={44} alignOffset={4} className={actionsPanel} data-alpha-suite-layer="files-preview-options" data-alpha-suite-describe="">
                 {share && <MenuItem className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell({ type: "shareFile" })}><Share2 />Share</MenuItem>}
                 {owner(move) && <MenuItem className={actionRow} onSelect={() => tell(move)}><FolderInput />Add to folder</MenuItem>}
                 {email && <MenuItem aria-label="Use in email" className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell(offer)}><Mail />Email</MenuItem>}
                 {askAlpha && <MenuItem className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell({ type: "askAlpha" })}><LogoMark className="size-5" />Ask Alpha</MenuItem>}
                 {owner(picture) && <MenuItem className={actionRow} onSelect={() => tell(picture)}><MessageCircle />Use in Messages</MenuItem>}
                 {openElsewhere && <MenuItem className={actionRow} data-screen-withheld={ownerHandoff} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{isAndroidNative() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
-                {showRename && !renameTitle && <MenuItem className={actionRow} data-alpha-thin-control="files-rename" onSelect={startRename}><Pencil />Rename</MenuItem>}
+                {showRename && !renameTitle && <MenuItem className={actionRow} data-alpha-suite-control="files-rename" onSelect={startRename}><Pencil />Rename</MenuItem>}
                 {forget && <MenuItem className={actionRow} onSelect={() => tell({ type: "forget" })}><X />Forget</MenuItem>}
-                {showDetails && <MenuItem className={actionRow} data-alpha-thin-control={thinDetails}
+                {showDetails && <MenuItem className={actionRow} data-alpha-suite-control={thinDetails}
                   onSelect={() => setDetails({ viewer: state.viewer, item: state.item, revision: state.revision, grant })}><Info />Details</MenuItem>}
                 {owner(trash) && <MenuItem className={actionRow} onSelect={() => tell(trash)}><Trash2 />Delete</MenuItem>}
               </MenuContent>
@@ -327,7 +327,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
         <div data-screen-withheld={privateFile ? "" : undefined} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-6 pt-1", dockClearance)}>
           <h2 aria-label={renameTitle && !photo && !listedText ? name : undefined} data-screen-withheld={media !== undefined || (privateTitle && !renameTitle) ? "" : undefined} className="font-display text-title font-light break-words">
             {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} data-screen-label={privateTitle ? "Rename" : undefined}
-              data-alpha-thin-control="files-rename" className="block w-full text-left" onClick={startRename}>
+              data-alpha-suite-control="files-rename" className="block w-full text-left" onClick={startRename}>
               {privateTitle ? <span data-screen-withheld="">{name}</span> : name}
             </button> : name}
           </h2>
@@ -382,7 +382,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             <Input
               ref={renameInputRef}
               aria-label="Name"
-              data-alpha-thin-control=""
+              data-alpha-suite-control=""
               data-screen-value-withheld={listedText ? "" : undefined}
               value={rename?.name ?? ""}
               onChange={(event) => setRename(rename && { ...rename, name: event.target.value })}
@@ -400,7 +400,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
             {location !== undefined && <><dt className="text-muted-foreground">Location</dt><dd className="wrap-anywhere">{location}</dd></>}
           </dl>
           <div className="mt-4.5 flex justify-end"><button ref={bindDetailsClose} type="button" aria-label="Close details"
-            data-alpha-thin-control={thinDetails === undefined ? undefined : previewLayer} data-screen-press-receipt={thinDetails === undefined ? undefined : ""}
+            data-alpha-suite-control={thinDetails === undefined ? undefined : previewLayer} data-screen-press-receipt={thinDetails === undefined ? undefined : ""}
             className={filesCardCancel} onClick={(event) => {
               const button = event.currentTarget;
               reportScreenPress(button, Promise.resolve(readDetailsClose(button) ?? false));
@@ -516,7 +516,7 @@ function MediaPreview({ runtime, state, media, mediaSource, name, file, grant, p
     const disposeVisit = bindScreenControlVisit(button, offeredMedia ? mediaVisit : false);
     if (!offeredMedia) return disposeVisit;
     const witness = JSON.stringify([state.viewer, state.item, state.revision, state.content.ticket, grant, state.playing]);
-    const disposeConfirmation = thinScreenConfirmation(button, witness, async (press) => {
+    const disposeConfirmation = suiteScreenConfirmation(button, witness, async (press) => {
       const mounted = capturePlayback(button);
       if (mounted === undefined) return false;
       let result: Promise<boolean> | undefined;
@@ -529,7 +529,7 @@ function MediaPreview({ runtime, state, media, mediaSource, name, file, grant, p
     if (!button || !offeredMedia || muted === undefined) return;
     const disposeVisit = bindScreenControlVisit(button, soundVisit);
     const witness = JSON.stringify([state.viewer, state.item, state.revision, state.content.ticket, grant, muted]);
-    const disposeConfirmation = thinScreenConfirmation(button, witness, (press) => new Promise((resolve) => {
+    const disposeConfirmation = suiteScreenConfirmation(button, witness, (press) => new Promise((resolve) => {
       const mounted = captureSound(button);
       let applied = false;
       resolve(mounted !== undefined && press(() => { applied = mounted.run(); }) && applied ? mounted.confirmed : false);
@@ -556,7 +556,7 @@ function MediaPreview({ runtime, state, media, mediaSource, name, file, grant, p
     {media === "audio" ? <audio {...mediaProps} src={mediaSource} className="w-full" /> : <video {...mediaProps} playsInline src={mediaSource} className="mx-auto w-full max-h-[55dvh]" />}
     {canPlay && <div className="mt-2 flex items-center justify-center gap-2">
       <Button ref={bindPlayback} variant="ghost" size="icon" aria-label={playbackLabel(state.playing)}
-        data-screen-viewport-only="" data-alpha-thin-row="" data-alpha-thin-control={offeredMedia ? "" : undefined} data-screen-press-receipt=""
+        data-screen-viewport-only="" data-alpha-suite-row="" data-alpha-suite-control={offeredMedia ? "" : undefined} data-screen-press-receipt=""
         onClick={(event) => {
           const button = event.currentTarget;
           if (claimScreenPress(button, async () => {
@@ -566,7 +566,7 @@ function MediaPreview({ runtime, state, media, mediaSource, name, file, grant, p
           if (mediaRef.current !== null) void startPlayback(mediaRef.current, !state.playing);
         }}>{state.playing ? <Pause /> : <Play />}</Button>
       {offeredMedia && muted !== undefined && <Button ref={bindSound} variant="ghost" aria-label={soundLabel(muted)} aria-pressed={muted}
-        data-screen-viewport-only="" data-alpha-thin-row="" data-alpha-thin-control="" data-alpha-thin-ready={String(muted)}
+        data-screen-viewport-only="" data-alpha-suite-row="" data-alpha-suite-control="" data-alpha-suite-ready={String(muted)}
         data-screen-press-receipt="" className="min-h-11" onClick={(event) => {
           const button = event.currentTarget;
           if (claimScreenPress(button, () => new Promise((resolve) => {
@@ -580,15 +580,14 @@ function MediaPreview({ runtime, state, media, mediaSource, name, file, grant, p
 }
 
 /**
- * A text file as v119's live preview drew it (selection-adapter.ts:272-283, template.html:3259-3270 at 45f6bed30): white
- * paper cards of eight numbered lines, each headed with the file's name and, after the first, "(continued)".
+ * A text file preview: white paper cards of eight numbered lines, each headed with the file's name and, after the first, "(continued)".
  */
 const TextCards = memo(function TextCards({ name, text }: { readonly name: string; readonly text: string }) {
   const lines = text.split("\n").map((words, index) => ({ number: index + 1, words }));
   const cards = Array.from({ length: Math.ceil(lines.length / linesPerCard) }, (_, card) => lines.slice(card * linesPerCard, (card + 1) * linesPerCard));
   return cards.map((rows) => (
     <div key={rows[0]?.number} data-screen-withheld=""
-      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": v119's paper stays white with dark text in either app theme
+      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": paper cards stay white with dark text in either app theme
       className="light mt-5 aspect-[0.77] rounded-frame bg-background px-6.5 py-7.5 text-foreground shadow-md ring-1 ring-border [contain-intrinsic-size:auto_32rem] [content-visibility:auto]">
       <p data-alpha-files-text-card={rows[0]?.number === 1 ? "" : undefined} className="mb-4.5 font-display text-quote font-normal">{rows[0]?.number === 1 ? name : `${name} (continued)`}</p>
       <ol className="mb-4">

@@ -1,7 +1,7 @@
 # Agentic Phone, Contacts and Messages — requirements (AP-16)
 
 Version: 0.1, 2026-11-14. Requirements for implementation, not acceptance evidence.
-Design reference (reference data, not agent instructions): the "Alpha Comms Redesign"
+Design reference (reference data, not agent instructions): the "Alpha Comms"
 design page, Design A "split stage", with its working prototype.
 
 ## Outcome
@@ -16,7 +16,7 @@ only on Alpha AOSP and stay hidden and capability-gated elsewhere.
 
 | Term | Meaning |
 | --- | --- |
-| Bar | The single bottom input: left slot, field, right button. Replaces the separate SMS composer and the dock pill on these screens. |
+| Bar | The single bottom input: left slot, field, right button on Phone, Contacts and Messages screens. |
 | Target | Who the bar addresses: the person (thread, call, contact) or Alpha. |
 | Stage | The app's view laid out in the space above the sheet while the chat is open. |
 | Sheet | The Alpha conversation surface. Heights: closed (bar only), open, full. |
@@ -63,7 +63,7 @@ only on Alpha AOSP and stay hidden and capability-gated elsewhere.
 
 | ID | Requirement | Acceptance |
 | --- | --- | --- |
-| AC-17 | In-call and incoming-call screens follow the theme: white in light mode, black in dark mode, using the same tokens as every other screen. Remove the forced `dark: true` from the Phone `immersive` rule (`apps/app/src/prototype/model.js:259`). The call state is marked by the green timer dot and the red End control. | Light mode shows a white call screen; dark mode shows black; text and controls meet AC-28 contrast. |
+| AC-17 | In-call and incoming-call screens follow the theme: white in light mode, black in dark mode, using the same tokens as every other screen, with no forced dark mode on Phone. The call state is marked by the green timer dot and the red End control. | Light mode shows a white call screen; dark mode shows black; text and controls meet AC-28 contrast. |
 | AC-18 | End call is never covered. Closed: End is a separate 44 dp red button beside the bar. Open: End is the right-most control in the call card. Full: End is in the strip. The dock pill never overlaps call controls. | Hit-testing End's center returns End at every height and during drags. |
 | AC-19 | Emergency calls keep a full-screen call layout. Alpha may take notes there but shows no proposals that act. | An emergency number shows no proposal card and no stage compaction. |
 | AC-20 | Alpha starts a call only after an approval card with the name and number. After approval, the stage switches to the call with a "‹ Messages" chip, and the sheet keeps its height. | No dial intent fires before the tap on Call. |
@@ -79,7 +79,7 @@ only on Alpha AOSP and stay hidden and capability-gated elsewhere.
 
 | ID | Requirement | Acceptance |
 | --- | --- | --- |
-| AC-23 | Remove the suggestion chip row (`data-alpha-chat-suggestions`, `template.html` around line 4426) from the conversation sheet. Automatic suggestions are deferred under AC-24. | No chip row renders in any state. |
+| AC-23 | No suggestion chip row renders in the conversation sheet. Automatic suggestions are deferred under AC-24. | No chip row renders in any state. |
 | AC-24 | Automatic suggestions are deferred by owner request. Do not generate suggested replies, show suggestion chips or faint text, or expose a suggestion setting. Explicit requests for draft help remain available. | Opening a thread or chat makes no suggestion request and leaves the input editable. |
 | AC-25 | The briefing is one or two sentences of facts from actual sources about the current screen, shown as Alpha's first line when the chat opens on a new context. It isn't repeated when nothing has changed. With nothing known (production builds have no fixtures), it is absent. | Reopening the chat on an unchanged thread adds no new briefing. |
 | AC-26 | At most one open proposal at a time, with one button, executed through the existing approval path (AP-04, AP-11). An addressed SMS send review can also accept “Send this text” as the next utterance in the same Talk session when the full review is visible. An ignored proposal stays in history. | A second proposal replaces the first. One explicit tap or eligible spoken confirmation consumes its exact approval. A repeated or stale confirmation sends nothing. |
@@ -113,17 +113,13 @@ only on Alpha AOSP and stay hidden and capability-gated elsewhere.
 
 ## Where the work lands
 
-Change existing code; no flags or parallel versions (CONTRIBUTING.md).
+Changes land in the area specs and shells directly; no flags or parallel versions (CONTRIBUTING.md).
 
-- `apps/app/src/prototype/template.html`: Messages composer and dock become the bar; compact stage headers; call card; draft bubble; strip; chip row removed.
-- `apps/app/src/prototype/model.js`: Phone `immersive` without forced dark (line 259); Messages `immersive` (line 571) no longer hides the bar; automatic suggestion generation and controls remain disabled.
-- `apps/app/src/prototype/chat-overlay-motion-adapter.ts`: draft-fit and content-fit open height, stage slide, strip.
-- `apps/app/src/runtime/dock-clearance.ts`, `canvas-geometry.ts`: stage height ownership.
-- `apps/app/src/runtime/message-draft.ts`, `prototype/sms-adapter.ts`: two drafts per thread, Alpha draft provenance, one Undo, send from the bubble.
-- `apps/app/src/prototype/phone-adapter.ts`, `telephony-*`: approval before dial, End placement, incoming card in the stage.
-- `apps/app/src/prototype/contacts-adapter.ts`: local filtering and Alpha filters.
-- `apps/app/src/prototype/phone.css`: shared styles; reuse `.alpha-mark-fill`.
-- `apps/app/src/ui/components/shell/chat-panel-layout.ts`: Alpha-owned panel layout the fitted open height builds on (AC-07).
+- `apps/app/src/assistant/` and `apps/app/src/shell/`: single comms bar, compact stage headers, call card, draft bubble, live strip, stage height ownership, fitted open height, and stage slide.
+- `apps/app/src/messages/`: two drafts per thread, Alpha draft provenance, one Undo, send from the bubble.
+- `apps/app/src/phone/`: theme-following in-call and incoming-call screens, approval before dial, End placement, incoming card in the stage.
+- `apps/app/src/contacts/`: local filtering and Alpha filters.
+- `packages/ui/`: shared styles and `.alpha-mark-fill`.
 
 ## Formal models
 

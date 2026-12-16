@@ -30,7 +30,7 @@ const WEB_CATALOG = {
     sensitive: false,
     isLogin: false,
     paragraphs: [
-      "We rebuilt a mobile launcher and 19 built-in apps around Quint state machines compiled to TypeScript and Effect.",
+      "Alpha is a mobile launcher and built-in app suite built around Quint state machines compiled to TypeScript and Effect.",
       "Each screen renders directly from machine state and only enables controls when the spec allows the transition.",
       "Reviewers can inspect every empty, loading, error, and permission state without stubbing business logic.",
     ],
@@ -47,9 +47,9 @@ const WEB_CATALOG = {
       "Alpha automatically withholds sensitive banking and authentication screens from agent reading and voice read-aloud.",
     ],
   },
-  "http://legacy.local/status": {
-    url: "http://legacy.local/status",
-    host: "legacy.local",
+  "http://intranet.local/status": {
+    url: "http://intranet.local/status",
+    host: "intranet.local",
     title: "Local Weather Station (HTTP)",
     https: false,
     sensitive: false,
@@ -67,7 +67,7 @@ const WEB_CATALOG = {
     sensitive: false,
     isLogin: false,
     paragraphs: [
-      "Vibestack unifies human-readable specifications, formal Quint models, Dafny proofs, and VibeLang Effect shells.",
+      "Vibestack combines human-readable specifications, formal Quint models, Dafny proofs, and VibeLang Effect shells.",
       "Run pnpm check to keep stories, rules, generated cores, and React UIs in strict step.",
     ],
   },

@@ -8,7 +8,7 @@ import * as Sending from "../../gen/app__inbox__sending.effect.vibe"
 import type { Effect as Out, Event, Kind } from "../../gen/app__inbox__sending.effect.vibe"
 import type { Actor } from "../../gen/app__inbox__access.ts"
 import type { MailOperation } from "@elizaos/cloud"
-import { Cloud, earlierSlot } from "../platform/index.vibe"
+import { Cloud, importedSlot } from "../platform/index.vibe"
 import { type Attempts, Time, type Job, answer, contained, hearing, reacting, run, started, stop, together, untimed, type SentBy } from "../runtime/index.vibe"
 import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
 import type { Event as DraftEvent } from "../../gen/app__inbox__drafts.effect.vibe"
@@ -131,16 +131,16 @@ effect function drafted(attempt: number, kind: Kind, account: number, draft: num
   return { type: "answered", attempt, done, matches: ended.known && (!ended.done || done), gmail: done ? saved : 0 }
 }
 
-/** The request the earlier Alpha sent an operation under, and its kind as Gmail names it, for each attempt taken in from it. */
-export service Earlier {
+/** The request an imported operation was sent under, and its kind as Gmail names it, for each imported attempt. */
+export service ImportedOps {
   take(attempt: number, requestId: string, kind: Proposal["kind"]): void
   of(attempt: number): { readonly requestId: string; readonly kind: Proposal["kind"] } | undefined
-  /** Keep the raw record read from `slot` before clearing it so draft adoption can inspect it without racing. */
+  /** Keep the raw record read from `slot` before clearing it so draft import can inspect it without racing. */
   remember(slot: string, raw: string): void
   seen(slot: string): string | undefined
 }
 
-const earlier = Layer.sync(Earlier, () => {
+const importedOps = Layer.sync(ImportedOps, () => {
   const taken = new Map<number, { readonly requestId: string; readonly kind: Proposal["kind"] }>()
   const remembered = new Map<string, string>()
   return {
@@ -151,25 +151,25 @@ const earlier = Layer.sync(Earlier, () => {
   }
 })
 
-/** The earlier Alpha's kinds this one takes in: a send and each change to a Gmail draft. */
-const earlierKinds = { send: "Send", "draft-create": "SaveDraft", "draft-replace": "ReplaceDraft", "draft-delete": "DeleteDraft" } as const satisfies Partial<Record<Proposal["kind"], Kind>>
+/** Operation kinds imported into the in-flight queue: a send and each change to a Gmail draft. */
+const importedKinds = { send: "Send", "draft-create": "SaveDraft", "draft-replace": "ReplaceDraft", "draft-delete": "DeleteDraft" } as const satisfies Partial<Record<Proposal["kind"], Kind>>
 
-/** The earlier Alpha's record of an account's one operation, as far as this one reads it. */
-const EarlierRecord = Schema.fromJsonString(Schema.Struct({
+/** Stored record of an account's one operation. */
+const ImportedRecord = Schema.fromJsonString(Schema.Struct({
   requestId: Schema.NonEmptyString,
   phase: Schema.Literals(["preparing", "review", "dispatching", "observed"]),
   proposal: Schema.Struct({ kind: Schema.String }),
   receipt: Schema.NullOr(Schema.Struct({ state: Schema.String })),
 }))
-const decodeEarlier = Schema.decodeUnknownOption(EarlierRecord)
+const decodeImported = Schema.decodeUnknownOption(ImportedRecord)
 
-/** The cloud environments the earlier Alpha kept an owner's mail under. */
-const earlierEnvironments = ["production", "staging"] as const
+/** The cloud environments checked for stored mail operations. */
+const importedEnvironments = ["production", "staging"] as const
 
-// spec/app/inbox/sending.md, "What the earlier Alpha sent, or never heard the answer to, is taken in as the operation in flight, is never sent again, and ends as Gmail's record of it says"
-/** Gmail's record of what the earlier Alpha sent as attempt `attempt`, read once: it ends the attempt as any answer does. */
-effect function settled(attempt: number, kind: Kind, account: number): Event!!(Cloud | Mail | Letters | Earlier) {
-  const taken = (try Earlier).of(attempt)
+// spec/app/inbox/sending.md, "An imported in-flight operation is taken in, is never sent again, and ends as Gmail's record of it says"
+/** Gmail's record of an imported send attempt `attempt`, read once: it ends the attempt as any answer does. */
+effect function settled(attempt: number, kind: Kind, account: number): Event!!(Cloud | Mail | Letters | ImportedOps) {
+  const taken = (try ImportedOps).of(attempt)
   if (taken === undefined) return { type: "replyLost", attempt }
   const ended = try recorded(account, taken.requestId, taken.kind)
   const letters = try Letters
@@ -181,33 +181,33 @@ effect function settled(attempt: number, kind: Kind, account: number): Event!!(C
 }
 
 /**
- * Take in what the earlier Alpha kept of `account`'s one operation, for the owner `user` of `organization`: one it
- * had sent, or never heard the answer to, becomes the operation in flight here; one it was still preparing or
- * reviewing, or had settled, is cleared. Its record is cleared only once this one is kept or it was dropped.
+ * Import a stored operation for `account` belonging to `user` of `organization`: one already
+ * sent, or with an unknown answer, becomes the operation in flight; one still preparing or
+ * reviewing, or already settled, is cleared. Its record is cleared only once kept or dropped.
  * This is the sole owner of clearing `inbox-operation:v1:*`.
  */
-effect function takeIn(account: number, grant: string, user: string, organization: string): void!!(Sending.Machine | Earlier) {
+effect function takeIn(account: number, grant: string, user: string, organization: string): void!!(Sending.Machine | ImportedOps) {
   const operations = try Sending.Machine
-  const held = try Earlier
-  for (const environment of earlierEnvironments) {
+  const held = try ImportedOps
+  for (const environment of importedEnvironments) {
     const slotKey = try inboxOperationKey(JSON.stringify([environment, user, organization]), grant)
-    const slot = earlierSlot(slotKey)
+    const slot = importedSlot(slotKey)
     const kept = slot.read() catch () => Option.none<string>()
     if (Option.isNone(kept)) continue
     held.remember(slotKey, kept.value)
-    const record = decodeEarlier(kept.value)
+    const record = decodeImported(kept.value)
     if (Option.isNone(record)) continue
     const { requestId, phase, proposal, receipt } = record.value
-    if (!(proposal.kind in earlierKinds)) continue
+    if (!(proposal.kind in importedKinds)) continue
     const settledThere = receipt?.state === "succeeded" || receipt?.state === "rejected"
     if (phase === "preparing" || phase === "review" || (phase === "observed" && settledThere)) {
       try ignore(slot.clear())
       continue
     }
-    const kind = earlierKinds[proposal.kind as keyof typeof earlierKinds]
+    const kind = importedKinds[proposal.kind as keyof typeof importedKinds]
     const now = try operations.get()
-    const event = { type: "earlierFound", kind, account, draft: -(now.attempts + 1) } as const
-    if (!Sending.canEarlierFound(now, kind, account, event.draft, "World")) continue
+    const event = { type: "importedFound", kind, account, draft: -(now.attempts + 1) } as const
+    if (!Sending.canImportedFound(now, kind, account, event.draft, "World")) continue
     held.take(now.attempts + 1, requestId, proposal.kind as Proposal["kind"])
     const taken = try exit(operations.send(event, From.world))
     if (Exit.isSuccess(taken)) try ignore(slot.clear())
@@ -221,7 +221,7 @@ function tellDraft(queue: Queue.Queue<DraftEvent>, event: DraftEvent): Job<Event
 }
 
 // spec/app/inbox/access.md, "Story: Tell who acts"
-function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Marking.Machine | Earlier, SentBy<Actor>> {
+function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Marking.Machine | ImportedOps, SentBy<Actor>> {
   return match (fx) {
     when { tag: "ReadRecord", let attempt, let kind, let account }:
       answer(`record ${attempt}`, settled(attempt, kind, account), { type: "replyLost", attempt }, From.world);
@@ -311,9 +311,9 @@ const told = started(effect {
 
 const sessions = hearing(ownerChanges, Sending.Machine, (): Event => ({ type: "sessionChanged" }), From.world)
 
-// spec/app/inbox/sending.md, "What the earlier Alpha sent, or never heard the answer to, is taken in as the operation in flight, is never sent again, and ends as Gmail's record of it says"
-/** Each answer naming the accounts looks for what the earlier Alpha kept of each one's operation. */
-const earlierTaken = started(effect {
+// spec/app/inbox/sending.md, "An imported in-flight operation is taken in, is never sent again, and ends as Gmail's record of it says"
+/** Each answer naming the accounts checks for stored in-flight operations for each account. */
+const importedTaken = started(effect {
   const list = try Inbox.Machine
   const ledger = try Mail
   const { client } = try Cloud
@@ -323,10 +323,10 @@ const earlierTaken = started(effect {
     if (owner === undefined) return
     for (const linked of state.connected) {
       const grant = ledger.grant(linked.account)
-      if (grant !== undefined) try contained(takeIn(linked.account, grant, owner.id, owner.organization_id), "taking in the earlier Alpha's operation")
+      if (grant !== undefined) try contained(takeIn(linked.account, grant, owner.id, owner.organization_id), "importing stored mail operation")
     }
   })
-}, "taking in the earlier Alpha's operations")
+}, "importing stored mail operations")
 
 const draftRelay = Layer.unwrap(effect {
   const draftEvents = try Effect.acquireRelease(Queue.unbounded<DraftEvent>(), Queue.shutdown)
@@ -363,4 +363,4 @@ const draftRelay = Layer.unwrap(effect {
 const marking = reacting(Marking, { keep: 1, open: [{ type: "restart" }, From.world], carry: carryMark })
 const markSessions = hearing(ownerChanges, Marking.Machine, (): MarkEvent => ({ type: "sessionChanged" }), From.world)
 
-export const operations = together(Layer.provideMerge(draftRelay, earlier), released, dispatched, told, sessions, earlierTaken, marking, markSessions)
+export const operations = together(Layer.provideMerge(draftRelay, importedOps), released, dispatched, told, sessions, importedTaken, marking, markSessions)

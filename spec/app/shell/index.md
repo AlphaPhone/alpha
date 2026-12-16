@@ -167,7 +167,7 @@ pure def raise(s: Shell, detent: Detent): Shell = recordRoute({ before: s, after
 
 ### On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises
 
-In Classic these apps draw one bar that addresses the person on screen
+In the launcher these apps draw one bar that addresses the person on screen
 or Alpha. The app's bar takes the place of the whole resting
 [Dock](../assistant/dock.md), even after the owner has stowed or restored
 the pill in another app. Tapping Alpha's mark or dragging up opens the
@@ -258,8 +258,8 @@ pure def goBack(s: Shell): Shell =
 
 ### On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it
 
-As in Sunday's v119, which drew an app's Back only when Alpha was not the
-phone's launcher, the first page of Settings and of Workflows has no Back
+An app's Back is drawn only when Alpha is not the
+phone's launcher: the first page of Settings and of Workflows has no Back
 control in its header while Alpha is the launcher, and nor has the first
 page of Inbox, of Calendar, of Notes, of Files or of Photos (the notes
 list, the top of Files, the photo library or albums). A page inside any
@@ -278,8 +278,8 @@ Camera closes its capture instead. If the handoff arrives late or Android
 cannot leave the task, the same view stays active and the owner can try
 again. When the owner opens the app again, its rendered view and session agree.
 
-Phone, Messages and Contacts draw their first page the same way, as v119's
-telephony headers did: the Phone tabs (on Recents, Keypad, Voicemail and
+Phone, Messages and Contacts draw their first page the same way:
+the Phone tabs (on Recents, Keypad, Voicemail and
 Contacts), the Messages conversation list and the Contacts list have no
 Back on the launcher. A conversation, a contact and a new message keep
 theirs.
@@ -321,16 +321,15 @@ The owner's action can open an admitted communications app from the app
 currently on stage. Back can return to the source at the same height.
 
 While Ask Alpha rests at its sheet in portrait, a switch of the staged app
-slides the app layer in over 0.42 s on v119's curve (cubic-bezier(.22, 1,
-.36, 1)), from 18% at 0.4 opacity: from the right when a communications app
-opens over another, from the left when the stage returns to the one before
-(45f6bed30 prototype/model.js:5759-5785, phone.css:412-417). A return chosen
-from Phone's tabs on its Contacts tab swaps at once, as v119's Phone tabs did
-(phone-adapter.ts:256-270); that choice holds only for the return it makes, so
+slides the app layer in over 0.42 s on `cubic-bezier(.22, 1, .36, 1)`,
+from 18% at 0.4 opacity: from the right when a communications app
+opens over another, from the left when the stage returns to the one before.
+A return chosen from Phone's tabs on its Contacts tab swaps at once;
+that choice holds only for the return it makes, so
 choosing Contacts again on Contacts, or any Back after the view has changed,
-slides as v119's Back did (model.js:6018), and going Home ends that choice
-too. An emergency call is never staged, so nothing slides while one is live
-(model.js:6286), and nothing slides under reduced motion.
+slides back, and going Home ends that choice
+too. An emergency call is never staged, so nothing slides while one is live,
+and nothing slides under reduced motion.
 
 ```quint
 pure def canOpenCommsView(s: Shell, view: View): bool =
@@ -367,13 +366,13 @@ pure def goHome(s: Shell): Shell =
 ### Agent navigation shows an admitted app or Home without minimizing Ask Alpha
 
 When the agent navigates during an open conversation or voice session, Ask
-Alpha stays at its current height so the conversation is not interrupted,
-as in v119: switching views never minimizes a sheet or full-screen chat to
-the bar. An Android Ask Alpha visit keeps its full screen. An app the agent
-brings forward for an action (a drafted message, an approved page, a reviewed
-keypad, Files for a reply's review) or a saved note inside Notes comes forward
-under Ask Alpha at its current height, so the conversation stays in the same
-spot cleanly.
+Alpha stays at its current height so the conversation is not interrupted:
+switching views never minimizes a sheet or full-screen chat to the bar. An
+Android Ask Alpha visit keeps its full screen. An app the agent brings
+forward for an action (a drafted message, an approved page, a reviewed
+keypad, Files for a reply's review) or a saved note inside Notes comes
+forward under Ask Alpha at its current height, so the conversation stays in
+the same spot cleanly.
 
 An explicit request from the owner can show the Phone or Messages access
 screen in the Android launcher. Opening anything inside either app still
@@ -431,9 +430,9 @@ pure def sometimesAgentNavigatesKeepingSheet(s: Shell): bool = s.assistant == Sh
 ### A page the agent opens in Browser lowers Ask Alpha to its bar
 
 When the page the agent asked for opens in Browser, at once or after the
-owner's Open, Ask Alpha lowers to its bar so the page fills the screen, as
-on Sunday's v119 demo phone. Only a page opening lowers it to the bar this
-way; any other agent navigation keeps Ask Alpha at its current height.
+owner's Open, Ask Alpha lowers to its bar so the page fills the screen.
+Only a page opening lowers it to the bar this way; any other agent
+navigation keeps Ask Alpha at its current height.
 
 ```quint
 pure def canAgentShowPage(s: Shell): bool = s.textAsk == NoTextAsk and showing(s, Browser) and s.assistant != Bar
@@ -570,7 +569,7 @@ standalone Clock is, opens in that app in place of a task of Alpha's, as
 it does on the one-page launcher, and Alpha stays where it was behind it.
 A launcher built to show every app in its one page opens no app in a task of its own: Home,
 Ask Alpha and every app stay on that one page, and the shell opens Home
-for an app's task an earlier build left in Recents; the rules do not tell
+for any leftover app task in Recents; the rules do not tell
 the two launchers apart.
 
 ### Android bringing an app's window forward shows that app, with Ask Alpha where it was

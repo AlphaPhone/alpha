@@ -27,7 +27,7 @@ import {
   parseRoleHolders,
   parseSelfTestReport,
   parseSharedPrefsXml,
-  parseThinAppLaunchLog,
+  parseSuiteAppLaunchLog,
   parseTopResumedPackage,
   parseUiDumpNodes,
   parseVoiceOverlayWindowState,
@@ -219,7 +219,7 @@ describe("Native Cuttlefish first boot", () => {
     expect(result.failures).toEqual(["ASSISTANT", "DIALER", "NOTES", "assistantDefault", "recognizer", "accessibility"]);
   });
 
-  it("refuses a misplaced privileged app, shared UID, missing speech engine, stale thin role and disabled keyboard", () => {
+  it("refuses a misplaced privileged app, shared UID, missing speech engine, stale suite role and disabled keyboard", () => {
     const result = verify({
       [inventory]: packages.replace("/system_ext/priv-app/AlphaOverlay", "/product/app/AlphaOverlay").replace("uid:10122", "uid:10121"),
       [`test -s ${lib}libparadeevoicejni.so && echo present`]: "",
@@ -230,7 +230,7 @@ describe("Native Cuttlefish first boot", () => {
   });
 });
 
-describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
+describe('Cuttlefish Alpha suite E2E runner helpers (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
   it("parses CLI options and builds a 7-stage dry-run plan covering all 19 suite apps", () => {
     const opts = parseCuttlefishCliArgs(["--serial", "127.0.0.1:16520", "--out", "/tmp/cf-out", "--skip-local-self-test", "--dry-run"]);
     expect(opts.serial).toBe("127.0.0.1:16520");
@@ -269,8 +269,8 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
     expect(parseRoleHolders("com.android.launcher3\n")).toEqual(["com.android.launcher3"]);
     expect(parseDisplaySize("Physical size: 1080x2400")).toEqual({ width: 1080, height: 2400 });
     expect(parseTopResumedPackage("  topResumedActivity=ActivityRecord{abc u0 com.android.launcher3/.uioverrides.QuickstepLauncher t1}")).toBe("com.android.launcher3");
-    const components = parseLauncherComponentMap("priority=0\n  ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity\n");
-    expect(components.get("ai.alphacompute.notes")).toBe("ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity");
+    const components = parseLauncherComponentMap("priority=0\n  ai.alphacompute.notes/ai.alphacompute.suiteapp.SuiteAppActivity\n");
+    expect(components.get("ai.alphacompute.notes")).toBe("ai.alphacompute.notes/ai.alphacompute.suiteapp.SuiteAppActivity");
   });
 
   const cleanControlLog = [
@@ -311,9 +311,9 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
     expect(parseControlTelemetry(cleanControlLog, "org.mozilla.firefox", self).passed).toBe(false);
   });
 
-  it("verifies thin-app Binder IPC telemetry, UI dump nodes, accessibility control refusal, self-test JSON, and crash audit", () => {
-    const ipc = parseThinAppLaunchLog(
-      "AlphaThinApp: event=launch app=notes view=Notes surface=app coreSignatureMatch=true prefsConnected=true prefsKeys=4 agentBrokerBound=true",
+  it("verifies suite-app Binder IPC telemetry, UI dump nodes, accessibility control refusal, self-test JSON, and crash audit", () => {
+    const ipc = parseSuiteAppLaunchLog(
+      "AlphaSuiteApp: event=launch app=notes view=Notes surface=app coreSignatureMatch=true prefsConnected=true prefsKeys=4 agentBrokerBound=true",
       "notes",
       "ai.alphacompute.notes",
       10123,
@@ -323,7 +323,7 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
     expect(ipc.distinctUid).toBe(true);
     expect(ipc.ipcPassed).toBe(true);
 
-    const crashed = parseThinAppLaunchLog(
+    const crashed = parseSuiteAppLaunchLog(
       "FATAL EXCEPTION: main\nProcess: ai.alphacompute.notes, PID: 1234",
       "notes",
       "ai.alphacompute.notes",

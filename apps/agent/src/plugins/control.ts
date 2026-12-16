@@ -1152,7 +1152,7 @@ export type CoordinatorEffect =
   | { readonly tag: "ReleaseVirtualDisplay"; readonly displayId: number };
 
 /**
- * In-memory coordinator enforcing `spec/app/control/index.md` v2 invariants (dual-mode execution,
+ * In-memory coordinator enforcing `spec/app/control/index.md` invariants (dual-mode execution,
  * observed-readback completion, post-interrupt reconciliation, and human takeover pause) across
  * overlay routes, native bridge routes, and `DEVICE_CONTROL`.
  */

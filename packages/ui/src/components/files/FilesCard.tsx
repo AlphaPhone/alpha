@@ -63,7 +63,7 @@ export function FilesCard({ open, onOpenChange, screen = "reviewed", readOnlyScr
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent withAskAlpha={draft || facts !== undefined} {...screenMark(draft ? "reviewed" : screen)} ref={facts?.ref} aria-label={facts?.label}
-        data-alpha-thin-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer}
+        data-alpha-suite-layer={screen === "withheld" ? undefined : thin?.layer ?? thinReadOnlyLayer}
         data-alpha-draft-revision={thin?.revision}
         aria-describedby={undefined} onOpenAutoFocus={onOpenAutoFocus} onCloseAutoFocus={onCloseAutoFocus} className={cn("gap-0", className)}>
         <DialogTitle data-screen-withheld={facts === undefined ? undefined : ""} className="mb-1.5 leading-field">{title}</DialogTitle>
@@ -71,12 +71,12 @@ export function FilesCard({ open, onOpenChange, screen = "reviewed", readOnlyScr
         {children}
         {cancelLabel || confirmLabel ? (
           <div className="mt-4.5 flex flex-wrap justify-end gap-2.5">
-            {cancelLabel ? <DialogClose ref={cancel?.ref} data-consequence="none" className={filesCardCancel} data-alpha-thin-control={thin?.back ?? readOnlyCancel?.destination}
+            {cancelLabel ? <DialogClose ref={cancel?.ref} data-consequence="none" className={filesCardCancel} data-alpha-suite-control={thin?.back ?? readOnlyCancel?.destination}
               data-screen-press-receipt={pressCancel === undefined ? undefined : ""} onClick={pressCancel === undefined ? undefined : (event) => {
                 event.preventDefault();
                 pressCancel(event.currentTarget);
               }}>{cancelLabel}</DialogClose> : null}
-            {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-thin-control={thin && !thin.withholdConfirm ? "" : undefined}
+            {confirmLabel ? <button ref={thin?.confirmRef} type="button" className={filesCardConfirm} data-alpha-suite-control={thin && !thin.withholdConfirm ? "" : undefined}
               data-screen-withheld={facts !== undefined || thin?.withholdConfirm === true ? "" : undefined} data-consequence={consequence ?? (draft ? "outward" : undefined)}
               disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button> : null}
           </div>

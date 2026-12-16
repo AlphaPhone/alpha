@@ -293,7 +293,7 @@ effect function askForPhone() {
   try Stream.runHead(Stream.filter(view.changes, (state) => state.access.grant !== "Unasked"))
 }
 
-/** Save the form; one going to the phone's calendar first asks Android for it while Calendar still may, and goes out only with access, as live v119 did. */
+/** Save the form; one going to the phone's calendar first asks Android for it while Calendar still may, and goes out only with access. */
 export effect function saveEvent(toPhone: boolean) {
   if (toPhone) {
     try askForPhone()
@@ -647,7 +647,7 @@ effect function updateCalendarReminder(fields: Fields, owning: number, id: numbe
   return saved
 }
 
-const calendarBase = "/api/lifeops/calendar"
+const calendarBase = "/api/calendar"
 
 /** What a read back of the agent's calendar finds of one event: its persisted fields and the owner's reply. */
 schema Found {
@@ -1001,7 +1001,7 @@ function carry(fx: Out) {
 }
 
 // spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"
-/** A change in doubt whose number names no event Calendar kept a number for, as one an earlier build kept, can never be read back: its doubt is let go, as an event gone lets it go. */
+/** A change in doubt whose number names no event Calendar kept a number for can never be read back: its doubt is let go, as an event gone lets it go. */
 const unnamed = started(effect {
   const editor = try Editor.Machine
   const shown = try Shown
@@ -1096,7 +1096,7 @@ const slotChecked = started(effect {
   try Stream.runForEach(Stream.merge(visits, again), () => checkSlot())
 }, "reading the kept draft")
 
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 function storedEditor(key: string, start = Editor.initial) {
   return Layer.unwrap(effect {
     const store = try KeyValueStore.KeyValueStore

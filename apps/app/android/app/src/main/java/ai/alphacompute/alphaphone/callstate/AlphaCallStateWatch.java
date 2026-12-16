@@ -34,16 +34,16 @@ final class AlphaCallStateWatch {
    listener = next;
    return true;
   }
-  android.telephony.PhoneStateListener legacy = new android.telephony.PhoneStateListener(context.getMainExecutor()) {
+  android.telephony.PhoneStateListener phoneListener = new android.telephony.PhoneStateListener(context.getMainExecutor()) {
    @Override public void onCallStateChanged(int state, String phoneNumber) { changed.run(); }
    @Override public void onServiceStateChanged(android.telephony.ServiceState state) { changed.run(); }
   };
   try {
-   phone.listen(legacy, android.telephony.PhoneStateListener.LISTEN_CALL_STATE | android.telephony.PhoneStateListener.LISTEN_SERVICE_STATE);
+   phone.listen(phoneListener, android.telephony.PhoneStateListener.LISTEN_CALL_STATE | android.telephony.PhoneStateListener.LISTEN_SERVICE_STATE);
   } catch (SecurityException | IllegalStateException unavailable) {
    return false;
   }
-  listener = legacy;
+  listener = phoneListener;
   return true;
  }
 

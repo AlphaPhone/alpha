@@ -1,4 +1,4 @@
-/** The stop glyph of the expanded Talk and dictation panels: v119 drew `ic.stop` as lucide's square (dc-lite.js:146-150). */
+/** The stop glyph of the expanded Talk and dictation panels. */
 export function VoiceStopIcon({ className }: { className?: string }) {
   return (
     <svg aria-hidden="true" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

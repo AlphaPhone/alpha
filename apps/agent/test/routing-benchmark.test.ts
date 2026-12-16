@@ -89,7 +89,7 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
       expect(jev.config.allowBetaImages).toBe(true);
     }
 
-    const withParityAliases = resolveDecisionModelConfig({
+    const withAliasConfig = resolveDecisionModelConfig({
       CLOUDFLARE_ACCOUNT_ID: "acct-alias",
       CLOUDFLARE_AUTH_TOKEN: "tok-alias",
       CLOUDFLARE_CLEF_MODEL: "clef-omni",
@@ -97,11 +97,11 @@ describe('decision-models wire contract and Alpha plugin integration (spec/agent
       DECISION_MODEL_TIMEOUT_MS: "2200",
       ALPHA_DECISION_TIMEOUT_MS: "4500",
     });
-    expect(withParityAliases?.kind).toBe("cloudflare-clef");
-    if (withParityAliases?.kind === "cloudflare-clef") {
-      expect(withParityAliases.config.model).toBe("clef-omni");
-      expect(withParityAliases.config.baseUrl).toBe("https://gateway.example.test/ai");
-      expect(withParityAliases.config.timeoutMs).toBe(2200);
+    expect(withAliasConfig?.kind).toBe("cloudflare-clef");
+    if (withAliasConfig?.kind === "cloudflare-clef") {
+      expect(withAliasConfig.config.model).toBe("clef-omni");
+      expect(withAliasConfig.config.baseUrl).toBe("https://gateway.example.test/ai");
+      expect(withAliasConfig.config.timeoutMs).toBe(2200);
     }
 
     const picked = pickDecisionModelEnv({
@@ -748,7 +748,7 @@ describe('Pre-turn fast tool retriever security and turn-note formatting (spec/a
     expect(afterTelegram).toContain("TELEGRAM_READ_MESSAGES");
   });
 
-  it("maintains strict 85-op schema parity between DEVICE_OP_DESCRIPTORS and @elizaos/agent readOperation", () => {
+  it("maintains strict 85-op schema alignment between DEVICE_OP_DESCRIPTORS and @elizaos/agent readOperation", () => {
     const signatures = getDeviceOpDescriptorSignatures();
     expect(Object.keys(signatures).sort()).toEqual([...deviceOperationTypes].sort());
 
@@ -818,7 +818,7 @@ describe('Pre-turn fast tool retriever security and turn-note formatting (spec/a
       }
     }
 
-    const legacyMismatchedPayloads: readonly Record<string, unknown>[] = [
+    const mismatchedPayloads: readonly Record<string, unknown>[] = [
       { type: "system_volume", level: 50, muted: true },
       { type: "system_appearance", mode: "dark" },
       { type: "system_text_size", size: "large" },
@@ -831,8 +831,8 @@ describe('Pre-turn fast tool retriever security and turn-note formatting (spec/a
       { type: "messages_read_recent", limit: 5, sender: "Mom" },
       { type: "create_reminder", title: "Milk", due: "tomorrow" },
     ];
-    for (const bad of legacyMismatchedPayloads) {
-      expect(readOperation(bad), `legacy mismatched payload for ${String(bad.type)} must fail strict decode`).toBeUndefined();
+    for (const bad of mismatchedPayloads) {
+      expect(readOperation(bad), `mismatched payload for ${String(bad.type)} must fail strict decode`).toBeUndefined();
     }
 
     expect(signatures.voicemail_read_selected).toBe("");

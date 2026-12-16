@@ -73,7 +73,7 @@ internal enum class CalendarMutation(private val operation: String) {
             val allDay = raw.opt("isAllDay") as? Boolean ?: unknown()
             val start = raw.opt("startAt") as? String ?: unknown()
             val end = raw.opt("endAt") as? String ?: unknown()
-            val event = CalendarSyncJsonParser.parseLifeOpsEventObject(raw) ?: unknown()
+            val event = CalendarSyncJsonParser.parseAgentEventObject(raw) ?: unknown()
             if (event.isAllDay != allDay || CalendarSyncJsonParser.parseIsoEpochMs(start, allDay) != event.startEpochMs ||
                 CalendarSyncJsonParser.parseIsoEpochMs(end, allDay) != event.endEpochMs ||
                 event.eventId != id || event.origin != expected.origin || event.grantId != expected.grantId ||

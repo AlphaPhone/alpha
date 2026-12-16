@@ -55,8 +55,8 @@ public class AlphaSlackReturnActivityTest {
    assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
   }
 
-  AlphaSlackCallbackActivity thin = Robolectric.buildActivity(AlphaSlackCallbackActivity.class, open).create().get();
-  assertTrue(thin.isFinishing());
-  assertNull(Shadows.shadowOf(thin).getNextStartedActivity());
+  AlphaSlackCallbackActivity callback = Robolectric.buildActivity(AlphaSlackCallbackActivity.class, open).create().get();
+  assertTrue(callback.isFinishing());
+  assertNull(Shadows.shadowOf(callback).getNextStartedActivity());
  }
 }

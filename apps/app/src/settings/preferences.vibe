@@ -18,7 +18,7 @@ module web {
   export function phoneLooks(): EventTarget | undefined {
     return typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined
   }
-  /** The page drawn light or dark, honoring an active curated Alpha OS theme pack's polarity so Tailwind `dark:` classes stay aligned with `AlphaThinThemeSync`. @throws {never} */
+  /** The page drawn light or dark, honoring an active curated Alpha OS theme pack's polarity so Tailwind `dark:` classes stay aligned with `AlphaSuiteThemeSync`. @throws {never} */
   export function drawn(dark: boolean): void {
     const root = document.documentElement
     const pack = root.dataset.alphaTheme
@@ -29,7 +29,7 @@ module web {
     root.classList.toggle("dark", effectiveDark)
     root.classList.toggle("light", !effectiveDark)
   }
-  /** Subscribe to native `alpha-theme-change` events emitted by `AlphaThinThemeSync`. @throws {never} */
+  /** Subscribe to native `alpha-theme-change` events emitted by `AlphaSuiteThemeSync`. @throws {never} */
   export function subscribeThemePackChanges(onChange: () => void): () => void {
     if (typeof window === "undefined") return () => {}
     window.addEventListener("alpha-theme-change", onChange)
@@ -40,7 +40,7 @@ import { darkPhone, drawn, phoneLooks, subscribeThemePackChanges } from web
 
 const look = (): Look => (darkPhone() ? "DarkLook" : "LightLook")
 
-/** The appearance kept, or the previous Alpha's theme where Alpha has kept none; `undefined` where what is kept cannot be read. */
+/** The appearance kept, falling back to the stored theme key when none is kept; `undefined` where unreadable. */
 effect function keptAppearance(): (Appearance | undefined)!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const own = store.get(keys.appearance) catch () => undefined
@@ -322,7 +322,7 @@ const sharedSynced = started(effect {
   })
 }, "syncing shared preferences across Alpha apps")
 
-/** Re-applies `drawn` when `AlphaThinThemeSync` switches or clears a curated Alpha OS theme pack. */
+/** Re-applies `drawn` when `AlphaSuiteThemeSync` switches or clears a curated Alpha OS theme pack. */
 const packSynced = started(effect {
   const prefs = try Prefs.Machine
   const changes = Stream.callback<void>((queue) => effect {

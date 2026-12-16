@@ -85,7 +85,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
 
     // spec/app/account/provider.md, "Story: Use my own key"
     @Test
-    public void classicChecksOnlyTheNamedProviderAndConsumesOneReviewedCandidate() throws Exception {
+    public void launcherChecksOnlyTheNamedProviderAndConsumesOneReviewedCandidate() throws Exception {
         var session = new AlphaProviderKeysPlugin.Session();
         int revision = session.status(app).getInt("revision");
         String input = "csk-first-9876";
@@ -142,7 +142,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
 
     // spec/app/account/provider.md, "Story: Choose Cloud or my key"
     @Test
-    public void classicRejectsReplacedCredentialsAndSeparatesVoiceFromText() throws Exception {
+    public void launcherRejectsReplacedCredentialsAndSeparatesVoiceFromText() throws Exception {
         var session = new AlphaProviderKeysPlugin.Session();
         int revision = session.status(app).getInt("revision");
         AlphaProviderKeysPlugin.Request cartesia = (endpoint, auth, key, timeout) -> {
@@ -214,7 +214,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
     // spec/app/account/provider.md, "Story: Choose Cloud or my key"
     @Test
     public void anUnrelatedProviderCannotHideOrReplaceTheOtherKey() throws Exception {
-        saveDirect("outside-classic");
+        saveDirect("outside-launcher");
         var session = new AlphaProviderKeysPlugin.Session();
         var report = session.status(app);
         int revision = report.getInt("revision");
@@ -226,7 +226,7 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertEquals("Accepted", session.check(app, session.visit(), 2, revision, "VoiceKey", "sk_car_first", allowed));
         var use = new JSONObject().put("action", "use").put("kind", "VoiceKey").put("ticket", 3).put("expected", revision);
         assertTrue(session.apply(app, () -> true, use).getBoolean("voice"));
-        assertEquals("outside-classic", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+        assertEquals("outside-launcher", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
     }
 
     // spec/app/account/provider.md, "Story: See where my requests go"
@@ -260,11 +260,11 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         assertFalse(AlphaCorePluginDispatch.confirmedLlmSelection(app, request, reply.put("activeModelId", "stale")));
 
         var original = saveDirect("csk-first-9876");
-        var legacy = original.toSafeJson().put("apiKey", original.apiKey());
-        legacy.remove("updatedAtMs");
+        var untimestamped = original.toSafeJson().put("apiKey", original.apiKey());
+        untimestamped.remove("updatedAtMs");
         var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
         Files.write(file, AlphaDirectConfigStore.encryptWithKey(testKey,
-            new JSONObject().put("llm", legacy).toString().getBytes(StandardCharsets.UTF_8)));
+            new JSONObject().put("llm", untimestamped).toString().getBytes(StandardCharsets.UTF_8)));
         var saved = saveDirect(original.apiKey());
         assertTrue(saved.updatedAtMs() > 0);
         var revision = new JSONObject().put("version", saved.version()).put("updatedAtMs", saved.updatedAtMs());

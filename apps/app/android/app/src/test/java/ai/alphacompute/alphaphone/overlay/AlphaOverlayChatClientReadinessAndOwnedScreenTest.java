@@ -14,7 +14,7 @@ import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
-import ai.alphacompute.ipc.ThinNotesObservation;
+import ai.alphacompute.ipc.SuiteScreenObservation;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -827,12 +827,12 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         var users = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.UserManager.class));
         users.setUserForeground(true);
         users.setUserUnlocked(true);
-        var browser = new ComponentName("ai.alphacompute.browser", AlphaSuitePolicy.THIN_ACTIVITY);
+        var browser = new ComponentName("ai.alphacompute.browser", AlphaSuitePolicy.SUITE_ACTIVITY);
         var extras = new Bundle();
-        extras.putString(ThinNotesObservation.OFFER, """
+        extras.putString(SuiteScreenObservation.OFFER, """
             {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-loading","revision":1,"controls":[]}
             """);
-        var action = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var action = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
         var offer = AlphaNativeScreen.Offer.parse(browser, List.of(action), 1);
         assertNotNull(offer);
         var metadata = AlphaNativeScreen.metadata(offer, null, null, 0L);

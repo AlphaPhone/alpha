@@ -222,7 +222,7 @@ describe("the eliza harness", () => {
       expect(pinBranchMembership(feature, upstream)).toBe("unavailable");
       fs.renameSync(offline, official);
       expect(pinBranchMembership(feature, upstream)).toBe("absent");
-      const restored = { root: path.join(dir, "formerly-ready"), commit: merged };
+      const restored = { root: path.join(dir, "cached-ready"), commit: merged };
       git(dir, "init", "-q", restored.root);
       git(restored.root, "remote", "add", "origin", upstream.remote);
       git(restored.root, "fetch", "-q", "--depth=1", upstream.remote, `+${previous}:refs/remotes/origin/develop`);

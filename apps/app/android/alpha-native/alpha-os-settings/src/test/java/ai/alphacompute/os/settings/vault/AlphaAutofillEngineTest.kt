@@ -453,7 +453,7 @@ class AlphaAutofillEngineTest {
             ),
         )
         assertEquals(
-            "legacy-core" to "ai.alphacompute.alphaphone",
+            "alpha-core" to "ai.alphacompute.alphaphone",
             AndroidPasswordSystemAdapter.resolveAutofillSelection(
                 hasEnabledThisApp = false,
                 componentPackage = null,

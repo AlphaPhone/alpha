@@ -174,7 +174,7 @@ the credential whose switches the owner reviewed. A sign-in change
 during a save cannot copy those choices to the new sign-in. A renewed
 credential for the same owner may restore the owner's previous decisions.
 A missing Drive decision stays off when restoring older mail and calendar
-decisions. Device defaults, an unverified legacy record or a matching
+decisions. Device defaults, an unverified stored record or a matching
 display number alone grant no permission.
 
 ```quint

@@ -852,7 +852,7 @@ In the launcher and standalone Calendar, I can ask Alpha to press
 new event follows the visible banner even when I have moved to a different
 day. It keeps my draft fields on the phone. The press belongs to this
 visit, owner and exact kept draft. A changed draft, another owner or a
-discard question cancels the offer. A draft kept by an earlier build
+discard question cancels the offer. A persisted draft
 without a form number still matches form zero. Missing fields never
 count as that draft. Alpha confirms only when the same draft opens
 and its fully visible Title field shows the kept text. Opening it
@@ -911,7 +911,7 @@ pure def draftKept(s: Editor): Editor = { ...s, banner: NoBanner, kept: true }
 ### When another copy replaced the kept draft, the owner keeps theirs or takes the other
 
 A change to another owner's slot never interrupts this form. If the
-owner confirms a replacement from an earlier build or another form,
+owner confirms a replacement from a persisted draft or another form,
 Calendar keeps the chosen fields under this form's number before it
 closes the question. If the replacement cannot be kept, the choice stays
 open.

@@ -16,7 +16,7 @@ import { useMachine as useRuns } from "../../gen/app__workflows__runs.react.ts";
 import { running as isRunActive } from "../../gen/app__workflows__runs.ts";
 import type { Preset } from "../../gen/app__workflows__schedule.ts";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenConfirmation, thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
+import { suiteScreenConfirmation, suiteScreenDestination, suiteScreenReview } from "../assistant/suite-web-screen.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { type DraftOperation, DraftWords, adoptGeneratedDraft, adoptReviewedDraft, appendDraft, available, describeDraft, discardDraft, editable, generatedDraftReview, removeDraftStep, renameDraft, resolveDraft, reviewedSchedule, saveReviewedWorkflow, textWorkflowSaveReview } from "./authoring.vibe";
 import type { DefinitionWords } from "./lifecycle.vibe";
@@ -221,10 +221,10 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     if (!element || !screen || !held) return;
     const keeping = choice === held;
     const visit = JSON.stringify([screen.draft, revision, held.value, choice.value, ...picker.choices.map(({ value }) => value)]);
-    return thinScreenDestination(element, () => {
+    return suiteScreenDestination(element, () => {
       const form = stepFormRef.current;
       const trigger = picker.trigger.current;
-      const listbox = element.closest(`[role='listbox'][data-alpha-thin-layer='${picker.layer}']`);
+      const listbox = element.closest(`[role='listbox'][data-alpha-suite-layer='${picker.layer}']`);
       if (!form || !trigger || !listbox?.id || trigger.getAttribute("aria-controls") !== listbox.id
         || element.getAttribute("data-state") !== (keeping ? "checked" : "unchecked")
         || !choiceShown(picker, form, trigger, held.label, revision, true)) return undefined;
@@ -239,13 +239,13 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
     }}>
       <label className="grid gap-1 text-sm">Step
         <Select value={selected} onValueChange={chooseStep}>
-          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-thin-control={offersStep ? "" : undefined}
+          <SelectTrigger ref={offersStep ? bindStep : undefined} aria-label="Step" data-alpha-suite-control={offersStep ? "" : undefined}
             data-screen-observe-only={offersStep ? undefined : ""} />
-          <SelectContent aria-label="Step" data-alpha-thin-layer={screen ? operationChoicesLayer : undefined}>
+          <SelectContent aria-label="Step" data-alpha-suite-layer={screen ? operationChoicesLayer : undefined}>
             {operationChoices.map((choice) => {
               const offered = offersStep && stepOperations.has(choice.value);
               return <SelectItem key={choice.value} value={choice.value}
-                data-alpha-thin-control={screen ? (offered ? builderLayer : "") : undefined}
+                data-alpha-suite-control={screen ? (offered ? builderLayer : "") : undefined}
                 data-screen-observe-only={offered ? undefined : ""}
                 ref={offered ? (element) => bindPickerOption(element, operationPicker, choice) : undefined}>{choice.label}</SelectItem>;
             })}
@@ -254,10 +254,10 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
       </label>
       {!first && <label className="grid gap-1 text-sm">Input from
         <Select value={sourceValue} onValueChange={chooseSource}>
-          <SelectTrigger ref={offersInput ? bindSource : undefined} aria-label="Input from" data-alpha-thin-control={offersSource ? "" : undefined} />
-          <SelectContent aria-label="Input from" data-alpha-thin-layer={offersInput ? inputChoicesLayer : undefined}>
+          <SelectTrigger ref={offersInput ? bindSource : undefined} aria-label="Input from" data-alpha-suite-control={offersSource ? "" : undefined} />
+          <SelectContent aria-label="Input from" data-alpha-suite-layer={offersInput ? inputChoicesLayer : undefined}>
             {sourceChoices.map((choice) => <SelectItem key={choice.value} value={choice.value}
-              data-alpha-thin-control={offersInput ? builderLayer : undefined}
+              data-alpha-suite-control={offersInput ? builderLayer : undefined}
               ref={offersInput ? (element) => bindPickerOption(element, sourcePicker, choice) : undefined}>{choice.label}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -307,20 +307,20 @@ function StepInput({ standalone, options, prior, notes, calendars, list, calenda
         </fieldset>
       ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
         : <label className="grid gap-1 text-sm">{selected === "compose_draft" ? "Prefix" : selected === "model_draft" ? "Instructions" : selected === "save_note" ? "Note title" : selected === "app_notification" ? "Notification title" : "Text"}
-          <Textarea data-alpha-thin-control={suppliedText || compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
+          <Textarea data-alpha-suite-control={suppliedText || compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
             value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000}
             onChange={(event) => { setText(event.currentTarget.value); revised(); }} />
         </label>}
       {selected === "compose_draft" && <label className="grid gap-1 text-sm">Suffix
-        <Input data-alpha-thin-control={compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
+        <Input data-alpha-suite-control={compose ? "" : undefined} data-screen-value-withheld={compose ? "" : undefined}
           value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => { setSuffix(event.currentTarget.value); revised(); }} />
       </label>}
       {rejected && <Alert variant="warn" role="status">{calendar
         ? "Pick calendars · max 7 days"
         : "Invalid step inputs"}</Alert>}
       <Button type="submit" variant="secondary" disabled={missing || (!first && from === undefined)}
-        data-alpha-thin-control={suppliedText ? "" : compose ? "workflows-step-draft" : undefined}
-        ref={suppliedText ? (element) => element ? thinScreenConfirmation(element, JSON.stringify([prior.length, text]), async (press) => {
+        data-alpha-suite-control={suppliedText ? "" : compose ? "workflows-step-draft" : undefined}
+        ref={suppliedText ? (element) => element ? suiteScreenConfirmation(element, JSON.stringify([prior.length, text]), async (press) => {
           let added: Promise<boolean> | undefined;
           return press(() => { added = submit(); }) && (await added) === true;
         }) : undefined : screen && compose ? (element) => element ? screen.bindCompose(element, compose) : undefined : undefined}>
@@ -359,7 +359,7 @@ function useAuthoringScreenBindings({
   const bindUseDraft = (button: HTMLButtonElement | null) => {
     if (!button || !reviewedSuggestion) return;
     const held = reviewedSuggestion;
-    return thinScreenReview(button, held.draft, () => {
+    return suiteScreenReview(button, held.draft, () => {
       const editor = builderRef.current;
       const sheet = promptRef.current;
       const input = promptInputRef.current;
@@ -397,7 +397,7 @@ function useAuthoringScreenBindings({
   const mayPrepareSave = pendingReview && textWorkflowSaveReview(state, draft) !== undefined;
   const bindReview = (button: HTMLButtonElement | null) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const editor = builderRef.current;
       const before = readBuilder();
       const run = runtime.runSync(Effect.flatMap(RunsMachine, (machine) => machine.get()));
@@ -408,7 +408,7 @@ function useAuthoringScreenBindings({
   };
   const bindCancelReview = (button: HTMLButtonElement | null) => {
     if (!button) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const editor = builderRef.current;
       const dialog = reviewRef.current;
       if (!editor || !dialog?.contains(button) || !showingReview(readBuilder())) return undefined;
@@ -421,7 +421,7 @@ function useAuthoringScreenBindings({
   };
   const bindSaveReview = (button: HTMLButtonElement | null) => {
     if (!button) return;
-    return thinScreenReview(button, draft, () => {
+    return suiteScreenReview(button, draft, () => {
       const editor = builderRef.current;
       const dialog = reviewRef.current;
       const mounted = () => editor !== null && builderRef.current === editor && dialog !== null
@@ -442,7 +442,7 @@ function useAuthoringScreenBindings({
       const current = readBuilder();
       return draftStamp(current) === draftRevision && unlocked(current) && !current.review.showing;
     },
-    bindCompose: (button, contents) => thinScreenDestination(button, () => {
+    bindCompose: (button, contents) => suiteScreenDestination(button, () => {
       const before = readBuilder();
       const builderElement = builderRef.current;
       const list = stepsRef.current;
@@ -467,7 +467,7 @@ function useAuthoringScreenBindings({
   } : undefined;
   const bindPreset = (button: HTMLButtonElement | null, preset: Preset) => {
     if (button === null) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const before = readBuilder();
       const form = builderRef.current;
       if (!form?.contains(button) || draftStamp(before) !== draftRevision || before.review.showing || !canSetPreset(before, preset)) return undefined;
@@ -556,7 +556,7 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
     if (!slotFree(state, workflow)) return <Alert role="status">Save or discard your other draft first.</Alert>;
     const open = { type: "openBuilder", workflow, version: edit?.version ?? 0, unfinished: activeRun } as const;
     if (!builder.can(open)) return null;
-    if (!edit) return <WorkflowChoice label="Steps" data-alpha-thin-control={builderLayer} icon={<ListChecks />} onClick={() => tell(open)} />;
+    if (!edit) return <WorkflowChoice label="Steps" data-alpha-suite-control={builderLayer} icon={<ListChecks />} onClick={() => tell(open)} />;
     const expected = openBuilder(state, workflow, edit.version, activeRun).state;
     const eligible = !edit.readOnly && target !== undefined && expected.version === edit.version && !state.save.offered
       && (!draft.target || draft.target.workflowId === target.workflowId && draft.target.versionId === target.versionId);
@@ -573,11 +573,11 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
     const bind = (button: HTMLButtonElement | null) => {
       if (!button || !eligible) return;
       if (!standalone) return bindScreenControlVisit(button, target);
-      return thinScreenDestination(button, () => current(runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get())))
+      return suiteScreenDestination(button, () => current(runtime.runSync(Effect.flatMap(BuilderMachine, (machine) => machine.get())))
         ? arrived : undefined, target, "read");
     };
     return <Button variant="secondary" className="mt-3" ref={bind} data-screen-observe-only={!eligible ? "" : undefined}
-      data-alpha-thin-control={standalone && eligible ? builderLayer : undefined} data-screen-press-receipt={!standalone && eligible ? "" : undefined}
+      data-alpha-suite-control={standalone && eligible ? builderLayer : undefined} data-screen-press-receipt={!standalone && eligible ? "" : undefined}
       data-story='spec/app/workflows/builder.md, "Story: Write a workflow step by step"' data-quint="openBuilder"
       onClick={({ currentTarget: button }) => {
         const dispatch = () => runtime.runPromiseExit(Effect.flatMap(BuilderMachine, (machine) =>
@@ -586,7 +586,7 @@ export function Authoring({ runtime, owner, offered = true, standalone, edit }: 
           const front = seeScreen(button.ownerDocument)?.root;
           if (!front?.contains(button) || Exit.isFailure(await dispatch())) return false;
           return { destination: "same-view", confirmed: () => {
-            const editor = front.querySelector('[data-alpha-thin-layer="workflows-step-draft"]');
+            const editor = front.querySelector('[data-alpha-suite-layer="workflows-step-draft"]');
             return editor !== null && seeScreen(button.ownerDocument)?.root === front && arrived(editor);
           } };
         })) return;
@@ -695,7 +695,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
   });
   const { builderRef, stepsRef, promptRef, promptInputRef, bindUseDraft, bindReview, stepScreen, bindPreset, bindName, bindTime } = bindings;
   const bindDestination = (element: HTMLButtonElement | null, layer: typeof describeLayer | typeof builderLayer) => element === null ? undefined
-    : thinScreenDestination(element, () => {
+    : suiteScreenDestination(element, () => {
       const currentBuilder = builderRef.current;
       if (!currentBuilder || currentBuilder.getAttribute("data-alpha-draft-revision") !== draftRevision) return undefined;
       return (anchor) => builderRef.current === currentBuilder && currentBuilder.getAttribute("data-alpha-draft-revision") === draftRevision
@@ -756,7 +756,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
   };
   const bindPromptPress = (button: HTMLButtonElement | null, action: PromptAction) => {
     if (!button || model === undefined) return;
-    return thinScreenDestination(button, () => {
+    return suiteScreenDestination(button, () => {
       const press = capturePromptPress(button, action);
       if (!press) return undefined;
       pendingPromptPressRef.current = press;
@@ -769,7 +769,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
     && builder.can({ type: "useGenerated", steps: model.drafted, baseline: model.baseline });
   return (
     <section ref={builderRef} data-alpha-draft-revision={mayOfferPrompt ? draftRevision : undefined}
-      data-alpha-thin-layer={state.workflow > 0 && mayOfferPrompt ? builderLayer : undefined} className="flex flex-col gap-4">
+      data-alpha-suite-layer={state.workflow > 0 && mayOfferPrompt ? builderLayer : undefined} className="flex flex-col gap-4">
       {draft.editProblem === "changed" ? <Alert variant="warn" role="status">This workflow changed. Your draft is still on this phone.</Alert>
         : state.offer.status === "Failed" ? <Alert variant="warn" role="status">Options unavailable</Alert>
           : state.workflow > 0 && blocked && <Alert role="status">This workflow can’t be saved right now.</Alert>}
@@ -785,7 +785,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       )}
       <fieldset disabled={blocked} className="flex min-w-0 flex-col gap-4">
         <label className="grid gap-1 text-sm">Name
-          <Input ref={bindName} data-alpha-workflow-name="" data-alpha-thin-control="" data-screen-value-withheld={draft.target ? "" : undefined}
+          <Input ref={bindName} data-alpha-workflow-name="" data-alpha-suite-control="" data-screen-value-withheld={draft.target ? "" : undefined}
             disabled={!canRename} value={draft.name} maxLength={maxName} onChange={(event) => bindings.typeName(event.currentTarget.value)} />
         </label>
         <ol ref={stepsRef} aria-label="Workflow steps" className="divide-y divide-border">
@@ -800,7 +800,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
           onAdd={(operation, source, text, suffix, selected, days) => runtime.runPromise(appendDraft(operation, source, text, suffix, selected, days)).catch(() => false)} />}
         <div className="flex flex-wrap gap-2">
           {builder.can({ type: "removeStep" }) && <Button variant="ghost" onClick={() => void runtime.runPromiseExit(removeDraftStep())}>Remove last step</Button>}
-          {generate.can(describe) && <Button variant="secondary" data-alpha-thin-control={mayOfferPrompt ? describeLayer : undefined}
+          {generate.can(describe) && <Button variant="secondary" data-alpha-suite-control={mayOfferPrompt ? describeLayer : undefined}
             ref={mayOfferPrompt ? (element) => bindDestination(element, describeLayer) : undefined}
             onClick={() => void generate.send(describe)}><Sparkles aria-hidden />Describe to Alpha</Button>}
         </div>
@@ -818,7 +818,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
               const event = { type: "setPreset", preset: key } as const;
               const offersPreset = thinSchedule && builder.can(event);
               return <Button key={key} size="sm" variant={state.when.preset === key ? "primary" : "secondary"} aria-pressed={state.when.preset === key}
-                data-alpha-thin-control={offersPreset ? builderLayer : undefined} ref={offersPreset ? (button) => bindPreset(button, key) : undefined}
+                data-alpha-suite-control={offersPreset ? builderLayer : undefined} ref={offersPreset ? (button) => bindPreset(button, key) : undefined}
                 disabled={state.when.preset !== key && !builder.can(event)} onClick={() => tell(event)}>{label}</Button>;
             })}
           </div>
@@ -827,14 +827,14 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
               const toggleDay = { type: "toggleDay", day: index } as const;
               return <Button key={day} size="sm" variant={state.when.days.includes(index) ? "primary" : "secondary"}
                 aria-label={day} aria-pressed={state.when.days.includes(index)} disabled={!builder.can(toggleDay)}
-                data-alpha-thin-control={thinSchedule ? "" : undefined}
+                data-alpha-suite-control={thinSchedule ? "" : undefined}
                 onClick={() => tell(toggleDay)}>{day.slice(0, 3)}</Button>;
             })}
           </div>}
           {state.when.preset !== "Manual" && <label className="grid gap-1 text-sm">
             <span data-screen-withheld={thinSchedule ? "" : undefined}>Time in {draft.zone}</span>
             <Input ref={thinSchedule ? bindTime : undefined} type="time" value={clock} disabled={!canEditTime}
-              aria-label={thinSchedule ? "Time" : undefined} data-alpha-thin-control={thinSchedule ? "" : undefined}
+              aria-label={thinSchedule ? "Time" : undefined} data-alpha-suite-control={thinSchedule ? "" : undefined}
               data-screen-value-withheld={thinSchedule ? "" : undefined} onChange={(event) => {
               const edit = workflowTimeEdit(event.currentTarget.value);
               if (edit) tell(edit);
@@ -843,7 +843,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
         </fieldset>}
       </fieldset>
       <div className="flex flex-wrap gap-2">
-        {builder.can(review) && <Button data-alpha-thin-control={mayReview ? saveReviewLayer : undefined}
+        {builder.can(review) && <Button data-alpha-suite-control={mayReview ? saveReviewLayer : undefined}
           data-story='spec/app/workflows/builder.md, "Story: Save a workflow on the agent once"' data-quint="reviewSave"
           ref={mayReview ? bindReview : undefined} onClick={() => tell(review)}>Review workflow</Button>}
         {(state.workflow === 0 || draft.target) && builder.can({ type: "discard" }) && <Button variant="ghost"
@@ -860,25 +860,25 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
       <SaveStatus state={state} draft={draft} builder={builder} tell={tell} unfinished={unfinished} bindings={bindings} />
       <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open) pressPrompt(closePrompt); }}>
         <SheetContent ref={promptRef} title="Describe a workflow" withAskAlpha={mayOfferPrompt}
-          data-alpha-thin-layer={thinGenerated ? generatedLayer : thinDrafting ? draftingLayer : thinPrompt ? describeLayer : undefined}
-          data-alpha-thin-describe={thinGenerated || thinDrafting ? "" : undefined}
+          data-alpha-suite-layer={thinGenerated ? generatedLayer : thinDrafting ? draftingLayer : thinPrompt ? describeLayer : undefined}
+          data-alpha-suite-describe={thinGenerated || thinDrafting ? "" : undefined}
           data-screen-withheld={(suggestion && !thinGenerated) || (drafting && !thinDrafting) ? "" : undefined} actions={suggestion ? (
           <>
             <Button variant="secondary" disabled={!generate.can(discardSuggestion)}
-              data-alpha-thin-control={thinGenerated ? offersDiscard ? describeLayer : "" : undefined}
+              data-alpha-suite-control={thinGenerated ? offersDiscard ? describeLayer : "" : undefined}
               data-consequence={offersDiscard ? "none" : undefined}
               data-screen-observe-only={offersDiscard ? undefined : ""} data-screen-press-receipt={offersDiscard ? "" : undefined}
               ref={offersDiscard ? (button) => bindPromptPress(button, discardSuggestion) : undefined}
               onClick={(event) => pressPrompt(discardSuggestion, event.currentTarget)}>Discard</Button>
             <Button data-screen-withheld={reviewedSuggestion === undefined ? "" : undefined} data-screen-observe-only=""
               data-consequence={reviewedSuggestion === undefined ? undefined : "destructive"}
-              data-alpha-thin-control={reviewedSuggestion === undefined ? undefined : ""} ref={bindUseDraft}
+              data-alpha-suite-control={reviewedSuggestion === undefined ? undefined : ""} ref={bindUseDraft}
               disabled={!canUseGenerated} onClick={() => void runtime.runPromiseExit(adoptGeneratedDraft())}>Use draft</Button>
           </>
         ) : (
           <>
             {(thinPrompt || drafting || blocked) && (
-              <Button variant="secondary" data-alpha-thin-control={thinPrompt || thinDrafting ? builderLayer : undefined}
+              <Button variant="secondary" data-alpha-suite-control={thinPrompt || thinDrafting ? builderLayer : undefined}
                 data-screen-press-receipt={thinDrafting ? "" : undefined}
                 ref={(button) => drafting ? bindPromptPress(button, closePrompt) : bindDestination(button, builderLayer)}
                 onClick={(event) => pressPrompt(closePrompt, event.currentTarget)}>Cancel</Button>
@@ -889,7 +889,7 @@ function AuthoringOpen({ runtime, standalone, builder, generate, state, model, d
         )}>
           <div className="flex flex-col gap-3 py-2" data-screen-withheld={suggestion || drafting ? "" : undefined}>
             <label className="grid gap-1 text-sm">What should it do?
-              <Textarea disabled={blocked} ref={promptInputRef} data-alpha-thin-control={thinPrompt ? "" : undefined} data-screen-value-withheld=""
+              <Textarea disabled={blocked} ref={promptInputRef} data-alpha-suite-control={thinPrompt ? "" : undefined} data-screen-value-withheld=""
                 value={prompt} maxLength={maxDescription} onChange={(event) => setPrompt(event.currentTarget.value)} />
             </label>
             {drafting && <Spinner aria-label="Drafting workflow" />}

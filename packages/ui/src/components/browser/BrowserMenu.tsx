@@ -27,10 +27,9 @@ export type BrowserMenuProps = {
 
 /**
  * The Browser's menu, dropped below its bar at the right: what can be done with the tab and its page.
- * As v119 (Alpha 45f6bed30 apps/app/src/prototype/template.html:4416): 98px down on the launcher, 2px into the bottom of
- * its 44px status room and 56px bar, so off the launcher, where the bar is 52px at the top, 50px down, under the bar the
- * same way; 10px from the right, 236px wide, as tall as its rows up to the view less 120px (and never under Ask Alpha),
- * 24px corners, 6px padding, 50px rows with 20px icons 14px apart.
+ * 98px down on the launcher (2px into the bottom of its 44px status room and 56px bar) and 50px down off the launcher
+ * (where the bar is 52px at the top); 10px from the right, 236px wide, as tall as its rows up to the view less 120px
+ * (and never under Ask Alpha), 24px corners, 6px padding, 50px rows with 20px icons 14px apart.
  */
 export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
   const layerRef = useLayerRef("MenuLayer");
@@ -43,9 +42,9 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
   }, [layerRef]);
   return (
     <div className="pointer-events-none absolute inset-0"
-      data-alpha-thin-layer={thinClose !== undefined || items.some(({ thin }) => thin !== undefined) ? "browser-menu" : undefined}>
+      data-alpha-suite-layer={thinClose !== undefined || items.some(({ thin }) => thin !== undefined) ? "browser-menu" : undefined}>
       <button ref={thinClose?.ref} type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose}
-        data-alpha-thin-control={thinClose?.returnTo}
+        data-alpha-suite-control={thinClose?.returnTo}
         className="pointer-events-auto absolute inset-x-0 top-0 bottom-[max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))] z-dialog bg-transparent" />
       <div
         ref={panelRef}
@@ -69,7 +68,7 @@ export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
           </p>
         ) : (
           <button key={item.name ?? item.label} ref={item.thin?.ref} type="button" aria-label={item.name ?? item.label} disabled={item.disabled} onClick={item.onSelect}
-            data-alpha-thin-control={item.thin?.layer}
+            data-alpha-suite-control={item.thin?.layer}
             className={cn(focusRing, "flex min-h-12.5 shrink-0 items-center gap-3.5 rounded-action px-3.5 text-left text-base transition-colors duration-fast ease-standard motion-reduce:transition-none active:bg-accent disabled:opacity-45 [&_svg:not([class*='size-'])]:size-5 [&_svg]:shrink-0")}>
             <span aria-hidden className="flex shrink-0">{item.icon}</span>{item.label}
           </button>

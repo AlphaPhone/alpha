@@ -1561,7 +1561,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     expect(state.status.auth.stage).toBe("SignedOut");
   });
 
-  it("supports Phase 2 message actions (pin/unpin, forward), chat info (mute duration, block/unblock, clear, delete), and group description/invite-link/join", async () => {
+  it("supports message actions (pin/unpin, forward), chat info (mute duration, block/unblock, clear, delete), and group description/invite-link/join", async () => {
     const state = createFakeSignalState(1_700_000_600_000, true, "PrimaryDevice");
     await openSignalApp(state, 1_700_000_600_000);
     await vi.waitFor(() => expect(shownText()).toContain("Maya Chen"));
@@ -1634,7 +1634,7 @@ describe('Signal full UI & shell journeys (spec/app/signal/index.md, "Story: Lin
     await vi.waitFor(() => expect(shownText()).toContain("EVT Thermal Sync"));
   });
 
-  it("supports Phase 2 onboarding resend/cancel, profile editing, privacy toggles, Signal PIN & Registration Lock, and auto-send undo", async () => {
+  it("supports onboarding resend/cancel, profile editing, privacy toggles, Signal PIN & Registration Lock, and auto-send undo", async () => {
     const onboardingState = createFakeSignalState(1_700_000_700_000, false);
     const { alpha: onboardingAlpha } = await openSignalApp(onboardingState, 1_700_000_700_000);
     await vi.waitFor(() => expect(shownText()).toContain("Create new account"));

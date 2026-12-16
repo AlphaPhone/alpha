@@ -191,7 +191,7 @@ public final class AlphaCorePluginDispatch {
         return true;
     }
 
-    /** Launches an allowlisted sibling thin or pure-native Alpha app with verified AlphaCore signing certificate. */
+    /** Launches an allowlisted sibling suite or pure-native Alpha app with verified AlphaCore signing certificate. */
     public static boolean launchSiblingApp(
         Context context,
         AlphaSuitePolicy policy,
@@ -316,7 +316,7 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
-    /** Opens the system-wide Ask Alpha overlay from any AlphaCore or thin-app caller. */
+    /** Opens the system-wide Ask Alpha overlay from any AlphaCore or suite-app caller. */
     public static boolean openAlphaOverlay(Context context, String entrySource, String initialQuery, boolean startVoice) {
         return AlphaVoiceInteractionService.showOverlay(context, entrySource, initialQuery, startVoice);
     }
@@ -335,16 +335,16 @@ public final class AlphaCorePluginDispatch {
         return watch::stop;
     }
 
-    /** Reports only whether Core's earlier encrypted Messages slot is present. */
-    public static String legacyMessagesDraftPresence(Context context, String raw) throws JSONException {
+    /** Reports only whether Core's stored encrypted Messages slot is present. */
+    public static String importedMessagesDraftPresence(Context context, String raw) throws JSONException {
         if (raw == null || raw.length() > 128) throw new IllegalArgumentException();
         JSONObject options = new JSONObject(raw);
         if (options.length() != 1 || !options.has("threadId")) throw new IllegalArgumentException();
         Object thread = options.get("threadId");
-        AlphaLegacySms.draftSlot(thread);
+        AlphaImportedSms.draftSlot(thread);
         if (!AlphaAssistActivity.unlocked(context)) return jsonPair("status", "unavailable").toString();
         try {
-            boolean present = AlphaLegacySms.readDraft(context, thread) != null;
+            boolean present = AlphaImportedSms.readDraft(context, thread) != null;
             return jsonPair("status", !AlphaAssistActivity.unlocked(context) ? "unavailable" : present ? "present" : "absent").toString();
         } catch (Exception unreadable) {
             return jsonPair("status", "unavailable").toString();
@@ -568,7 +568,7 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "AlphaConnection" -> {
-                handleEarlierConnection(appContext, method, args, resolve, reject);
+                handleStoredConnection(appContext, method, args, resolve, reject);
                 return true;
             }
             case "AlphaHostedDigestDelivery" -> {
@@ -1399,7 +1399,7 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
-    private static void handleEarlierConnection(
+    private static void handleStoredConnection(
         Context context,
         String method,
         JSONObject options,
@@ -1407,13 +1407,13 @@ public final class AlphaCorePluginDispatch {
         BiConsumer<String, String> reject
     ) {
         String slot = options.has("slot") && !options.isNull("slot") ? options.optString("slot", null) : null;
-        if (slot == null || !AlphaEarlier.PAGE_SLOTS.matcher(slot).matches()) {
+        if (slot == null || !AlphaStoredState.PAGE_SLOTS.matcher(slot).matches()) {
             reject.accept("INVALID", "Secure storage slot is invalid");
             return;
         }
         try {
             if ("secureRead".equals(method)) {
-                String value = AlphaEarlier.read(context, slot);
+                String value = AlphaStoredState.read(context, slot);
                 resolve.accept(new JSONObject().put("value", value == null ? JSONObject.NULL : value));
                 return;
             }
@@ -1423,7 +1423,7 @@ public final class AlphaCorePluginDispatch {
                     reject.accept("INVALID", "Secure draft update failed");
                     return;
                 }
-                resolve.accept(jsonPair("status", AlphaEarlier.clear(context, slot, held) ? "saved" : "conflict"));
+                resolve.accept(jsonPair("status", AlphaStoredState.clear(context, slot, held) ? "saved" : "conflict"));
                 return;
             }
             reject.accept("UNIMPLEMENTED", "Unsupported AlphaConnection method: " + method);
@@ -1891,7 +1891,7 @@ public final class AlphaCorePluginDispatch {
     /**
      * Resolves ordered candidate suite rules for {@code key}: explicit package IDs return an exact
      * single match, while logical views/IDs prefer an installed pure-native flagship APK before
-     * falling back to the matching thin app.
+     * falling back to the matching suite app.
      */
     public static List<AlphaSuitePolicy.AppRule> resolveLaunchCandidates(AlphaSuitePolicy policy, String key) {
         if (policy == null || key == null || key.isBlank()) return List.of();

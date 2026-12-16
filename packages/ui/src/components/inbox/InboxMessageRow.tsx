@@ -108,7 +108,7 @@ export function InboxMessageRow({ sender, initial, subject, snippet, time, unrea
       {thinOpen && !selecting ? (
         <button {...row} ref={thinOpen.bind} data-screen-label={thinOpen.label} data-screen-value-withheld=""
           data-story='spec/app/inbox/message.md, "Story: Read a message"' data-quint="open"
-          data-alpha-thin-control="inbox-message" data-screen-fully-visible="">{content}</button>
+          data-alpha-suite-control="inbox-message" data-screen-fully-visible="">{content}</button>
       ) : (
         <button {...row} role={selecting ? "checkbox" : undefined} aria-checked={selecting ? chosen : undefined} data-screen-value-withheld="">{content}</button>
       )}

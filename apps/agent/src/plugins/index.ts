@@ -6,7 +6,7 @@ import {
   ALPHA_APP_GUIDE_SECTIONS, ALPHA_DIRECT_DEVICE_OPS, ALPHA_FAST_CORE_TOOLS,
   ALPHA_LAYER0_CORE_TOOLS, ALPHA_LAYER0_DOMAIN_TOOLS, ALPHA_LAYER0_META_TOOLS,
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS, type AlphaAppGuideSection, type AlphaPlannerProfile,
-  registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
+  configureAlphaPlanner, searchAlphaAppGuide, selectAlphaCoreTools,
 } from "./app-guide.ts";
 import { DestructiveActionGate, wrapViewsNaturalReply } from "./ask-first.ts";
 import { guardCalendarAvailabilitySurface } from "./calendar-availability.ts";
@@ -15,7 +15,7 @@ import { type ContactsBackend, contactsActions, selectContactsBackend } from "./
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
 import { createDecisionModelFromEnv, type DecisionModelClient, pickDecisionModelEnv, registerAlphaDecisionModels } from "./decision-models.ts";
 import { driveReviewRoute } from "./drive-review.vibe";
-import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
+import { type CloudAccount, importStoredStateForRuntime, parseStoredOwner, type StoredStateOpener } from "./state-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import {
   ALPHA_PASSWORDS_BRIDGE_TOKEN_ENV,
@@ -182,12 +182,12 @@ export function createAlphaAppsPlugin(options: {
   readonly controlWaitTimeoutMs?: number;
   readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
   readonly ownerEntityId?: string;
-  readonly earlierImport?: {
-    readonly legacyStoreDir?: string;
+  readonly stateImport?: {
+    readonly sourceStoreDir?: string;
     readonly owner?: CloudAccount;
     readonly account?: CloudAccount;
     readonly conversationWorldId?: string;
-    readonly openLegacyStore?: LegacyStoreOpener;
+    readonly openStoredStore?: StoredStateOpener;
   };
 } = {}): {
   readonly plugin: AgentPlugin;
@@ -226,7 +226,7 @@ export function createAlphaAppsPlugin(options: {
   const clock = clockActions(store, timeZone, askFirst);
   const retrieverOwnerScope: FastRetrieverOwnerScope = {
     ownerEntityId: options.ownerEntityId,
-    conversationWorldId: options.earlierImport?.conversationWorldId,
+    conversationWorldId: options.stateImport?.conversationWorldId,
   };
   const clockWorld = clock.find((action) => action.name === "CLOCK_WORLD");
   if (clockWorld !== undefined) {
@@ -261,7 +261,7 @@ export function createAlphaAppsPlugin(options: {
         environment: options.environment,
         client: options.decisionClient,
       });
-      registerAlphaHybridConfig(runtime, {
+      configureAlphaPlanner(runtime, {
         hostApi: options.configurePlannerProfile === undefined ? undefined : { configurePlannerProfile: options.configurePlannerProfile },
         liveContextScopes: [
           {
@@ -311,15 +311,15 @@ export function createAlphaAppsPlugin(options: {
         sensitivity: "personal",
         cacheScope: "agent",
       });
-      if (options.earlierImport?.openLegacyStore !== undefined) {
-        await importLegacyStoreForRuntime({
-          legacyStoreDir: options.earlierImport.legacyStoreDir,
-          owner: options.earlierImport.owner,
-          account: options.earlierImport.account,
+      if (options.stateImport?.openStoredStore !== undefined) {
+        await importStoredStateForRuntime({
+          sourceStoreDir: options.stateImport.sourceStoreDir,
+          owner: options.stateImport.owner,
+          account: options.stateImport.account,
           stateDirectory: options.stateDirectory,
           runtime,
-          conversationWorldId: options.earlierImport.conversationWorldId,
-          openLegacyStore: options.earlierImport.openLegacyStore,
+          conversationWorldId: options.stateImport.conversationWorldId,
+          openStoredStore: options.stateImport.openStoredStore,
         });
       }
     },
@@ -355,12 +355,12 @@ export function createAlphaAppsPlugin(options: {
 
 /**
  * Hosted module factory builder for `runAgentCli`'s `hostModules`, binding the Alpha product plugin
- * to the agent's state directory and timezone, and the earlier store the phone passes to the account
+ * to the agent's state directory and timezone, and the stored state the phone passes to the account
  * the launch names, so it is brought in only for its owner.
  * @public
  */
 export function alphaAppsModuleWith(options: {
-  readonly openLegacyStore?: LegacyStoreOpener;
+  readonly openStoredStore?: StoredStateOpener;
   readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
 } = {}): ModuleFactory<never> {
   return (context: ModuleContext) => {
@@ -378,12 +378,12 @@ export function alphaAppsModuleWith(options: {
       decisionClient,
       configurePlannerProfile: options.configurePlannerProfile,
       ownerEntityId: context.ownerEntityId,
-      earlierImport: {
-        legacyStoreDir: environment?.ALPHA_LEGACY_STORE_DIR,
-        owner: parseEarlierOwner(environment?.ALPHA_LEGACY_OWNER),
+      stateImport: {
+        sourceStoreDir: environment?.ALPHA_IMPORT_STORE_DIR,
+        owner: parseStoredOwner(environment?.ALPHA_IMPORT_OWNER),
         account: context.launch.account,
         conversationWorldId: context.conversationOwner?.world,
-        openLegacyStore: options.openLegacyStore,
+        openStoredStore: options.openStoredStore,
       },
     });
     return Effect.succeed({ name: alphaAppsPluginName, plugin });
@@ -487,9 +487,9 @@ export { guardCalendarAvailabilitySurface, isCalendarAvailabilitySurfaceUnverifi
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst, wrapViewsNaturalReply } from "./ask-first.ts";
 
 /** @public Wraps the bundled workflow plugin so `occurrencesOn()` works when Node disables Temporal. */
-export { withWorkflowScheduleCompat } from "./workflow-schedule.ts";
+export { withWorkflowSchedulePolyfill } from "./workflow-schedule.ts";
 
-/** @public Path E Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
+/** @public Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
 export {
   ALPHA_APP_GUIDE_SECTIONS,
   ALPHA_DIRECT_DEVICE_OPS,
@@ -498,7 +498,7 @@ export {
   ALPHA_LAYER0_DOMAIN_TOOLS,
   ALPHA_LAYER0_META_TOOLS,
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS,
-  registerAlphaHybridConfig,
+  configureAlphaPlanner,
   searchAlphaAppGuide,
   selectAlphaCoreTools,
   type AlphaAppGuideSection,

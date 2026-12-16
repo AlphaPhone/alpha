@@ -15,9 +15,9 @@ import java.util.Map;
 import org.json.JSONObject;
 
 /**
- * In-process {@code AlphaPreferences} Capacitor plugin for AlphaCore's monolith {@code MainActivity},
- * giving monolith builds the exact same shared preference persistence and live change notifications
- * as Alpha NEXT thin apps and the overlay surface.
+ * In-process {@code AlphaPreferences} Capacitor plugin for AlphaCore's integrated {@code MainActivity},
+ * giving integrated builds the same shared preference persistence and live change notifications
+ * as Alpha suite apps and the overlay surface.
  */
 @CapacitorPlugin(name = "AlphaPreferences")
 public final class AlphaCorePreferencesPlugin extends Plugin {

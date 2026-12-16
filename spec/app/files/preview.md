@@ -18,7 +18,7 @@ with the names beside it that the preview was given.
 > told plainly while it loads or why it cannot be shown, and to close it
 > without anything of it staying behind.
 
-As Sunday's v119 drew it, a text file is shown on white paper cards, eight
+A text file is shown on white paper cards, eight
 of its lines to a card, each line with its number beside it; every card is
 headed with the file's name, and each after the first with the name and
 "(continued)". A PDF shows one page at a time with "Page x of y" below it.

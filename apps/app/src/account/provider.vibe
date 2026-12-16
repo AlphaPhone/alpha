@@ -215,7 +215,7 @@ const providerVisit = started(effect {
 }, "retiring a provider review when leaving Account")
 
 // spec/app/account/provider.md, "Story: Restart or erase"
-// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+// spec/app/platform/index.md, "A state kept in a partial shape is read in the current shape, with what the owner kept in it"
 function storedProvider(key: string, start = Provider.initial) {
   return Layer.provide(Provider.stored(key, start), filledStore(key, (kept) => {
     const report = kept.report

@@ -11,7 +11,7 @@ import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.ipc.NativeSelection;
 import ai.alphacompute.ipc.NativeSettingsScreen;
-import ai.alphacompute.ipc.ThinNotesObservation;
+import ai.alphacompute.ipc.SuiteScreenObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
 import android.content.BroadcastReceiver;
@@ -62,8 +62,8 @@ final class AlphaNativeScreen {
     private static final long CALL_TIMEOUT_MS = 5_000;
     private static final long WEBVIEW_READ_TIMEOUT_MS = 9_000;
     private static final long CAMERA_DESTINATION_TIMEOUT_MS = 12_000;
-    private static final long MEDIA_START_CALL_TIMEOUT_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS
-        + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
+    private static final long MEDIA_START_CALL_TIMEOUT_MS = SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS
+        + SuiteScreenObservation.MEDIA_START_READBACK_LIMIT_MS + 2_000;
     private static final long MAX_JSON_INTEGER = 9_007_199_254_740_991L;
     private static final int MAX_FIELD_LENGTH = 4_000;
     private static final ComponentName AOSP_LAUNCHER = new ComponentName("com.android.launcher3",
@@ -441,7 +441,7 @@ final class AlphaNativeScreen {
     static boolean requiresAppControls(ComponentName target) {
         return NATIVE_ASSISTANT.equals(target) || NATIVE_CALENDAR.equals(target) || NATIVE_WORKFLOWS.equals(target)
             || NATIVE_WALLET.equals(target) || SETTINGS_HUB.equals(target)
-            || (target != null && AlphaSuitePolicy.defaults().ruleForThinActivity(target.getPackageName(), target.getClassName()) != null
+            || (target != null && AlphaSuitePolicy.defaults().ruleForSuiteActivity(target.getPackageName(), target.getClassName()) != null
                 && AlphaControlPolicy.isBlockedTarget(target.getPackageName(), target.getClassName()));
     }
 
@@ -735,19 +735,19 @@ final class AlphaNativeScreen {
         if (NATIVE_REMINDERS.equals(app.activity())) {
             if (REMINDERS_PICK_LIST.equals(layer)) return REMINDER_DESTINATION.matcher(control.label()).matches();
             return (REMINDERS_SEARCH.equals(layer) || REMINDERS_LIST.equals(layer))
-                && ThinNotesObservation.isReminderPosition(control.role(), control.label());
+                && SuiteScreenObservation.isReminderPosition(control.role(), control.label());
         }
         if (NATIVE_CALENDAR.equals(app.activity())) {
             if (CALENDAR_NEW_EVENT.equals(layer)) return CALENDAR_DESTINATION.matcher(control.label()).matches();
             if ("calendar-day".equals(layer) && CALENDAR_HOUR.matcher(control.label()).matches()) return true;
             return ("calendar-day".equals(layer) || "calendar-agenda".equals(layer) || "calendar-search".equals(layer))
-                && ThinNotesObservation.isCalendarEventPosition(control.role(), control.label());
+                && SuiteScreenObservation.isCalendarEventPosition(control.role(), control.label());
         }
         if (NATIVE_WORKFLOWS.equals(app.activity())) {
-            return ThinNotesObservation.isWorkflowRoutinePosition(layer, control.role(), control.label());
+            return SuiteScreenObservation.isWorkflowRoutinePosition(layer, control.role(), control.label());
         }
         if (NATIVE_CLOCK.equals(app.activity())) {
-            return ThinNotesObservation.addsClockCity(layer, control.role(), control.label());
+            return SuiteScreenObservation.addsClockCity(layer, control.role(), control.label());
         }
         if (NATIVE_PHOTOS.equals(app.activity())) {
             return switch (layer) {
@@ -835,9 +835,9 @@ final class AlphaNativeScreen {
     private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
         Bundle arguments(String value, boolean reviewed) {
             Bundle result = new Bundle();
-            if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
-            if (value != null) result.putString(ThinNotesObservation.VALUE, value);
-            if (reviewed) result.putBoolean(ThinNotesObservation.REVIEWED, true);
+            if (controlId != null) result.putString(SuiteScreenObservation.ID, controlId);
+            if (value != null) result.putString(SuiteScreenObservation.VALUE, value);
+            if (reviewed) result.putBoolean(SuiteScreenObservation.REVIEWED, true);
             return result;
         }
     }
@@ -878,7 +878,7 @@ final class AlphaNativeScreen {
         Map.Entry<Control, OfferedAction> measured(Operation operation) {
             String value = operation.value();
             if (VIDEO_POSITION.equals(operation.control()) && ("photos-viewer".equals(layer) || PHOTOS_VIDEO_VIEWER.equals(layer))
-                && !ThinNotesObservation.isClipSeconds(value)) return null;
+                && !SuiteScreenObservation.isClipSeconds(value)) return null;
             if (value != null && (NATIVE_NOTES_FOLDER.equals(layer) || FILES_NAME_DRAFTS.contains(layer))) {
                 if (value.length() > (NATIVE_NOTES_FOLDER.equals(layer) ? NOTES_FOLDER_INPUT_LIMIT : 255)
                     || value.codePoints().anyMatch(Character::isISOControl)) return null;
@@ -905,8 +905,8 @@ final class AlphaNativeScreen {
                 default -> NATIVE_CLOCK.equals(activity) ? CLOCK_ALARM_DRAFT.size() - 1 : 16;
             };
             if (actions == null || actions.isEmpty() || actions.size() > controlLimit) return null;
-            ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(app.activity());
-            if (thin != null) return thinWeb(app, thin, actions, generation);
+            SuiteScreenObservation.Profile suiteProfile = SuiteScreenObservation.profileFor(app.activity());
+            if (suiteProfile != null) return suiteWeb(app, suiteProfile, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
             Set<Integer> rowPositions = new HashSet<>();
@@ -916,7 +916,7 @@ final class AlphaNativeScreen {
             Set<Set<String>> selectedGroups = new HashSet<>();
             Set<Control> seen = new HashSet<>();
             boolean expandedRecent = false;
-            var clockRows = NATIVE_CLOCK.equals(activity) ? new ThinNotesObservation.ClockRows() : null;
+            var clockRows = NATIVE_CLOCK.equals(activity) ? new SuiteScreenObservation.ClockRows() : null;
             boolean cityResult = false;
             boolean reminderRow = false;
             LocalDate earliestDate = null;
@@ -1267,22 +1267,22 @@ final class AlphaNativeScreen {
             return new Offer(app.view(), layer, revision, byControl, title);
         }
 
-        private static Offer thinWeb(App app, ThinNotesObservation.Profile profile, List<DirectAction> actions, long generation) {
+        private static Offer suiteWeb(App app, SuiteScreenObservation.Profile profile, List<DirectAction> actions, long generation) {
             DirectAction action = actions.get(0);
             if (actions.size() != 1 || action == null || !profile.carrier().equals(action.getId())) return null;
             Bundle extras = action.getExtras();
             if (extras == null) return null;
-            List<String> labels = ThinNotesObservation.ACTION.equals(profile.carrier())
-                ? ThinNotesObservation.labels(extras.getString(ThinNotesObservation.LABELS)) : null;
+            List<String> labels = SuiteScreenObservation.ACTION.equals(profile.carrier())
+                ? SuiteScreenObservation.labels(extras.getString(SuiteScreenObservation.LABELS)) : null;
             String text = labels == null ? "" : String.join("\n", labels);
-            if (!extras.containsKey(ThinNotesObservation.OFFER)) {
+            if (!extras.containsKey(SuiteScreenObservation.OFFER)) {
                 return labels == null ? null : new Offer(app.view(), "notes-list", generation, Map.of(), text);
             }
-            ThinNotesObservation.Offer offer = ThinNotesObservation.offer(profile, extras.getString(ThinNotesObservation.OFFER));
+            SuiteScreenObservation.Offer offer = SuiteScreenObservation.offer(profile, extras.getString(SuiteScreenObservation.OFFER));
             if (offer == null) return null;
-            Map<String, String> review = ThinNotesObservation.reviewOffer(profile, offer, extras.getString(ThinNotesObservation.REVIEW_OFFER));
+            Map<String, String> review = SuiteScreenObservation.reviewOffer(profile, offer, extras.getString(SuiteScreenObservation.REVIEW_OFFER));
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
-            for (ThinNotesObservation.Control control : offer.controls()) {
+            for (SuiteScreenObservation.Control control : offer.controls()) {
                 String reviewId = "button".equals(control.role()) ? review.get(control.label()) : null;
                 byControl.put(new Control(control.role(), control.label()), new OfferedAction(
                     control.id() == null && reviewId == null ? null : action,
@@ -1333,7 +1333,7 @@ final class AlphaNativeScreen {
                 JSONArray reviewable = new JSONArray();
                 JSONArray requiresOwnerReview = new JSONArray();
                 App app = target.app();
-                var profile = ThinNotesObservation.profileFor(app.activity());
+                var profile = SuiteScreenObservation.profileFor(app.activity());
                 int index = 0;
                 for (var entry : offer.actions().entrySet()) {
                     var target = entry.getKey();
@@ -1342,7 +1342,7 @@ final class AlphaNativeScreen {
                     else if (control.action() != null) {
                         actionable.put(index);
                         if (requiresNativeReview(app, offer.layer(), target)
-                            || ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
+                            || SuiteScreenObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
                             requiresOwnerReview.put(index);
                         }
                     }
@@ -1360,14 +1360,14 @@ final class AlphaNativeScreen {
 
     record ReviewPreview(String nonce, String title, String detail) {
         static ReviewPreview parse(Bundle result, ComponentName activity, String layer, String label) {
-            if (result == null || !"prepared".equals(result.getString(ThinNotesObservation.STATUS))) return null;
-            String nonce = result.getString(ThinNotesObservation.REVIEW_NONCE);
-            String title = result.getString(ThinNotesObservation.REVIEW_TITLE);
-            String detail = result.getString(ThinNotesObservation.REVIEW_DETAIL);
+            if (result == null || !"prepared".equals(result.getString(SuiteScreenObservation.STATUS))) return null;
+            String nonce = result.getString(SuiteScreenObservation.REVIEW_NONCE);
+            String title = result.getString(SuiteScreenObservation.REVIEW_TITLE);
+            String detail = result.getString(SuiteScreenObservation.REVIEW_DETAIL);
             if (nonce == null || nonce.length() != 36 || !UUID.fromString(nonce).toString().equals(nonce)
                 || title == null || title.isBlank() || title.length() > 160
                 || detail == null || detail.isBlank() || detail.length() > 4_200
-                || !ThinNotesObservation.acceptsPreparedReviewCopy(ThinNotesObservation.profileFor(activity), layer, label, title, detail)) return null;
+                || !SuiteScreenObservation.acceptsPreparedReviewCopy(SuiteScreenObservation.profileFor(activity), layer, label, title, detail)) return null;
             return new ReviewPreview(nonce, title, detail);
         }
 
@@ -1484,7 +1484,7 @@ final class AlphaNativeScreen {
         }
 
         String draftReviewDetail(String app, String layer) {
-            if ("workflows".equals(app) && ThinNotesObservation.WORKFLOWS_RENAME_EDITED.equals(layer)) {
+            if ("workflows".equals(app) && SuiteScreenObservation.WORKFLOWS_RENAME_EDITED.equals(layer)) {
                 if (value == null) return "Cancel".equals(control.label())
                     ? "Workflows\n\nCancel discards the name you typed." : null;
                 return "Workflow name".equals(control.label())
@@ -1520,7 +1520,7 @@ final class AlphaNativeScreen {
                 if ("photos".equals(app) && layer.startsWith("photos-")) {
                     return "Photos\n\nThis can play the selected video with sound.";
                 }
-                if ("inbox".equals(app) && ThinNotesObservation.isInboxEmailPosition(layer, control.role(), control.label())) {
+                if ("inbox".equals(app) && SuiteScreenObservation.isInboxEmailPosition(layer, control.role(), control.label())) {
                     return "Inbox\n\nThis opens the email shown in that position on this phone. Gmail may mark it as read. Remote images may load if you allow them.";
                 }
                 if ("inbox".equals(app) && "Restore to Inbox".equals(control.label())) {
@@ -1532,7 +1532,7 @@ final class AlphaNativeScreen {
                 if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer) && INBOX_CLOSE.equals(control)) {
                     return "Inbox\n\nClosing the composer can discard this unsent email.";
                 }
-                if ("workflows".equals(app) && ThinNotesObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer)) {
+                if ("workflows".equals(app) && SuiteScreenObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer)) {
                     return "Cancel".equals(control.label()) ? "Workflows\n\nCancel discards the unsaved automation." : null;
                 }
                 if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
@@ -1560,7 +1560,7 @@ final class AlphaNativeScreen {
                         + "” can reset time, repeat or alert settings in this draft. It won’t save the reminder.";
                 }
                 if ((REMINDERS_PICK_LIST.equals(layer) && REMINDER_DESTINATION.matcher(control.label()).matches())
-                    || ThinNotesObservation.selectsReminderList(layer, control.role(), control.label())) {
+                    || SuiteScreenObservation.selectsReminderList(layer, control.role(), control.label())) {
                     return "Reminders\n\n" + control.label() + " for this draft. The reminder stays unsaved.";
                 }
                 if (REMINDERS_NEW_LIST.equals(layer) && REMINDERS_CLOSE_LIST.equals(control)) {
@@ -1586,7 +1586,7 @@ final class AlphaNativeScreen {
                 if ("messages".equals(app) && NATIVE_MESSAGES_THREAD.equals(layer) && MESSAGES_BACK.equals(control)) {
                     return "Messages\n\nGoing back can discard the current unsent reply.";
                 }
-                if ("files".equals(app) && ThinNotesObservation.movesFilesScannerPage(layer, control.role(), control.label())) {
+                if ("files".equals(app) && SuiteScreenObservation.movesFilesScannerPage(layer, control.role(), control.label())) {
                     int from = Integer.parseInt(control.label().split(" ")[2]);
                     int to = from + (control.label().endsWith(" earlier") ? -1 : 1);
                     return "Move page " + from + " to position " + to + " and save this draft.";
@@ -1606,7 +1606,7 @@ final class AlphaNativeScreen {
             if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer)) {
                 return text + "\n\nInbox\n\nThis replaces the field in the open draft. It won’t send the email.";
             }
-            if ("workflows".equals(app) && (WORKFLOWS_EDITOR.equals(layer) || ThinNotesObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer))) {
+            if ("workflows".equals(app) && (WORKFLOWS_EDITOR.equals(layer) || SuiteScreenObservation.WORKFLOWS_AUTOMATION_DRAFT.equals(layer))) {
                 return text + "\n\nWorkflows\n\nThis edits the new draft. It won’t save, schedule or run it.";
             }
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
@@ -1665,15 +1665,15 @@ final class AlphaNativeScreen {
 
     static boolean isOwnedScreenPackage(String packageName) {
         return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
-            || (packageName != null && AlphaSuitePolicy.defaults().ruleForThinActivity(packageName, AlphaSuitePolicy.THIN_ACTIVITY) != null);
+            || (packageName != null && AlphaSuitePolicy.defaults().ruleForSuiteActivity(packageName, AlphaSuitePolicy.SUITE_ACTIVITY) != null);
     }
 
     private static App appAt(ComponentName component) {
         if (BROWSER_ACTIVITY.equals(component)) return BROWSER;
         App nativeApp = APPS.stream().filter(app -> app.activity().equals(component)).findFirst().orElse(null);
         if (nativeApp != null) return nativeApp;
-        ThinNotesObservation.Profile thin = ThinNotesObservation.profileFor(component);
-        return thin == null ? null : new App(component, thin.app().view(), Map.of());
+        SuiteScreenObservation.Profile suiteProfile = SuiteScreenObservation.profileFor(component);
+        return suiteProfile == null ? null : new App(component, suiteProfile.app().view(), Map.of());
     }
 
     boolean isSignedOwnedActivity(ComponentName component) {
@@ -1918,7 +1918,7 @@ final class AlphaNativeScreen {
         clearLease();
         requestOffer(target, live, offer -> {
             if (offer != null && !offer.actions().isEmpty()) {
-                lease = newLease(target, offer, SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS);
+                lease = newLease(target, offer, SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS);
             }
             reply.accept(lease == null ? new JSONObject() : lease.reply());
         });
@@ -1950,7 +1950,7 @@ final class AlphaNativeScreen {
                 return;
             }
             try {
-                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : ThinNotesObservation.ACTION_TURN_LIMIT_MS);
+                long expires = SystemClock.elapsedRealtime() + (offer.actions().isEmpty() ? 1_500 : SuiteScreenObservation.ACTION_TURN_LIMIT_MS);
                 if (!target.app().localControlsOnly() && !offer.actions().isEmpty()) {
                     lease = newLease(target, offer, expires);
                     prefetched = new Prefetched(lease, request.current());
@@ -2105,7 +2105,7 @@ final class AlphaNativeScreen {
     }
 
     private void requestOffer(Target target, BooleanSupplier live, Consumer<Offer> reply) {
-        long budget = ThinNotesObservation.profileFor(target.app().activity()) == null ? CALL_TIMEOUT_MS : WEBVIEW_READ_TIMEOUT_MS;
+        long budget = SuiteScreenObservation.profileFor(target.app().activity()) == null ? CALL_TIMEOUT_MS : WEBVIEW_READ_TIMEOUT_MS;
         PendingRead reading = new PendingRead(budget, live, reply);
         pendingRead = reading;
         handler.postDelayed(reading.timeout, budget);
@@ -2134,7 +2134,7 @@ final class AlphaNativeScreen {
             return;
         }
         Bundle arguments = new Bundle();
-        arguments.putString(ThinNotesObservation.PREPARE, action.reviewId());
+        arguments.putString(SuiteScreenObservation.PREPARE, action.reviewId());
         dispatch(action.action(), arguments, CALL_TIMEOUT_MS, result -> {
             restoreFocus.run();
             try {
@@ -2165,7 +2165,7 @@ final class AlphaNativeScreen {
             return;
         }
         Bundle arguments = new Bundle();
-        arguments.putString(ThinNotesObservation.COMMIT, nonce);
+        arguments.putString(SuiteScreenObservation.COMMIT, nonce);
         if (!turn.beginAction()) {
             restoreFocus.run();
             reply.accept(false);
@@ -2188,17 +2188,17 @@ final class AlphaNativeScreen {
         if (operation == null || offered == null || !hasLease(operation.lease())) return null;
         var selected = offered.offer().measured(operation);
         if (selected == null) return null;
-        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        var profile = SuiteScreenObservation.profileFor(offered.target().app().activity());
         Control control = selected.getKey();
         if (requiresNativeReview(offered.target().app(), offered.offer().layer(), control)) {
             return selected.getValue().disabled() ? null : operation.draftReviewDetail(offered.offer().view(), offered.offer().layer());
         }
-        if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
+        if (SuiteScreenObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
             return null;
         }
         OfferedAction action = selected.getValue();
         return action.controlId() != null && !action.disabled()
-            && (operation.value() == null || ThinNotesObservation.acceptsInput(
+            && (operation.value() == null || SuiteScreenObservation.acceptsInput(
                 profile, offered.offer().layer(), control.role(), control.label(), operation.value()))
             ? operation.draftReviewDetail(offered.offer().view(), offered.offer().layer()) : null;
     }
@@ -2220,19 +2220,19 @@ final class AlphaNativeScreen {
         }
         Control control = selected.getKey();
         OfferedAction action = selected.getValue();
-        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
-        boolean thinReview = ThinNotesObservation.ownerReviewConsequence(
+        var profile = SuiteScreenObservation.profileFor(offered.target().app().activity());
+        boolean suiteReview = SuiteScreenObservation.ownerReviewConsequence(
             profile, offered.offer().layer(), control.role(), control.label()) != null;
-        boolean needsReview = thinReview || requiresNativeReview(offered.target().app(), offered.offer().layer(), control);
+        boolean needsReview = suiteReview || requiresNativeReview(offered.target().app(), offered.offer().layer(), control);
         if (needsReview && !consumeReview.test(operation)) {
             reply.accept(false);
             return;
         }
         String captureKind = AlphaCameraCaptureHandoff.kindFor(profile, offered.offer().layer(), control.role(), control.label());
-        boolean cameraReturn = ThinNotesObservation.returnsToCamera(profile, offered.offer().layer(), control.role(), control.label());
+        boolean cameraReturn = SuiteScreenObservation.returnsToCamera(profile, offered.offer().layer(), control.role(), control.label());
         boolean needsFocus = captureKind != null || cameraReturn
             || (NATIVE_MAPS.equals(offered.target().app().activity()) && MAPS_RECENTER.equals(control))
-            || ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
+            || SuiteScreenObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
         Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
         if (restoreFocus == null) {
             reply.accept(false);
@@ -2255,7 +2255,7 @@ final class AlphaNativeScreen {
             returnToCamera(offered, action, cameraTurnCurrent, restoreFocus, outcome, unconfirmed);
             return;
         }
-        long timeout = ThinNotesObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
+        long timeout = SuiteScreenObservation.startsMediaPlayback(profile, offered.offer().layer(), control.role(), control.label())
             ? MEDIA_START_CALL_TIMEOUT_MS : CALL_TIMEOUT_MS;
         dispatch(action.action(), action.arguments(operation.value(), thinReview), timeout, result -> {
             restoreFocus.run();
@@ -2275,7 +2275,7 @@ final class AlphaNativeScreen {
             IAlphaCameraCaptureSource source;
             try {
                 if (!currentTurn.getAsBoolean() || !current(offered.target()) || result == null
-                    || !AlphaCameraCaptureHandoff.READY.equals(result.getString(ThinNotesObservation.STATUS)) || result.size() != 4
+                    || !AlphaCameraCaptureHandoff.READY.equals(result.getString(SuiteScreenObservation.STATUS)) || result.size() != 4
                     || !claim.equals(result.getString(AlphaCameraCaptureHandoff.CLAIM))
                     || !kind.equals(result.getString(AlphaCameraCaptureHandoff.KIND))) {
                     restoreFocus.run();
@@ -2318,7 +2318,7 @@ final class AlphaNativeScreen {
         arguments.putBinder(AlphaCameraCaptureHandoff.RETURN_CALLBACK, pending.callback.asBinder());
         try {
             session.performDirectAction(action.action(), arguments, pending.signal, context.getMainExecutor(), result -> {
-                String status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
+                String status = result == null ? null : result.getString(SuiteScreenObservation.STATUS);
                 if ("refused".equals(status)) pending.finish(CaptureResult.REFUSED);
             });
         } catch (RuntimeException unavailable) {
@@ -2329,7 +2329,7 @@ final class AlphaNativeScreen {
     enum CameraDestination {
         BORROWED_PHOTOS(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY,
             AlphaCameraCaptureHandoff.DRAWN_RESULT),
-        CAMERA(AlphaCameraCaptureHandoff.CAMERA_PACKAGE, AlphaSuitePolicy.THIN_ACTIVITY,
+        CAMERA(AlphaCameraCaptureHandoff.CAMERA_PACKAGE, AlphaSuitePolicy.SUITE_ACTIVITY,
             AlphaCameraCaptureHandoff.RETURNED_RESULT);
 
         final ComponentName component;
@@ -2434,7 +2434,7 @@ final class AlphaNativeScreen {
     private static void completeAction(Bundle result, Consumer<Boolean> reply, Runnable unconfirmed) {
         String status;
         try {
-            status = result == null ? null : result.getString(ThinNotesObservation.STATUS);
+            status = result == null ? null : result.getString(SuiteScreenObservation.STATUS);
         } catch (RuntimeException malformed) {
             unconfirmed.run();
             return;

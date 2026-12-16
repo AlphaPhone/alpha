@@ -145,10 +145,10 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
   return (
     <Dialog open onOpenChange={(open) => { if (!open) cancel(); }}>
       <DialogContent ref={dialogRef} aria-describedby={undefined} closeLabel="Cancel correction" withAskAlpha={offersCancel}
-        data-alpha-thin-layer={offersCancel ? scanCorrectionLayer : undefined} data-alpha-scan-outline={state.edges.revision}
+        data-alpha-suite-layer={offersCancel ? scanCorrectionLayer : undefined} data-alpha-scan-outline={state.edges.revision}
         data-screen-withheld={offersCancel ? undefined : ""} className={cn(scanPanel, "overflow-y-auto")}
         closeButtonProps={offersCancel ? {
-          ref: (button) => bindControl(button, offersCancel, captureCancel), "data-alpha-thin-control": scanDocumentLayer, "data-screen-press-receipt": "",
+          ref: (button) => bindControl(button, offersCancel, captureCancel), "data-alpha-suite-control": scanDocumentLayer, "data-screen-press-receipt": "",
           onClick: (event) => { event.preventDefault(); cancel(event.currentTarget, event.isTrusted); },
         } : undefined}>
         <DialogTitle className={scanTitle}>Correct page edges</DialogTitle>
@@ -206,12 +206,12 @@ export function ScanCorrection({ runtime, origin }: Pick<Shown<Runtime>, "runtim
         <div className="flex flex-wrap justify-between gap-2">
           <div className="flex flex-wrap gap-2">
             <Button ref={(button) => bindControl(button, offersRotate, captureRotation)} variant="secondary" className={scanButton} disabled={!canMove}
-              data-alpha-thin-control={offersRotate ? scanCorrectionLayer : undefined} data-screen-press-receipt={offersRotate ? "" : undefined}
+              data-alpha-suite-control={offersRotate ? scanCorrectionLayer : undefined} data-screen-press-receipt={offersRotate ? "" : undefined}
               data-screen-withheld={offersRotate ? undefined : ""} onClick={(event) => rotate(event.currentTarget, event.isTrusted)}>
               <RotateCw />{`Rotate ${draft.turns * 90}°`}
             </Button>
             {canRetry && <Button ref={(button) => bindControl(button, offersRetry, captureRetry)} variant="secondary" className={scanButton}
-              data-alpha-thin-control={offersRetry ? scanCorrectionLayer : undefined} data-screen-press-receipt={offersRetry ? "" : undefined}
+              data-alpha-suite-control={offersRetry ? scanCorrectionLayer : undefined} data-screen-press-receipt={offersRetry ? "" : undefined}
               data-screen-withheld={offersRetry ? undefined : ""} onClick={(event) => retry(event.currentTarget, event.isTrusted)}>Try again</Button>}
           </div>
           <Button data-screen-withheld="" className={scanPrimary} disabled={!can({ type: "useCorrection" }, "Owner") || drag !== undefined} onClick={() => void send({ type: "useCorrection" }, From.owner)}>Apply</Button>

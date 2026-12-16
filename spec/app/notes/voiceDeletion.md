@@ -29,7 +29,7 @@ import note.* from "./note"
 
 type Fate = Standing | Gone | Altered
 type Receipt = NoReceipt | Removed | Restored | Purged | Unreadable
-type Plan = AskOwner | Retire | EraseRecording | MoveThenErase | DeleteNote | RestoreRecording | FinishCanonical
+type Plan = AskOwner | Retire | EraseRecording | MoveThenErase | DeleteNote | RestoreRecording | FinishNoteDelete
 type Stage = Free | Found | Claimed | Asking | Acting
 type Row = { note: int, recording: int, process: int, confirmed: bool, deferred: bool, operation: str }
 type Findings = { fate: Fate, known: bool, owned: bool, shared: bool }
@@ -59,7 +59,7 @@ type Effect =
   | Inspects({ ticket: int, owner: int, note: int, recording: int })
   | Defers({ owner: int, note: int, recording: int, operation: str })
   | Settles({ ticket: int, owner: int, plan: Plan, note: int, recording: int })
-  | FinishesCanonical({ ticket: int, owner: int, note: int, recording: int, operation: str, keep: bool })
+  | FinishesNoteDelete({ ticket: int, owner: int, note: int, recording: int, operation: str, keep: bool })
 type Moved = { state: Recovery, out: List[Effect] }
 ```
 
@@ -72,7 +72,7 @@ pure val processValues = Set(1, 2)
 pure val ticketValues = Set(1, 2, 3, 4)
 pure val ownerValues = Set(0, 1, 2)
 pure val receiptValues = Set(NoReceipt, Removed, Purged)
-pure val choiceValues = Set(Retire, EraseRecording, FinishCanonical)
+pure val choiceValues = Set(Retire, EraseRecording, FinishNoteDelete)
 pure val operationValues = Set("", "cleanup-1")
 pure val weight_inspected = 3
 pure val weight_showRow = 3
@@ -146,7 +146,7 @@ pure def alwaysOnlyAnEarlierRunsRow(r: Recovery): bool =
     (r.row.process < r.process and r.row.process > 0 and r.row.note > 0 and r.row.recording > 0 and isOwner(r.owner))
 ```
 
-### A canonical pending receipt can be taken up in this run
+### A pending note-deletion receipt can be taken up in this run
 
 A receipt the resident still holds for the current owner already names
 the committed erasure. The phone takes it up from a current read, under
@@ -156,21 +156,21 @@ Keeping a recording leaves the resident receipt pending and skips it
 on later passes.
 
 ```quint
-pure def canFoundCanonical(r: Recovery, note: int, recording: int, operation: str, deferred: bool, by: Actor): bool =
+pure def canFoundNote(r: Recovery, note: int, recording: int, operation: str, deferred: bool, by: Actor): bool =
   by == Phone and isOwner(r.owner) and r.stage == Free and note > 0 and recording > 0 and operation != ""
 
-pure def foundCanonical(r: Recovery, note: int, recording: int, operation: str, deferred: bool, by: Actor): Recovery =
+pure def foundNote(r: Recovery, note: int, recording: int, operation: str, deferred: bool, by: Actor): Recovery =
   { ...r, stage: Found, findings: unclear,
     row: { note: note, recording: recording, process: r.process, confirmed: true, deferred: deferred, operation: operation } }
 
-pure def alwaysCanonicalRowBelongsToThisRun(r: Recovery): bool =
+pure def alwaysNoteRowBelongsToThisRun(r: Recovery): bool =
   (holding(r) and r.row.operation != "") implies
     (r.row.process == r.process and r.row.note > 0 and r.row.recording > 0 and isOwner(r.owner) and r.stage != Claimed)
 ```
 
 ### The phone claims the row only when no other process holds its lease, and then looks at what is there
 
-A canonical pending receipt is never looked up as an earlier run's row: claiming it moves straight to finishing it or leaving it for the owner.
+A pending note-deletion receipt is never looked up as an earlier run's row: claiming it moves straight to finishing it or leaving it for the owner.
 
 ```quint
 pure def canClaim(r: Recovery, free: bool, by: Actor): bool = by == Phone and r.stage == Found and free
@@ -178,11 +178,11 @@ pure def canClaim(r: Recovery, free: bool, by: Actor): bool = by == Phone and r.
 pure def claim(r: Recovery, free: bool, by: Actor): Moved =
   val look = R::ask(r.look)
   if (r.row.operation != "")
-    (if (r.row.deferred) leftForOwner(r.attempt, r) else act(FinishCanonical, false, r))
+    (if (r.row.deferred) leftForOwner(r.attempt, r) else act(FinishNoteDelete, false, r))
   else { state: { ...r, stage: Claimed, look: look },
     out: List(Inspects({ ticket: look.ticket, owner: r.owner, note: r.row.note, recording: r.row.recording })) }
 
-pure def alwaysACanonicalRowIsNeverClaimedForALook(r: Recovery): bool = r.stage == Claimed implies r.row.operation == ""
+pure def alwaysANoteRowIsNeverClaimedForALook(r: Recovery): bool = r.stage == Claimed implies r.row.operation == ""
 ```
 
 ### What the phone finds decides the plan: one it can carry out, or a review for the owner, which the row then keeps
@@ -197,7 +197,7 @@ pure def act(plan: Plan, byOwner: bool, r: Recovery): Moved =
   { state: { ...r, stage: Acting, plan: plan, attempt: attempt, byOwner: byOwner },
     out: if (r.row.operation == "")
       List(Settles({ ticket: attempt.id, owner: r.owner, plan: plan, note: r.row.note, recording: r.row.recording }))
-      else List(FinishesCanonical({ ticket: attempt.id, owner: r.owner, note: r.row.note, recording: r.row.recording,
+      else List(FinishesNoteDelete({ ticket: attempt.id, owner: r.owner, note: r.row.note, recording: r.row.recording,
         operation: r.row.operation, keep: plan == Retire })) }
 
 pure def leftForOwner(attempt: A::Attempt, r: Recovery): Moved =
@@ -222,7 +222,7 @@ pure def showRow(r: Recovery, covered: bool, by: Actor): Recovery = { ...r, revi
 
 pure def canDecide(r: Recovery, choice: Plan, by: Actor): bool =
   by == Owner and r.stage == Asking and V::canConfirm(r.review)
-    and (choice == Retire or (if (r.row.operation != "") choice == FinishCanonical
+    and (choice == Retire or (if (r.row.operation != "") choice == FinishNoteDelete
       else choice == EraseRecording and safeToErase(r.findings)))
 
 pure def decide(r: Recovery, choice: Plan, by: Actor): Moved = act(choice, true, { ...r, review: V::confirm(r.review) })
@@ -257,7 +257,7 @@ pure def stepNoUnownedErasure(before: Recovery, via: str, after: Recovery, out: 
         and (erasesTheRecording(x.plan) implies safeToErase(after.findings)) and (
           (via == "inspected" and before.stage == Claimed and x.plan != AskOwner and not(before.row.deferred))
           or (via == "decide" and before.stage == Asking and V::canConfirm(before.review)))
-    | FinishesCanonical(x) => x.operation != "" and x.operation == before.row.operation
+    | FinishesNoteDelete(x) => x.operation != "" and x.operation == before.row.operation
         and x.note == before.row.note and x.recording == before.row.recording and x.owner == before.owner
         and x.ticket == before.attempt.id + 1 and ((via == "claim" and before.stage == Found
           and not(before.row.deferred) and not(x.keep))

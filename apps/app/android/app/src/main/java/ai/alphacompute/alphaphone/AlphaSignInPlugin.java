@@ -15,7 +15,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.util.concurrent.CompletableFuture;
 
-/** Both Classic and Core must remove only the sign-in the owner reviewed. */
+/** Both Launcher and Core must remove only the sign-in the owner reviewed. */
 @CapacitorPlugin(name = "ElizaSignIn")
 public class AlphaSignInPlugin extends ElizaSignInPlugin {
     private volatile Binding binding;

@@ -1399,17 +1399,17 @@ export const workflows: AreaFlows = {
       },
     },
     {
-      id: "builder-earlier",
-      title: "The workflow draft from the earlier Alpha, which nothing on the phone can read",
-      stories: ['spec/app/workflows/builder.md, "Story: Keep the workflow draft I was writing before this version"'],
+      id: "builder-imported",
+      title: "An encrypted workflow draft slot that nothing on the phone reads without the connection plugin",
+      stories: ['spec/app/workflows/builder.md, "Story: Keep an imported workflow draft"'],
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
-        await earlierDraft(capture);
+        await importedDraft(capture);
         await workflowsList(capture);
         await builder(page);
         await page.waitForTimeout(2500);
-        await shot("after the update: an empty builder, the earlier draft not brought in");
+        await shot("without the connection plugin: an empty builder, the stored draft not brought in");
       },
     },
     {
@@ -2924,17 +2924,17 @@ export const workflows: AreaFlows = {
       },
     },
     {
-      id: "builder-earlier-save",
-      title: "The earlier Alpha's draft with a save it had sent, which nothing on the phone can read",
-      stories: ['spec/app/workflows/builder.md, "Story: Keep the workflow draft I was writing before this version"'],
+      id: "builder-imported-save",
+      title: "An encrypted workflow draft with a pending save that nothing on the phone reads without the connection plugin",
+      stories: ['spec/app/workflows/builder.md, "Story: Keep an imported workflow draft"'],
       phone: alphaPhone,
       async run(capture) {
         const { page, shot } = capture;
-        await earlierDraft(capture, { mutationId: "7f1d8a2e-4c3b-4f60-9a51-2b6c7d8e9f01", specDigest: createHash("sha256").update(JSON.stringify(earlierSpec)).digest("hex"), compilerRevision: "fake-compiler-1" });
+        await importedDraft(capture, { mutationId: "7f1d8a2e-4c3b-4f60-9a51-2b6c7d8e9f01", specDigest: createHash("sha256").update(JSON.stringify(importedSpec)).digest("hex"), compilerRevision: "fake-compiler-1" });
         await workflowsList(capture);
         await builder(page);
         await page.waitForTimeout(2500);
-        await shot("after the update: an empty builder, and the save it had sent not asked after");
+        await shot("without the connection plugin: an empty builder, and the pending save not asked after");
       },
     },
     {
@@ -3802,16 +3802,16 @@ export const workflows: AreaFlows = {
   ],
 };
 
-/** A draft the earlier Alpha was writing. */
-const earlierSpec = { version: 1, name: "Morning note", description: "", trigger: { kind: "manual" }, steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }] };
+/** A stored workflow draft fixture. */
+const importedSpec = { version: 1, name: "Morning note", description: "", trigger: { kind: "manual" }, steps: [{ id: "s1", kind: "Read", operation: "supplied_text", text: "Good morning" }] };
 
-/** Leaves the earlier Alpha's draft, and the save it had sent, in that Alpha's encrypted slot on the phone. */
-async function earlierDraft({ onPhone, world }: Capture, pending: Json = null) {
+/** Leaves a stored workflow draft, and any pending save, in the encrypted import slot on the phone. */
+async function importedDraft({ onPhone, world }: Capture, pending: Json = null) {
   const identity = createHash("sha256").update(JSON.stringify(["https://device.alpha.invalid", world.notes.ownerIdentity, world.notes.owner])).digest("hex");
   await onPhone((phone, slot) => {
     const [name = "", value = ""] = slot as readonly string[];
-    phone.platform.earlier.set(name, value);
-  }, [`workflow-draft:v1:${identity}`, JSON.stringify({ format: 1, identity, spec: earlierSpec, pending })]);
+    phone.platform.storedSlots.set(name, value);
+  }, [`workflow-draft:v1:${identity}`, JSON.stringify({ format: 1, identity, spec: importedSpec, pending })]);
 }
 
 /** Opens the approval Monthly statement's run waits for, so that Alpha posts its notice in Android, and goes back to the list. */

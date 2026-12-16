@@ -51,7 +51,7 @@ export function SettingsAppearancePicker({ theme, keeping = false, onChoose, cho
               key={value}
               value={value}
               ref={choiceRef?.(value)}
-              data-alpha-thin-control={choiceRef ? "" : undefined}
+              data-alpha-suite-control={choiceRef ? "" : undefined}
               className={cn(
                 focusRing,
                 "min-h-11 min-w-13 rounded-full px-3.5 text-snippet font-semibold text-muted-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50 data-[state=checked]:bg-alpha data-[state=checked]:text-alpha-foreground",

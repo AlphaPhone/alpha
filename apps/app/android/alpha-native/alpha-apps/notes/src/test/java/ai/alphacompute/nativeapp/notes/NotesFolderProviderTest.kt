@@ -122,7 +122,7 @@ class NotesFolderProviderTest {
             )
         }
 
-        // Remove -shm file to simulate Compatibility-WAL cold-stop, then verify direct + fallback reads.
+        // Remove -shm file to simulate WAL cold-stop, then verify direct + fallback reads.
         File("${missingFile.path}-shm").delete()
         val foldersA = requireNotNull(NotesFolderProvider.readFoldersForOwner(app, ownerA))
         assertEquals(listOf("folder-main", "folder-work"), foldersA.map { it.id })
@@ -144,15 +144,15 @@ class NotesFolderProviderTest {
         assertEquals(listOf("folder-main", "folder-work"), viaFallback.map { it.id })
 
         // Pre-v3 DB without folders table returns emptyList() without migrating or adding tables.
-        val legacyOwner = "c".repeat(64)
-        val legacyFile = app.getDatabasePath("${legacyOwner}_${NotesDbSchema.DB_NAME}")
-        legacyFile.parentFile?.mkdirs()
-        SQLiteDatabase.openOrCreateDatabase(legacyFile, null).use { db ->
+        val uninitializedOwner = "c".repeat(64)
+        val uninitializedFile = app.getDatabasePath("${uninitializedOwner}_${NotesDbSchema.DB_NAME}")
+        uninitializedFile.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(uninitializedFile, null).use { db ->
             db.execSQL(NotesDbSchema.CREATE_NOTES_TABLE_SQL)
             db.version = 2
         }
-        assertEquals(emptyList<NoteFolder>(), NotesFolderProvider.readFoldersForOwner(app, legacyOwner))
-        SQLiteDatabase.openDatabase(legacyFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+        assertEquals(emptyList<NoteFolder>(), NotesFolderProvider.readFoldersForOwner(app, uninitializedOwner))
+        SQLiteDatabase.openDatabase(uninitializedFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
             assertEquals(2, db.version)
             val hasFolders = db.rawQuery(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",

@@ -19,7 +19,7 @@ module native {
   import type { Command } from "../../gen/app__notes__recording.effect.vibe"
   import { plugin as capacitorPlugin } from "./capacitor.ts"
 
-  export type Earlier = "records" | "trash" | "folders"
+  export type SavedArea = "records" | "trash" | "folders"
   export type NotesEvent = "recordingChanged" | "openRequested" | "playbackStarted"
 
   export interface NotesPlugin {
@@ -38,7 +38,7 @@ module native {
     previousExists(): Promise<unknown>
     share(input: { readonly channel: "Email" | "Messages"; readonly title: string; readonly text: string }): Promise<unknown>
     settings(): Promise<unknown>
-    readPrevious(input: { readonly area: Earlier }): Promise<unknown>
+    readPrevious(input: { readonly area: SavedArea }): Promise<unknown>
     addListener(event: NotesEvent, received: (value: unknown) => void): Promise<PluginListenerHandle>
   }
 
@@ -53,7 +53,7 @@ module native {
     return Array.from(bytes, (one) => one.toString(16).padStart(2, "0")).join("")
   }
 }
-import { type Earlier, type NotesPlugin, client, ownerDigest } from native
+import { type SavedArea, type NotesPlugin, client, ownerDigest } from native
 export { ownerDigest }
 export const transcriptWindowMs = 25000
 
@@ -75,8 +75,8 @@ const Heard = Schema.Struct({ text: Schema.String.check(Schema.isMaxLength(8000)
 const Played = Schema.Struct({ ok: Schema.Boolean })
 schema PlaybackStarted { requestId: string }
 const Offered = Schema.Struct({ open: Schema.Boolean })
-const EarlierPresence = Schema.Struct({ present: Schema.Boolean })
-const EarlierText = Schema.Struct({ text: Schema.NullOr(Schema.String) })
+const SavedPresence = Schema.Struct({ present: Schema.Boolean })
+const SavedText = Schema.Struct({ text: Schema.NullOr(Schema.String) })
 export type Tape = typeof TapeReply.Type
 export type Recorded = typeof RecordedReply.Type
 type Playback = { readonly request: string, readonly nativeRequest: string, readonly started: boolean }
@@ -113,7 +113,7 @@ export service NoteDevice {
   previousExists(): boolean!!
   share(channel: "Email" | "Messages", title: string, text: string): void!!
   settings(): void!!
-  earlier(area: Earlier): (string | null)!RecordingUnavailable
+  readSavedArea(area: SavedArea): (string | null)!RecordingUnavailable
 }
 
 const absent = () => new RecordingUnavailable()
@@ -259,7 +259,7 @@ export const noteDevice = Layer.effect(NoteDevice, effect {
     consumeOpen: () => Effect.catch(Effect.map(read(Offered, (native) => native.consumeOpen()), ({ open }) => open), () => succeed(false)),
     share: (channel: "Email" | "Messages", title: string, text: string) => ignore(asked((native) => native.share({ channel, title, text }))),
     settings: () => ignore(asked((native) => native.settings())),
-    previousExists: () => Effect.catch(Effect.map(read(EarlierPresence, (native) => native.previousExists()), ({ present }) => present), () => succeed(false)),
-    earlier: (area: Earlier) => api !== undefined ? Effect.map(read(EarlierText, (native) => native.readPrevious({ area })), (read) => read.text) : succeed(null),
+    previousExists: () => Effect.catch(Effect.map(read(SavedPresence, (native) => native.previousExists()), ({ present }) => present), () => succeed(false)),
+    readSavedArea: (area: SavedArea) => api !== undefined ? Effect.map(read(SavedText, (native) => native.readPrevious({ area })), (read) => read.text) : succeed(null),
   }
 })

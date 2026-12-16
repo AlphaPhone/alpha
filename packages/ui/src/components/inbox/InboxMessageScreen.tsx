@@ -73,11 +73,11 @@ export function InboxMessageScreen({
   return (
     <Screen
       ref={readerRef}
-      data-alpha-thin-layer={thinBack ? "inbox-message" : undefined}
+      data-alpha-suite-layer={thinBack ? "inbox-message" : undefined}
       title={subject}
       titleControl={<span className="flex-1" />}
       leading={<Button ref={thinBack?.bind} variant="ghost" size="icon" aria-label="Back to the list"
-        data-alpha-thin-control={thinBack?.to} onClick={onClose}><ChevronLeft /></Button>}
+        data-alpha-suite-control={thinBack?.to} onClick={onClose}><ChevronLeft /></Button>}
       actions={reading || fault ? null : <InboxMessageActions {...actions} compact />}
       className="motion-safe:animate-rise [&>header]:max-w-none [&_main>div]:gap-0 [&_main>div]:max-w-192"
     >

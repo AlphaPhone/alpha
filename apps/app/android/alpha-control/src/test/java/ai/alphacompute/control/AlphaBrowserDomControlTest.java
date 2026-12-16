@@ -17,7 +17,7 @@ public final class AlphaBrowserDomControlTest {
     @Test
     public void nativeBrowserRecognizedForPrivateWindowProtection() {
         Assert.assertTrue(AlphaControlPolicy.isBrowserPackage(AlphaControlPolicy.NATIVE_BROWSER_PACKAGE));
-        Assert.assertTrue(AlphaControlPolicy.isBrowserPackage(AlphaControlPolicy.LEGACY_BROWSER_PACKAGE));
+        Assert.assertTrue(AlphaControlPolicy.isBrowserPackage(AlphaControlPolicy.STANDALONE_BROWSER_PACKAGE));
         Assert.assertTrue(AlphaControlPolicy.isNativeBrowserPackage(AlphaControlPolicy.NATIVE_BROWSER_PACKAGE));
         Assert.assertFalse(AlphaControlPolicy.isNativeBrowserPackage("com.android.chrome"));
 

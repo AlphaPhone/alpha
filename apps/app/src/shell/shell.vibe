@@ -135,7 +135,7 @@ export effect function followAgentNotices<App extends Exclude<NoticeLink["app"],
 
 /** Only the Android launcher containing its own apps can show a Phone or Messages access screen. */
 export function localComms(): boolean {
-  return isAndroidNative() && currentSurface().mode === "monolith"
+  return isAndroidNative() && currentSurface().mode === "integrated"
 }
 
 // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"

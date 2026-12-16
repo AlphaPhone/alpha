@@ -123,7 +123,7 @@ class WalletPassesTest {
     }
 
     @Test
-    fun pkpassParserExtractsBoardingPassAndTransitAndLegacyBarcode() {
+    fun pkpassParserExtractsBoardingPassAndTransitAndSingleBarcode() {
         val passJson = """
             {
               "formatVersion": 1,
@@ -306,7 +306,7 @@ class WalletPassesTest {
         val unknownBarcodeJson = """
             {
               "organizationName": "Metro",
-              "description": "Legacy Pass",
+              "description": "Single Barcode Pass",
               "generic": {},
               "barcodes": [{"message": "RAW-991", "format": "PKBarcodeFormatUnsupported"}]
             }
@@ -592,7 +592,7 @@ class WalletPassesTest {
     }
 
     @Test
-    fun passKindAndBarcodeFormatMatchSpecEnumsAndMapLegacyPkpassStyles() {
+    fun passKindAndBarcodeFormatMatchSpecEnumsAndMapAlternatePkpassStyles() {
         assertEquals(
             setOf("BoardingPass", "EventTicket", "LoyaltyCard", "MembershipCard", "TransitPass", "BankLink"),
             PassKind.entries.map { it.wireName }.toSet(),
@@ -651,11 +651,11 @@ class WalletPassesTest {
         assertTrue(genericParsed is PkpassParseResult.Ok)
         assertEquals(PassKind.MEMBERSHIP_CARD, (genericParsed as PkpassParseResult.Ok).record.kind)
 
-        val legacyBarcode = WalletPassJsonCodec.decodePasses(
+        val emptyBarcode = WalletPassJsonCodec.decodePasses(
             """[{"id":"old-1","kind":"LoyaltyCard","title":"Market","barcodeFormat":"Ean13","barcodeValue":"4006381333931"}]""",
         )!!.single()
-        assertEquals(PassBarcodeFormat.NONE, legacyBarcode.barcodeFormat)
-        assertFalse(legacyBarcode.hasBarcode)
+        assertEquals(PassBarcodeFormat.NONE, emptyBarcode.barcodeFormat)
+        assertFalse(emptyBarcode.hasBarcode)
     }
 
     @Test
@@ -787,7 +787,7 @@ class WalletPassesTest {
     fun changedOwnerCannotCommitOrSeeOldPassesAndReturningOwnerRecoversThem() = runTest {
         val dir = Files.createTempDirectory("wallet-owners").toFile()
         try {
-            val legacy = File(dir, "wallet_passes_v1.json").apply { writeText("unassigned") }
+            val unscopedFile = File(dir, "wallet_passes_v1.json").apply { writeText("unassigned") }
             val original = session('a')
             val active = MutableStateFlow<ResidentSession?>(original)
             val first = FileWalletPassRepository.forOwner(dir, original, active)
@@ -806,7 +806,7 @@ class WalletPassesTest {
             active.value = renewed
             assertTrue(runCatching { first.save(emptyList()) }.isFailure)
             assertEquals(listOf(saved), FileWalletPassRepository.forOwner(dir, renewed, active).load())
-            assertEquals("unassigned", legacy.readText())
+            assertEquals("unassigned", unscopedFile.readText())
         } finally {
             dir.deleteRecursively()
         }

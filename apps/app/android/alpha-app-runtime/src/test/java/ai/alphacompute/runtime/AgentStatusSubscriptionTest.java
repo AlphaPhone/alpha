@@ -1,4 +1,4 @@
-// spec/agent/index.md, "A thin app accepts status only from its current subscription"
+// spec/agent/index.md, "A suite app accepts status only from its current subscription"
 package ai.alphacompute.runtime;
 
 import static org.junit.Assert.assertEquals;

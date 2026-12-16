@@ -603,7 +603,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private final Map<String, AttachmentRecord> attachmentsById = new LinkedHashMap<>();
     private final List<JSONObject> liveEvents = new ArrayList<>();
 
-    /** An unscoped legacy store cannot prove its owner. Leave it untouched and require a new link. */
+    /** An unscoped store cannot prove its owner. Leave it untouched and require a new link. */
     static Path storePath(Context context, String scope) {
         if (scope == null || !scope.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("Missing Signal owner");
@@ -2837,7 +2837,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     String key = SignalGroupRoutes.handle(id) ? resolveGroupHandle(id) : id;
                     String identity = contactAci(id);
                     if (identity != null) {
-                        // Sync keeps legacy thread keys. Only alias a unique spelling of that same
+                        // Sync keeps existing thread keys. Only alias a unique spelling of that same
                         // direct UUID, never a phone, display name, or group with a matching field.
                         key = addresses.get(identity);
                         if (group || !identity.equals(contactAci(key))) continue;
@@ -3447,7 +3447,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
 
     private static final String PNI_SESSION_PREFIX = "pni|";
 
-    private void separateLegacySessionsLocked() {
+    private void separateUnscopedSessionsLocked() {
         if (sessions.isEmpty() || account == null || account.pniIdentityKeyPairBase64() == null || account.aciIdentityKeyPairBase64() == null) return;
         IdentityKey pni;
         try {
@@ -3516,7 +3516,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 readRemoteIdentities(root.optJSONObject("remoteIdentities"));
                 readStringMap(root.optJSONObject("identityTrustStates"), identityTrustStates);
                 readStringMap(root.optJSONObject("sessions"), sessions);
-                separateLegacySessionsLocked();
+                separateUnscopedSessionsLocked();
                 readIntMap(root.optJSONObject("preKeys"), preKeys);
                 readIntMap(root.optJSONObject("signedPreKeys"), signedPreKeys);
                 readIntMap(root.optJSONObject("kyberPreKeys"), kyberPreKeys);
@@ -3710,7 +3710,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             String rawKey = keys.next();
             String val = obj.optString(rawKey, null);
             if (val == null) continue;
-            // Migrate legacy "<name>.<deviceId>" keys to account-level "<name>" keys.
+            // Normalize "<name>.<deviceId>" keys to account-level "<name>" keys.
             int dot = rawKey.lastIndexOf('.');
             String normalized = rawKey;
             if (dot > 0 && dot + 1 < rawKey.length()) {

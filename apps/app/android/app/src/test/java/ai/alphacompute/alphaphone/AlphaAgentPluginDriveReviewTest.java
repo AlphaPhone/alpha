@@ -333,7 +333,7 @@ public final class AlphaAgentPluginDriveReviewTest {
     }
 
     @Test
-    public void monolithicWebChatStreamInjectsDriveReviewTurnShowsSecureNativeDialogAndApprovesOverNativeRoute() throws Exception {
+    public void integratedWebChatStreamInjectsDriveReviewTurnShowsSecureNativeDialogAndApprovesOverNativeRoute() throws Exception {
         AgentChannel channel = AgentService.channel();
         ChannelPolicy policy = channel.policy();
         Object originalClient = ReflectionHelpers.getField(channel, "client");
@@ -788,7 +788,7 @@ public final class AlphaAgentPluginDriveReviewTest {
             assertTrue(fake.streamStarted.await(5, TimeUnit.SECONDS));
             JSONObject sentMeta = fake.streamBody.get().optJSONObject("metadata");
             assertNotNull("Expected metadata on stream turn", sentMeta);
-            assertFalse("Stale native context must not block resumed monolithic launcher Drive review",
+            assertFalse("Stale native context must not block resumed integrated launcher Drive review",
                 sentMeta.optString("driveReviewTurn", "").isBlank());
             assertTrue("Expected native Drive review prepare call", fake.prepareCalled.await(5, TimeUnit.SECONDS));
             AlertDialog dialog = awaitAlertDialog();
@@ -807,7 +807,7 @@ public final class AlphaAgentPluginDriveReviewTest {
     }
 
     @Test
-    public void monolithicLauncherDriveReviewRetainsNewestConversationWhenListingExceedsCacheCap() throws Exception {
+    public void integratedLauncherDriveReviewRetainsNewestConversationWhenListingExceedsCacheCap() throws Exception {
         AgentChannel channel = AgentService.channel();
         ChannelPolicy policy = channel.policy();
         Object originalClient = ReflectionHelpers.getField(channel, "client");
@@ -883,7 +883,7 @@ public final class AlphaAgentPluginDriveReviewTest {
     }
 
     @Test
-    public void monolithicLauncherDriveReviewResolvesOlderConversationBeyondCacheCap() throws Exception {
+    public void integratedLauncherDriveReviewResolvesOlderConversationBeyondCacheCap() throws Exception {
         AgentChannel channel = AgentService.channel();
         ChannelPolicy policy = channel.policy();
         Object originalClient = ReflectionHelpers.getField(channel, "client");

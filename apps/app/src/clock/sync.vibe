@@ -495,7 +495,7 @@ function mergeTimers(
   return { nextTimers, nextTimerIssued, nextTimerMeta, nextDeletedTimers, pendingTimerIds }
 }
 
-/** Pull the canonical Clock snapshot from the resident agent and reconcile it into local Clock machines. */
+/** Pull the Clock snapshot from the resident agent and reconcile it into local Clock machines. */
 export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Stopwatch.Machine | Time | KeyValueStore.KeyValueStore) {
   const coordinator = try activeSyncCoordinator()
   const records = try activeClockRecords()
@@ -701,7 +701,7 @@ const installedClock = Layer.effect(InstalledApp, effect {
 })
 
 const openInstalledClock = started(effect {
-  if (currentSurface().mode !== "monolith") return
+  if (currentSurface().mode !== "integrated") return
   const shell = Context.getOption(try Effect.context<never>(), Shell.Machine)
   if (Option.isNone(shell)) return
   const shown = Stream.changesWith(shell.value.changes, (a, b) => a.trail.at(-1) === b.trail.at(-1))

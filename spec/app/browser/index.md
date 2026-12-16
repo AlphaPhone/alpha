@@ -11,7 +11,7 @@ What one tab does is in the specs beside it:
 - [Address](./address.md): one tab's page: the address bar, loading, the secure mark, back and forward, and find in page
 - [Library](./library.md): bookmarks and history
 - [Site](./site.md): clearing a site's data
-- [Autofill assist](./autofill.md): Classic's saved-login offer and the native Android Autofill handoff
+- [Autofill assist](./autofill.md): the launcher's saved-login offer and the native Android Autofill handoff
 - [Share](./share.md): sharing a page, copying its link and opening it in another browser
 - [Reading](./reading.md): reading a page for Ask Alpha and reading it aloud
 - [Safari Co-Pilot](./safariCopilot.md): Safari Web Extension passive capture privacy controls, active-tab analysis and owner-approved Safari actions

@@ -9,7 +9,7 @@ import { useMachine as useCalendar } from "../../gen/app__calendar.react.ts";
 import type { Calendar as CalendarState } from "../../gen/app__calendar.ts";
 import { Machine as Reopen } from "../../gen/app__calendar__reminderReopen.effect.vibe";
 import { useMachine as useReopen } from "../../gen/app__calendar__reminderReopen.react.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import { snoozeSelectedReminder } from "../reminders/alerts.vibe";
 import { deleteReminderItem, toggleReminderComplete } from "../reminders/reminders.vibe";
 import { RemindersShelf } from "../reminders/shelf.vibe";
@@ -64,16 +64,16 @@ export function ReminderPage({ alpha, runtime, row, returnDay, inert }: { alpha:
     ? JSON.stringify([owner, row.id, record.id, record.revision]) : undefined;
   const backRef = useCallback((element: HTMLButtonElement | null) => {
     if (!element || detailReady === undefined || returnDay === undefined) return;
-    return thinScreenDestination(element, () => {
-      const detail = element.closest("[data-alpha-thin-layer='calendar-reminder-detail']");
+    return suiteScreenDestination(element, () => {
+      const detail = element.closest("[data-alpha-suite-layer='calendar-reminder-detail']");
       const day = detail?.closest("[data-alpha-calendar-root]");
       const source = selected();
       const reopening = runtime.runSync(Effect.flatMap(Reopen, (machine) => machine.get()));
-      if (!detail || !day || detail.getAttribute("data-alpha-thin-ready") !== detailReady || day.getAttribute("data-alpha-thin-ready") !== returnDay
+      if (!detail || !day || detail.getAttribute("data-alpha-suite-ready") !== detailReady || day.getAttribute("data-alpha-suite-ready") !== returnDay
         || !source || !sameDay(source.view) || source.view.form !== "NoFormShown" || source.view.review || reopening.showing || reopening.sending) return undefined;
       return (arrived) => {
         const view = calendarNow();
-        return arrived === day && day.getAttribute("data-alpha-thin-ready") === returnDay && !day.contains(detail) && sameDay(view) && view.reminder === 0;
+        return arrived === day && day.getAttribute("data-alpha-suite-ready") === returnDay && !day.contains(detail) && sameDay(view) && view.reminder === 0;
       };
     });
   }, [calendarNow, detailReady, returnDay, runtime, sameDay, selected]);
@@ -106,7 +106,7 @@ export function ReminderPage({ alpha, runtime, row, returnDay, inert }: { alpha:
   const words = [record.notes, snoozed, repeats, noteFor(record)].filter(Boolean).join("\n");
   return (
     <CalendarEventPage className={launcherTop} inert={inert} title={record.title} when={`Due ${hour.format(begin)}`} day={date.format(begin)} source="Reminders" notes={words} onBack={onBack}
-      data-alpha-thin-layer={detailReady === undefined ? undefined : "calendar-reminder-detail"} data-alpha-thin-ready={detailReady}
+      data-alpha-suite-layer={detailReady === undefined ? undefined : "calendar-reminder-detail"} data-alpha-suite-ready={detailReady}
       backLayer={detailReady === undefined ? undefined : "calendar-day"} backRef={detailReady === undefined ? undefined : backRef}
       actions={<CalendarEventMenu items={[{ label: "Edit", name: "Edit event", onSelect: edit }, { label: "Delete", name: "Delete event", onSelect: remove }]} />}>
       {owner !== undefined && <SourceNote runtime={runtime} account={owner} selection={row.id} target="Reminder" record={record.id} />}

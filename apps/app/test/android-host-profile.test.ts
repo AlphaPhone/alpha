@@ -197,7 +197,7 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
   it('Packages the read-only call-state reader with the standalone keypad (spec/app/phone/index.md, "Story: Type a number")', () => {
     const registryPath = join(appDir, "android/suite/apps.json");
     const outputs = buildSuiteOutputs(loadSuiteRegistry(registryPath), readFileSync(registryPath, "utf8"));
-    const registration = "activity.registerThinPlugin(ai.alphacompute.alphaphone.AlphaCallStatePlugin.class)";
+    const registration = "activity.registerSuitePlugin(ai.alphacompute.alphaphone.AlphaCallStatePlugin.class)";
     const registered = outputs.filter(({ relativePath, content }) =>
       relativePath.endsWith("/FlavorPlugins.java") && content.includes(registration));
     expect(registered.map(({ relativePath }) => relativePath.split("/")[1])).toEqual(["phone"]);
@@ -241,10 +241,10 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
   });
 
   it("supports --release-only build mode targeting arm64-v8a release APK without debug, androidTest, or lintVital while preserving staging and verification", () => {
-    expect(parseBuildOptions([])).toEqual({ release: false, releaseOnly: false, mode: "monolith", withoutTelegram: false });
-    expect(parseBuildOptions(["--release"])).toEqual({ release: true, releaseOnly: false, mode: "monolith", withoutTelegram: false });
-    expect(parseBuildOptions(["--release", "--release-only"])).toEqual({ release: true, releaseOnly: true, mode: "monolith", withoutTelegram: false });
-    expect(parseBuildOptions(["--release-only"])).toEqual({ release: true, releaseOnly: true, mode: "monolith", withoutTelegram: false });
+    expect(parseBuildOptions([])).toEqual({ release: false, releaseOnly: false, mode: "integrated", withoutTelegram: false });
+    expect(parseBuildOptions(["--release"])).toEqual({ release: true, releaseOnly: false, mode: "integrated", withoutTelegram: false });
+    expect(parseBuildOptions(["--release", "--release-only"])).toEqual({ release: true, releaseOnly: true, mode: "integrated", withoutTelegram: false });
+    expect(parseBuildOptions(["--release-only"])).toEqual({ release: true, releaseOnly: true, mode: "integrated", withoutTelegram: false });
     expect(parseBuildOptions(["--release-only", "--flavor", "core", "--without-telegram", "--view-tasks"])).toEqual({
       release: true, releaseOnly: true, flavor: "core", mode: "tasks", withoutTelegram: true,
     });

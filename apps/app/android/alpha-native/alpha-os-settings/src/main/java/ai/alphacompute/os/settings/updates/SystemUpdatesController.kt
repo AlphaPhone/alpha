@@ -67,11 +67,11 @@ data class CoreDiagnosticsInfo(
     val channelLabel: String
         get() = when {
             variant.isNotBlank() && buildType.isNotBlank() ->
-                "Alpha NEXT ${variant.replaceFirstChar { it.uppercase() }} (${buildType})"
+                "Alpha OS ${variant.replaceFirstChar { it.uppercase() }} (${buildType})"
             buildType.isNotBlank() ->
-                "Alpha NEXT ($buildType)"
+                "Alpha OS ($buildType)"
             else ->
-                "Alpha NEXT"
+                "Alpha OS"
         }
 }
 

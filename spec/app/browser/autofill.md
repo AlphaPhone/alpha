@@ -1,6 +1,6 @@
 # Browser autofill assist
 
-In Classic, Browser asks Android's encrypted `ElizaPasswords` vault one
+In the launcher, Browser asks Android's encrypted `ElizaPasswords` vault one
 question about a normal, committed HTTPS page. `matchingLogin(origin)`
 returns a boolean. A match offers **Fill <host> login**. The owner can
 open Password manager from that offer. An unlocked vault can report a match
@@ -24,7 +24,7 @@ provider leaves the shortcut available without offering a match.
 
 ### Browser probes only committed HTTPS normal tabs in front and ignores stale answers
 
-In Classic, the committed HTTPS document is identified by its load, native navigation
+In the launcher, the committed HTTPS document is identified by its load, native navigation
 and revision, even on a return to the same origin. An empty identity means
 there is no eligible document. Every change of tab, privacy, document,
 cover or origin advances the ticket and clears the old offer. Only the

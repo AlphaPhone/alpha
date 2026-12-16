@@ -14,12 +14,12 @@ import org.json.JSONObject;
 
 /** Least-privilege IPC authorization policy mapping each Alpha suite package to its allowed routes, slots, and capabilities. */
 public final class AlphaSuitePolicy {
-    public static final String THIN_ACTIVITY = "ai.alphacompute.thinapp.ThinAppActivity";
+    public static final String SUITE_ACTIVITY = "ai.alphacompute.suiteapp.SuiteAppActivity";
     public static final String LOCAL_PII_PATH = "/api/alpha/privacy/local-pii";
     private static final String OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     public static final String CALENDAR_REOPEN = "/api/alpha/calendar/reopen-reminder";
-    public static final String CALENDAR_SYNC = "/api/lifeops/calendar/sync-control";
+    public static final String CALENDAR_SYNC = "/api/calendar/sync-control";
     private static final String SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final String CALENDAR_DAYS = "/api/alpha/calendar/reminder-days";
     private static final java.util.regex.Pattern DAYS_REQUEST = java.util.regex.Pattern.compile(
@@ -143,9 +143,9 @@ public final class AlphaSuitePolicy {
         return rule != null && COMMUNICATIONS_BAR_APP_IDS.contains(rule.id());
     }
 
-    public AppRule ruleForThinActivity(String packageName, String className) {
+    public AppRule ruleForSuiteActivity(String packageName, String className) {
         AppRule rule = ruleForPackage(packageName);
-        return rule != null && "app".equals(rule.surface()) && THIN_ACTIVITY.equals(className) ? rule : null;
+        return rule != null && "app".equals(rule.surface()) && SUITE_ACTIVITY.equals(className) ? rule : null;
     }
 
     public AppRule ruleForView(String view) {
@@ -310,9 +310,9 @@ public final class AlphaSuitePolicy {
         return AlphaIpcContract.CORE_PACKAGE.equals(packageName);
     }
 
-    public boolean isLegacyMessagesDraftPresenceAllowed(String packageName, String method) {
+    public boolean isImportedMessagesDraftPresenceAllowed(String packageName, String method) {
         AppRule messages = ruleForId("messages");
-        return AlphaIpcContract.LEGACY_MESSAGES_DRAFT_PRESENCE.equals(method)
+        return AlphaIpcContract.IMPORTED_MESSAGES_DRAFT_PRESENCE.equals(method)
             && messages != null && "app".equals(messages.surface()) && messages.applicationId().equals(packageName);
     }
 
@@ -477,7 +477,7 @@ public final class AlphaSuitePolicy {
         put(rules, "slack", "Slack", "app", "ai.alphacompute.slack",
             Set.of("/api/health", "/api/status", "/api/messages/reply-draft", "/api/slack/", "/api/views/", "/api/client-devices/"), Set.of(), Set.of("messaging-sessions:slack:v2"), false);
         put(rules, "calendar", "Calendar", "app", "ai.alphacompute.calendar",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar", "/api/approvals", "/api/notes/", "/api/views/", "/api/client-devices/"),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/calendar", "/api/approvals", "/api/notes/", "/api/views/", "/api/client-devices/"),
             Set.of("/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"), Set.of(), false);
         put(rules, "clock", "Clock", "app", "ai.alphacompute.clock",
             Set.of("/api/health", "/api/status", "/api/alpha/clock", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
@@ -496,12 +496,12 @@ public final class AlphaSuitePolicy {
         put(rules, "files", "Files", "app", "ai.alphacompute.files",
             Set.of("/api/health", "/api/status", "/api/notes/", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
         put(rules, "workflows", "Workflows", "app", "ai.alphacompute.workflows",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/notes/", "/api/lifeops/calendar", "/api/alpha/reminders", "/api/views/", "/api/client-devices/"),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/notes/", "/api/calendar", "/api/alpha/reminders", "/api/views/", "/api/client-devices/"),
             Set.of(), Set.of(), false);
         put(rules, "wallet", "Wallet", "app", "ai.alphacompute.wallet",
             Set.of("/api/health", "/api/status", "/api/wallet", "/api/approvals", "/api/views/", "/api/client-devices/"), Set.of(), Set.of(), false);
         put(rules, "settings", "Settings", "app", "ai.alphacompute.settings",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/approvals", "/api/notifications", "/api/conversations", "/api/agents", "/api/turns/", "/api/lifeops/calendar", "/api/alpha/local-llm", "/api/views/", "/api/client-devices/"),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/approvals", "/api/notifications", "/api/conversations", "/api/agents", "/api/turns/", "/api/calendar", "/api/alpha/local-llm", "/api/views/", "/api/client-devices/"),
             Set.of("/api/v1/user", "/api/v1/referrals", "/api/v1/subscriptions/", "/api/v1/subscription/", "/api/v1/billing/", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status",
                 "/api/v1/eliza/google/connect/initiate", "/api/v1/eliza/google/disconnect"),
             Set.of(), false);
@@ -535,7 +535,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_signal", null, "native", "ai.alphacompute.native.signal",
             Set.of("/api/health", "/api/status", "/api/messages/reply-draft", "/api/signal/account"), Set.of(), Set.of(), false);
         put(rules, "native_calendar", null, "native", "ai.alphacompute.native.calendar",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/lifeops/calendar", CALENDAR_DAYS, CALENDAR_REOPEN),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/calendar", CALENDAR_DAYS, CALENDAR_REOPEN),
             Set.of("/api/v1/user", "/api/v1/eliza/google/status", "/api/v1/eliza/google/accounts", "/api/v1/eliza/google/calendar/"),
             Set.of(), false);
         put(rules, "native_clock", null, "native", "ai.alphacompute.native.clock",
@@ -555,7 +555,7 @@ public final class AlphaSuitePolicy {
             Set.of("/api/v1/eliza/google/accounts", "/api/v1/eliza/google/status", "/api/v1/eliza/google/drive/"),
             Set.of(), false);
         put(rules, "native_workflows", null, "native", "ai.alphacompute.native.workflows",
-            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/lifeops/calendar", "/api/alpha/reminders"),
+            Set.of("/api/health", "/api/status", "/api/auth/me", "/api/workflow/", "/api/triggers", "/api/scheduled-tasks", "/api/notifications", "/api/approvals", "/api/calendar", "/api/alpha/reminders"),
             Set.of(), Set.of(), false);
         put(rules, "native_wallet", null, "native", "ai.alphacompute.native.wallet",
             Set.of("/api/health", "/api/status", "/api/wallet", "/api/approvals"), Set.of(), Set.of(), false);

@@ -4,7 +4,7 @@ import ai.alphacompute.notifications.NotificationPrivacyFilter
 import kotlin.math.roundToInt
 
 /**
- * Notification summary policy engine backed directly by Phase 1's fail-closed
+ * Notification summary policy engine backed directly by the fail-closed
  * [NotificationPrivacyFilter], live device RAM guardrail evaluation, real installed packages from
  * Android `PackageManager`, and durable [SettingsPreferenceStore] persistence.
  */
@@ -160,7 +160,7 @@ class NotificationPolicyEngine(
         prefs.putStringSet(SettingsPreferenceStore.KEY_OPTED_OUT_PACKAGES, next)
     }
 
-    /** Evaluate a live notification through Phase 1's fail-closed [NotificationPrivacyFilter]. */
+    /** Evaluate a live notification through the fail-closed [NotificationPrivacyFilter]. */
     fun evaluateNotification(
         packageName: String,
         title: String,

@@ -36,7 +36,7 @@ import android.service.voice.VoiceInteractionSession;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.AlphaVoiceContinuation;
-import ai.alphacompute.ipc.ThinNotesObservation;
+import ai.alphacompute.ipc.SuiteScreenObservation;
 import android.os.Bundle;
 import android.os.Looper;
 import android.provider.Settings;
@@ -260,7 +260,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertTrue(unconfirmed.current().getAsBoolean());
             assertFalse(unconfirmed.availability().getAsBoolean());
 
-            // Legacy unscoped publishContext cannot grant availability.
+            // Unscoped publishContext cannot grant availability.
             org.robolectric.shadows.ShadowBinder.setCallingUid(calendarUid);
             registry.publishContext("calendar", "alpha://calendar/day", "{}", false, 30_000L);
             assertFalse(overlay.captureCalendarRead().availability().getAsBoolean());
@@ -1368,7 +1368,7 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void repeatedKeyboardEventsKeepOnlyTheSignedInstanceAndNeverRetargetTheDraft() throws Exception {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             for (String app : List.of("calendar", "settings", "wallet", "workflows")) {
-                var component = new ComponentName("ai.alphacompute." + app, AlphaSuitePolicy.THIN_ACTIVITY);
+                var component = new ComponentName("ai.alphacompute." + app, AlphaSuitePolicy.SUITE_ACTIVITY);
                 var standalone = new ComposingControls(activity.get(), false, component);
                 standalone.field.setText("");
                 assertTrue(standalone.field.requestFocus());
@@ -2564,7 +2564,7 @@ public final class AlphaFloatingOverlayControllerTest {
             CancellationSignal signal, Executor executor, Consumer<Bundle> reply) {
             presses.add(action);
             Bundle result = new Bundle();
-            result.putString(ThinNotesObservation.STATUS, "applied");
+            result.putString(SuiteScreenObservation.STATUS, "applied");
             reply.accept(result);
         }
     }
@@ -2666,16 +2666,16 @@ public final class AlphaFloatingOverlayControllerTest {
             task.overlay.chatClientForTest().close();
         }
         try (var host = Robolectric.buildActivity(Activity.class).setup()) {
-            var browserApp = new ComponentName("ai.alphacompute.browser", AlphaSuitePolicy.THIN_ACTIVITY);
+            var browserApp = new ComponentName("ai.alphacompute.browser", AlphaSuitePolicy.SUITE_ACTIVITY);
             var task = new ComposingControls(host.get(), false, browserApp);
             NativeActions android = org.robolectric.shadow.api.Shadow.extract(getField(task.screen, "session"));
             var extras = new Bundle();
-            extras.putString(ThinNotesObservation.OFFER, """
+            extras.putString(SuiteScreenObservation.OFFER, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-find","revision":8,
                  "controls":[{"role":"field","label":"Find in page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c2"},
                              {"role":"button","label":"Close find in page","id":"b54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
                 """);
-            var webFind = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+            var webFind = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
             var results = new ArrayList<AlphaNativeScreen.Description>();
             var main = shadowOf(Looper.getMainLooper());
             task.visit.describe(() -> true, results::add);
@@ -3166,14 +3166,14 @@ public final class AlphaFloatingOverlayControllerTest {
         var pickerControls = pickerContext.getJSONObject("screen").getJSONArray("controls");
         assertFalse(pickerControls.getJSONObject(0).has("consequence"));
         assertEquals("destructive", pickerControls.getJSONObject(1).getString("consequence"));
-        var standalone = new ComponentName("ai.alphacompute.reminders", AlphaSuitePolicy.THIN_ACTIVITY);
+        var standalone = new ComponentName("ai.alphacompute.reminders", AlphaSuitePolicy.SUITE_ACTIVITY);
         var pickerExtras = new Bundle();
-        pickerExtras.putString(ThinNotesObservation.OFFER, """
+        pickerExtras.putString(SuiteScreenObservation.OFFER, """
             {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-task-list","revision":7,"controls":[
               {"role":"button","label":"Back","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
               {"role":"button","label":"Select list in position 2","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
             """);
-        var pickerAction = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(pickerExtras).build();
+        var pickerAction = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(pickerExtras).build();
         var standaloneChoice = AlphaNativeScreen.Offer.parse(standalone, List.of(pickerAction), 4);
         assertNotNull(standaloneChoice);
         var listScreen = AlphaNativeScreen.metadata(standaloneChoice, null, null, 0L).getJSONObject("screen");
@@ -3505,16 +3505,16 @@ public final class AlphaFloatingOverlayControllerTest {
 
     @Test public void distinguishesMailboxNavigationFromChangesToAnOpenEmail() throws Exception {
         var inbox = new ComponentName("ai.alphacompute.native.inbox", "ai.alphacompute.nativeapp.inbox.InboxActivity");
-        var standalone = new ComponentName("ai.alphacompute.inbox", AlphaSuitePolicy.THIN_ACTIVITY);
+        var standalone = new ComponentName("ai.alphacompute.inbox", AlphaSuitePolicy.SUITE_ACTIVITY);
         String emailLabel = "Open email in position 2";
         var press = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
             .put("role", "button").put("label", emailLabel));
         var extras = new Bundle();
-        extras.putString(ThinNotesObservation.OFFER, """
+        extras.putString(SuiteScreenObservation.OFFER, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-list","revision":7,"controls":[
               {"role":"button","label":"Open email in position 2","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
             """);
-        var host = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
         var list = AlphaNativeScreen.Offer.parse(standalone, List.of(host), 1);
         assertNotNull(list);
         assertNotNull(list.measured(press));
@@ -3529,12 +3529,12 @@ public final class AlphaFloatingOverlayControllerTest {
         assertTrue(warning.contains("Remote images may load if you allow them"));
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", emailLabel)), 1));
         var opened = new Bundle();
-        opened.putString(ThinNotesObservation.OFFER, """
+        opened.putString(SuiteScreenObservation.OFFER, """
             {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-message","revision":8,"controls":[
               {"role":"button","label":"Back to the list","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
             """);
         var message = AlphaNativeScreen.Offer.parse(standalone,
-            List.of(new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(opened).build()), 2);
+            List.of(new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(opened).build()), 2);
         assertNotNull(message);
         assertNull(message.measured(press));
         assertNotNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", "Archive")), 1));
@@ -3576,25 +3576,25 @@ public final class AlphaFloatingOverlayControllerTest {
             new Visit("slack", "slack-sections", "Slack options", "slack-options"),
             new Visit("slack", "slack-composer", "Conversation options", "slack-conversation-options")
         )) {
-            var activity = new ComponentName("ai.alphacompute." + visit.view(), AlphaSuitePolicy.THIN_ACTIVITY);
+            var activity = new ComponentName("ai.alphacompute." + visit.view(), AlphaSuitePolicy.SUITE_ACTIVITY);
             String field = visit.layer().equals("slack-composer")
                 ? ",{\"role\":\"field\",\"label\":\"Message\",\"consequence\":\"destructive\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c1\"}" : "";
             Bundle visible = new Bundle();
-            visible.putString(ThinNotesObservation.OFFER, """
+            visible.putString(SuiteScreenObservation.OFFER, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":9,"controls":[
                   {"role":"button","label":"%s","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}%s]}
                 """.formatted(visit.view(), visit.layer(), visit.opener(), field));
-            var host = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(visible).build();
+            var host = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(visible).build();
             var before = AlphaNativeScreen.Offer.parse(activity, List.of(host), 1);
             assertNotNull(before);
             var press = AlphaNativeScreen.Operation.parse(new JSONObject().put("lease", "00000000-0000-4000-8000-000000000001")
                 .put("role", "button").put("label", visit.opener()));
             assertNotNull(before.measured(press));
             Bundle opened = new Bundle();
-            opened.putString(ThinNotesObservation.OFFER, """
+            opened.putString(SuiteScreenObservation.OFFER, """
                 {"protocol":"ai.alphacompute.screen.v1","view":"%s","layer":"%s","revision":10,"controls":[]}
                 """.formatted(visit.view(), visit.menu()));
-            var menu = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(opened).build();
+            var menu = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(opened).build();
             var after = AlphaNativeScreen.Offer.parse(activity, List.of(menu), 2);
             assertNotNull(after);
             var screen = AlphaNativeScreen.metadata(after, null, null, 0L).getJSONObject("screen");
@@ -3606,14 +3606,14 @@ public final class AlphaFloatingOverlayControllerTest {
 
     // spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
     @Test public void reviewsOnlyTheVisibleAutomationEditAndDiscardInStandaloneWorkflows() throws Exception {
-        var workflows = new ComponentName("ai.alphacompute.workflows", AlphaSuitePolicy.THIN_ACTIVITY);
+        var workflows = new ComponentName("ai.alphacompute.workflows", AlphaSuitePolicy.SUITE_ACTIVITY);
         Bundle extras = new Bundle();
-        extras.putString(ThinNotesObservation.OFFER, """
+        extras.putString(SuiteScreenObservation.OFFER, """
             {"protocol":"ai.alphacompute.screen.v1","view":"workflows","layer":"workflows-automation-draft","revision":9,"controls":[
               {"role":"field","label":"Instructions","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"},
               {"role":"button","label":"Cancel","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"}]}
             """);
-        var action = new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(extras).build();
+        var action = new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(extras).build();
         var offer = AlphaNativeScreen.Offer.parse(workflows, List.of(action), 1);
         assertNotNull(offer);
         var screen = AlphaNativeScreen.metadata(offer, null, null, 0L).getJSONObject("screen");
@@ -3641,10 +3641,10 @@ public final class AlphaFloatingOverlayControllerTest {
 
         // spec/app/workflows/index.md, "Story: Change a workflow"
         Bundle edited = new Bundle();
-        edited.putString(ThinNotesObservation.OFFER, extras.getString(ThinNotesObservation.OFFER)
+        edited.putString(SuiteScreenObservation.OFFER, extras.getString(SuiteScreenObservation.OFFER)
             .replace("workflows-automation-draft", "workflows-rename-edited").replace("Instructions", "Workflow name"));
         var rename = AlphaNativeScreen.Offer.parse(workflows,
-            List.of(new DirectAction.Builder(ThinNotesObservation.APP_ACTION).setExtras(edited).build()), 2);
+            List.of(new DirectAction.Builder(SuiteScreenObservation.APP_ACTION).setExtras(edited).build()), 2);
         assertNotNull(rename);
         var replacement = AlphaNativeScreen.Operation.parse(input.put("role", "field").put("label", "Workflow name").put("value", "Weekly totals"));
         assertNotNull(rename.measured(replacement));
@@ -4022,7 +4022,7 @@ public final class AlphaFloatingOverlayControllerTest {
         var pending = AlphaOverlayReset.read(app, restarted);
         assertTrue(pending.fresh());
         assertNull(AlphaOverlayReset.read(app, other));
-        assertFalse(AlphaOverlayReset.bind(app, owner, pending, "obsolete", () -> false));
+        assertFalse(AlphaOverlayReset.bind(app, owner, pending, "stale-visit", () -> false));
         assertEquals(pending, AlphaOverlayReset.read(app, restarted));
         assertTrue(AlphaOverlayReset.bind(app, restarted, pending, "fresh-thread", () -> true));
         var saved = AlphaOverlayReset.read(app, owner);

@@ -26,9 +26,9 @@ do next.
   `caption` and `sm` the quieter line beside it, `xl` a shared app header title in the browser, `3xl` a screen title
   (also the shared app header title in `font-display` on an app's first page on the launcher, drawn no larger than lets
   a 4.4em word fit its own row above 150% text), `home-display` that title on a screen inside an app on the launcher (in `font-sans` bold
-  on a page inside Workflows, such as Add or an automation, as Alpha's v119 build drew it), on
+  on a page inside Workflows, such as Add or an automation), on
   one line and cut with an ellipsis until above 150% text, where every header title takes its own row and wraps, and
-  `4xl` the Home date. Text up to `lg` is set at Public Sans's own line height (1.175), as develop sets it; copy that
+  `4xl` the Home date. Text up to `lg` is set at Public Sans's own line height (1.175); copy that
   is read at length takes `leading-normal`. `tracking-caps` with `text-xs` is a small uppercase label; `tracking-loose` with `text-xs` is the uppercase "Needs approval" over a request the owner approves; `text-label` names an app tile on
   Home and in the drawer. A list row reads `text-base`,
   `text-subject` and `text-snippet` line by line; `text-meta` is a status line under a header, and `text-body`
@@ -65,7 +65,7 @@ do next.
   `shadow-dock` the floating Ask Alpha bar, `shadow-dock-compact` its compact controls, `shadow-bar` the ongoing-call bar over a view,
   `shadow-sheet` a map's resting sheet, `shadow-lift` a modal sheet or card rising over the page and `shadow-popup` a panel
   ringed by a 1px line, such as Files options. The menu, dialog, sheet, lift, popup,
-  dock and bar shadows have a `-dark` variant for black surfaces, as develop deepens its shadow color in dark. Over the map,
+  dock and bar shadows have a `-dark` variant with deeper shadow color for dark surfaces. Over the map,
   `shadow-float` lifts the search bar, a round control and the directions card, `shadow-chip` a saved-place chip and
   `shadow-credit` the credit links, each with a `-dark` variant; `shadow-banner` is Maps guidance's turn banner.
 - **Layers.** `z-dock` is the Ask Alpha bar, `z-assistant-sheet` the expanded Ask Alpha sheet, `z-sheet` modal bottom sheets, `z-dialog` a

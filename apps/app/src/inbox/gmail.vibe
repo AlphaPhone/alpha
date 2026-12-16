@@ -295,10 +295,10 @@ export const mail = Layer.effect(Mail, effect {
         seen.add(connection)
         const name = `grant:${connection}`
         const label = row.label.toLowerCase()
-        const legacy = ledger.accounts[label]
+        const stored = ledger.accounts[label]
         if (ledger.accounts[name] === undefined && Object.hasOwn(ledger.accounts, label) &&
-          legacy !== undefined && Object.hasOwn(ledger.credentials, connection)) {
-          ledger.accounts[name] = legacy
+          stored !== undefined && Object.hasOwn(ledger.credentials, connection)) {
+          ledger.accounts[name] = stored
           delete ledger.accounts[label]
         }
         const account = numbered("accounts", name)
@@ -337,8 +337,8 @@ export const mail = Layer.effect(Mail, effect {
     effect remember(account: number, card: MailCard) {
       const name = `${account}/${card.id}`
       const message = ledger.messages[name] ?? nextId++
-      const canonical = ledger.cards[String(message)]
-      if (canonical === undefined || canonical.metadata.historyId !== card.metadata.historyId) {
+      const stored = ledger.cards[String(message)]
+      if (stored === undefined || stored.metadata.historyId !== card.metadata.historyId) {
         ledger.cards[String(message)] = card
         messages.set(message, name)
         ledger.messages[name] = message
@@ -668,7 +668,7 @@ export effect function operate(id: number, account: number, proposal: Proposal, 
     ? endedAs(dispatched.operation) : { done: false, known: false, expired: false }
 }
 
-// spec/app/inbox/sending.md, "What the earlier Alpha sent, or never heard the answer to, is taken in as the operation in flight, is never sent again, and ends as Gmail's record of it says"
+// spec/app/inbox/sending.md, "An imported in-flight operation is taken in, is never sent again, and ends as Gmail's record of it says"
 /** What Gmail recorded of the request `requestId` of `account`, of kind `kind`: read only, never prepared or dispatched again. An answer for another request or kind is unknown. */
 export effect function recorded(account: number, requestId: string, kind: Proposal["kind"]): Changed!!(Cloud | Mail) {
   const { client } = try Cloud

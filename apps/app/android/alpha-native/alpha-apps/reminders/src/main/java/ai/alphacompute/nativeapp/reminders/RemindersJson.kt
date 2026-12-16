@@ -219,7 +219,7 @@ object RemindersJsonCodec {
             (entries["notifiedAtMs"] === RJsonValue.Null || (entries["notifiedAtMs"] as? RJsonValue.Num)?.raw?.toLongOrNull() != null)
     }
 
-    // The general importer tolerates legacy defaults. Calendar requires the actual saved fields.
+    // The general importer tolerates missing optional fields. Calendar requires the actual saved fields.
     private fun RJsonValue.Obj.confirmedRow(done: Boolean): Boolean {
         val checks = entries["subtasks"] as? RJsonValue.Arr ?: return false
         return calendarRow(done) && str("notes") != null && !str("listId").isNullOrBlank() &&

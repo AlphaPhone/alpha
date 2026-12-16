@@ -18,29 +18,29 @@ type Form = "open" | "bar" | "pill";
  * its column and composer, which keep where they rest as its edge moves.
  */
 type Painting = { header: HTMLElement | null; fit: number; underlay: HTMLElement | null; column: HTMLElement | null; composer: HTMLElement | null };
-/** A press on Ask Alpha: where the finger went down, from which form, and v119's drag geometry (45f6bed30 chat-overlay-motion-adapter.ts:235-259). */
+/** A press on Ask Alpha: where the finger went down, from which form, and the drag geometry. */
 type Held = { y: number; form: Form; start: Detent; drag: ChatDrag; painting?: Painting };
 /** What a drag draws: the sheet under the finger, then, once released, the sheet settling until Ask Alpha reaches where it landed. */
 type Painted = ReturnType<typeof dragPaint>;
 /** A drag drawn, released or not: `hold`, the tallest height of the drag, which the sheet is laid out at while the finger moves it, or none where its height follows the finger. */
 type Live = { form: Form; start: Detent; drawn: boolean; painted: Painted; hold?: number; landed?: { detent: Detent; kept: number } };
-/** A sheet shrinking onto the bar: from a tap (v119 resizeForTap, :530-546) or a drag released onto it (v119 retire, :613-651). */
+/** A sheet shrinking onto the bar: from a tap or a drag released onto it. */
 type Leaving = { tap: boolean; height?: number; opacity?: number };
-/** A sheet growing to where it rests: from the bar after a tap (v119 resizeForTap, :516-529), or from where a drag left it (v119 retire, :630-634). */
+/** A sheet growing to where it rests: from the bar after a tap, or from where a drag left it. */
 type Growing = { from?: number | "shown" };
 type Seen = { detent: Detent; growing?: Growing; leaving?: Leaving };
 
-/** v119's RESIZE_TRANSITION for a tap that opens the sheet, less its corners, which v119 drew rounded from the start, and its height, which the sheet's slide carries. */
+/** Transition for a tap that opens the sheet, less its corners (drawn rounded from the start) and its height (carried by the sheet's slide). */
 const openingTransition = RESIZE_TRANSITION.split(", ").filter((part) => !part.startsWith("border-radius") && !part.startsWith("height")).join(", ");
 
-/** v119's PANEL_TRANSITION while a drag's height is carried by a Web Animation to a height the page lays out, such as the fitted sheet or the full screen. */
+/** Panel transition while a drag's height is carried by a Web Animation to a height the page lays out, such as the fitted sheet or the full screen. */
 const settlingTransition = PANEL_TRANSITION.split(", ").filter((part) => !part.startsWith("height")).join(", ");
 
 /** Whether the page runs Web Animations, which carry a sheet's opening and closing; a page without them changes at once. */
 const reducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 const animates = () => typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.animate === "function" && !reducedMotion();
 
-/** v119 composerBlock (:297-305): the sheet's composer, from its top to the sheet's bottom edge. */
+/** Height of the sheet's composer, from its top to the sheet's bottom edge. */
 function composerBlock(section: HTMLElement) {
   const composer = section.lastElementChild;
   return composer ? section.getBoundingClientRect().bottom - composer.getBoundingClientRect().top : CLOSED_COMPOSER_BLOCK;
@@ -67,8 +67,8 @@ function paintingOf(section: HTMLElement): Painting {
 }
 
 /**
- * v119's direct paint of a drag (paintChatMotion, :793-836): the sheet's height, opacity and corners, the header hidden
- * until it fits (revealRows, :281-295), and the bar or pill under an open sheet showing as the sheet hands over to it.
+ * Direct paint of a drag: the sheet's height, opacity and corners, the header hidden
+ * until it fits, and the bar or pill under an open sheet showing as the sheet hands over to it.
  * It only writes styles: what it needs of the layout was read once for the drag. A sheet held laid out at `hold` is
  * moved, never laid out again: it slides down by what it lacks of that height, its column and composer keep where they
  * rest and its header rides its top edge, as `slide` draws a tap's change, so a move costs no layout.
@@ -93,12 +93,11 @@ function paint(section: HTMLElement | null, held: Held, hold: number | undefined
 }
 
 /**
- * The sheet as it was drawn when it was put away, left over the bar as v119 left its panel over the bar already in place
- * (resizeForTap, :530-546; retire, :613-651): a copy that takes no input, scrolled and filled as the sheet was, so the
- * bar under it is Ask Alpha at once and keeps its own controls, never the sheet's. v119 had one field, which a tap or a
- * released drag moved to the bar at once (retire clears the drag before the state, :864-877; the one editor, :1346), so a
- * sheet a tap put away shrinks with its field empty over the bar's own words, and one a drag put away falls with no
- * composer at all, as v119's panel lost its composer once the drag let go (retire, :613-651; panelComposer, :969-986, model.js:6444).
+ * The sheet as it was drawn when it was put away, left over the bar already in place:
+ * a copy that takes no input, scrolled and filled as the sheet was, so the
+ * bar under it is Ask Alpha at once and keeps its own controls, never the sheet's. A
+ * sheet a tap puts away shrinks with its field empty over the bar's own words, and one a drag puts away falls with no
+ * composer at all.
  * A message out of the conversation's view is copied as an empty row of its height, so a long conversation is not drawn twice.
  * It is marked with the detent the sheet was drawn at, so its host places it where it places the sheet.
  */
@@ -155,7 +154,7 @@ function stop(owner: RefObject<Animation[]>) {
 }
 
 /**
- * v119's 420 ms change of a sheet's height (resizeForTap, :507-548; retire, :613-651), drawn on the compositor: `sheet`
+ * 420 ms change of a sheet's height, drawn on the compositor: `sheet`
  * stays laid out at the taller of the two heights, held there while it shrinks, and moves, while its column and its
  * composer keep where they rest and its header rides its top edge, so the conversation shows as the edge passes over it
  * and the sheet is never laid out or painted again on the way.
@@ -187,7 +186,7 @@ function clearBarDismiss(bar: HTMLElement) {
   bar.style.removeProperty("opacity");
 }
 
-/** COA:339-346 direct paint for pulling the resting bar down toward the pill: follows the finger downward and fades out. */
+/** Direct paint for pulling the resting bar down toward the pill: follows the finger downward and fades out. */
 function paintBarDismiss(paintedBar: RefObject<HTMLElement | null>, d: ChatDrag) {
   const bar = document.querySelector<HTMLElement>("[data-alpha-input-bar]");
   if (paintedBar.current && paintedBar.current !== bar) {
@@ -226,7 +225,7 @@ function unpaintBar(paintedBar: RefObject<HTMLElement | null>, spring = false) {
 }
 
 /**
- * v119 retire (:613-651): the header and the bar or pill under the sheet shown in place again. The sheet's own height,
+ * Restore the header and the bar or pill under the sheet in place again. The sheet's own height,
  * opacity and corners go back with the render that ends the drag, which drew them too.
  */
 function unpaint(section: HTMLElement | null, paintedBar: RefObject<HTMLElement | null>, springBar = false, keepBar = false) {
@@ -246,9 +245,9 @@ function unhold(section: HTMLElement | null) {
 }
 
 /**
- * The sheet following the finger as v119's did (45f6bed30 chat-overlay-motion-adapter.ts). A press notes Ask Alpha's form and
- * the floor (the input bar's height plus 28, :1037-1039); each move past the 8 point slop paints the sheet directly,
- * without a render; the release settles on v119's 420 ms curve, a short slow pull from the bar or the pill goes
+ * The sheet following the finger during a drag. A press notes Ask Alpha's form and
+ * the floor (the input bar's height plus 28); each move past the 8 point slop paints the sheet directly,
+ * without a render; the release settles on the 420 ms curve, a short slow pull from the bar or the pill goes
  * nowhere, and a sheet put away by a drag or a tap shrinks onto the bar under it before the bar takes its place.
  */
 export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice, canLand }: {
@@ -272,8 +271,8 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
   const ghostRef = useRef<HTMLElement | undefined>(undefined);
   const paintedBarRef = useRef<HTMLElement | null>(null);
   /**
-   * A bar pulled down to stow keeps the finger's paint until the commit that draws it as something else, the white pill, clears
-   * it, as v119's bar left with the drag (COA:640-648), so it never shows at rest for a frame first. The watch runs
+   * A bar pulled down to stow keeps the finger's paint until the commit that draws it as the white pill clears
+   * it, so it never shows at rest for a frame first. The watch runs
    * before the next frame is painted; a refused release drops the paint, and a new press takes it back.
    */
   const tuckingRef = useRef<MutationObserver | undefined>(undefined);
@@ -311,7 +310,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
     done(true);
     void send({ type: "shift", now: untimed });
   };
-  /** v119's floor (chat-overlay-motion-adapter.ts:1037-1039): the input bar's height where one is drawn at the press, else 62, plus 28. */
+  /** Sheet drag floor: the input bar's height where one is drawn at the press, else 62, plus 28. */
   const floorOf = () => (document.querySelector<HTMLElement>("[data-alpha-input-bar]")?.clientHeight || FALLBACK_BAR) + FLOOR_GAP;
   const gesture: AssistantPull = {
     onPress: ({ y }) => {
@@ -341,7 +340,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
       const hold = comms || !animates() ? undefined : Math.max(held.drag.full, held.drag.floor);
       if (first || drawn !== live?.drawn) {
         unhold(sectionRef.current);
-        // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- v119 drew the sheet for the first move before the next frame (chat-overlay-motion-adapter.ts:836), so the bar never shows under the finger's first paint
+        // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- draw the sheet for the first move before the next frame so the bar never shows under the finger's first paint
         flushSync(() => {
           if (opening) setSeen((s) => ({ ...s, growing: undefined }));
           setLive({ form: held.form, start: held.start, drawn, painted: dragPaint(held.drag), hold });
@@ -405,7 +404,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
   const leaving = seen.leaving;
   /** A sheet put away is handed to the bar once Ask Alpha rests there, and not before, so it never shows open again. */
   const handing = leaving && !isOpen(detent) ? leaving : undefined;
-  /** v119 resizeForTap (:507-548) and retire (:613-651), run once on the sheet as it is drawn for the change. */
+  /** Resize and dismiss transitions run once on the sheet as it is drawn for the change. */
   const animate = useCallback((element: HTMLElement | null) => {
     sectionRef.current = element;
     if (!element || !animates()) return;
@@ -482,7 +481,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
 }
 
 /**
- * v119's chat scrim over the page outside an open sheet (scrimSw, :1284-1338): a tap, or a press that moves past the
+ * Chat scrim over the page outside an open sheet: a tap, or a press that moves past the
  * slop and is then followed wherever it goes, lowers Ask Alpha when it ends. While the bar is typed in, it only leaves
  * the field, whose blur rests Ask Alpha once, so a second step Back never leaves the app.
  */
@@ -548,7 +547,7 @@ export function ChatScrim({ typing, field, onLower }: { typing: boolean; field: 
   );
 }
 
-/** The strip above a full-screen sheet, which as v119's strip (template.html:4449) is also its handle: a drag down from it lowers the sheet, and its own taps stay taps. */
+/** The strip above a full-screen sheet, which is also its handle: a drag down from it lowers the sheet, and its own taps stay taps. */
 export function DragStrip({ gesture, children }: { gesture: AssistantPull; children: ReactNode }) {
   const drag = useAssistantBarDrag({ onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: "strip" });
   return <div data-alpha-strip="" className="touch-none" {...drag}>{children}</div>;

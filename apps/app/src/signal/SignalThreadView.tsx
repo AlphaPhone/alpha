@@ -463,7 +463,7 @@ function SignalThreadFooter({
   }
   return (
     <ChatComposer
-      unified
+      floatingDock
       target={composerTarget}
       targetAvatar={{ name: chat.title }}
       onSwapTarget={onSwapTarget}
@@ -1203,7 +1203,7 @@ interface SignalThreadProps {
   readonly runDesk: RunDesk;
 }
 
-/** Signal-faithful Conversation Thread view with inline media, voice notes, custom reactions, message info, delete options, and unified Chat/Alpha composer. */
+/** Signal-faithful Conversation Thread view with inline media, voice notes, custom reactions, message info, delete options, and Chat/Alpha composer. */
 export function SignalThreadView({
   runtime,
   shown,

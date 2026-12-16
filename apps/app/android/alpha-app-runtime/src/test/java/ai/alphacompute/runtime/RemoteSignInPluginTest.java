@@ -9,7 +9,7 @@ import com.getcapacitor.JSObject;
 import org.json.JSONObject;
 import org.junit.Test;
 
-/** Verifies thin-app {@link RemoteSignInPlugin} status and failure normalization against {@code @elizaos/os-bridges} wire schemas. */
+/** Verifies suite-app {@link RemoteSignInPlugin} status and failure normalization against {@code @elizaos/os-bridges} wire schemas. */
 public final class RemoteSignInPluginTest {
     @Test public void normalizeStatusReplyRejectsMissingOrNonPositiveKeyExpiry() throws Exception {
         JSObject missingExpiry = new JSObject()
@@ -40,7 +40,7 @@ public final class RemoteSignInPluginTest {
         assertEquals(1_900_000_000_000L, normalizedValid.getLong("keyExpiresAt"));
     }
 
-    @Test public void normalizeFailureCodeMapsLegacyPascalCaseToFailureWire() {
+    @Test public void normalizeFailureCodeMapsPascalCaseToFailureWire() {
         assertEquals("rejected", RemoteSignInPlugin.normalizeFailureCode("Rejected", "rejected"));
         assertEquals("unavailable", RemoteSignInPlugin.normalizeFailureCode("Unavailable", "rejected"));
         assertEquals("unavailable", RemoteSignInPlugin.normalizeFailureCode("SignInUnavailable", "rejected"));

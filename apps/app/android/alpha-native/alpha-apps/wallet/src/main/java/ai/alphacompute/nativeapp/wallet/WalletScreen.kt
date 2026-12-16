@@ -100,7 +100,7 @@ internal fun shouldShowWalletBanner(
 ): Boolean = activeTab == WalletSectionTab.CRYPTO &&
     (uiState.noticeMessage != null || (uiState.errorMessage != null && uiState.custody != WalletCustody.UNLINKED))
 
-internal data class WalletOgPalette(
+internal data class WalletPalette(
     val bg: Color,
     val fg: Color,
     val secondary: Color,
@@ -110,11 +110,11 @@ internal data class WalletOgPalette(
 )
 
 @Composable
-private fun rememberWalletPalette(): WalletOgPalette {
+private fun rememberWalletPalette(): WalletPalette {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     return remember(isDark) {
         if (isDark) {
-            WalletOgPalette(
+            WalletPalette(
                 bg = Color(0xFF000000),
                 fg = Color(0xFFFFFFFF),
                 secondary = Color(0xFF161616),
@@ -123,7 +123,7 @@ private fun rememberWalletPalette(): WalletOgPalette {
                 sheetBg = Color(0xFF141414),
             )
         } else {
-            WalletOgPalette(
+            WalletPalette(
                 bg = Color(0xFFFFFFFF),
                 fg = Color(0xFF000000),
                 secondary = Color(0xFFF3F3F3),
@@ -199,7 +199,7 @@ internal fun WalletScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            WalletOgSegmentedTabs(
+            WalletSegmentedTabs(
                 selected = activeTab,
                 palette = palette,
                 onSelect = onSelectTab,
@@ -279,7 +279,7 @@ internal fun WalletScreen(
             WalletSectionTab.CRYPTO -> {
                 when (uiState.custody) {
                     WalletCustody.UNLINKED -> {
-                        WalletOgEmptyState(
+                        WalletEmptyState(
                             icon = Icons.Rounded.AccountBalanceWallet,
                             title = "Sign in to open your wallet",
                             subtitle = null,
@@ -290,7 +290,7 @@ internal fun WalletScreen(
                         )
                     }
                     WalletCustody.NONE -> {
-                        WalletOgEmptyState(
+                        WalletEmptyState(
                             icon = Icons.Rounded.AccountBalanceWallet,
                             title = if (uiState.canHold) "No wallet yet" else "Wallet unavailable on this phone",
                             subtitle = null,
@@ -301,7 +301,7 @@ internal fun WalletScreen(
                         )
                     }
                     WalletCustody.OFF -> {
-                        WalletOgEmptyState(
+                        WalletEmptyState(
                             icon = Icons.Rounded.AccountBalanceWallet,
                             title = "Wallet is off",
                             subtitle = null,
@@ -467,10 +467,10 @@ internal fun WalletScreen(
 }
 
 @Composable
-private fun WalletOgSegmentedTabs(
+private fun WalletSegmentedTabs(
     placements: ScreenPlacements<WalletSheet>,
     selected: WalletSectionTab,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onSelect: (WalletSectionTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -516,13 +516,13 @@ private fun WalletOgSegmentedTabs(
 }
 
 @Composable
-private fun WalletOgEmptyState(
+private fun WalletEmptyState(
     icon: ImageVector,
     title: String,
     subtitle: String?,
     primaryLabel: String?,
     isBusy: Boolean,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onPrimary: (() -> Unit)?,
 ) {
     Box(
@@ -592,9 +592,9 @@ private fun WalletOgEmptyState(
 }
 
 @Composable
-internal fun WalletOgListGroup(
+internal fun WalletListGroup(
     heading: String?,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -626,10 +626,10 @@ internal fun WalletOgListGroup(
 }
 
 @Composable
-private fun WalletOgAmount(
+private fun WalletAmount(
     amount: String,
     symbol: String,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     large: Boolean = false,
 ) {
     Row(
@@ -663,7 +663,7 @@ private fun WalletOgAmount(
 private fun WalletReadyContent(
     placements: ScreenPlacements<WalletSheet>,
     uiState: WalletUiState,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onOpenReceive: () -> Unit,
     onOpenSend: () -> Unit,
     onOpenTransferReview: (Long) -> Unit,
@@ -726,7 +726,7 @@ private fun WalletReadyContent(
                 if (balanceNotice != null) {
                     Text(text = balanceNotice, color = palette.muted, fontSize = 22.sp)
                 } else if (primaryHolding != null) {
-                    WalletOgAmount(
+                    WalletAmount(
                         amount = primaryHolding.formattedAmount,
                         symbol = primaryHolding.symbol,
                         palette = palette,
@@ -734,7 +734,7 @@ private fun WalletReadyContent(
                     )
                 } else {
                     val primarySymbol = uiState.accounts.firstOrNull()?.nativeSymbol ?: "ETH"
-                    WalletOgAmount(
+                    WalletAmount(
                         amount = "0",
                         symbol = primarySymbol,
                         palette = palette,
@@ -807,7 +807,7 @@ private fun WalletReadyContent(
 
         if (uiState.pendingRequests.isNotEmpty() || uiState.pendingAgentApprovals.isNotEmpty()) {
             item {
-                WalletOgListGroup(
+                WalletListGroup(
                     heading = "Pending (${uiState.totalPendingApprovalsCount})",
                     palette = palette,
                 ) {
@@ -852,7 +852,7 @@ private fun WalletReadyContent(
         }
 
         item {
-            WalletOgListGroup(heading = "Holdings", palette = palette) {
+            WalletListGroup(heading = "Holdings", palette = palette) {
                 if (uiState.accounts.isEmpty() && uiState.holdings.isEmpty()) {
                     Text(
                         text = uiState.balanceNotice ?: "Nothing held yet",
@@ -928,7 +928,7 @@ private fun WalletReadyContent(
         }
 
         item {
-            WalletOgListGroup(heading = "Past transfers", palette = palette) {
+            WalletListGroup(heading = "Past transfers", palette = palette) {
                 if (uiState.operations.isEmpty()) {
                     Text(
                         text = "No past transfers",
@@ -977,7 +977,7 @@ private fun WalletReadyContent(
 private fun PendingWalletRequestRow(
     request: WalletPendingRequest,
     isBusy: Boolean,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onReview: () -> Unit,
     onDecline: () -> Unit,
 ) {
@@ -992,7 +992,7 @@ private fun PendingWalletRequestRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            WalletOgAmount(
+            WalletAmount(
                 amount = request.amount,
                 symbol = request.symbol,
                 palette = palette,
@@ -1037,7 +1037,7 @@ private fun PendingWalletRequestRow(
 private fun PendingAgentApprovalRow(
     item: AgentApprovalItem,
     isBusy: Boolean,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onApprove: () -> Unit,
     onDecline: () -> Unit,
 ) {
@@ -1093,7 +1093,7 @@ private fun HoldingGroupRow(
     detail: String,
     statusText: String?,
     statusColor: Color,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
 ) {
     Row(
         modifier = Modifier
@@ -1106,7 +1106,7 @@ private fun HoldingGroupRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             if (amount != null && symbol != null) {
-                WalletOgAmount(amount = amount, symbol = symbol, palette = palette)
+                WalletAmount(amount = amount, symbol = symbol, palette = palette)
             } else {
                 Text(
                     text = fallbackTitle.orEmpty(),
@@ -1137,7 +1137,7 @@ private fun HoldingGroupRow(
 @Composable
 private fun TransactionGroupRow(
     operation: WalletOperation,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
 ) {
     val dateLabel = remember(operation.reservedAtMs) {
         if (operation.reservedAtMs <= 0L) "" else SimpleDateFormat("MMM d", Locale.US).format(Date(operation.reservedAtMs))
@@ -1160,7 +1160,7 @@ private fun TransactionGroupRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            WalletOgAmount(
+            WalletAmount(
                 amount = operation.formattedAmount,
                 symbol = operation.symbol,
                 palette = palette,
@@ -1205,7 +1205,7 @@ private fun WalletSheetHeading(
     sheet: WalletSheet,
     closeLabel: String,
     placements: ScreenPlacements<WalletSheet>,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onClose: () -> Unit,
     enabled: Boolean = true,
 ) {
@@ -1229,7 +1229,7 @@ private fun ReceiveSheetContent(
     activeAccount: WalletAccount?,
     copyStatus: WalletCopy,
     canCopy: Boolean,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onSelectFamily: (WalletFamily) -> Unit,
     onCopyAddress: (String) -> Unit,
 ) {
@@ -1395,7 +1395,7 @@ private fun SendSheetContent(
     placements: ScreenPlacements<WalletSheet>,
     onClose: () -> Unit,
     uiState: WalletUiState,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onSelectHolding: (WalletHolding) -> Unit,
     onRecipientChange: (String) -> Unit,
     onAmountChange: (String) -> Unit,
@@ -1437,7 +1437,7 @@ private fun SendSheetContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        WalletOgAmount(
+                        WalletAmount(
                             amount = holding.formattedAmount,
                             symbol = holding.symbol,
                             palette = palette,
@@ -1517,7 +1517,7 @@ private fun ReviewTransferSheetContent(
     isLoading: Boolean,
     isDeciding: Boolean,
     biometricAvailable: Boolean,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     onApprove: () -> Unit,
     onDecline: (Long) -> Unit,
 ) {
@@ -1653,7 +1653,7 @@ private fun ReviewTransferSheetContent(
 private fun ReviewTermLine(
     label: String,
     value: String,
-    palette: WalletOgPalette,
+    palette: WalletPalette,
     monospace: Boolean = false,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

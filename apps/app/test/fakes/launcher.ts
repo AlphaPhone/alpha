@@ -1,8 +1,8 @@
 // spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: See the apps on this phone"
 import type { LauncherApp, NotificationShadeOutcome } from "@elizaos/os-bridges";
 
-/** Seed the default Home record saved by the earlier Alpha launcher. */
-export function saveEarlierDefaultHome(): void {
+/** Seed the default Home favorites record stored in localStorage. */
+export function saveDefaultHomeRecord(): void {
   localStorage.setItem("alpha.launcher.favorites.v1", JSON.stringify({
     version: 2,
     defaultPolicy: "alpha-apps",

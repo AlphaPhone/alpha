@@ -6,21 +6,21 @@ import { viewOrder } from "../shell/index.vibe"
 /** Where Home's tiles are kept. */
 export const savedKey = "alpha.home.tiles"
 
-/** Where an earlier Alpha kept them: its Alpha apps as `alpha:<app>`, and each installed app by its launcher key. */
-const earlierKey = "alpha.launcher.favorites.v1"
+/** Stored favorites key (`alpha:<app>` entries and installed launcher keys). */
+const favoritesKey = "alpha.launcher.favorites.v1"
 
-/** Today's view of each name an earlier Alpha saved an app of its own under; the assistant is no tile. */
-const earlierViews: Readonly<Record<string, View>> = {
+/** View mapping for `alpha:<app>` entries in stored favorites; the assistant is no tile. */
+const favoriteViews: Readonly<Record<string, View>> = {
   phone: "Phone", messages: "Messages", inbox: "Inbox", telegram: "Telegram", slack: "Slack", signal: "Signal", calendar: "Calendar",
   clock: "Clock", reminders: "Reminders", browser: "Browser", camera: "Camera", photos: "Photos", maps: "Maps",
   notes: "Notes", contacts: "Contacts", files: "Files", drive: "Drive", workflows: "Workflows", automations: "Workflows", wallet: "Wallet", inventory: "Wallet", settings: "Settings",
 }
 
-/** Built-in views shipped after version 1 tile records, added once on upgrade without disturbing newer user edits. */
-const addedInV2: ReadonlyArray<View> = ["Clock", "Reminders"]
+/** Built-in views added to version 1 tile records without disturbing user edits. */
+const addedBuiltIns: ReadonlyArray<View> = ["Clock", "Reminders"]
 
-/** The older launcher default order before Clock, Reminders, Telegram, Slack and Wallet joined it. */
-const earlierDefaultHome: ReadonlyArray<View> = [
+/** Default favorites list order before Clock, Reminders, Telegram, Slack and Wallet were included. */
+const baseFavoritesHome: ReadonlyArray<View> = [
   "Phone", "Messages", "Inbox", "Calendar", "Browser", "Camera", "Photos", "Maps",
   "Notes", "Contacts", "Files", "Workflows", "Settings",
 ]
@@ -28,7 +28,7 @@ const earlierDefaultHome: ReadonlyArray<View> = [
 schema OwnTile { readonly tag: "Own"; readonly view: string }
 schema InstalledTile { readonly tag: "Installed"; readonly app: string }
 schema Saved { readonly version: 1 | 2 | 3; readonly tiles: (OwnTile | InstalledTile)[] }
-schema Earlier { readonly version: 1 | 2; readonly keys: string[]; readonly defaultPolicy?: string }
+schema Favorites { readonly version: 1 | 2; readonly keys: string[]; readonly defaultPolicy?: string }
 
 /** `tiles` as they are kept. */
 export function written(tiles: ReadonlyArray<Tile>): string {
@@ -54,7 +54,7 @@ function withAddedBuiltIns(tiles: ReadonlyArray<Tile>): Tile[] {
   const out = [...tiles]
   const hasView = (view: View) => out.some((tile) => tile.tag === "Own" && tile.view === view)
   const indexOfView = (view: View) => out.findIndex((tile) => tile.tag === "Own" && tile.view === view)
-  for (const view of addedInV2) {
+  for (const view of addedBuiltIns) {
     if (hasView(view) || out.length >= maxTiles) continue
     const anchor = view === "Reminders" ? indexOfView("Clock") : indexOfView("Calendar")
     const after = anchor >= 0 ? anchor : indexOfView("Calendar")
@@ -70,13 +70,13 @@ function tileOf(tile: OwnTile | InstalledTile): Tile | undefined {
   return view === undefined ? undefined : { tag: "Own", view }
 }
 
-/** An earlier Alpha's record as today's tiles: its own apps renamed, the ones that left the product dropped, each once; a version 1 record's additions followed by today's defaults, and an untouched earlier default Home as today's defaults. */
-function earlierTiles(record: Earlier): Tile[] {
+/** Convert a stored favorites record into Home tiles, dropping unknown views and deduplicating entries. */
+function favoriteTiles(record: Favorites): Tile[] {
   const tiles: Tile[] = []
   const add = (tile: Tile) => { if (!tiles.some((one) => tileKey(one) === tileKey(tile))) tiles.push(tile) }
   for (const key of record.keys) {
     if (key.startsWith("alpha:")) {
-      const view = earlierViews[key.slice("alpha:".length)]
+      const view = favoriteViews[key.slice("alpha:".length)]
       if (view !== undefined) add({ tag: "Own", view })
     } else if (key !== "" && (record.version === 1 || record.defaultPolicy !== undefined)) add({ tag: "Installed", app: key })
   }
@@ -85,27 +85,27 @@ function earlierTiles(record: Earlier): Tile[] {
     return tiles
   }
   if (record.defaultPolicy === "alpha-apps"
-    && record.keys.length === earlierDefaultHome.length && tiles.length === earlierDefaultHome.length
-    && tiles.every((tile, index) => tile.tag === "Own" && tile.view === earlierDefaultHome[index])) {
+    && record.keys.length === baseFavoritesHome.length && tiles.length === baseFavoritesHome.length
+    && tiles.every((tile, index) => tile.tag === "Own" && tile.view === baseFavoritesHome[index])) {
     return [...defaults]
   }
   return withAddedBuiltIns(tiles)
 }
 
-/** What was saved: today's record, else an earlier Alpha's turned into today's tiles, else none. A record that does not parse is unreadable. */
+/** Saved tiles from `savedKey`, falling back to `favoritesKey`, or missing/unreadable. */
 export effect function parsedTiles(read: (key: string) => (string | undefined)!!): { readonly found: Found; readonly tiles: Tile[] }!! {
-  const today = try read(savedKey)
-  if (today !== undefined) {
-    const record = Schema.decodeUnknownOption(Schema.fromJsonString(Saved))(today)
+  const current = try read(savedKey)
+  if (current !== undefined) {
+    const record = Schema.decodeUnknownOption(Schema.fromJsonString(Saved))(current)
     if (Option.isNone(record)) return { found: "Unreadable", tiles: [] }
     const tiles = record.value.tiles.map(tileOf)
     if (tiles.some((tile) => tile === undefined)) return { found: "Unreadable", tiles: [] }
     const valid = tiles.filter((tile) => tile !== undefined)
     return { found: "Saved", tiles: record.value.version === 1 ? withAddedBuiltIns(valid) : valid }
   }
-  const earlier = try read(earlierKey)
-  if (earlier === undefined) return { found: "Missing", tiles: [] }
-  const record = Schema.decodeUnknownOption(Schema.fromJsonString(Earlier))(earlier)
+  const stored = try read(favoritesKey)
+  if (stored === undefined) return { found: "Missing", tiles: [] }
+  const record = Schema.decodeUnknownOption(Schema.fromJsonString(Favorites))(stored)
   if (Option.isNone(record)) return { found: "Unreadable", tiles: [] }
-  return { found: "Saved", tiles: earlierTiles(record.value) }
+  return { found: "Saved", tiles: favoriteTiles(record.value) }
 }

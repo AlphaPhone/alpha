@@ -6,7 +6,7 @@ import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.ForegroundAppBar;
 import ai.alphacompute.ipc.IAlphaActionCallback;
-import ai.alphacompute.ipc.ThinNotesObservation;
+import ai.alphacompute.ipc.SuiteScreenObservation;
 import android.app.Activity;
 import android.app.DirectAction;
 import android.app.VoiceInteractor;
@@ -65,18 +65,18 @@ import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Base Capacitor activity for every standalone thin Alpha app, wiring IPC proxies, shared theme/textScale, and signed agent intents. */
+/** Base Capacitor activity for every standalone Alpha suite app, wiring IPC proxies, shared theme/textScale, and signed agent intents. */
 public abstract class AlphaBaseActivity extends BridgeActivity {
-    private static final String TAG = "AlphaThinApp";
+    private static final String TAG = "AlphaSuiteApp";
     private static final String BACK_EVENT = "window.dispatchEvent(new Event('alpha-back'))";
     private static final long SCREEN_READBACK_DURATION_MS = 1_200;
-    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = ThinNotesObservation.FOCUSED_ACTION_LIMIT_MS;
+    private static final long SCREEN_FOCUSED_READBACK_DURATION_MS = SuiteScreenObservation.FOCUSED_ACTION_LIMIT_MS;
     private static final long SCREEN_READBACK_INTERVAL_MS = 40;
 
     private final Map<String, IAlphaActionCallback> pendingActions = new ConcurrentHashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService diagnosticWorker = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "AlphaThinAppDiag");
+        Thread thread = new Thread(task, "AlphaSuiteAppDiag");
         thread.setDaemon(true);
         return thread;
     });
@@ -92,9 +92,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private volatile long cameraTopLoss;
     private ForegroundAppBar foregroundAppBar;
     private long documentVisit;
-    private long thinScreenRequest;
-    private ThinScreenOffer thinScreenOffer;
-    private ThinScreenReview thinScreenReview;
+    private long suiteScreenRequest;
+    private SuiteScreenOffer suiteScreenOffer;
+    private SuiteScreenReview suiteScreenReview;
     private ScreenFocus screenFocus;
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
@@ -108,10 +108,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private record CameraReturn(BorrowedCameraCapture capture, String nonce, IAlphaActionCallback callback,
         CancellationSignal signal, long expires) {}
 
-    private record ThinScreenOffer(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
-        long expiry, ThinNotesObservation.Offer offer, Map<String, String> reviews, BorrowedCameraCapture capture) {}
+    private record SuiteScreenOffer(SuiteScreenObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
+        long expiry, SuiteScreenObservation.Offer offer, Map<String, String> reviews, BorrowedCameraCapture capture) {}
 
-    private record ThinScreenReview(ThinScreenOffer offer, String nonce) {}
+    private record SuiteScreenReview(SuiteScreenOffer offer, String nonce) {}
 
     private record ScreenFocus(Runnable ready, Consumer<Bundle> complete, Runnable timeout) {}
 
@@ -137,7 +137,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         return "app";
     }
 
-    /** Hook for thin app subclasses to register additional app-specific Capacitor plugins. */
+    /** Hook for suite app subclasses to register additional app-specific Capacitor plugins. */
     protected void registerAppPlugins() {}
 
     protected boolean isCameraCaptureTask() { return false; }
@@ -218,8 +218,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private void leaveScreenVisit() {
         documentVisit += 1;
         foregroundVisit += 1;
-        thinScreenOffer = null;
-        thinScreenReview = null;
+        suiteScreenOffer = null;
+        suiteScreenReview = null;
         finishScreenFocus(false);
     }
 
@@ -233,27 +233,27 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
         long started = SystemClock.elapsedRealtime();
-        var profile = ThinNotesObservation.profileFor(getComponentName());
+        var profile = SuiteScreenObservation.profileFor(getComponentName());
         var bridge = getBridge();
         VoiceInteractor assistant = getVoiceInteractor();
         WebView page = bridge == null ? null : bridge.getWebView();
         BorrowedCameraCapture capture = borrowedCapture;
         long visit = documentVisit;
-        long request = ++thinScreenRequest;
-        thinScreenOffer = null;
-        thinScreenReview = null;
+        long request = ++suiteScreenRequest;
+        suiteScreenOffer = null;
+        suiteScreenReview = null;
         if (!observationCurrent(profile, assistant, page, visit, capture, signal)) {
             traceScreenRead(ScreenRead.NOT_CURRENT, started);
             complete.accept(List.of());
             return;
         }
-        page.evaluateJavascript("window.alphaThinScreen?.read() ?? null", result -> {
-            if (request != thinScreenRequest || !observationCurrent(profile, assistant, page, visit, capture, signal)) {
+        page.evaluateJavascript("window.alphaSuiteScreen?.read() ?? null", result -> {
+            if (request != suiteScreenRequest || !observationCurrent(profile, assistant, page, visit, capture, signal)) {
                 traceScreenRead(ScreenRead.SUPERSEDED, started);
                 complete.accept(List.of());
                 return;
             }
-            if (result == null || "null".equals(result) || result.length() > ThinNotesObservation.MAX_OFFER_BYTES + 768) {
+            if (result == null || "null".equals(result) || result.length() > SuiteScreenObservation.MAX_OFFER_BYTES + 768) {
                 traceScreenRead(result == null || "null".equals(result) ? ScreenRead.EMPTY : ScreenRead.INVALID, started);
                 complete.accept(List.of());
                 return;
@@ -266,24 +266,24 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 complete.accept(List.of());
                 return;
             }
-            var labels = description.optJSONArray(ThinNotesObservation.LABELS);
-            var payload = description.optJSONObject(ThinNotesObservation.OFFER);
+            var labels = description.optJSONArray(SuiteScreenObservation.LABELS);
+            var payload = description.optJSONObject(SuiteScreenObservation.OFFER);
             Bundle extras = new Bundle();
-            if (ThinNotesObservation.ACTION.equals(profile.carrier()) && labels != null
-                && ThinNotesObservation.labels(labels.toString()) != null) {
-                extras.putString(ThinNotesObservation.LABELS, labels.toString());
+            if (SuiteScreenObservation.ACTION.equals(profile.carrier()) && labels != null
+                && SuiteScreenObservation.labels(labels.toString()) != null) {
+                extras.putString(SuiteScreenObservation.LABELS, labels.toString());
             }
-            var offered = payload == null ? null : ThinNotesObservation.offer(profile, payload.toString());
-            if (offered != null && thinLayerCurrent(offered) && (capture == null || capture.screenLayer().equals(offered.layer()))) {
-                extras.putString(ThinNotesObservation.OFFER, payload.toString());
-                var review = description.optJSONObject(ThinNotesObservation.REVIEW_OFFER);
-                var reviews = ThinNotesObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
-                if (!reviews.isEmpty()) extras.putString(ThinNotesObservation.REVIEW_OFFER, review.toString());
-                thinScreenOffer = new ThinScreenOffer(profile, assistant, page, visit,
-                    SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS, offered, reviews, capture);
+            var offered = payload == null ? null : SuiteScreenObservation.offer(profile, payload.toString());
+            if (offered != null && suiteLayerCurrent(offered) && (capture == null || capture.screenLayer().equals(offered.layer()))) {
+                extras.putString(SuiteScreenObservation.OFFER, payload.toString());
+                var review = description.optJSONObject(SuiteScreenObservation.REVIEW_OFFER);
+                var reviews = SuiteScreenObservation.reviewOffer(profile, offered, review == null ? null : review.toString());
+                if (!reviews.isEmpty()) extras.putString(SuiteScreenObservation.REVIEW_OFFER, review.toString());
+                suiteScreenOffer = new SuiteScreenOffer(profile, assistant, page, visit,
+                    SystemClock.elapsedRealtime() + SuiteScreenObservation.ACTION_TURN_LIMIT_MS, offered, reviews, capture);
             }
             traceScreenRead(payload == null ? ScreenRead.NO_OFFER : offered == null ? ScreenRead.REJECTED
-                : extras.containsKey(ThinNotesObservation.OFFER) ? ScreenRead.CURRENT : ScreenRead.LAYER_CHANGED, started);
+                : extras.containsKey(SuiteScreenObservation.OFFER) ? ScreenRead.CURRENT : ScreenRead.LAYER_CHANGED, started);
             if (extras.isEmpty()) {
                 complete.accept(List.of());
                 return;
@@ -301,8 +301,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         String prepare;
         String commit;
         try {
-            prepare = arguments.getString(ThinNotesObservation.PREPARE);
-            commit = arguments.getString(ThinNotesObservation.COMMIT);
+            prepare = arguments.getString(SuiteScreenObservation.PREPARE);
+            commit = arguments.getString(SuiteScreenObservation.COMMIT);
             if ((prepare != null || commit != null) && arguments.size() != 1) {
                 complete.accept(screenResult("refused"));
                 return;
@@ -315,8 +315,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             commitThinReview(actionId, commit, signal, complete);
             return;
         }
-        var offered = thinScreenOffer;
-        if (offered == null || !offered.profile().carrier().equals(actionId) || !thinOfferCurrent(offered, signal)) {
+        var offered = suiteScreenOffer;
+        if (offered == null || !offered.profile().carrier().equals(actionId) || !suiteOfferCurrent(offered, signal)) {
             complete.accept(screenResult("refused"));
             return;
         }
@@ -325,13 +325,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 complete.accept(screenResult("refused"));
                 return;
             }
-            thinScreenOffer = null;
+            suiteScreenOffer = null;
             String handle = JSONObject.quote(prepare);
-            long request = thinScreenRequest;
+            long request = suiteScreenRequest;
             long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
-            whenScreenFocused(offered, signal, expires, () -> checkThinPreparation(offered, request,
-                "window.alphaThinScreen?.prepare(" + handle + ") ?? null",
-                "window.alphaThinScreen?.reviewStatus(" + handle + ") ?? null", expires, signal, complete), complete);
+            whenScreenFocused(offered, signal, expires, () -> checkSuitePreparation(offered, request,
+                "window.alphaSuiteScreen?.prepare(" + handle + ") ?? null",
+                "window.alphaSuiteScreen?.reviewStatus(" + handle + ") ?? null", expires, signal, complete), complete);
             return;
         }
         String id;
@@ -341,12 +341,12 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         IAlphaActionCallback returnCallback;
         boolean reviewed;
         try {
-            id = arguments.getString(ThinNotesObservation.ID);
-            value = arguments.getString(ThinNotesObservation.VALUE);
+            id = arguments.getString(SuiteScreenObservation.ID);
+            value = arguments.getString(SuiteScreenObservation.VALUE);
             captureClaim = arguments.getString(AlphaCameraCaptureHandoff.CLAIM);
             returnNonce = arguments.getString(AlphaCameraCaptureHandoff.RETURN_NONCE);
             returnCallback = IAlphaActionCallback.Stub.asInterface(arguments.getBinder(AlphaCameraCaptureHandoff.RETURN_CALLBACK));
-            reviewed = Boolean.TRUE.equals(arguments.get(ThinNotesObservation.REVIEWED));
+            reviewed = Boolean.TRUE.equals(arguments.get(SuiteScreenObservation.REVIEWED));
             if (arguments.size() != 1 + (value == null ? 0 : 1) + (reviewed ? 1 : 0) + (captureClaim == null ? 0 : 1)
                 + (returnNonce == null ? 0 : 1) + (returnCallback == null ? 0 : 1)) {
                 complete.accept(screenResult("refused"));
@@ -358,21 +358,21 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         var target = id == null ? null : offered.offer().controls().stream().filter(control -> id.equals(control.id())).findFirst().orElse(null);
         if (target == null || "field".equals(target.role()) != (value != null)
-            || reviewed != (ThinNotesObservation.ownerReviewConsequence(
+            || reviewed != (SuiteScreenObservation.ownerReviewConsequence(
                 offered.profile(), offered.offer().layer(), target.role(), target.label()) != null)
-            || (value != null && !ThinNotesObservation.acceptsInput(
+            || (value != null && !SuiteScreenObservation.acceptsInput(
                 offered.profile(), offered.offer().layer(), target.role(), target.label(), value))) {
             complete.accept(screenResult("refused"));
             return;
         }
-        boolean returns = ThinNotesObservation.returnsToCamera(offered.profile(), offered.offer().layer(), target.role(), target.label());
+        boolean returns = SuiteScreenObservation.returnsToCamera(offered.profile(), offered.offer().layer(), target.role(), target.label());
         if (returns || returnNonce != null || returnCallback != null) {
             if (!returns || !AlphaCameraCaptureHandoff.validClaim(returnNonce) || returnCallback == null || target.disabled()
                 || target.consequence() != null || value != null || reviewed || captureClaim != null) {
                 complete.accept(screenResult("refused"));
                 return;
             }
-            thinScreenOffer = null;
+            suiteScreenOffer = null;
             dispatchCameraReturn(offered, id, returnNonce, returnCallback, signal, complete);
             return;
         }
@@ -383,41 +383,41 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 complete.accept(screenResult("refused"));
                 return;
             }
-            thinScreenOffer = null;
+            suiteScreenOffer = null;
             prepareCameraCapture(offered, id, captureClaim, captureKind, signal, complete);
             return;
         }
-        thinScreenOffer = null;
+        suiteScreenOffer = null;
         String handle = JSONObject.quote(id);
         String input = value == null ? (reviewed ? ", undefined" : "") : ", " + JSONObject.quote(value);
         if (reviewed) input += ", true";
-        String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
-        String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
-        boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
+        String dispatch = "window.alphaSuiteScreen?.perform(" + handle + input + ") ?? null";
+        String readback = "window.alphaSuiteScreen?.status(" + handle + ") ?? null";
+        boolean needsFocus = SuiteScreenObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());
         long expires = SystemClock.uptimeMillis() + screenReadbackDuration(offered.profile(), offered.offer(), target, needsFocus, reviewed);
         if (needsFocus) {
-            long request = thinScreenRequest;
-            boolean startsMedia = ThinNotesObservation.startsMediaPlayback(offered.profile(), offered.offer().layer(),
+            long request = suiteScreenRequest;
+            boolean startsMedia = SuiteScreenObservation.startsMediaPlayback(offered.profile(), offered.offer().layer(),
                 target.role(), target.label());
             whenScreenFocused(offered, signal, expires, () -> {
-                if (request != thinScreenRequest) {
+                if (request != suiteScreenRequest) {
                     complete.accept(screenResult("refused"));
                     return;
                 }
-                long readbackExpires = startsMedia ? SystemClock.uptimeMillis() + ThinNotesObservation.MEDIA_START_READBACK_LIMIT_MS : expires;
-                checkThinScreenResult(offered, dispatch, readback, readbackExpires, signal, true, complete);
+                long readbackExpires = startsMedia ? SystemClock.uptimeMillis() + SuiteScreenObservation.MEDIA_START_READBACK_LIMIT_MS : expires;
+                checkSuiteScreenResult(offered, dispatch, readback, readbackExpires, signal, true, complete);
             }, complete);
         } else {
-            checkThinScreenResult(offered, dispatch, readback, expires, signal, false, complete);
+            checkSuiteScreenResult(offered, dispatch, readback, expires, signal, false, complete);
         }
     }
 
-    private void dispatchCameraReturn(ThinScreenOffer offered, String id, String nonce, IAlphaActionCallback callback,
+    private void dispatchCameraReturn(SuiteScreenOffer offered, String id, String nonce, IAlphaActionCallback callback,
         CancellationSignal signal, Consumer<Bundle> complete) {
-        long request = thinScreenRequest;
+        long request = suiteScreenRequest;
         long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
         whenScreenFocused(offered, signal, expires, () -> {
-            if (request != thinScreenRequest || offered.capture() == null || !thinOfferCurrent(offered, signal)) {
+            if (request != suiteScreenRequest || offered.capture() == null || !suiteOfferCurrent(offered, signal)) {
                 complete.accept(screenResult("refused"));
                 return;
             }
@@ -426,7 +426,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             String handle = JSONObject.quote(id);
             String witness = JSONObject.quote(nonce);
             offered.page().evaluateJavascript(
-                "window.alphaThinScreen?.performCameraReturn(" + handle + ", " + witness + ") === 'pending'", sent -> {
+                "window.alphaSuiteScreen?.performCameraReturn(" + handle + ", " + witness + ") === 'pending'", sent -> {
                     if (!"true".equals(sent)) {
                         if (cameraReturn == pending) cameraReturn = null;
                         complete.accept(screenResult("refused"));
@@ -435,15 +435,15 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }, complete);
     }
 
-    private void prepareCameraCapture(ThinScreenOffer offered, String id, String claim, String kind, CancellationSignal signal,
+    private void prepareCameraCapture(SuiteScreenOffer offered, String id, String claim, String kind, CancellationSignal signal,
         Consumer<Bundle> complete) {
         String handle = JSONObject.quote(id);
-        long request = thinScreenRequest;
+        long request = suiteScreenRequest;
         long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
-        BooleanSupplier current = () -> request == thinScreenRequest && SystemClock.uptimeMillis() < expires
-            && thinOfferCurrent(offered, signal) && windowFocused && hasWindowFocus();
+        BooleanSupplier current = () -> request == suiteScreenRequest && SystemClock.uptimeMillis() < expires
+            && suiteOfferCurrent(offered, signal) && windowFocused && hasWindowFocus();
         whenScreenFocused(offered, signal, expires, () -> offered.page().evaluateJavascript(
-            "window.alphaThinScreen?.prepareCameraCapture(" + handle + ") ?? null", selected -> {
+            "window.alphaSuiteScreen?.prepareCameraCapture(" + handle + ") ?? null", selected -> {
                 if (!current.getAsBoolean() || selected == null || "null".equals(selected)) {
                     complete.accept(screenResult("refused"));
                     return;
@@ -467,7 +467,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             complete.accept(screenResult("refused"));
             return;
         }
-        page.evaluateJavascript("window.alphaThinScreen?.cameraCaptureCurrent(" + handle + ") === true", ready -> {
+        page.evaluateJavascript("window.alphaSuiteScreen?.cameraCaptureCurrent(" + handle + ") === true", ready -> {
             if (!"true".equals(ready) || !current.getAsBoolean()) {
                 source.close();
                 complete.accept(screenResult("refused"));
@@ -481,121 +481,121 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         });
     }
 
-    static long screenReadbackDuration(ThinNotesObservation.Profile profile, ThinNotesObservation.Offer offer,
-        ThinNotesObservation.Control target, boolean needsFocus, boolean reviewed) {
+    static long screenReadbackDuration(SuiteScreenObservation.Profile profile, SuiteScreenObservation.Offer offer,
+        SuiteScreenObservation.Control target, boolean needsFocus, boolean reviewed) {
         String layer = offer.layer();
         String role = target.role();
         String label = target.label();
         boolean longerReadback = needsFocus || "camera".equals(profile.app().id())
-            || ThinNotesObservation.fillsWalletPassField(profile, layer, role, label)
-            || ThinNotesObservation.handlesFilesScan(profile, layer, role, label)
-            || ThinNotesObservation.opensNotePosition(profile, layer, role, label)
-            || ThinNotesObservation.opensVoicemail(profile, layer, role, label)
-            || (reviewed && ThinNotesObservation.finishesNotesEditor(profile, layer, role, label))
-            || (reviewed && ThinNotesObservation.ticksNotesChecklistItem(profile, layer, role, label))
-            || ThinNotesObservation.stopsNotesRecording(profile, layer, role, label)
-            || ThinNotesObservation.opensLocalMessageDraft(profile, layer, role, label)
-            || ThinNotesObservation.savesNewMessageBody(profile, layer, role, label)
-            || ThinNotesObservation.loadsMoreMessageContacts(profile, layer, role, label)
-            || ThinNotesObservation.loadsOlderConversations(profile, layer, role, label)
-            || ThinNotesObservation.clearsMessagesSearch(profile, layer, role, label)
-            || ThinNotesObservation.retriesMessagesThreads(profile, layer, role, label)
-            || ThinNotesObservation.loadsMoreInbox(profile, layer, role, label)
-            || ThinNotesObservation.readsInboxFolder(profile, layer, role, label)
-            || (reviewed && ThinNotesObservation.opensInboxEmail(profile, layer, role, label))
-            || ThinNotesObservation.refreshesInbox(profile, layer, role, label)
-            || ThinNotesObservation.retriesCalendarDay(profile, layer, role, label)
-            || ThinNotesObservation.resumesCalendarEventDraft(profile, layer, role, label)
-            || ThinNotesObservation.opensClockCityPicker(profile, layer, role, label)
-            || ThinNotesObservation.waitsForMapsSheet(profile, layer, role, label)
-            || ThinNotesObservation.opensReminderPosition(profile, layer, role, label)
-            || ThinNotesObservation.returnsFromReminderEditor(profile, layer, role, label)
-            || ThinNotesObservation.readsContactsList(profile, layer, role, label)
-            || ThinNotesObservation.readsWorkflowRunPosition(profile, layer, role, label)
-            || ThinNotesObservation.retriesWorkflowRun(profile, layer, role, label)
-            || ThinNotesObservation.clearsPhotoFilter(profile, layer, role, label)
-            || ThinNotesObservation.opensBuiltInPhotoAlbum(profile, layer, role, label)
-            || ThinNotesObservation.opensPhotoAlbumMedia(profile, layer, role, label)
-            || (ThinNotesObservation.APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
+            || SuiteScreenObservation.fillsWalletPassField(profile, layer, role, label)
+            || SuiteScreenObservation.handlesFilesScan(profile, layer, role, label)
+            || SuiteScreenObservation.opensNotePosition(profile, layer, role, label)
+            || SuiteScreenObservation.opensVoicemail(profile, layer, role, label)
+            || (reviewed && SuiteScreenObservation.finishesNotesEditor(profile, layer, role, label))
+            || (reviewed && SuiteScreenObservation.ticksNotesChecklistItem(profile, layer, role, label))
+            || SuiteScreenObservation.stopsNotesRecording(profile, layer, role, label)
+            || SuiteScreenObservation.opensLocalMessageDraft(profile, layer, role, label)
+            || SuiteScreenObservation.savesNewMessageBody(profile, layer, role, label)
+            || SuiteScreenObservation.loadsMoreMessageContacts(profile, layer, role, label)
+            || SuiteScreenObservation.loadsOlderConversations(profile, layer, role, label)
+            || SuiteScreenObservation.clearsMessagesSearch(profile, layer, role, label)
+            || SuiteScreenObservation.retriesMessagesThreads(profile, layer, role, label)
+            || SuiteScreenObservation.loadsMoreInbox(profile, layer, role, label)
+            || SuiteScreenObservation.readsInboxFolder(profile, layer, role, label)
+            || (reviewed && SuiteScreenObservation.opensInboxEmail(profile, layer, role, label))
+            || SuiteScreenObservation.refreshesInbox(profile, layer, role, label)
+            || SuiteScreenObservation.retriesCalendarDay(profile, layer, role, label)
+            || SuiteScreenObservation.resumesCalendarEventDraft(profile, layer, role, label)
+            || SuiteScreenObservation.opensClockCityPicker(profile, layer, role, label)
+            || SuiteScreenObservation.waitsForMapsSheet(profile, layer, role, label)
+            || SuiteScreenObservation.opensReminderPosition(profile, layer, role, label)
+            || SuiteScreenObservation.returnsFromReminderEditor(profile, layer, role, label)
+            || SuiteScreenObservation.readsContactsList(profile, layer, role, label)
+            || SuiteScreenObservation.readsWorkflowRunPosition(profile, layer, role, label)
+            || SuiteScreenObservation.retriesWorkflowRun(profile, layer, role, label)
+            || SuiteScreenObservation.clearsPhotoFilter(profile, layer, role, label)
+            || SuiteScreenObservation.opensBuiltInPhotoAlbum(profile, layer, role, label)
+            || SuiteScreenObservation.opensPhotoAlbumMedia(profile, layer, role, label)
+            || (SuiteScreenObservation.APP_ACTION.equals(profile.carrier()) && "photos".equals(profile.app().id())
                 && AlphaCameraCaptureHandoff.PHOTOS_PACKAGE.equals(profile.app().applicationId())
                 && "photos-album-grid".equals(layer) && "button".equals(role) && "Back to albums".equals(label))
-            || ThinNotesObservation.stepsBrowserFind(profile, layer, role, label)
-            || ThinNotesObservation.changesBrowserFindBar(profile, layer, role, label)
-            || ThinNotesObservation.changesPageAddressEditor(profile, layer, role, label)
-            || ThinNotesObservation.opensBrowserTabPosition(profile, layer, role, label)
-            || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)
-            || ThinNotesObservation.readsTelegramList(profile, layer, role, label)
-            || ThinNotesObservation.refreshesFiles(profile, layer, role, label)
-            || ThinNotesObservation.readsFilesLibraryPosition(profile, layer, role, label)
-            || ThinNotesObservation.readsFilesDestinationParent(profile, layer, role, label);
+            || SuiteScreenObservation.stepsBrowserFind(profile, layer, role, label)
+            || SuiteScreenObservation.changesBrowserFindBar(profile, layer, role, label)
+            || SuiteScreenObservation.changesPageAddressEditor(profile, layer, role, label)
+            || SuiteScreenObservation.opensBrowserTabPosition(profile, layer, role, label)
+            || SuiteScreenObservation.readsSlackSearch(profile, layer, role, label)
+            || SuiteScreenObservation.readsTelegramList(profile, layer, role, label)
+            || SuiteScreenObservation.refreshesFiles(profile, layer, role, label)
+            || SuiteScreenObservation.readsFilesLibraryPosition(profile, layer, role, label)
+            || SuiteScreenObservation.readsFilesDestinationParent(profile, layer, role, label);
         return longerReadback ? SCREEN_FOCUSED_READBACK_DURATION_MS : SCREEN_READBACK_DURATION_MS;
     }
 
-    private boolean thinOfferCurrent(ThinScreenOffer offered, CancellationSignal signal) {
+    private boolean suiteOfferCurrent(SuiteScreenOffer offered, CancellationSignal signal) {
         return SystemClock.elapsedRealtime() < offered.expiry()
             && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), offered.capture(), signal)
-            && thinLayerCurrent(offered.offer());
+            && suiteLayerCurrent(offered.offer());
     }
 
-    private boolean borrowedOfferCurrent(ThinNotesObservation.Profile profile, BorrowedCameraCapture capture) {
+    private boolean borrowedOfferCurrent(SuiteScreenObservation.Profile profile, BorrowedCameraCapture capture) {
         return profile.cameraCapture() == isCameraCaptureTask()
             && (!profile.cameraCapture() || captureSourceRead && cameraCaptureCurrent(capture));
     }
 
-    private boolean thinLayerCurrent(ThinNotesObservation.Offer offer) {
+    private boolean suiteLayerCurrent(SuiteScreenObservation.Offer offer) {
         return !"phone-keypad".equals(offer.layer())
             || ("phone".equals(alphaAppId()) && AlphaCallStatePlugin.confirmedIdle(this));
     }
 
-    private void checkThinPreparation(ThinScreenOffer offered, long request, String script, String readback, long expires,
+    private void checkSuitePreparation(SuiteScreenOffer offered, long request, String script, String readback, long expires,
         CancellationSignal signal, Consumer<Bundle> complete) {
-        if (request != thinScreenRequest || !thinOfferCurrent(offered, signal)) {
+        if (request != suiteScreenRequest || !suiteOfferCurrent(offered, signal)) {
             complete.accept(screenResult("refused"));
             return;
         }
         offered.page().evaluateJavascript(script, result -> {
-            if (request != thinScreenRequest || !thinOfferCurrent(offered, signal)) {
+            if (request != suiteScreenRequest || !suiteOfferCurrent(offered, signal)) {
                 complete.accept(screenResult("refused"));
                 return;
             }
             if ("\"pending\"".equals(result) && SystemClock.uptimeMillis() < expires) {
-                mainHandler.postDelayed(() -> checkThinPreparation(offered, request, readback, readback, expires, signal, complete),
+                mainHandler.postDelayed(() -> checkSuitePreparation(offered, request, readback, readback, expires, signal, complete),
                     SCREEN_READBACK_INTERVAL_MS);
                 return;
             }
-            var reviewed = ThinNotesObservation.preparedReview(offered.profile(), offered.offer(), result);
+            var reviewed = SuiteScreenObservation.preparedReview(offered.profile(), offered.offer(), result);
             if (reviewed == null) {
                 complete.accept(screenResult("refused"));
                 return;
             }
-            thinScreenReview = new ThinScreenReview(offered, reviewed.nonce());
+            suiteScreenReview = new SuiteScreenReview(offered, reviewed.nonce());
             var reply = screenResult("prepared");
-            reply.putString(ThinNotesObservation.REVIEW_NONCE, reviewed.nonce());
-            reply.putString(ThinNotesObservation.REVIEW_TITLE, reviewed.title());
-            reply.putString(ThinNotesObservation.REVIEW_DETAIL, reviewed.detail());
+            reply.putString(SuiteScreenObservation.REVIEW_NONCE, reviewed.nonce());
+            reply.putString(SuiteScreenObservation.REVIEW_TITLE, reviewed.title());
+            reply.putString(SuiteScreenObservation.REVIEW_DETAIL, reviewed.detail());
             complete.accept(reply);
         });
     }
 
     private void commitThinReview(String actionId, String nonce, CancellationSignal signal, Consumer<Bundle> complete) {
-        var reviewed = thinScreenReview;
+        var reviewed = suiteScreenReview;
         if (reviewed == null || !reviewed.nonce().equals(nonce) || !reviewed.offer().profile().carrier().equals(actionId)
-            || !thinOfferCurrent(reviewed.offer(), signal)) {
+            || !suiteOfferCurrent(reviewed.offer(), signal)) {
             complete.accept(screenResult("refused"));
             return;
         }
-        thinScreenReview = null;
+        suiteScreenReview = null;
         String handle = JSONObject.quote(nonce);
         long expires = SystemClock.uptimeMillis() + SCREEN_FOCUSED_READBACK_DURATION_MS;
-        whenScreenFocused(reviewed.offer(), signal, expires, () -> checkThinScreenResult(reviewed.offer(),
-            "window.alphaThinScreen?.commit(" + handle + ") ?? null",
-            "window.alphaThinScreen?.status(" + handle + ") ?? null", expires, signal, false, complete), complete);
+        whenScreenFocused(reviewed.offer(), signal, expires, () -> checkSuiteScreenResult(reviewed.offer(),
+            "window.alphaSuiteScreen?.commit(" + handle + ") ?? null",
+            "window.alphaSuiteScreen?.status(" + handle + ") ?? null", expires, signal, false, complete), complete);
     }
 
-    private void whenScreenFocused(ThinScreenOffer offered, CancellationSignal signal, long expires,
+    private void whenScreenFocused(SuiteScreenOffer offered, CancellationSignal signal, long expires,
         Runnable dispatch, Consumer<Bundle> complete) {
         Runnable ready = () -> {
-            if (windowFocused && hasWindowFocus() && SystemClock.uptimeMillis() < expires && thinOfferCurrent(offered, signal)) {
+            if (windowFocused && hasWindowFocus() && SystemClock.uptimeMillis() < expires && suiteOfferCurrent(offered, signal)) {
                 dispatch.run();
             } else complete.accept(screenResult("refused"));
         };
@@ -619,13 +619,13 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         else waiting.complete().accept(screenResult("refused"));
     }
 
-    private void checkThinScreenResult(ThinScreenOffer offered, String script, String readback, long expires,
+    private void checkSuiteScreenResult(SuiteScreenOffer offered, String script, String readback, long expires,
         CancellationSignal signal, boolean needsFocus, Consumer<Bundle> complete) {
-        long request = thinScreenRequest;
-        BooleanSupplier current = () -> request == thinScreenRequest
+        long request = suiteScreenRequest;
+        BooleanSupplier current = () -> request == suiteScreenRequest
             && observationCurrent(offered.profile(), offered.assistant(), offered.page(), offered.visit(), offered.capture(), signal)
             && (!needsFocus || windowFocused && hasWindowFocus());
-        ThinScreenResult.waitFor(script, readback, expires, new ThinScreenResult.Schedule(
+        SuiteScreenResult.waitFor(script, readback, expires, new SuiteScreenResult.Schedule(
             SystemClock::uptimeMillis, mainHandler::postAtTime, mainHandler::removeCallbacks), current,
             (javascript, reply) -> offered.page().evaluateJavascript(javascript, reply::accept),
             result -> {
@@ -638,11 +638,11 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     private static Bundle screenResult(String status) {
         Bundle result = new Bundle();
-        result.putString(ThinNotesObservation.STATUS, status);
+        result.putString(SuiteScreenObservation.STATUS, status);
         return result;
     }
 
-    private boolean observationCurrent(ThinNotesObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
+    private boolean observationCurrent(SuiteScreenObservation.Profile profile, VoiceInteractor assistant, WebView page, long visit,
         BorrowedCameraCapture capture, CancellationSignal signal) {
         if (profile == null || !profile.app().id().equals(alphaAppId()) || !profile.app().view().equals(alphaViewName())
             || !profile.app().surface().equals(alphaSurfaceMode()) || Build.VERSION.SDK_INT < 33 || signal.isCanceled()
@@ -1100,7 +1100,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     }
 
     private void registerThemeObserver() {
-        if (themeObserver != null || !AlphaIpcContract.hasCoreSignature(this, AlphaThinThemeSync.SETTINGS_PACKAGE)) return;
+        if (themeObserver != null || !AlphaIpcContract.hasCoreSignature(this, AlphaSuiteThemeSync.SETTINGS_PACKAGE)) return;
         themeObserver = new ContentObserver(mainHandler) {
             @Override public void onChange(boolean selfChange) {
                 syncSharedAppearanceAndTextScale();
@@ -1112,7 +1112,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         };
         try {
             getContentResolver().registerContentObserver(
-                AlphaThinThemeSync.activeThemeUri(),
+                AlphaSuiteThemeSync.activeThemeUri(),
                 false,
                 themeObserver
             );
@@ -1161,10 +1161,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
         boolean systemDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
             == Configuration.UI_MODE_NIGHT_YES;
-        String rawThemeMode = AlphaThinThemeSync.queryActiveThemeMode(this);
+        String rawThemeMode = AlphaSuiteThemeSync.queryActiveThemeMode(this);
         String rawAppearance = readSharedAppearancePreference();
-        AlphaThinThemeSync.Palette palette = AlphaThinThemeSync.resolve(rawThemeMode, rawAppearance, systemDark);
-        AlphaThinThemeSync.applyToWindow(this, page, palette, pageLoaded);
+        AlphaSuiteThemeSync.Palette palette = AlphaSuiteThemeSync.resolve(rawThemeMode, rawAppearance, systemDark);
+        AlphaSuiteThemeSync.applyToWindow(this, page, palette, pageLoaded);
     }
 
     private void captureAgentIntent(Intent intent) {

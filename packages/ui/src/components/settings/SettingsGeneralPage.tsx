@@ -81,19 +81,19 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
         <ListGroup>
           <SettingsNavRow title="Carrier & SIM setup" data-screen-label="Carrier & SIM setup" detail="IMEI, SIM status and activation" icon={<CardSim />}
             data-story='spec/app/settings/index.md, "Story: Find a setting and come back"' data-quint="open"
-            ref={carrierButton} data-alpha-thin-control={carrierButton ? "settings-carrier" : undefined}
+            ref={carrierButton} data-alpha-suite-control={carrierButton ? "settings-carrier" : undefined}
             onOpen={onOpen && (() => onOpen("carrier"))} {...at(carrierRow)} />
         </ListGroup>
       ) : null}
       <ListGroup>
-        <SettingsNavRow title="Display" icon={<Sun />} ref={displayButton} data-alpha-thin-control={displayButton ? "settings-display" : undefined} data-screen-label="Display"
+        <SettingsNavRow title="Display" icon={<Sun />} ref={displayButton} data-alpha-suite-control={displayButton ? "settings-display" : undefined} data-screen-label="Display"
           value={theme ? <span data-screen-value="" className="mr-1.5">{themes[theme]}</span> : undefined} onOpen={onOpen && (() => onOpen("display"))} {...at(displayRow)} />
-        <SettingsNavRow title="Notifications" icon={<Bell />} data-alpha-thin-control="settings-notifications" data-screen-label="Notifications"
+        <SettingsNavRow title="Notifications" icon={<Bell />} data-alpha-suite-control="settings-notifications" data-screen-label="Notifications"
           detail={alerts ? <SettingsReading reading={alerts} /> : undefined} onOpen={onOpen && (() => onOpen("notifications"))} {...at(2)} />
         {onPhone ? (
           <>
-            <SettingsNavRow title="Sound" icon={<Volume2 />} data-alpha-thin-control="settings-sound" onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
-            <SettingsNavRow title="Battery" icon={<Battery />} data-alpha-thin-control="settings-battery" onOpen={onOpen && (() => onOpen("battery"))} {...at(3)} />
+            <SettingsNavRow title="Sound" icon={<Volume2 />} data-alpha-suite-control="settings-sound" onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
+            <SettingsNavRow title="Battery" icon={<Battery />} data-alpha-suite-control="settings-battery" onOpen={onOpen && (() => onOpen("battery"))} {...at(3)} />
           </>
         ) : null}
       </ListGroup>
@@ -119,7 +119,7 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
       ) : null}
       {image ? (
         <ListGroup>
-          <SettingsNavRow title="Phone" icon={<Phone />} ref={phoneButton} data-alpha-thin-control={phoneButton ? "settings-phone" : undefined}
+          <SettingsNavRow title="Phone" icon={<Phone />} ref={phoneButton} data-alpha-suite-control={phoneButton ? "settings-phone" : undefined}
             onOpen={onOpen && (() => onOpen("phone"))} {...at(phoneRow)} />
         </ListGroup>
       ) : null}

@@ -61,7 +61,7 @@ it("Save an attachment from inside its review, with one button per attachment", 
   await until(alpha, runtime, Shown, (s) => s.file.outcome === "Confirmed");
   expect([world.inbox.savedAttachments.size, document.querySelector("[aria-label='Attachment contents']")?.textContent]).toEqual([0, text]);
 
-  // spec/app/inbox/message.md, "An attachment use ends as its own answer says, or unknown": backing out of Android's picker writes nothing, says "Save cancelled." as v119 did, and offers Save as… again
+  // spec/app/inbox/message.md, "An attachment use ends as its own answer says, or unknown"
   world.inbox.pickerCancels = 1;
   await confirm("Save as…");
   await until(alpha, runtime, Shown, (s) => s.keep.outcome === "Refused" && s.cancelled === s.keep.id);
@@ -111,7 +111,7 @@ it("Migrates a pre-cancelled persisted reader record across restart without losi
 });
 
 // spec/app/inbox/message.md, "An attachment Alpha can neither show nor save still answers a tap: it is to be opened in Gmail"
-it("An attachment Alpha can neither show nor save reads Unsupported type or size, and a tap says Open in Gmail on the message, as v119 did", async () => {
+it("An attachment Alpha can neither show nor save reads Unsupported type or size, and a tap says Open in Gmail on the message", async () => {
   const world = { ...scene(), phone: true };
   const termSheet = world.inbox.mail.find(({ card }) => card.id === "g1");
   if (!termSheet) throw new Error("Missing mailbox fixture");

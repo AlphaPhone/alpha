@@ -30,7 +30,7 @@ Network offers Android's Internet panel and its Wi-Fi page;
 Carrier & SIM setup offers About phone, mobile networks, the SIMs, the
 access point names and default apps; the Calendar page Alpha's
 permissions. Developer offers Android's developer options; About phone
-is on Carrier & SIM setup, not on About, as in Alpha's earlier build.
+is on Carrier & SIM setup, not on About.
 The [Passwords](../passwords/index.md) page opens Android's confirmation
 to use Alpha for autofill.
 

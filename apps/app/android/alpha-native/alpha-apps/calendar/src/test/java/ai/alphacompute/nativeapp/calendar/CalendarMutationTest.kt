@@ -189,7 +189,7 @@ class CalendarMutationTest {
     @Test
     fun mismatchedSourceVersionOperationOrIdentityCannotSupplyAReceipt() {
         val before = CalendarReceipts.original()
-        val expected = requireNotNull(CalendarSyncJsonParser.parseLifeOpsEventObject(before))
+        val expected = requireNotNull(CalendarSyncJsonParser.parseAgentEventObject(before))
         val corruptions: List<(JSONObject) -> Unit> = listOf(
             { it.put("operation", "modify_event") },
             { it.put("eventId", "other") },
@@ -211,7 +211,7 @@ class CalendarMutationTest {
         val receipt = CalendarReceipts.checked("respond_invitation", invite, CalendarReceipts.invited("accepted"))
         assertThrows(CalendarWriteUnconfirmed::class.java) {
             CalendarMutation.DECLINE.checked(BrokerResponseFrame("delete", 200, receipt.toString()),
-                requireNotNull(CalendarSyncJsonParser.parseLifeOpsEventObject(invite)))
+                requireNotNull(CalendarSyncJsonParser.parseAgentEventObject(invite)))
         }
     }
 
@@ -237,7 +237,7 @@ class CalendarMutationTest {
     @Test
     fun receiptCannotUseFeedFallbacksOrDropTheSelectedCalendar() {
         val original = CalendarReceipts.original()
-        val event = requireNotNull(CalendarSyncJsonParser.parseLifeOpsEventObject(original))
+        val event = requireNotNull(CalendarSyncJsonParser.parseAgentEventObject(original))
         for (key in listOf("title", "description", "location", "startAt", "endAt", "isAllDay", "calendarId")) {
             val broken = CalendarReceipts.original().apply { remove(key) }
             val response = CalendarReceipts.checked("schedule_event", null, broken)
@@ -258,18 +258,18 @@ class CalendarMutationTest {
     fun readOnlyRolesUnknownTargetsAndRecurringEventsCannotOfferUnscopedWrites() {
         for (role in listOf("reader", "freeBusyReader", "none", "unexpected")) {
             val calendar = CalendarReceipts.calendar().put("accessRole", role)
-            assertFalse(CalendarSyncJsonParser.parseLifeOpsCalendars("""{"calendars":[$calendar]}""").single().writable)
+            assertFalse(CalendarSyncJsonParser.parseAgentCalendars("""{"calendars":[$calendar]}""").single().writable)
         }
-        val invite = requireNotNull(CalendarSyncJsonParser.parseLifeOpsEventObject(CalendarReceipts.invited()))
+        val invite = requireNotNull(CalendarSyncJsonParser.parseAgentEventObject(CalendarReceipts.invited()))
         assertTrue(invite.editable)
         assertFalse(invite.supportsEditing)
         val unknown = CalendarReceipts.invited().put("attendees", org.json.JSONArray())
-        assertFalse(requireNotNull(CalendarSyncJsonParser.parseLifeOpsEventObject(unknown)).editable)
+        assertFalse(requireNotNull(CalendarSyncJsonParser.parseAgentEventObject(unknown)).editable)
         for (raw in listOf(
             CalendarReceipts.original().put("recurringEventId", "parent"),
             CalendarReceipts.original().put("recurrence", org.json.JSONArray().put("RRULE:FREQ=DAILY")),
         )) {
-            val event = requireNotNull(CalendarSyncJsonParser.parseLifeOpsEventObject(raw))
+            val event = requireNotNull(CalendarSyncJsonParser.parseAgentEventObject(raw))
             assertTrue(event.repeating)
             assertFalse(event.supportsEditing)
             assertFalse(event.editable)

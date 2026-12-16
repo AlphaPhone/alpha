@@ -148,7 +148,7 @@ function gateAccountReads(world: Scene, gate: (read: number) => Promise<void> | 
 // spec/app/voice/index.md, "The microphone opens for the current session only, and a microphone that cannot open fails the conversation"
 it.each(["stop", "new session", "sign-in"])("drops a late Cloud microphone credential after %s", async (change) => {
   const world = { ...scene(), phone: true, signedIn: true };
-  world.voice.unifiedCloud = true;
+  world.voice.voiceStream = true;
   const pending = Promise.withResolvers<void>();
   const reads = gateAccountReads(world, (read) => read === 1 ? pending.promise : undefined);
   const runtime = ManagedRuntime.make(Layer.provideMerge(phoneVoiceBridge, fakeWorld(world)));
@@ -165,7 +165,7 @@ it.each(["stop", "new session", "sign-in"])("drops a late Cloud microphone crede
     expect((await first)._tag).toBe("Failure");
     expect(world.voice.startCloudSpeechCalls).toBe(replacement === undefined ? 0 : 1);
     expect(world.voice.stopCloudSpeechCalls).toBe(0);
-    expect(world.voice.unifiedStarts).toEqual([]);
+    expect(world.voice.voiceStarts).toEqual([]);
     expect(world.voice.activeMicSession).toBe(replacement);
   } finally {
     pending.resolve();
@@ -368,7 +368,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await startLiveTurn(runtime);
     const listening = await getVoice(runtime);
     expect([listening.network, world.voice.startLiveCaptureCalls, world.voice.startCloudSpeechCalls]).toEqual([false, 1, 0]);
-    expect([world.voice.unifiedStarts, world.voice.unifiedContexts, world.voice.relayWarmups]).toEqual([[], [], []]);
+    expect([world.voice.voiceStarts, world.voice.voiceContexts, world.voice.relayWarmups]).toEqual([[], [], []]);
     await sendVoice(runtime, { type: "stop", keyboard: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Idle");
     await recordInComposer(runtime);
@@ -383,7 +383,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await sendVoice(runtime, { type: "stopRecording", now: untimed });
     await until(runtime, Voice.Machine, (s) => s.recorder.stage === "Review");
     expect(world.voice.dictationClips).toHaveLength(1);
-    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
+    expect([world.voice.startCloudSpeechCalls, world.voice.voiceStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
   });
 
   // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"
@@ -406,7 +406,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     }, observed);
     const retired = await getVoice(runtime);
     expect(retired.route).toMatchObject({ account: "OwnKey", key: 7, consent: false, declined: false });
-    expect([world.voice.activeMicSession, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([undefined, [], []]);
+    expect([world.voice.activeMicSession, world.voice.voiceStarts, world.voice.relayWarmups]).toEqual([undefined, [], []]);
     expect(Voice.canStartTalking(retired, untimed)).toBe(true);
     await sendVoice(runtime, { type: "startTalking", now: untimed });
     await untilCondition(runtime, () => observed().disclosing, observed);
@@ -431,7 +431,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await untilCondition(runtime, () => reads() > 1 && world.voice.activeMicSession === undefined, () => ({ reads: reads() }));
     await until(runtime, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
     expect((await getVoice(runtime)).route).toMatchObject({ account: "OwnKey", key: 7, consent: false, declined: false });
-    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
+    expect([world.voice.startCloudSpeechCalls, world.voice.voiceStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
   });
 
   // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"
@@ -730,7 +730,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
       expect((await getVoice(runtime)).route).toEqual(saved.route);
       await startLiveTurn(runtime);
       expect((await getVoice(runtime)).network).toBe(false);
-      expect([world.voice.startLiveCaptureCalls, world.voice.cloudStarts, world.voice.unifiedStarts, world.voice.relayWarmups])
+      expect([world.voice.startLiveCaptureCalls, world.voice.cloudStarts, world.voice.voiceStarts, world.voice.relayWarmups])
         .toEqual([1, [], [], []]);
     } finally {
       pending.resolve();
@@ -773,7 +773,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([reviewed.recorder.words, reviewed.sent]).toEqual([true, 0]);
     expect(world.voice.dictationClips).toHaveLength(2);
     expect(world.voice.dictationClips[0]).toBe(world.voice.dictationClips[1]);
-    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts]).toEqual([0, []]);
+    expect([world.voice.startCloudSpeechCalls, world.voice.voiceStarts]).toEqual([0, []]);
     expect(runtime.runSync(VoiceWords).memory.dictatedDurationMs).toBe(59_000);
   });
 
@@ -1013,7 +1013,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What's on tomorrow" });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await untilCondition(runtime, () => world.voice.spoken.length === 1, () => world.voice.spoken);
-    // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": a relay capture without the echo canceller stays closed while Alpha speaks; v119 held its Cloud streaming input through the reply.
+    // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": a relay capture without the echo canceller stays closed while Alpha speaks.
     await until(runtime, Voice.Machine, (s) => (s.mic === "Off" && s.played === 1) || !Voice.talking(s));
     expect([(await getVoice(runtime)).phase, world.voice.spoken.map((one) => one.text), world.ask.turns.size, world.voice.stopCloudSpeechCalls, world.voice.activeMicSession !== undefined]).toEqual([
       "Speaking", ["Let me check your calendar."], 1, 0, true,
@@ -2585,7 +2585,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   });
 
   // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/voice/index.md, "Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"
-  it("draws a Talk turn as the Sunday demo build did: the speaker dimmed while connecting, what was said with working dots at once, and the relay microphone really closed, and shown paused, while Alpha answers", async () => {
+  it("draws a Talk turn with the speaker dimmed while connecting, what was said with working dots at once, and the relay microphone really closed, and shown paused, while Alpha answers", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(false);
     world.voice.relayEchoCancelled = false;
 
@@ -2633,11 +2633,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     expect(await mic()).toEqual({ closed: true, pressed: "true" });
 
-    // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": a relay capture without the echo canceller keeps the microphone closed through the whole reply, as v119 held it, so paused is true there.
+    // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": a relay capture without the echo canceller keeps the microphone closed through the whole reply, so paused is true there.
     await drawn(() => [...world.ask.turns.values()][0]?.());
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.network);
     for (let turn = 0; turn < 15; turn += 1) await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));
-    // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": once Alpha speaks, its reply's text has taken the dots' place, before the conversation records it (v119 45f6bed30 agent-adapter.ts:2253-2254).
+    // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": once Alpha speaks, its reply's text has taken the dots' place, before the conversation records it.
     const replying = () => document.querySelector("[data-alpha-voice-reply]")?.textContent;
     expect([said(), dots() !== null, replying(), recorded()]).toEqual([asked, false, "Nothing is on your calendar today.", 0]);
     expect(row()).toEqual(["Mute speaker", "Microphone paused while Alpha responds (dimmed)", "Stop voice conversation"]);
@@ -2691,7 +2691,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "What the owner says is shown as it is heard"
-  it("over the Cloud relay, a pause inside a sentence keeps it one turn, as v119's long gap did, and a finished sentence is sent once the gap passes", async () => {
+  it("over the Cloud relay, a pause inside a sentence keeps it one turn, and a finished sentence is sent once the gap passes", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(false);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
@@ -2758,7 +2758,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const items = "Pixel, pack the tripod plate, bring the blue notebook.";
     await heard(name);
     await later(alpha, CLOUD_TURN_GAP_MS - 200);
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the owner goes on before the gap ends, and is still speaking long after it would have ended; v119 cleared its timers on new speech (voice-assistant-session.ts:827-830).
+    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the owner goes on before the gap ends, and is still speaking long after it would have ended.
     await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
     await later(alpha, 2000);
     expect([(await state()).sent, (await state()).phase, world.ask.said]).toEqual([0, "Listening", []]);
@@ -3525,7 +3525,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([review.decisions, review.rejections, review.claims, world.telephony.sent]).toEqual(outcome === "send" ? [
       [review.proposal.id], [], [review.proposal.id], [{ operationId: review.proposal.id, recipients: [...operation.recipients], body: operation.body }],
     ] : outcome === "decline" ? [[], [review.proposal.id], [], []] : [[], [], [], []]);
-    // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": the decision shows as v119's result chip under the review, and is never spoken.
+    // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": the decision shows as a result chip under the review, and is never spoken.
     await drawn(() => vi.waitFor(() => expect(document.querySelector("[data-alpha-device-receipt]")?.textContent)
       .toBe(outcome === "send" ? "Android accepted the text request." : outcome === "decline" ? "Declined" : undefined)));
   });
@@ -4593,7 +4593,7 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
     await check(known ? 2 : 1, "org:u1:cred2");
     await until(runtime, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off" && s.recorder.stage === "Closed");
     expect((await getVoice(runtime)).route.account).toBe("SignedOut");
-    expect([world.voice.startCloudSpeechCalls, world.voice.unifiedStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
+    expect([world.voice.startCloudSpeechCalls, world.voice.voiceStarts, world.voice.relayWarmups]).toEqual([0, [], []]);
   });
 
   async function recordingWithAccount(world: Scene) {
@@ -4685,7 +4685,7 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
 describe('Duplex Cloud voice transitions over ElizaCloudSpeech (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence")', () => {
   async function startDuplexCloudComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
     const world = { ...scene(), phone: true, signedIn: true };
-    world.voice.unifiedCloud = true;
+    world.voice.voiceStream = true;
     world.voice.relayEchoCancelled = true;
     if (options.holdOpen !== undefined) world.voice.cloudStartGate = () => options.holdOpen!;
     const { alpha, area } = await onComposer(world, ...(options.mounts ?? []));
@@ -4709,7 +4709,7 @@ describe('Duplex Cloud voice transitions over ElizaCloudSpeech (spec/app/voice/i
     const liveListening = await getVoice(area);
     expect(Voice.canSendTurn(liveListening)).toBe(true);
     expect(Voice.canSendTurn({ ...liveListening, mic: "Opening" })).toBe(false);
-    expect(world.voice.unifiedStarts).toEqual([]);
+    expect(world.voice.voiceStarts).toEqual([]);
     expect(world.voice.cloudStarts.length).toBe(1);
 
     const phases: Array<readonly [string, string]> = [];
@@ -4757,7 +4757,7 @@ describe('Duplex Cloud voice transitions over ElizaCloudSpeech (spec/app/voice/i
 
     expect(world.ask.said).toEqual(["Check my calendar tomorrow", "What is two plus two?"]);
     expect(world.voice.spoken.every((item) => item.channel === "cloud")).toBe(true);
-    expect(world.voice.unifiedStarts).toEqual([]);
+    expect(world.voice.voiceStarts).toEqual([]);
 
     await drawn(() => {
       world.voice.emitCloud?.({ type: "error", sessionId, code: "insufficient_credits" });

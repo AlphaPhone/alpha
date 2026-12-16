@@ -531,7 +531,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const calendarCard = calendarReview !== undefined && !talking.context.sensitive && shownInAskAlpha(calendar.shown, bound !== undefined, latestFiled)
     ? [{ id: `calendar review ${bound ?? ""}`, author: "alpha" as const, text: "",
       children: <AskedRequest.Provider value={bound}>{calendarReview}</AskedRequest.Provider> }] : [];
-  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": how a change ended draws under the reply that filed it, as v119 kept each reply's own card, so it never reads as a later reply's; a filing reply that draws no row here keeps the outcome at the foot so it is never lost.
+  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": how a change ended draws under the reply that filed it, so it never reads as a later reply's; a filing reply that draws no row here keeps the outcome at the foot so it is never lost.
   const filer = calendar.shown === "ChangeEnded" ? filedBy(calendar, shown.chosen) : undefined;
   const drawn = [...rows.messages, ...(rows.messagesAfterLater ?? [])];
   const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;

@@ -112,7 +112,7 @@ class BrowserProductionCapabilitiesTest {
     }
 
     @Test
-    fun siteSearchScriptAndAnswerParsingCoverSpaAndLegacyResults() {
+    fun siteSearchScriptAndAnswerParsingCoverSpaAndFormResults() {
         assertTrue(SiteSearch.valid("noise cancelling headphones"))
         assertFalse(SiteSearch.valid("   "))
         val script = SiteSearch.script("noise cancelling headphones")

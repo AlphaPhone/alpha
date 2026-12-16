@@ -10,7 +10,7 @@ import edgeTemplate from "../wrangler/edge.template.json" with { type: "json" }
 import { entryOf, registrationAt } from "./alpha.vibe"
 import { hostedClouds, hostedProfileProblems, type HostedCloudUnknown } from "./hosted.vibe"
 import { reconcileResources } from "./cloudflare.vibe"
-import { base64urlBytes, canonicalUnpaddedHexKey, canonicalUnpaddedSealingKey, entitlementKey, entitlementPublicKey, entitlementPublicKeyMatches, hexKey, isEntitlementKey, isExampleEntitlementPublicKey, isHexKey, randomKey, sealingKey, sealingKeyBytes } from "./keys.ts"
+import { base64urlBytes, entitlementKey, entitlementPublicKey, entitlementPublicKeyMatches, hexKey, isEntitlementKey, isExampleEntitlementPublicKey, isHexKey, normalizeUnpaddedHexKey, normalizeUnpaddedSealingKey, randomKey, sealingKey, sealingKeyBytes } from "./keys.ts"
 import { PROFILE_ASSET } from "./profile-asset.ts"
 import { slackNotifications } from "./slack-events.vibe"
 import { assetsDirectory, leakedElizaHost, renderEnvironment, type CloudResources } from "./wrangler.vibe"
@@ -154,15 +154,15 @@ export function workerSecrets(values: Readonly<Record<string, string>>): Record<
 }
 
 /**
- * Converts the two earlier 43-character unpadded base64url internal keys created before the
- * strict base64 and 64-hex checks into their canonical encodings in memory for staging and
- * production, preserving the exact 32 key bytes. Every other secret passes through unchanged.
+ * Converts 43-character unpadded base64url internal keys into their standard base64 and
+ * 64-hex encodings in memory for staging and production, preserving the exact 32 key bytes.
+ * Every other secret passes through unchanged.
  */
-export function stagingCompatibleSecrets(values: Readonly<Record<string, string>>, _environment?: CloudEnvironment): Record<string, string> {
+export function normalizeEnvironmentSecrets(values: Readonly<Record<string, string>>, _environment?: CloudEnvironment): Record<string, string> {
   const next = { ...values }
-  const convertedSealing = next.CLOUD_SEALING_KEY ? canonicalUnpaddedSealingKey(next.CLOUD_SEALING_KEY) : undefined
+  const convertedSealing = next.CLOUD_SEALING_KEY ? normalizeUnpaddedSealingKey(next.CLOUD_SEALING_KEY) : undefined
   if (convertedSealing !== undefined) next.CLOUD_SEALING_KEY = convertedSealing
-  const convertedGoogle = next.GOOGLE_CONNECT_TOKEN_KEY ? canonicalUnpaddedHexKey(next.GOOGLE_CONNECT_TOKEN_KEY) : undefined
+  const convertedGoogle = next.GOOGLE_CONNECT_TOKEN_KEY ? normalizeUnpaddedHexKey(next.GOOGLE_CONNECT_TOKEN_KEY) : undefined
   if (convertedGoogle !== undefined) next.GOOGLE_CONNECT_TOKEN_KEY = convertedGoogle
   return next
 }
@@ -170,7 +170,7 @@ export function stagingCompatibleSecrets(values: Readonly<Record<string, string>
 /** The secrets of `file` read under the rollout's rules: generated once unless frozen, written back, and refused unless complete. */
 export effect function settledSecrets(file: string, environment: CloudEnvironment) {
   const rollout = try Machine
-  const values = stagingCompatibleSecrets(try readSecrets(file), environment)
+  const values = normalizeEnvironmentSecrets(try readSecrets(file), environment)
   const internalMissing = internalSecrets.some((name) => !values[name])
   const provided = secretProblems(generated(values), environment)
   const read = try rollout.send({ type: "readSecrets", internalMissing, providedFit: provided.length === 0 })
@@ -227,8 +227,8 @@ effect function readJson(file: string): unknown!OperatorFailed!FileSystem.FileSy
 /** The profile disagrees with Alpha Cloud's hosts or another rule of its deployment. */
 export error CandidateRefused { problems: ReadonlyArray<string>, message: string }
 
-const priorCartesiaTemplateRealtimeUrl = "wss://api.cartesia.ai/stt/websocket"
-const canonicalCartesiaRealtimeOrigin = "wss://api.cartesia.ai"
+const cartesiaPathRealtimeUrl = "wss://api.cartesia.ai/stt/websocket"
+const cartesiaOriginRealtimeUrl = "wss://api.cartesia.ai"
 
 /**
  * Formats a `parseProfile` refusal using field paths or static deployment-rule text alone,
@@ -242,16 +242,15 @@ function profileParseMessage(file: string, problem: string): string {
 }
 
 /**
- * Normalizes the earlier `candidate.example.json` Cartesia speech `realtimeUrl`
- * (`wss://api.cartesia.ai/stt/websocket`) to its WebSocket origin (`wss://api.cartesia.ai`)
- * in memory for staging alone, across both environment blocks validated by
- * `hostedProfileProblems`. Production and every other URL pass through unchanged.
+ * Normalizes the Cartesia speech `realtimeUrl` path (`wss://api.cartesia.ai/stt/websocket`)
+ * to its WebSocket origin (`wss://api.cartesia.ai`) in memory for staging alone, across both
+ * environment blocks validated by `hostedProfileProblems`. Production and every other URL pass through unchanged.
  */
-export function stagingCompatibleProfile(profile: CloudProfile, environment?: CloudEnvironment): CloudProfile {
+export function normalizeEnvironmentProfile(profile: CloudProfile, environment?: CloudEnvironment): CloudProfile {
   if (environment !== "staging") return profile
   const normalizeEnvironment = (settings: EnvironmentProfile): EnvironmentProfile => {
-    if (settings.speech?.realtimeUrl !== priorCartesiaTemplateRealtimeUrl) return settings
-    return { ...settings, speech: { ...settings.speech, realtimeUrl: canonicalCartesiaRealtimeOrigin } }
+    if (settings.speech?.realtimeUrl !== cartesiaPathRealtimeUrl) return settings
+    return { ...settings, speech: { ...settings.speech, realtimeUrl: cartesiaOriginRealtimeUrl } }
   }
   const production = normalizeEnvironment(profile.environments.production)
   const staging = normalizeEnvironment(profile.environments.staging)
@@ -265,7 +264,7 @@ export effect function profiled(file: string, environment?: CloudEnvironment): {
     const problem = profileParseMessage(file, refusal.problem)
     throw new OperatorFailed({ problem, message: problem })
   }
-  const profile = stagingCompatibleProfile(parsed, environment)
+  const profile = normalizeEnvironmentProfile(parsed, environment)
   const hosts = try hostedClouds()
   const problems = hostedProfileProblems(profile, hosts)
   if (problems.length > 0) throw new CandidateRefused({ problems, message: problems.join("\n") })

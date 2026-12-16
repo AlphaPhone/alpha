@@ -255,7 +255,7 @@ internal fun ClockMenuCover(visible: Boolean) {
 private val AlphaElectricBlue = Color(0xFF0000FF)
 
 @Immutable
-private data class OgClockPalette(
+private data class ClockPalette(
     val isDark: Boolean,
     val background: Color,
     val foreground: Color,
@@ -272,11 +272,11 @@ private data class OgClockPalette(
 )
 
 @Composable
-private fun rememberOgClockPalette(): OgClockPalette {
+private fun rememberClockPalette(): ClockPalette {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     return remember(isDark) {
         if (isDark) {
-            OgClockPalette(
+            ClockPalette(
                 isDark = true,
                 background = Color(0xFF000000),
                 foreground = Color(0xFFFFFFFF),
@@ -292,7 +292,7 @@ private fun rememberOgClockPalette(): OgClockPalette {
                 info = Color(0xFF3B82F6),
             )
         } else {
-            OgClockPalette(
+            ClockPalette(
                 isDark = false,
                 background = Color(0xFFFFFFFF),
                 foreground = Color(0xFF000000),
@@ -311,7 +311,7 @@ private fun rememberOgClockPalette(): OgClockPalette {
     }
 }
 
-private val OgTimerPresetsSec: List<Pair<String, Long>> = listOf(
+private val TimerPresetsSec: List<Pair<String, Long>> = listOf(
     "1m" to 60L,
     "3m" to 180L,
     "5m" to 300L,
@@ -320,7 +320,7 @@ private val OgTimerPresetsSec: List<Pair<String, Long>> = listOf(
     "30m" to 1800L,
 )
 
-private val OgTabOrder: List<ClockTab> = listOf(
+private val TabOrder: List<ClockTab> = listOf(
     ClockTab.WORLD,
     ClockTab.ALARMS,
     ClockTab.TIMER,
@@ -382,7 +382,7 @@ internal fun ClockScreen(
     accountActive: Boolean = false,
     privateRing: Boolean = false,
 ) {
-    val palette = rememberOgClockPalette()
+    val palette = rememberClockPalette()
     val snackbarHostState = remember { SnackbarHostState() }
     val timerVisit = uiState.timerCreatorVisit?.takeIf { uiState.selectedTab == ClockTab.TIMER }
 
@@ -512,7 +512,7 @@ internal fun ClockScreen(
 
 @Composable
 private fun ClockAccessRow(
-    palette: OgClockPalette,
+    palette: ClockPalette,
     message: String,
     actionLabel: String,
     onClick: () -> Unit,
@@ -552,7 +552,7 @@ private fun ClockAccessRow(
 @Composable
 private fun ClockMainShell(
     uiState: ClockUiState,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onSelectTab: (ClockTab) -> Unit,
     onNewAlarm: () -> Unit,
     onEditAlarm: (String) -> Unit,
@@ -629,7 +629,7 @@ private fun ClockMainShell(
             ) {
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val scale = LocalDensity.current.fontScale
-                    OgClockTabsBar(
+                    ClockTabsBar(
                         selectedTab = uiState.selectedTab,
                         palette = palette,
                         onSelectTab = onSelectTab,
@@ -689,11 +689,11 @@ private fun ClockMainShell(
 }
 
 @Composable
-private fun OgClockTabsBar(
+private fun ClockTabsBar(
     showLabels: Boolean,
     showIcons: Boolean,
     selectedTab: ClockTab,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onSelectTab: (ClockTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -709,7 +709,7 @@ private fun OgClockTabsBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            for (tab in OgTabOrder) {
+            for (tab in TabOrder) {
                 val selected = tab == selectedTab
                 val icon: ImageVector = when (tab) {
                     ClockTab.WORLD -> Icons.Outlined.Public
@@ -759,12 +759,12 @@ private fun OgClockTabsBar(
 }
 
 @Composable
-private fun OgEmptyState(
+private fun EmptyState(
     icon: ImageVector,
     title: String,
     actionLabel: String,
     current: () -> Boolean,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -824,7 +824,7 @@ private fun LazyListScope.accountItems(label: String, open: (() -> Unit)?) {
 private fun WorldClockTabContent(
     uiState: ClockUiState,
     onOpenAccount: (() -> Unit)?,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -902,7 +902,7 @@ private fun WorldClockTabContent(
 
         if (uiState.worldCities.isEmpty() && onOpenAccount == null) {
             item(key = "world-empty") {
-                OgEmptyState(
+                EmptyState(
                     icon = Icons.Outlined.Public,
                     title = "No cities",
                     actionLabel = ADD_CITY_LABEL,
@@ -963,7 +963,7 @@ private fun WorldCityCard(
     current: () -> Boolean,
     nowEpochMs: Long,
     localZone: ZoneId,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onRemove: () -> Unit,
 ) {
     val isDaytime = AlarmScheduleCalculator.isDaytimeInZone(nowEpochMs, city.timeZoneId)
@@ -1076,7 +1076,7 @@ private fun WorldCityCard(
 private fun AlarmsTabContent(
     uiState: ClockUiState,
     onOpenAccount: (() -> Unit)?,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onEditAlarm: (String) -> Unit,
     onToggleAlarm: (AlarmRecord) -> Unit,
     onAcknowledgeMissed: (AlarmRecord) -> Unit,
@@ -1101,7 +1101,7 @@ private fun AlarmsTabContent(
     ) {
         if (uiState.alarms.isEmpty() && onOpenAccount == null) {
             item(key = "alarms-empty") {
-                OgEmptyState(
+                EmptyState(
                     icon = Icons.Outlined.Alarm,
                     title = "No alarms",
                     actionLabel = NEW_ALARM_LABEL,
@@ -1178,7 +1178,7 @@ private fun AlarmsTabContent(
 
             itemsIndexed(page.alarms, key = { _, alarm -> alarm.id }) { index, alarm ->
                 val row = AlarmRow(page, index)
-                OgAlarmCard(
+                AlarmCard(
                     alarm = alarm,
                     palette = palette,
                     modifier = Modifier.clockControl(row.label, row, drawing = row) { list.showsItem(alarm.id, index + 1) },
@@ -1194,9 +1194,9 @@ private fun AlarmsTabContent(
 }
 
 @Composable
-private fun OgAlarmCard(
+private fun AlarmCard(
     alarm: AlarmRecord,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     modifier: Modifier,
     onClick: () -> Unit,
     onToggle: () -> Unit,
@@ -1270,7 +1270,7 @@ private fun OgAlarmCard(
             Switch(
                 checked = alarm.enabled,
                 onCheckedChange = { onToggle() },
-                colors = ogSwitchColors(palette),
+                colors = clockSwitchColors(palette),
             )
 
             Box {
@@ -1336,7 +1336,7 @@ private fun OgAlarmCard(
 private fun TimerTabContent(
     uiState: ClockUiState,
     onOpenAccount: (() -> Unit)?,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onOpenNewTimerPage: () -> Unit,
     onStartPreset: (Long, String) -> Unit,
     onPause: (String) -> Unit,
@@ -1367,7 +1367,7 @@ private fun TimerTabContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for ((label, seconds) in OgTimerPresetsSec) {
+                for ((label, seconds) in TimerPresetsSec) {
                     Surface(
                         onClick = { onStartPreset(seconds * 1000L, "$label timer") },
                         shape = CircleShape,
@@ -1413,7 +1413,7 @@ private fun TimerTabContent(
 
         if (uiState.timers.isEmpty() && onOpenAccount == null) {
             item(key = "timers-empty") {
-                OgEmptyState(
+                EmptyState(
                     icon = Icons.Outlined.Timer,
                     title = "No timers",
                     actionLabel = NEW_TIMER_LABEL,
@@ -1424,7 +1424,7 @@ private fun TimerTabContent(
             }
         } else {
             itemsIndexed(uiState.timers, key = { _, timer -> timer.id }) { index, timer ->
-                OgTimerCard(
+                TimerCard(
                     timer = timer,
                     palette = palette,
                     row = page.timerRow(index),
@@ -1442,9 +1442,9 @@ private fun TimerTabContent(
 }
 
 @Composable
-private fun OgTimerCard(
+private fun TimerCard(
     timer: TimerRecord,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     row: TimerRow?,
     visible: () -> Boolean,
     onPause: () -> Unit,
@@ -1688,7 +1688,7 @@ private fun OgTimerCard(
 private fun NewTimerPage(
     visit: Long,
     uiState: ClockUiState,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onUpdateCreator: (Int?, Int?, Int?, String?) -> Unit,
     onBack: () -> Unit,
     onStart: () -> Unit,
@@ -1813,7 +1813,7 @@ private fun NewTimerPage(
                     }
                 }
 
-                OgBorderlessInputField(
+                BorderlessInputField(
                     value = uiState.timerCreatorLabel,
                     onValueChange = { onUpdateCreator(null, null, null, it) },
                     placeholder = "Label",
@@ -1829,7 +1829,7 @@ private fun NewTimerPage(
 private fun TimerStepperColumn(
     unit: TimerDraftUnit,
     value: Int,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onIncrement: () -> Unit,
     onDecrement: () -> Unit,
 ) {
@@ -1875,7 +1875,7 @@ private fun TimerStepperColumn(
 private fun StopwatchTabContent(
     onOpenAccount: (() -> Unit)?,
     stopwatch: StopwatchState,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onToggle: () -> Unit,
     onLap: () -> Unit,
     onReset: () -> Unit,
@@ -2123,7 +2123,7 @@ private fun StopwatchTabContent(
 }
 
 @Composable
-private fun SnoozePicker(palette: OgClockPalette, minutes: Int, finish: (Int?) -> Unit) {
+private fun SnoozePicker(palette: ClockPalette, minutes: Int, finish: (Int?) -> Unit) {
     Box(
         modifier = Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = if (palette.isDark) 0.65f else 0.32f))
@@ -2174,7 +2174,7 @@ private fun SnoozePicker(palette: OgClockPalette, minutes: Int, finish: (Int?) -
 private fun AlarmEditorSheetOverlay(
     draft: AlarmDraft,
     nowEpochMs: Long,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onTimeChange: (Int, Int) -> Unit,
     onToggleDay: (Int) -> Unit,
     onSetDaysMask: (Int) -> Unit,
@@ -2443,7 +2443,7 @@ private fun AlarmEditorSheetOverlay(
                         }
                     }
 
-                    OgBorderlessInputField(
+                    BorderlessInputField(
                         value = draft.label,
                         onValueChange = onLabelChange,
                         placeholder = "Label",
@@ -2578,7 +2578,7 @@ private fun AlarmEditorSheetOverlay(
                                     checked = draft.vibrate,
                                     onCheckedChange = onVibrateChange,
                                     modifier = Modifier.clockControl(VIBRATE_LABEL, drawing = draft.vibrate).semantics { contentDescription = VIBRATE_LABEL },
-                                    colors = ogSwitchColors(palette),
+                                    colors = clockSwitchColors(palette),
                                 )
                             }
                         }
@@ -2654,7 +2654,7 @@ private fun AlarmEditorSheetOverlay(
 private fun AddWorldCitySheetOverlay(
     picker: ClockScreenPage.CityPicker,
     nowEpochMs: Long,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     onQueryChange: (String) -> Unit,
     onSelectCity: (CityResult) -> Unit,
     onClose: () -> Unit,
@@ -2939,12 +2939,12 @@ internal fun RingingAlertScreen(
 }
 
 @Composable
-private fun OgBorderlessInputField(
+private fun BorderlessInputField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
     contentDescription: String,
-    palette: OgClockPalette,
+    palette: ClockPalette,
     modifier: Modifier = Modifier,
 ) {
     val screenMounts = LocalClockScreenMounts.current
@@ -2989,7 +2989,7 @@ private fun OgBorderlessInputField(
 }
 
 @Composable
-private fun ogSwitchColors(palette: OgClockPalette) = SwitchDefaults.colors(
+private fun clockSwitchColors(palette: ClockPalette) = SwitchDefaults.colors(
     checkedTrackColor = AlphaElectricBlue,
     checkedThumbColor = Color.White,
     checkedBorderColor = Color.Transparent,

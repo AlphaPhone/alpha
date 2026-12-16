@@ -5,7 +5,7 @@ import type { CloudProfile } from "@elizaos/cloud"
 import { profileNamed } from "../src/alpha.vibe"
 import { sha256Hex } from "../src/digest.ts"
 import { hostedClouds, hostedProfileProblems } from "../src/hosted.vibe"
-import { deploy, generated, packageDirectory, profiled, stagingCompatibleProfile } from "../src/operator.vibe"
+import { deploy, generated, normalizeEnvironmentProfile, packageDirectory, profiled } from "../src/operator.vibe"
 import { PROFILE_ASSET } from "../src/profile-asset.ts"
 
 module node {
@@ -85,23 +85,23 @@ import { prepareCliSandbox, runCloudCli } from node
 
 const holds = (assertion: () => void) => Effect.try(assertion)
 
-const priorTemplateUrl = "wss://api.cartesia.ai/stt/websocket"
-const canonicalOrigin = "wss://api.cartesia.ai"
+const cartesiaPathUrl = "wss://api.cartesia.ai/stt/websocket"
+const cartesiaOriginUrl = "wss://api.cartesia.ai"
 const expectedOriginProblem = "speech realtimeUrl must be a wss origin without an endpoint path"
 
 /** Builds a complete synthetic operator secrets `.env` body for `stripeKey`. */
 function syntheticSecretsText(stripeKey: string): string {
   const entries = generated({
-    DATABASE_URL: "postgres://urlcompat:synthetic@db.urlcompat.test:5432/alpha",
-    GOOGLE_CLIENT_SECRET: "urlcompat-google-client",
-    GOOGLE_CONNECT_CLIENT_SECRET: "urlcompat-google-connect",
+    DATABASE_URL: "postgres://urlnorm:synthetic@db.urlnorm.test:5432/alpha",
+    GOOGLE_CLIENT_SECRET: "urlnorm-google-client",
+    GOOGLE_CONNECT_CLIENT_SECRET: "urlnorm-google-connect",
     STRIPE_SECRET_KEY: stripeKey,
-    STRIPE_WEBHOOK_SECRET: "whsec_urlcompat_webhook",
+    STRIPE_WEBHOOK_SECRET: "whsec_urlnorm_webhook",
     INFERENCE_CACHE_URL: "https://cache.example",
     INFERENCE_CACHE_TOKEN: "cache-token",
-    CEREBRAS_API_KEY: "urlcompat-cerebras",
-    CARTESIA_API_KEY: "urlcompat-cartesia",
-    GOOGLE_MAPS_API_KEY: "urlcompat-maps",
+    CEREBRAS_API_KEY: "urlnorm-cerebras",
+    CARTESIA_API_KEY: "urlnorm-cartesia",
+    GOOGLE_MAPS_API_KEY: "urlnorm-maps",
     SLACK_CLIENT_ID: "123.456",
     SLACK_APP_ID: "A0SYNTHETIC",
     SLACK_APP_TOKEN: "xapp-1-synthetic",
@@ -126,61 +126,61 @@ function withSpeechUrls(profile: CloudProfile, urls: { readonly production?: str
   }
 }
 
-describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Story: Operate Alpha's own cloud")`, () => {
-  it.effect("normalizes only the exact prior Cartesia template URL in memory for staging while keeping production and invalid URLs strict", () => effect {
+describe(`Staging Cartesia template URL normalization (spec/cloud/index.md, "Story: Operate Alpha's own cloud")`, () => {
+  it.effect("normalizes only the exact Cartesia path URL in memory for staging while keeping production and invalid URLs strict", () => effect {
     const files = try FileSystem.FileSystem
     const path = try Path.Path
     const directory = try files.makeTempDirectoryScoped({ prefix: "alpha-staging-url-unit-" })
     const hosts = try hostedClouds()
-    const canonical = try profileNamed("candidate")
-    const priorBoth = withSpeechUrls(canonical, { production: priorTemplateUrl, staging: priorTemplateUrl })
-    const priorStagingOnly = withSpeechUrls(canonical, { staging: priorTemplateUrl })
-    const priorProductionOnly = withSpeechUrls(canonical, { production: priorTemplateUrl })
+    const baseProfile = try profileNamed("candidate")
+    const pathBoth = withSpeechUrls(baseProfile, { production: cartesiaPathUrl, staging: cartesiaPathUrl })
+    const pathStagingOnly = withSpeechUrls(baseProfile, { staging: cartesiaPathUrl })
+    const pathProductionOnly = withSpeechUrls(baseProfile, { production: cartesiaPathUrl })
 
-    const normalizedBoth = stagingCompatibleProfile(priorBoth, "staging")
-    const normalizedStagingOnly = stagingCompatibleProfile(priorStagingOnly, "staging")
-    const normalizedProductionOnly = stagingCompatibleProfile(priorProductionOnly, "staging")
-    const untouchedProduction = stagingCompatibleProfile(priorBoth, "production")
-    const untouchedDefault = stagingCompatibleProfile(priorBoth)
-    const untouchedCanonical = stagingCompatibleProfile(canonical, "staging")
+    const normalizedBoth = normalizeEnvironmentProfile(pathBoth, "staging")
+    const normalizedStagingOnly = normalizeEnvironmentProfile(pathStagingOnly, "staging")
+    const normalizedProductionOnly = normalizeEnvironmentProfile(pathProductionOnly, "staging")
+    const untouchedProduction = normalizeEnvironmentProfile(pathBoth, "production")
+    const untouchedDefault = normalizeEnvironmentProfile(pathBoth)
+    const untouchedBase = normalizeEnvironmentProfile(baseProfile, "staging")
 
     try holds(() => {
-      assert.strictEqual(canonical.environments.production.speech?.realtimeUrl, canonicalOrigin)
-      assert.strictEqual(canonical.environments.staging.speech?.realtimeUrl, canonicalOrigin)
-      assert.deepStrictEqual(hostedProfileProblems(priorBoth, hosts), [
+      assert.strictEqual(baseProfile.environments.production.speech?.realtimeUrl, cartesiaOriginUrl)
+      assert.strictEqual(baseProfile.environments.staging.speech?.realtimeUrl, cartesiaOriginUrl)
+      assert.deepStrictEqual(hostedProfileProblems(pathBoth, hosts), [
         `production: ${expectedOriginProblem}`,
         `staging: ${expectedOriginProblem}`,
       ])
-      assert.strictEqual(priorBoth.environments.production.speech?.realtimeUrl, priorTemplateUrl)
-      assert.strictEqual(priorBoth.environments.staging.speech?.realtimeUrl, priorTemplateUrl)
-      assert.deepStrictEqual(normalizedBoth, canonical)
-      assert.deepStrictEqual(normalizedStagingOnly, canonical)
-      assert.deepStrictEqual(normalizedProductionOnly, canonical)
+      assert.strictEqual(pathBoth.environments.production.speech?.realtimeUrl, cartesiaPathUrl)
+      assert.strictEqual(pathBoth.environments.staging.speech?.realtimeUrl, cartesiaPathUrl)
+      assert.deepStrictEqual(normalizedBoth, baseProfile)
+      assert.deepStrictEqual(normalizedStagingOnly, baseProfile)
+      assert.deepStrictEqual(normalizedProductionOnly, baseProfile)
       assert.deepStrictEqual(hostedProfileProblems(normalizedBoth, hosts), [])
-      assert.strictEqual(untouchedCanonical, canonical)
-      assert.strictEqual(untouchedProduction, priorBoth)
-      assert.strictEqual(untouchedDefault, priorBoth)
+      assert.strictEqual(untouchedBase, baseProfile)
+      assert.strictEqual(untouchedProduction, pathBoth)
+      assert.strictEqual(untouchedDefault, pathBoth)
       assert.deepStrictEqual(hostedProfileProblems(untouchedProduction, hosts), [
         `production: ${expectedOriginProblem}`,
         `staging: ${expectedOriginProblem}`,
       ])
     })
 
-    const priorFile = path.join(directory, "prior-profile.json")
-    const priorText = JSON.stringify(priorBoth, null, 2) + "\n"
-    try files.writeFileString(priorFile, priorText)
+    const pathFile = path.join(directory, "path-profile.json")
+    const pathText = JSON.stringify(pathBoth, null, 2) + "\n"
+    try files.writeFileString(pathFile, pathText)
 
-    const loadedStaging = try profiled(priorFile, "staging")
-    const priorTextAfter = try files.readFileString(priorFile)
-    const refusedProduction = profiled(priorFile, "production") catch (failure) =>
+    const loadedStaging = try profiled(pathFile, "staging")
+    const pathTextAfter = try files.readFileString(pathFile)
+    const refusedProduction = profiled(pathFile, "production") catch (failure) =>
       failure._tag === "CandidateRefused" ? { tag: failure._tag, problems: failure.problems, message: failure.message } : { tag: failure._tag }
-    const refusedDefault = profiled(priorFile) catch (failure) =>
+    const refusedDefault = profiled(pathFile) catch (failure) =>
       failure._tag === "CandidateRefused" ? { tag: failure._tag, problems: failure.problems, message: failure.message } : { tag: failure._tag }
 
     try holds(() => {
-      assert.strictEqual(loadedStaging.profile.environments.production.speech?.realtimeUrl, canonicalOrigin)
-      assert.strictEqual(loadedStaging.profile.environments.staging.speech?.realtimeUrl, canonicalOrigin)
-      assert.strictEqual(priorTextAfter, priorText)
+      assert.strictEqual(loadedStaging.profile.environments.production.speech?.realtimeUrl, cartesiaOriginUrl)
+      assert.strictEqual(loadedStaging.profile.environments.staging.speech?.realtimeUrl, cartesiaOriginUrl)
+      assert.strictEqual(pathTextAfter, pathText)
       assert.deepStrictEqual(refusedProduction, {
         tag: "CandidateRefused",
         problems: [`production: ${expectedOriginProblem}`, `staging: ${expectedOriginProblem}`],
@@ -200,8 +200,8 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
       "wss://other.example/stt/websocket",
     ] as const
     for (const [index, badUrl] of rejectedCandidateUrls.entries()) {
-      const badProfile = withSpeechUrls(canonical, { staging: badUrl })
-      const unchanged = stagingCompatibleProfile(badProfile, "staging")
+      const badProfile = withSpeechUrls(baseProfile, { staging: badUrl })
+      const unchanged = normalizeEnvironmentProfile(badProfile, "staging")
       const badFile = path.join(directory, `bad-candidate-${index}.json`)
       try files.writeFileString(badFile, JSON.stringify(badProfile, null, 2))
       const failure = profiled(badFile, "staging") catch (error) =>
@@ -225,7 +225,7 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     ] as const
     for (const [index, badUrl] of malformedUrls.entries()) {
       const badFile = path.join(directory, `bad-malformed-${index}.json`)
-      try files.writeFileString(badFile, JSON.stringify(withSpeechUrls(canonical, { staging: badUrl }), null, 2))
+      try files.writeFileString(badFile, JSON.stringify(withSpeechUrls(baseProfile, { staging: badUrl }), null, 2))
       const failure = (effect {
         try profiled(badFile, "staging")
         return { tag: "UnexpectedSuccess" as const, problem: "", message: "" }
@@ -243,19 +243,19 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     }
 
     const stagingSecretsFile = path.join(directory, "staging.env")
-    try files.writeFileString(stagingSecretsFile, syntheticSecretsText("sk_test_urlcompat_staging"), { mode: 0o600 })
+    try files.writeFileString(stagingSecretsFile, syntheticSecretsText("sk_test_urlnorm_staging"), { mode: 0o600 })
     const productionSecretsFile = path.join(directory, "production.env")
-    try files.writeFileString(productionSecretsFile, syntheticSecretsText("sk_live_urlcompat_production"), { mode: 0o600 })
+    try files.writeFileString(productionSecretsFile, syntheticSecretsText("sk_live_urlnorm_production"), { mode: 0o600 })
 
     const stagingDeployResult = (effect {
-      try deploy({ environment: "staging", profile: priorFile, secrets: stagingSecretsFile, component: "all" })
+      try deploy({ environment: "staging", profile: pathFile, secrets: stagingSecretsFile, component: "all" })
       return { tag: "UnexpectedSuccess" as const, problem: "" }
     }) catch (failure) =>
       failure._tag === "OperatorFailed"
         ? { tag: failure._tag, problem: failure.problem }
         : { tag: failure._tag, problem: "" }
     const productionDeployResult = (effect {
-      try deploy({ environment: "production", profile: priorFile, secrets: productionSecretsFile, component: "all" })
+      try deploy({ environment: "production", profile: pathFile, secrets: productionSecretsFile, component: "all" })
       return { tag: "UnexpectedSuccess" as const }
     }) catch (failure) =>
       failure._tag === "CandidateRefused"
@@ -285,15 +285,15 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     try files.makeDirectory(sandboxDir, { recursive: true })
     const mainEntry = try Effect.try(() => prepareCliSandbox(pkgDir, sandboxDir))
 
-    const canonical = try profileNamed("candidate")
-    const priorBoth = withSpeechUrls(canonical, { production: priorTemplateUrl, staging: priorTemplateUrl })
-    const priorFile = path.join(directory, "prior-both.json")
-    const priorText = JSON.stringify(priorBoth, null, 2) + "\n"
-    try files.writeFileString(priorFile, priorText)
+    const baseProfile = try profileNamed("candidate")
+    const pathBoth = withSpeechUrls(baseProfile, { production: cartesiaPathUrl, staging: cartesiaPathUrl })
+    const pathFile = path.join(directory, "path-both.json")
+    const pathText = JSON.stringify(pathBoth, null, 2) + "\n"
+    try files.writeFileString(pathFile, pathText)
 
     const stagingOut = path.join(directory, "out-staging")
     const stagingBundle = runCloudCli(mainEntry, sandboxDir, [
-      "bundle", "--environment", "staging", "--profile", priorFile, "--out", stagingOut,
+      "bundle", "--environment", "staging", "--profile", pathFile, "--out", stagingOut,
     ])
     try holds(() => assert.strictEqual(stagingBundle.status, 0, stagingBundle.combined))
     const renderedProfileFile = path.join(stagingOut, "assets.staging", PROFILE_ASSET)
@@ -306,29 +306,29 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     const renderedWrangler = try Effect.try(() =>
       JSON.parse(renderedWranglerText) as { readonly vars?: Readonly<Record<string, string>>; readonly define: Readonly<Record<string, string>> },
     )
-    const priorTextAfter = try files.readFileString(priorFile)
+    const pathTextAfter = try files.readFileString(pathFile)
 
     try holds(() => {
-      assert.strictEqual(renderedProfile.environments.staging.speech?.realtimeUrl, canonicalOrigin)
-      assert.strictEqual(renderedProfile.environments.production.speech?.realtimeUrl, canonicalOrigin)
+      assert.strictEqual(renderedProfile.environments.staging.speech?.realtimeUrl, cartesiaOriginUrl)
+      assert.strictEqual(renderedProfile.environments.production.speech?.realtimeUrl, cartesiaOriginUrl)
       assert.strictEqual(renderedWrangler.vars?.CLOUD_PROFILE_SHA256, sha256Hex(renderedProfileText))
       assert.strictEqual(renderedWrangler.define.ALPHA_DEPLOYMENT_PROFILE, JSON.stringify(renderedProfileText))
-      assert.strictEqual(priorTextAfter, priorText)
+      assert.strictEqual(pathTextAfter, pathText)
     })
 
     const productionBundle = runCloudCli(mainEntry, sandboxDir, [
-      "bundle", "--environment", "production", "--profile", priorFile, "--out", path.join(directory, "out-production"),
+      "bundle", "--environment", "production", "--profile", pathFile, "--out", path.join(directory, "out-production"),
     ])
     try holds(() => {
       assert.strictEqual(productionBundle.status, 1, productionBundle.combined)
       assert.ok(productionBundle.combined.includes(`production: ${expectedOriginProblem}`), productionBundle.combined)
       assert.ok(productionBundle.combined.includes(`staging: ${expectedOriginProblem}`), productionBundle.combined)
-      assert.ok(!productionBundle.combined.includes(priorTemplateUrl), productionBundle.combined)
+      assert.ok(!productionBundle.combined.includes(cartesiaPathUrl), productionBundle.combined)
     })
 
     const badPathUrl = "wss://api.cartesia.ai/bad/path"
     const badPathFile = path.join(directory, "bad-path.json")
-    try files.writeFileString(badPathFile, JSON.stringify(withSpeechUrls(canonical, { staging: badPathUrl }), null, 2))
+    try files.writeFileString(badPathFile, JSON.stringify(withSpeechUrls(baseProfile, { staging: badPathUrl }), null, 2))
     const badPathBundle = runCloudCli(mainEntry, sandboxDir, [
       "bundle", "--environment", "staging", "--profile", badPathFile, "--out", path.join(directory, "out-bad-path"),
     ])
@@ -341,7 +341,7 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
 
     const wsUrl = "ws://api.cartesia.ai"
     const wsFile = path.join(directory, "ws-scheme.json")
-    try files.writeFileString(wsFile, JSON.stringify(withSpeechUrls(canonical, { production: wsUrl }), null, 2))
+    try files.writeFileString(wsFile, JSON.stringify(withSpeechUrls(baseProfile, { production: wsUrl }), null, 2))
     const wsBundle = runCloudCli(mainEntry, sandboxDir, [
       "bundle", "--environment", "staging", "--profile", wsFile, "--out", path.join(directory, "out-ws"),
     ])
@@ -355,7 +355,7 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     const malformedFile = path.join(directory, "malformed-url.json")
     try files.writeFileString(
       malformedFile,
-      JSON.stringify(withSpeechUrls(canonical, { staging: `https://api.cartesia.ai/${cliSecretSentinel}` }), null, 2),
+      JSON.stringify(withSpeechUrls(baseProfile, { staging: `https://api.cartesia.ai/${cliSecretSentinel}` }), null, 2),
     )
     const malformedBundle = runCloudCli(mainEntry, sandboxDir, [
       "bundle", "--environment", "staging", "--profile", malformedFile, "--out", path.join(directory, "out-malformed"),

@@ -99,7 +99,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
   const now = world.now;
   const eventTitle = `Calendar observation meeting ${now}`;
   const key = `launcher-observation-${now}`;
-  const { receipt } = await mine.agentSays<{ receipt: CalendarMutationReceipt }>("/api/lifeops/calendar/events", {
+  const { receipt } = await mine.agentSays<{ receipt: CalendarMutationReceipt }>("/api/calendar/events", {
     title: eventTitle,
     startAt: new Date(now).toISOString(),
     endAt: new Date(now + 3_600_000).toISOString(),
@@ -113,7 +113,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
       idempotencyKey: `${key}-remove`,
       cancellationMode: "remove_private_copy",
     });
-    const url = `${mine.agent.origin}/api/lifeops/calendar/events/${encodeURIComponent(receipt.eventId)}?${query}`;
+    const url = `${mine.agent.origin}/api/calendar/events/${encodeURIComponent(receipt.eventId)}?${query}`;
     expect(await said<unknown>(url, { method: "DELETE", headers: { authorization: `Bearer ${mine.agent.token}` } })).toMatchObject({ deleted: true });
   });
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);

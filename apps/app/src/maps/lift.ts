@@ -5,7 +5,6 @@ const fieldBottom = (launcher: boolean) => (launcher ? 106 : 60);
 
 /**
  * Where a place's pin stands above the centre, given the credits' `bottom`: in the middle of the map left between 60px
- * under the search field and the credits, as v119 measured its header (maps/map-plane.ts:770-776, top = header.bottom + 60,
- * so 166 on the launcher) and offset the place (:586-593), not from MapPlane's 100px no-header fallback.
+ * under the search field and the credits (166px top margin on the launcher), rather than MapPlane's 100px no-header fallback.
  */
 export const liftOver = (bottom: number, launcher: boolean) => Math.max(0, (bottom + 46 - (fieldBottom(launcher) + 60)) / 2);

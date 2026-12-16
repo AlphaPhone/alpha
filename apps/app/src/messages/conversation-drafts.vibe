@@ -3,7 +3,7 @@ import type { Author } from "../../gen/app__messages__composer.effect.vibe"
 import type { Telephony } from "../platform/index.vibe"
 import type { Vault } from "../platform/index.vibe"
 import { encodeDraftRecord, sameDraftSource, type DraftPicture, type DraftRecord, type DraftSource } from "./draft-record.vibe"
-import { openDraftRecord, readLegacySmsDraft, recoverLegacySmsDraft, retireLegacySmsDraft, writeDraftRecord, type HeldDraft } from "./draft-store.vibe"
+import { openDraftRecord, readImportedSmsDraft, recoverImportedSmsDraft, clearImportedSmsDraft, writeDraftRecord, type HeldDraft } from "./draft-store.vibe"
 
 export type ConversationSource = Exclude<DraftSource, { readonly kind: "new" }>
 export type ProvisionalSource = Extract<ConversationSource, { readonly kind: "recipients" }>
@@ -28,12 +28,12 @@ interface SavedDraft {
 
 type Unavailable = { readonly kind: "failed" } | { readonly kind: "stale" }
 export type DraftOpened = ({ readonly kind: "opened"; readonly adoptedPlaintext: boolean } & SavedDraft)
-  | { readonly kind: "pending-legacy-send" } | Unavailable
+  | { readonly kind: "pending-imported-send" } | Unavailable
 export type DraftPersisted = { readonly kind: "saved"; readonly revision: number }
   | ({ readonly kind: "conflict" } & SavedDraft) | Unavailable
 
 export interface ConversationDrafts {
-  open(thread: number, source: ConversationSource, legacyPlaintext?: string, previousAuthor?: Author, provisional?: ProvisionalSource): DraftOpened!!(Vault | Telephony)
+  open(thread: number, source: ConversationSource, storedPlaintext?: string, previousAuthor?: Author, provisional?: ProvisionalSource): DraftOpened!!(Vault | Telephony)
   close(thread: number): void
   current(thread: number): DraftContent | undefined
   reference(thread: number): { readonly source: ConversationSource; readonly revision: number } | undefined
@@ -82,14 +82,14 @@ export function makeConversationDrafts(): ConversationDrafts {
     return active?.kind === "opened" && active.thread === thread ? active : undefined
   }
 
-  function failOpen(opening: Opening, kind: "failed" | "pending-legacy-send" = "failed"): Unavailable | { readonly kind: "pending-legacy-send" } {
+  function failOpen(opening: Opening, kind: "failed" | "pending-imported-send" = "failed"): Unavailable | { readonly kind: "pending-imported-send" } {
     if (active !== opening) return { kind: "stale" }
     active = undefined
     return { kind }
   }
 
   return {
-    effect open(thread: number, source: ConversationSource, legacyPlaintext?: string, previousAuthor?: Author, provisional?: ProvisionalSource): DraftOpened!!(Vault | Telephony) {
+    effect open(thread: number, source: ConversationSource, storedPlaintext?: string, previousAuthor?: Author, provisional?: ProvisionalSource): DraftOpened!!(Vault | Telephony) {
       if (!Number.isSafeInteger(thread) || thread <= 0 || active?.kind === "opened") return { kind: "failed" }
       if (provisional !== undefined && (source.kind !== "thread" || !sameDraftSource(provisional, { kind: "recipients", recipients: source.recipients }))) {
         return { kind: "failed" }
@@ -101,39 +101,39 @@ export function makeConversationDrafts(): ConversationDrafts {
       let held: HeldDraft = initial
       if (active !== opening) return { kind: "stale" }
 
-      const plain: DraftRecord | undefined = legacyPlaintext === undefined || legacyPlaintext === "" ? undefined : {
-        source, revision: 1, author: previousAuthor === "AlphaWrote" ? "AlphaWrote" : "OwnerWrote", body: legacyPlaintext, pictures: [],
+      const plain: DraftRecord | undefined = storedPlaintext === undefined || storedPlaintext === "" ? undefined : {
+        source, revision: 1, author: previousAuthor === "AlphaWrote" ? "AlphaWrote" : "OwnerWrote", body: storedPlaintext, pictures: [],
       }
-      const legacy = held.record === null || held.record.revision <= 2
-        ? readLegacySmsDraft(source) catch () => undefined
+      const imported = held.record === null || held.record.revision <= 2
+        ? readImportedSmsDraft(source) catch () => undefined
         : undefined
       if (active !== opening) return { kind: "stale" }
-      if (legacy === "present" || (held.record === null && legacy === undefined)) return failOpen(opening)
-      if (legacy !== undefined && legacy !== null && legacy.pending !== null) {
-        const recovered = recoverLegacySmsDraft(held, legacy, sync(() => active === opening)) catch (failure) => failure
+      if (imported === "present" || (held.record === null && imported === undefined)) return failOpen(opening)
+      if (imported !== undefined && imported !== null && imported.pending !== null) {
+        const recovered = recoverImportedSmsDraft(held, imported, sync(() => active === opening)) catch (failure) => failure
         if (active !== opening) return { kind: "stale" }
         if ("reason" in recovered) {
           if (recovered.reason !== "conflict") return failOpen(opening)
           const other = openDraftRecord(source) catch () => undefined
           if (other === undefined || other.record === null || other.record.revision === 0) return failOpen(opening)
           held = other
-        } else if (recovered.kind === "pending") return failOpen(opening, "pending-legacy-send")
+        } else if (recovered.kind === "pending") return failOpen(opening, "pending-imported-send")
         else held = recovered.draft
       }
 
       let promoted: DraftRecord | undefined
-      if (held.record === null && legacy === null && provisional !== undefined) {
-        const earlier = openDraftRecord(provisional) catch () => undefined
-        if (earlier === undefined || earlier.record?.revision === 0) return failOpen(opening)
+      if (held.record === null && imported === null && provisional !== undefined) {
+        const provisionalDraft = openDraftRecord(provisional) catch () => undefined
+        if (provisionalDraft === undefined || provisionalDraft.record?.revision === 0) return failOpen(opening)
         if (active !== opening) return { kind: "stale" }
-        if (earlier.record !== null) {
-          const { revision, author, body, pictures } = earlier.record
+        if (provisionalDraft.record !== null) {
+          const { revision, author, body, pictures } = provisionalDraft.record
           promoted = { source, revision, author, body, pictures }
         }
       }
-      const previous = legacy?.record ?? promoted ?? plain
-      if (held.record === null && previous !== undefined) {
-        const saved = writeDraftRecord(held, previous) catch (failure) => failure
+      const initialRecord = imported?.record ?? promoted ?? plain
+      if (held.record === null && initialRecord !== undefined) {
+        const saved = writeDraftRecord(held, initialRecord) catch (failure) => failure
         if (active !== opening) return { kind: "stale" }
         if ("reason" in saved) {
           if (saved.reason !== "conflict") return failOpen(opening)
@@ -145,8 +145,8 @@ export function makeConversationDrafts(): ConversationDrafts {
         }
       }
       if (active !== opening) return { kind: "stale" }
-      if (legacy !== undefined && legacy !== null && legacy.pending === null && sameRecord(held, legacy.record)) {
-        try ignore(retireLegacySmsDraft(legacy))
+      if (imported !== undefined && imported !== null && imported.pending === null && sameRecord(held, imported.record)) {
+        try ignore(clearImportedSmsDraft(imported))
       }
       if (active !== opening) return { kind: "stale" }
 

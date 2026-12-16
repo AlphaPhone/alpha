@@ -619,18 +619,18 @@ class AssistantReplyEnvelope(private val root: JSONObject, private val status: I
         val verified: Boolean,
     )
 
-    fun receipts(onlyVerified: Boolean, trustLegacyFlag: Boolean = false): List<Receipt> = buildList {
-        fun retain(item: JSONObject, legacy: Boolean) {
+    fun receipts(onlyVerified: Boolean, trustFallbackFlag: Boolean = false): List<Receipt> = buildList {
+        fun retain(item: JSONObject, fallbackFormat: Boolean) {
             val readback = (item.opt("readbackSnapId") as? Int)?.takeIf { it in 1 until Int.MAX_VALUE }
             val verified = item.opt("verified") == true &&
-                (readback != null || trustLegacyFlag && legacy && !item.has("readbackSnapId"))
+                (readback != null || trustFallbackFlag && fallbackFormat && !item.has("readbackSnapId"))
             if (onlyVerified && !verified) return
-            val title = if (legacy) item.field("toolTitle", "actionTitle") else item.field("toolLabel", "title", "tool")
-            val summary = if (legacy) item.field("toolSummary", "actionSummary") else item.field("detail", "summary")
+            val title = if (fallbackFormat) item.field("toolTitle", "actionTitle") else item.field("toolLabel", "title", "tool")
+            val summary = if (fallbackFormat) item.field("toolSummary", "actionSummary") else item.field("detail", "summary")
             if (title == null && summary == null) return
             if (onlyVerified && (title == null || summary == null)) return
             add(Receipt(
-                if (legacy) null else item.field("id"), title.orEmpty(), summary.orEmpty(),
+                if (fallbackFormat) null else item.field("id"), title.orEmpty(), summary.orEmpty(),
                 item.field("executionTier", "tier"), readback, verified,
             ))
         }
@@ -991,7 +991,7 @@ class ResilientAlphaAgentTransport(
         val terminal = runCatching { JSONObject(response.bodyJson) }.getOrElse { JSONObject() }
         val envelope = AssistantReplyEnvelope(terminal, response.status)
         val problem = envelope.problem
-        val receipts = envelope.receipts(onlyVerified = problem != null, trustLegacyFlag = problem == null).mapIndexedNotNull { index, item ->
+        val receipts = envelope.receipts(onlyVerified = problem != null, trustFallbackFlag = problem == null).mapIndexedNotNull { index, item ->
             if (item.title.isEmpty() || item.summary.isEmpty()) return@mapIndexedNotNull null
             ToolCallReceipt(
                 id = item.id ?: "rcpt-live-$callId-$index",

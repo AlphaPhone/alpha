@@ -313,19 +313,19 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     `import { runAgentCli } from "../../packages/agent-host/dist/src/cli.js"`,
     'import { configurePlannerProfile } from "../../packages/agent-host/dist/src/conversation/planner-profile.js"',
     'import { turnElsewhere, turnReadsFirst, turnReplyChecks } from "../../packages/agent-host/dist/src/conversation/planning.js"',
-    'import { startStore as openEarlierPGlite } from "../../packages/agent-host/dist/src/storage/migrate.js"',
+    'import { startStore as openStoredPGlite } from "../../packages/agent-host/dist/src/storage/migrate.js"',
     'import { Effect } from "effect"',
     ...(includesSpeech ? [
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", localInferenceEngineFor, makeNativeNotesCleanup, workflowNoticeIdentityRoute, notesTranscriptionRoutes, withBackNavigationView, withCalendarReviews, withDriveReviews, withInboxReads, withNotesAskFirst, withSlackActions, withTelegramSavedMessages, withWorkflowScheduleCompat" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", localInferenceEngineFor, makeNativeNotesCleanup, workflowNoticeIdentityRoute, notesTranscriptionRoutes, withBackNavigationView, withCalendarReviews, withDriveReviews, withInboxReads, withNotesAskFirst, withSlackActions, withTelegramSavedMessages, withWorkflowSchedulePolyfill" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...disableUndiciHttp2,
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
-    'const earlierVectorPath = join(dirname(fileURLToPath(import.meta.url)), "vector.tar.gz")',
-    'const earlierVectorExtension = { name: "pgvector", setup: async (_pg, emscriptenOpts) => ({ emscriptenOpts, bundlePath: pathToFileURL(earlierVectorPath) }) }',
-    'const openEarlierStore = (image) => openEarlierPGlite({ loadDataDir: image, ...(existsSync(earlierVectorPath) ? { extensions: { vector: earlierVectorExtension } } : {}) })',
+    'const storedVectorPath = join(dirname(fileURLToPath(import.meta.url)), "vector.tar.gz")',
+    'const storedVectorExtension = { name: "pgvector", setup: async (_pg, emscriptenOpts) => ({ emscriptenOpts, bundlePath: pathToFileURL(storedVectorPath) }) }',
+    'const openStoredStore = (image) => openStoredPGlite({ loadDataDir: image, ...(existsSync(storedVectorPath) ? { extensions: { vector: storedVectorExtension } } : {}) })',
     "",
     'const residentAccount = ({ launch }) => launch.account ?? (launch.model.backend === "none" || launch.model.backend === "own-key" ? { userId: "local", organizationId: "device" } : undefined)',
     ...(includesSpeech ? [
@@ -363,7 +363,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       const plugin = name === webSearchPluginName
         ? `{ ...plugin${index}.webSearchEdgePlugin, name: ${JSON.stringify(webSearchPluginName)} }`
         : `plugin${index}.default ?? plugin${index}.plugin`
-      const wrapped = name === workflowPluginName ? `withWorkflowScheduleCompat(startedLater(${plugin}))`
+      const wrapped = name === workflowPluginName ? `withWorkflowSchedulePolyfill(startedLater(${plugin}))`
         : name === calendarPluginName ? `withCalendarReviews(${plugin})`
         : name === drivePluginName ? `withDriveReviews(${plugin})`
         : name === inboxPluginName ? `withInboxReads(${plugin})`
@@ -407,7 +407,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       }
       if (name === product.name) {
         const privateRoutes = includesSpeech ? "nativeSpeechScope(context), nativeRuntimeScope(context), ...browserNoteRoutes(context)" : "nativeRuntimeScope(context)"
-        factory = `(context) => Effect.map(host${index}({ openLegacyStore: openEarlierStore, configurePlannerProfile })(context), (module) => ({
+        factory = `(context) => Effect.map(host${index}({ openStoredStore, configurePlannerProfile })(context), (module) => ({
           ...module, plugin: { ...module.plugin, routes: [...(module.plugin.routes ?? []), ${privateRoutes}, workflowNoticeIdentityRoute(context), notesCleanup.route(context), notesCleanup.browserRoute(context, ${JSON.stringify(browserNotesCleanup)}, ${nativeNotesCleanupLimit})] }
         }))`
       }

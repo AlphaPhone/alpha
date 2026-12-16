@@ -13,11 +13,11 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
-/** Verifies the monolith ElizaReminders plugin name, configuration, and broadcast receiver wiring. */
+/** Verifies the launcher ElizaReminders plugin name, configuration, and broadcast receiver wiring. */
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 35)
 public final class AlphaRemindersPluginTest {
- @Test public void monolithRemindersPluginExposesElizaRemindersBridge() {
+ @Test public void launcherRemindersPluginExposesElizaRemindersBridge() {
   CapacitorPlugin annotation = AlphaRemindersPlugin.class.getAnnotation(CapacitorPlugin.class);
   assertNotNull(annotation);
   assertEquals("ElizaReminders", annotation.name());

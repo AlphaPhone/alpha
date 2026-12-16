@@ -148,11 +148,11 @@ pure def begin(s: Access, phone: bool, pregrants: bool, now: int): Moved =
   { state: ready, out: List(AccessStarted) }
 ```
 
-### A walkthrough an earlier version of Alpha finished counts the accesses it covered as passed, as continued
+### A completed stored walkthrough counts the accesses it covered as passed, as continued
 
-It is carried over when Alpha first starts after the update, before the
-owner is set up. Only the accesses it never covered are shown, and the
-progress is saved in this version's form.
+It is carried over at first start before the owner is set up. Only the
+accesses it never covered are shown, and the progress is saved in Alpha's
+store.
 
 ```quint
 pure def carry(choices: int -> Choice, upTo: int, key: S::Key, choice: Choice): int -> Choice =
@@ -281,7 +281,7 @@ pure def alwaysWhatIsSavedWasChosen(s: Access): bool =
 ### The walkthrough never goes back but to its saved progress at a restart, passes at most the step it showed, and keeps the choices made
 
 A restart goes back only to accesses whose choice had not been saved.
-Carrying over an earlier version's walkthrough passes the accesses it
+Carrying over a stored walkthrough passes the accesses it
 covered at once.
 
 ```quint
@@ -293,7 +293,7 @@ pure def stepTheWalkthroughNeverGoesBack(before: Access, via: str, after: Access
         (via == "carriedOver" or (key == nextKey(before) and unpassed(before, key)))))
 ```
 
-### Only the owner, an access Android already allows, or an earlier version's walkthrough moves the walkthrough; Android's answers never do
+### Only the owner, an access Android already allows, or a stored walkthrough moves the walkthrough; Android's answers never do
 
 A reading at start or on coming back, an answer to the owner's own tap and
 a late answer to an earlier one only say what Android allows; they never
@@ -372,10 +372,10 @@ pure def sometimesAStepWhoseSaveFailedIsNotKept(s: Access): bool =
   s.notice == NotSaved and S::everyKey.exists(key => passed(s, key) and not(s.kept.keys().contains(S::position(key))))
 ```
 
-### An earlier version's walkthrough can be carried over
+### A stored walkthrough can be carried over
 
 ```quint
-pure def sometimesAnEarlierWalkthroughIsCarriedOver(s: Access): bool =
+pure def sometimesAStoredWalkthroughIsCarriedOver(s: Access): bool =
   not(setUp(s)) and passed(s, S::Location) and not(passed(s, S::Calendar)) and offered(s, S::Calendar)
 ```
 

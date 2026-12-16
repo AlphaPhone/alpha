@@ -1,7 +1,6 @@
 /**
  * What Alpha's call screen and call notices say and offer for a call, separate from how
- * {@link AlphaCallActivity} draws it (forked from the shared TelecomCallPresentation,
- * plugin-native-phone at elizaOS pin 1803ea88). Everything here is a pure function of Telecom state,
+ * {@link AlphaCallActivity} draws it. Everything here is a pure function of Telecom state,
  * so it runs on the JVM.
  */
 package ai.alphacompute.alphaphone;

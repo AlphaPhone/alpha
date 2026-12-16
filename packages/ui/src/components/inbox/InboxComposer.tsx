@@ -103,7 +103,7 @@ export function InboxComposer({
   const unsure = describeCopy && notice === "gmailCopyUnknown";
   return (
     <div className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-base text-foreground motion-safe:animate-rise">
-      <InboxHeader leading={<button type="button" aria-label="Back from draft" data-alpha-thin-control={thin?.backLayer} disabled={!onSetAside} onClick={onSetAside} className={inboxHeaderButton}><ChevronLeft aria-hidden className="size-5.5!" /></button>}>
+      <InboxHeader leading={<button type="button" aria-label="Back from draft" data-alpha-suite-control={thin?.backLayer} disabled={!onSetAside} onClick={onSetAside} className={inboxHeaderButton}><ChevronLeft aria-hidden className="size-5.5!" /></button>}>
         <h1 className="min-w-0 flex-1 truncate text-md font-semibold">{titles[kind]}</h1>
         {menu ? (
           <Menu>
@@ -134,8 +134,8 @@ export function InboxComposer({
         ) : (
           <>
             {notice ? (
-              <div className="py-2" data-alpha-thin-layer={unsure ? "inbox-copy-unknown" : undefined}
-                data-alpha-thin-describe={unsure ? "notice" : undefined}>
+              <div className="py-2" data-alpha-suite-layer={unsure ? "inbox-copy-unknown" : undefined}
+                data-alpha-suite-describe={unsure ? "notice" : undefined}>
                 <InboxNotice kind={notice} onAction={onNoticeAction} />
               </div>
             ) : null}
@@ -175,7 +175,7 @@ export function InboxComposer({
             <InboxDraftStatus keeping={keeping} gmail={gmail} sent={sent} onRetry={onKeepAgain} describeCopy={!!describeCopy && !unsure} />
             <input
               aria-label="Subject"
-              data-alpha-thin-control={thin ? "" : undefined}
+              data-alpha-suite-control={thin ? "" : undefined}
               placeholder="Subject"
               value={subject}
               onChange={(event) => onSubjectChange(event.target.value)}
@@ -195,7 +195,7 @@ export function InboxComposer({
             <div className="flex min-h-41 flex-1 flex-col">
               <textarea
                 aria-label="Message"
-                data-alpha-thin-control={thin ? "" : undefined}
+                data-alpha-suite-control={thin ? "" : undefined}
                 placeholder="Message"
                 value={text}
                 onChange={(event) => onTextChange(event.target.value)}

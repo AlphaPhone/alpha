@@ -12,7 +12,7 @@ import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
 import { alarmLabelUnits, defaultSnooze, savedAlarmReady } from "../../gen/app__clock__alarms.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import { bindScreenControlVisit, bindScreenFill, claimScreenPress, layerVisit, screenControlVisit, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination, suiteScreenReview } from "../assistant/suite-web-screen.ts";
 import type { Said } from "../notices/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -189,7 +189,7 @@ function bindAlarmTimeStep(
   requireVisible: boolean,
 ) {
   if (button === null || timeVisit === undefined || timeLayer === undefined) return undefined;
-  return thinScreenDestination(button, () => {
+  return suiteScreenDestination(button, () => {
     const sheet = liveSheet(button);
     const clock = button.closest("[data-alpha-clock-draft-time]");
     if (!sheet || !clock || (requireVisible && !screenFullyVisible(button)) || clock.getAttribute("data-alpha-draft-revision") !== timeVisit) return undefined;
@@ -227,8 +227,8 @@ function createSavedAlarmBindings(input: {
   const { runtime, mountedForm, savingAlarm, returnTabs, existing, existingMeta, savedEditor, savedVisit, standalone, offersDiscard, offersSave, offerSavedCancel, offerSavedVibrate, vibrate, draft, onClose } = input;
   const liveSavedSheet = (element: HTMLButtonElement) => {
     if (existing === undefined || savedVisit === undefined) return undefined;
-    const sheet = element.closest("[data-alpha-thin-layer='clock-alarm-edit']");
-    if (!sheet?.isConnected || sheet.getAttribute("data-alpha-thin-ready") !== savedVisit) return undefined;
+    const sheet = element.closest("[data-alpha-suite-layer='clock-alarm-edit']");
+    if (!sheet?.isConnected || sheet.getAttribute("data-alpha-suite-ready") !== savedVisit) return undefined;
     const [clock, stored] = runtime.runSync(Effect.all([
       Effect.flatMap(ClockViewMachine, (machine) => machine.get()), Effect.flatMap(AlarmsMachine, (machine) => machine.get()),
     ]));
@@ -238,7 +238,7 @@ function createSavedAlarmBindings(input: {
   };
   const bindSavedCancel = (element: HTMLButtonElement | null) => {
     if (!element || !returnTabs || !offerSavedCancel) return undefined;
-    return thinScreenDestination(element, () => {
+    return suiteScreenDestination(element, () => {
       const sheet = liveSavedSheet(element);
       const tabs = returnTabs.current;
       if (!sheet || !tabs) return undefined;
@@ -255,7 +255,7 @@ function createSavedAlarmBindings(input: {
     if (!button || !offersDiscard) return;
     const release = bindScreenControlVisit(button, draft);
     if (!standalone) return release;
-    const cancelReview = thinScreenReview(button, draft, () => {
+    const cancelReview = suiteScreenReview(button, draft, () => {
       const mounted = captureDiscard(button);
       return Promise.resolve(mounted === undefined ? undefined : {
         title: "Discard alarm changes?", detail: "Close this editor and discard its unsaved changes. The saved alarm stays unchanged.",
@@ -270,7 +270,7 @@ function createSavedAlarmBindings(input: {
     if (!button || !offersSave) return;
     const release = bindScreenControlVisit(button, draft);
     if (!standalone) return release;
-    const saveReview = thinScreenReview(button, draft, () => {
+    const saveReview = suiteScreenReview(button, draft, () => {
       const perform = captureSave(button);
       return Promise.resolve(perform === undefined ? undefined
         : { title: "Save alarm changes?", detail: "Save this alarm's edited time. It will stay off.", perform });
@@ -279,7 +279,7 @@ function createSavedAlarmBindings(input: {
   };
   const bindSavedVibrate = (element: HTMLButtonElement | null) => {
     if (!element || !offerSavedVibrate) return undefined;
-    return thinScreenDestination(element, () => {
+    return suiteScreenDestination(element, () => {
       const sheet = liveSavedSheet(element);
       if (!sheet || element.getAttribute("aria-checked") !== String(vibrate)) return undefined;
       return (anchor) => anchor === sheet && liveSavedSheet(element) === sheet
@@ -301,12 +301,12 @@ function AlarmTimePicker({ time, hour24, timeLayer, liveSavedSheet, onStep }: {
   const offerSavedTime = timeLayer === "clock-alarm-edit";
   const timeVisit = timeLayer === undefined ? undefined : JSON.stringify([hour, minute, hour24]);
   const timeButton = (step: TimeStep) => ({
-    "data-alpha-thin-control": timeLayer,
-    "data-alpha-thin-row": offerSavedTime ? "" : undefined,
+    "data-alpha-suite-control": timeLayer,
+    "data-alpha-suite-row": offerSavedTime ? "" : undefined,
     onClick: () => onStep(step),
     ref: (button: HTMLButtonElement | null) => bindAlarmTimeStep(
       button, timeLayer, timeVisit, time, hour24, step,
-      (el) => offerSavedTime ? liveSavedSheet(el) : el.closest(`[data-alpha-thin-layer='${timeLayer}']`),
+      (el) => offerSavedTime ? liveSavedSheet(el) : el.closest(`[data-alpha-suite-layer='${timeLayer}']`),
       offerSavedTime,
     ),
   });
@@ -477,14 +477,14 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
         data-screen-observe-only={existing !== undefined && !settingsLoaded ? "" : undefined}
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
-        data-alpha-thin-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
-        data-alpha-thin-ready={savedVisit}
+        data-alpha-suite-layer={savedVisit === undefined ? thinDraft : "clock-alarm-edit"}
+        data-alpha-suite-ready={savedVisit}
         withAskAlpha
         actions={
           <>
             <Button variant="ghost" ref={offersDiscard ? bindDiscard : offerSavedCancel ? bindSavedCancel : undefined}
-              data-alpha-thin-control={thinDraft !== undefined || offerSavedCancel ? "clock-alarms" : offersDiscard && standalone ? "" : undefined}
-              data-alpha-thin-row={offersDiscard && standalone ? "" : undefined}
+              data-alpha-suite-control={thinDraft !== undefined || offerSavedCancel ? "clock-alarms" : offersDiscard && standalone ? "" : undefined}
+              data-alpha-suite-row={offersDiscard && standalone ? "" : undefined}
               data-alpha-alarm-discard={offersDiscard ? "" : undefined} data-consequence={offersDiscard ? "destructive" : undefined}
               data-screen-press-receipt={offersDiscard ? "" : undefined} disabled={!canClose || saving} onClick={(event) => {
                 const button = event.currentTarget;
@@ -508,8 +508,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
             <Button ref={offersSave ? bindSave : undefined} data-consequence="outward"
               data-alpha-alarm-save={offersSave ? "" : undefined} data-screen-press-receipt={offersSave ? "" : undefined}
               data-screen-observe-only={existing !== undefined && !offersSave ? "" : undefined}
-              data-alpha-thin-control={thinDraft !== undefined || (offersSave && standalone) ? "" : undefined}
-              data-alpha-thin-row={offersSave && standalone ? "" : undefined} disabled={!canSave || saving} onClick={(event) => {
+              data-alpha-suite-control={thinDraft !== undefined || (offersSave && standalone) ? "" : undefined}
+              data-alpha-suite-row={offersSave && standalone ? "" : undefined} disabled={!canSave || saving} onClick={(event) => {
                 const button = event.currentTarget;
                 if (claimScreenPress(button, async () => {
                   const perform = captureSave(button);
@@ -535,7 +535,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
                   key={DAY_FULL_NAMES[idx]}
                   pressed={hasDayBit(daysMask, idx)}
                   aria-label={DAY_FULL_NAMES[idx]}
-                  data-alpha-thin-control={repeatControl}
+                  data-alpha-suite-control={repeatControl}
                   onPressedChange={() => setDaysMask((prev) => toggleDayBit(prev, idx))}
                 >
                   {initial}
@@ -544,7 +544,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
             </div>
             <div className="flex flex-wrap gap-1.5">
               {repeatPresets.map(({ label, mask }) => <Chip key={mask} className={presetChip} pressed={daysMask === mask}
-                aria-disabled={daysMask === mask} data-alpha-thin-control={repeatControl}
+                aria-disabled={daysMask === mask} data-alpha-suite-control={repeatControl}
                 onPressedChange={() => setDaysMask(mask)}>{label}</Chip>)}
             </div>
           </div>
@@ -553,8 +553,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
             id="alarm-label-input"
             aria-label="Alarm label"
             ref={bindSavedLabel}
-            data-alpha-thin-control={thinDraft !== undefined || savedVisit !== undefined ? "" : undefined}
-            data-alpha-thin-row={savedVisit === undefined ? undefined : ""}
+            data-alpha-suite-control={thinDraft !== undefined || savedVisit !== undefined ? "" : undefined}
+            data-alpha-suite-row={savedVisit === undefined ? undefined : ""}
             data-screen-value-withheld={existing === undefined ? undefined : ""}
             data-consequence={existing === undefined ? undefined : "destructive"}
             placeholder="Label"
@@ -591,7 +591,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose, ret
             <div className="flex items-center justify-between pt-0.5">
               <Label htmlFor="alarm-vibrate-switch">Vibrate</Label>
               <Switch id="alarm-vibrate-switch" aria-label="Vibrate" ref={offerSavedVibrate ? bindSavedVibrate : undefined}
-                data-alpha-thin-control={offerSavedVibrate ? "clock-alarm-edit" : inNewAlarm ? "" : undefined}
+                data-alpha-suite-control={offerSavedVibrate ? "clock-alarm-edit" : inNewAlarm ? "" : undefined}
                 checked={vibrate} onCheckedChange={setVibrate} />
             </div>
           </div>

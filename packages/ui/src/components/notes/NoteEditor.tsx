@@ -29,7 +29,7 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   /** Turns a text note into a checklist, or back. */
   onFormat?: () => void;
   formatButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
-    "data-alpha-thin-control"?: string;
+    "data-alpha-suite-control"?: string;
     "data-screen-observe-only"?: string;
     "data-consequence"?: "outward";
   };
@@ -40,7 +40,7 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   backRef?: ComponentProps<"button">["ref"];
   /** Ends writing and leaves the note for the list. */
   onDone?: () => void;
-  doneButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-thin-control"?: string };
+  doneButtonProps?: Pick<ComponentProps<"button">, "ref"> & { "data-alpha-suite-control"?: string };
 };
 
 export type NoteChecklistProps = {
@@ -62,7 +62,7 @@ export type NoteChecklistProps = {
   /** Adds what is typed as the next item. */
   onAddItem?: () => void;
   addButtonProps?: Pick<ComponentProps<"button">, "ref"> & {
-    "data-alpha-thin-control"?: string;
+    "data-alpha-suite-control"?: string;
     "data-screen-observe-only"?: string;
     "data-consequence"?: "outward";
   };
@@ -98,12 +98,12 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
       <button ref={itemToggle ? (button) => itemToggle.ref(button, index, at) : undefined} type="button"
         role="checkbox" aria-checked={done} aria-label={`${action} ${text}`} data-screen-withheld={itemToggle ? undefined : ""}
         data-screen-label={itemToggle ? `${action} item ${index + 1}` : undefined}
-        data-alpha-thin-control={itemToggle?.layer} data-consequence={itemToggle ? "destructive" : undefined}
+        data-alpha-suite-control={itemToggle?.layer} data-consequence={itemToggle ? "destructive" : undefined}
         disabled={locked} onClick={() => onItem?.(index, { ...at, done: !done })} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full")}>
         <span className={box(done)}><Check aria-hidden className="size-3.75" /></span>
       </button>
       <input ref={itemFieldRef ? (field) => itemFieldRef(field, index, at) : undefined} aria-label="Item"
-        data-alpha-thin-control={itemFieldRef ? "" : undefined} data-screen-value-withheld=""
+        data-alpha-suite-control={itemFieldRef ? "" : undefined} data-screen-value-withheld=""
         value={text} readOnly={locked} onChange={(event) => onItem?.(index, { ...at, text: event.currentTarget.value })} className={cn(launcherRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground", done && "text-muted-foreground line-through")} />
       <button type="button" aria-label={`Remove ${text}`} data-screen-withheld="" disabled={locked} onClick={() => onRemoveItem?.(index)} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full text-muted-foreground")}>
         <X aria-hidden className="size-4.5" />
@@ -150,7 +150,7 @@ export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat
   return (
     <section aria-labelledby={titleId} aria-label="New note" className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
       <div className="flex h-13 shrink-0 items-center gap-0.5 px-2">
-        <button ref={backRef} type="button" aria-label="Back to notes" data-alpha-thin-control={backLayer} disabled={onBack === undefined} onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
+        <button ref={backRef} type="button" aria-label="Back to notes" data-alpha-suite-control={backLayer} disabled={onBack === undefined} onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
         <div className="grow" />
         {onFormat && (
           <button {...formatButtonProps} type="button" aria-label={kind === "list" ? "Turn into text" : "Turn into checklist"} onClick={onFormat} className={cn(iconButton, kind === "list" && "text-primary")}>

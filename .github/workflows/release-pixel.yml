@@ -1,5 +1,5 @@
 name: release-pixel
-run-name: Pixel 10a ${{ (inputs.legacy_ota == 'original-v1508-v1532' || inputs.legacy_ota == 'field') && format('retained {0} OTA', inputs.legacy_ota) || format('{0} for launcher publication {1}.{2}', inputs.purpose, inputs.publish_run, inputs.publish_attempt) }}
+run-name: Pixel 10a ${{ (inputs.ota == 'original-v1508-v1532' || inputs.ota == 'field') && format('retained {0} OTA', inputs.ota) || format('{0} for launcher publication {1}.{2}', inputs.purpose, inputs.publish_run, inputs.publish_attempt) }}
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
         type: choice
         default: release
         options: [release, qualification]
-      legacy_ota:
+      ota:
         description: Optional private preserving OTA packages for an approved hardware drill
         required: false
         type: choice
@@ -58,7 +58,7 @@ env:
 
 jobs:
   admit:
-    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.legacy_ota == '' || inputs.legacy_ota == 'none')
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.ota == '' || inputs.ota == 'none')
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -279,7 +279,7 @@ jobs:
             ((.apkCount | type) == "number") and .apkCount >= 22' "$suite_dir/build-manifest.json"
           if [[ "$PIXEL_PURPOSE" == release ]]; then
             jq -e --slurpfile live "$RUNNER_TEMP/published/live.json" '
-              .sourceSha == env.PRODUCT_SHA and .includeThinSuite == false and .apkCount == 22 and
+              .sourceSha == env.PRODUCT_SHA and .includeCapacitorSuite == false and .apkCount == 22 and
               .resolvedVersion == ($live[0].versionCode | tostring)' "$suite_dir/build-manifest.json"
           fi
           headless_apk="$suite_dir/alpha-core-headless-release.apk"
@@ -363,16 +363,16 @@ jobs:
       attempt: ${{ steps.attempt.outputs.number }}
 
   retained-pair:
-    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.legacy_ota != '' && inputs.legacy_ota != 'none'
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.ota != '' && inputs.ota != 'none'
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Admit reviewed signed archives on the private incremental lane
         env:
-          LEGACY_OTA: ${{ inputs.legacy_ota }}
+          OTA: ${{ inputs.ota }}
           RETAINED_INPUTS: ${{ inputs.purpose == 'release' && !inputs.native_ui && inputs.os_ci_run == '' && inputs.os_ci_attempt == '' && inputs.suite_run == '' && inputs.publish_run == '' && inputs.delivery_run == '' }}
         run: |
-          if [[ "$LEGACY_OTA" != original-v1508-v1532 ]]; then
+          if [[ "$OTA" != original-v1508-v1532 ]]; then
             echo "The pinned signer supports only the original-v1508-v1532 private incremental." >&2
             exit 1
           fi

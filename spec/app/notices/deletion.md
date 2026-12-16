@@ -277,8 +277,7 @@ pure val fair_undone = "weak"
 ### The owner can ask again how a sent deletion ended
 
 An unknown outcome is final: it is not read back again, and is never
-settled later by a guess. (The old app settled an unknown deletion when an
-exact proof turned up; that is dropped.)
+settled later by a guess.
 
 ```quint
 pure def canRefresh(d: Deletion, signedIn: int): bool = d.attempt.outcome == A::Sent and d.owner == signedIn

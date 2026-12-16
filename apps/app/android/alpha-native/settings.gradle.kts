@@ -52,15 +52,14 @@ include(
 include(":alpha-ipc")
 project(":alpha-ipc").projectDir = file("../alpha-ipc")
 
-// Phase 1 pure Android OS bridges & Settings APK (auto-included once Control v2 + Phase 1
-// bridges from Slices 2-3 are present beside alpha-native/, keeping Slice 1 standalone on develop).
-val hasPhase1Bridges =
+// Include Android OS bridge modules and Settings APK when their directories are present beside alpha-native/.
+val hasNativeBridges =
     file("../alpha-notifications").isDirectory &&
         file("../alpha-play-bridge").isDirectory &&
         file("../alpha-theme-bridge").isDirectory &&
         file("../alpha-control/src/main/java/ai/alphacompute/control/ReversibleProfileController.java").isFile
 
-if (hasPhase1Bridges) {
+if (hasNativeBridges) {
     include(":native-ipc")
     include(":alpha-os-settings")
 

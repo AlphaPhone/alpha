@@ -306,7 +306,7 @@ A sign-in the phone could not remove stays, and the owner is told.
 Settings verifies the reviewed credential before and after holding the
 agent. Core checks it again before requesting removal. Only an explicit
 signed-out account confirms removal. An empty answer or an acknowledgement
-alone cannot clear the session. Classic checks the organization, user and
+alone cannot clear the session. The launcher checks the organization, user and
 credential again after the hold and sends the reviewed credential id to
 Android for comparison at removal. A different credential for the same
 account needs a new confirmation too. If removal fails, release the held
@@ -447,16 +447,15 @@ pure def lawASavedSignInIsNeverAskedFor(accountOptional: bool): bool =
 
 The language model and the voice each run where they were last put: on
 this phone, on Alpha Cloud, or, for the language model, with the owner's
-own key. Continuing without an account, an earlier build, or a tool that
+own key. Continuing without an account or a tool that
 prepares the phone can leave either on the phone without the owner choosing
 it. Once the phone has said an account is signed in and its [plan](./plan.md)
 allows AI, Alpha moves each one the owner never chose from the phone to
 Alpha Cloud, wherever the sign-in was made: at startup, in Account, outside
-Alpha, or before this build was installed. A choice made in Account's AI
+Alpha, or before an update. A choice made in Account's AI
 settings, or with the assistant's voice mode command, stays where the owner
 put it, signed in or not, including a choice of On-Device made while it
-already ran on the phone and one an earlier build stored from those
-settings. A place stored by a tool that prepared the phone, or by
+already ran on the phone or restored from saved settings. A place stored by a tool that prepared the phone, or by
 continuing without an account, is never the owner's choice, even after one
 they made before. The owner's own key is never replaced. Signing
 out moves nothing.

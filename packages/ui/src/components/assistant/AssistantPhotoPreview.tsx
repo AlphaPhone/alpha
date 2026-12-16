@@ -21,7 +21,7 @@ export function AssistantPhotoPreview({ open, onOpenChange, src, name }: Assista
         aria-describedby={undefined}
         data-screen-withheld=""
         overlayClassName="bg-transparent dark:bg-transparent"
-        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- The photo is shown on black in both themes, as on develop; `dark` is the design system's theme class.
+        // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- The photo is shown on black in both themes; `dark` is the design system's theme class.
         className="dark inset-0 top-0 flex max-w-none translate-y-0 touch-none items-center justify-center gap-0 overflow-hidden rounded-none bg-background px-4 pt-[calc(var(--alpha-safe-top)+--spacing(16))] pb-4 text-foreground shadow-none motion-safe:animate-fade"
       >
         <DialogTitle className="sr-only">{name}</DialogTitle>

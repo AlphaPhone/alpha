@@ -132,7 +132,7 @@ function defaultConversations() {
         {
           id: "m-202",
           role: "assistant",
-          text: "Top 3 items from **Design_Review_Notes.md**:\n- Token parity across all 6 theme packs\n- Inline voice controls with zero status labels\n- Single-source Home card order (`TimerCard` supersedes `AlarmCard`)\n\nWhich topic should we cover first?",
+          text: "Top 3 items from **Design_Review_Notes.md**:\n- Consistent tokens across all 6 theme packs\n- Inline voice controls with zero status labels\n- Single-source Home card order (`TimerCard` supersedes `AlarmCard`)\n\nWhich topic should we cover first?",
           question: {
             name: "review-topic",
             options: [
@@ -576,7 +576,7 @@ function renderReplyFailureAndDraftCard(A) {
 }
 
 /**
- * Voice TalkControls (100% parity with apps/app/src/voice/TalkControls.tsx):
+ * Voice TalkControls (Matches apps/app/src/voice/TalkControls.tsx):
  * - ZERO visible status words (screen-reader only!)
  * - 18px spinner while phase === "starting", otherwise VoiceWaveform bars
  * - Speaker mute/unmute, Mic mute/unmute, outline Stop (pure cancel), primary Send (arrowUp while Starting/Listening/Transcribing)
@@ -783,7 +783,7 @@ function renderTalkControls(S, compact = false) {
   </div>`;
 }
 
-/** Inline DictationControls (100% parity with apps/app/src/voice/DictationControls.tsx) */
+/** Inline DictationControls (Matches apps/app/src/voice/DictationControls.tsx) */
 function renderDictationControls(S) {
   const D = S.dictation;
   if (D.stage === "review") {

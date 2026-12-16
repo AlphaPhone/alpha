@@ -10,7 +10,7 @@ export type AssistantChatHeaderProps = Omit<ComponentProps<"header">, "title" | 
   title: string;
   /**
    * What the agent is told of the screen showing; shown only for a private screen. A selection, such as an open note, adds
-   * no label: v119 named only the person and app of a communications sheet beside Alpha's mark (45f6bed30 model.js:6461).
+   * no label: only the person and app of a communications sheet are named beside Alpha's mark.
    */
   context?: AssistantContextChipProps;
   /** What the conversation is beside, under Alpha's mark, such as the person and app a communications sheet is over. */
@@ -18,8 +18,8 @@ export type AssistantChatHeaderProps = Omit<ComponentProps<"header">, "title" | 
   /** The handle that resizes the sheet, in the middle: an `AssistantGrabber`. */
   grabber?: ReactNode;
   /**
-   * Goes Home: Alpha's mark at the start, with no back arrow, as v119 drew it (45f6bed30 template.html:4459-4463), in a
-   * tap box 46 points wide, v119's mark and the gap before its name.
+   * Goes Home: Alpha's mark at the start, with no back arrow, in a 46-point tap box covering the mark and the gap
+   * before its name.
    */
   onHome?: () => void;
   /** Lowers Ask Alpha or returns from the phone's assistant entry. */

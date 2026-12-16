@@ -103,12 +103,12 @@ describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", 
     expect(JSON.parse(value)).toEqual({ mode: "app", view: "Clock" });
   });
   // spec/app/shell/index.md, "Story: Move between Home and the apps"
-  it('resolves monolith, overlay, and app surfaces with scoped locks and lean mount filtering (spec/app/shell/index.md, "Story: Move between Home and the apps")', () => {
-    const monolith = parseSurface({});
-    expect(monolith).toEqual({ mode: "monolith" });
-    expect(lockNameFor(monolith)).toBe("alpha.page");
-    expect(needsLocalOcr(monolith)).toBe(true);
-    expect(mountsFor(monolith, mounts)).toBe(mounts);
+  it('resolves integrated, overlay, and app surfaces with scoped locks and lean mount filtering (spec/app/shell/index.md, "Story: Move between Home and the apps")', () => {
+    const integrated = parseSurface({});
+    expect(integrated).toEqual({ mode: "integrated" });
+    expect(lockNameFor(integrated)).toBe("alpha.page");
+    expect(needsLocalOcr(integrated)).toBe(true);
+    expect(mountsFor(integrated, mounts)).toBe(mounts);
 
     const overlay = parseSurface({ envSurface: "overlay" });
     expect(overlay).toEqual({ mode: "overlay" });
@@ -149,7 +149,7 @@ describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", 
 
     expect(parseSurface({ search: "?surface=overlay" })).toEqual({ mode: "overlay" });
     expect(parseSurface({ envSurface: "overlay", search: "?surface=app&view=Notes" })).toEqual({ mode: "overlay" });
-    expect(parseSurface({ search: "?surface=app&view=NotARealView" })).toEqual({ mode: "monolith" });
+    expect(parseSurface({ search: "?surface=app&view=NotARealView" })).toEqual({ mode: "integrated" });
     expect(parseView("  calendar ")).toBe("Calendar");
     expect(parseView("unknown")).toBeUndefined();
 
@@ -302,11 +302,11 @@ describe("Shared preference store split routing", () => {
   });
 
   it('skips Core-owned shared preference boot writes and hides dead root back controls in standalone app surfaces (spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/shell/index.md, "Story: Move between Home and the apps")', async () => {
-    expect(isStandaloneAppSurface({ mode: "monolith" })).toBe(false);
+    expect(isStandaloneAppSurface({ mode: "integrated" })).toBe(false);
     expect(isStandaloneAppSurface({ mode: "launcher" })).toBe(false);
     expect(isStandaloneAppSurface({ mode: "overlay" })).toBe(false);
     expect(isStandaloneAppSurface({ mode: "app", view: "Calendar" })).toBe(true);
-    expect(canWriteSharedAccountPreferences({ mode: "monolith" })).toBe(true);
+    expect(canWriteSharedAccountPreferences({ mode: "integrated" })).toBe(true);
     expect(canWriteSharedAccountPreferences({ mode: "launcher" })).toBe(true);
     expect(canWriteSharedAccountPreferences({ mode: "overlay" })).toBe(true);
     expect(canWriteSharedAccountPreferences({ mode: "app", view: "Settings" })).toBe(true);
@@ -423,18 +423,18 @@ describe("Shared preference store split routing", () => {
         }
       }
 
-      vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+      vi.stubEnv("VITE_ALPHA_SURFACE", "integrated");
       vi.stubEnv("VITE_ALPHA_VIEW", "");
-      const monolithWorld = { ...scene(), phone: true };
-      const monolith = await openOver(fakeWorld(monolithWorld), mounts, { surface: { mode: "monolith" }, world: monolithWorld });
+      const integratedWorld = { ...scene(), phone: true };
+      const integrated = await openOver(fakeWorld(integratedWorld), mounts, { surface: { mode: "integrated" }, world: integratedWorld });
       try {
-        await drawn(() => monolith.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" }))));
+        await drawn(() => integrated.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" }))));
         await expect.poll(async () => {
           await drawn(() => undefined);
           return button(/^Back/);
         }, { timeout: 20_000 }).toBeDefined();
       } finally {
-        await monolith.close();
+        await integrated.close();
       }
     } finally {
       vi.unstubAllEnvs();
@@ -858,8 +858,8 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
   });
 });
 
-describe("Thin-app sibling launch extras, theme pack polarity, and standalone Reminders/Files handoffs", () => {
-  it('forwards parsed extras alongside extrasJson when launching sibling thin apps (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
+describe("Suite-app sibling launch extras, theme pack polarity, and standalone Reminders/Files handoffs", () => {
+  it('forwards parsed extras alongside extrasJson when launching sibling suite apps (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
     const calls: Array<Record<string, unknown>> = [];
     const unplug = plugIn({
       AlphaDevice: () => ({

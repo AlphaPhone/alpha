@@ -85,7 +85,7 @@ public final class AlphaLocalLlmTest {
         assertEquals(4, json.getJSONArray("models").length());
     }
 
-    @Test public void bothFamiliesStopBeforeLegacyBoundariesAndSuppressIncompletePrivateChannels() {
+    @Test public void bothFamiliesStopBeforeSharedBoundariesAndSuppressIncompletePrivateChannels() {
         for (String family : List.of("gemma4", "qwen35")) {
             for (String stop : List.of("<turn|>", "<end_of_turn>", "<eos>", "<|im_end|>", "<|endoftext|>")) {
                 var reply = AlphaLocalChatTemplate.parseOutput(family,
@@ -1197,8 +1197,8 @@ public final class AlphaLocalLlmTest {
         assertEquals("Turn 4 ok", switched.text());
         assertEquals("Turn 4 ok", streamed.toString());
         streamed.setLength(0);
-        var legacy = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
-        assertEquals("Turn 5 ok", legacy.text());
+        var reused = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, streamed::append);
+        assertEquals("Turn 5 ok", reused.text());
         assertEquals("Turn 5 ok", streamed.toString());
         assertEquals(2, openContexts.get());
         assertEquals(3, openStreams.get());

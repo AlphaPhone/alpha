@@ -149,8 +149,8 @@ data class TimerRecord(
 
     internal fun at(now: Long): TimerRecord {
         if (status == TimerStatus.RINGING && endEpochMs <= 0L) {
-            val legacyEnd = createdAtMs + durationMs
-            val occurrence = if (createdAtMs > 0L && legacyEnd in 1L..now) legacyEnd else now
+            val computedEnd = createdAtMs + durationMs
+            val occurrence = if (createdAtMs > 0L && computedEnd in 1L..now) computedEnd else now
             return copy(remainingMs = 0L, endEpochMs = occurrence)
         }
         if (status != TimerStatus.RUNNING || endEpochMs <= 0L) return this

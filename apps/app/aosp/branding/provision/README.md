@@ -34,19 +34,19 @@ again after an ordinary reboot. The owner can keep a different app in either rol
 An existing primary-user setup uses the Permission Controller's serialized default-role
 pass in the Android system process for the package identity transition. Its pending and
 completion markers use Permission's device-protected APEX data directory. The image must
-advertise the canonical features, preinstall the enabled release app and pass Android's normal
-role qualification. Only a role held solely by the former Alpha package is moved. Each role
+advertise the required features, preinstall the enabled release app and pass Android's normal
+role qualification. Only a role held solely by the prior Alpha package is moved. Each role
 records a durable pending
 intent before the grant and a completion marker after readback. A failed grant attempts to restore
-the old holder when Android left the role empty. A later explicit role request retires
+the previous holder when Android left the role empty. A later explicit role request retires
 that role's migration before it changes the holder, including a request made while the
 migration is ineligible (setup open, app disabled or suspended), so the choice still holds
 when eligibility returns. Custom choices, managed users and
 secondary users retain their assignments. No credential or application data is copied.
 
-Note: earlier provisioning test and staging scripts (`scripts/fetch-alpha-os-preset-inputs.py`,
+Note: archived provisioning test and staging scripts (`scripts/fetch-alpha-os-preset-inputs.py`,
 `scripts/stage-alpha-os-branding.py`, `test/aosp-role-upgrade.test.py`, `test/aosp-fresh-presets.test.py`)
-now live under `legacy/` until branding/provisioning staging is wired into `apps/app/scripts/aosp.ts`.
+are outside the active `apps/app/scripts/aosp.ts` path.
 `source-inputs.json` pins the active `apps/app/android/app/src/main/res/drawable/app_icon.xml` and
 `packages/design-system/brand/symbol.svg`. A real signed image upgrade remains the device gate.
 

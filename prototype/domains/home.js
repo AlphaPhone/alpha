@@ -3,7 +3,7 @@ const P = window.AlphaProto;
 const { ui } = P;
 const { esc } = ui;
 
-/** Exact 11-card canonical order from spec/app/home/cards.md */
+/** 11-card order from spec/app/home/cards.md */
 const CARD_ORDER = [
   "TimerCard",
   "AgendaCard",

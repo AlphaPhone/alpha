@@ -10,7 +10,7 @@ import { Talk } from "./talk.vibe"
 
 type IntakeNeeds = Talk | Composer.Machine | Conversation | Shell | Agent | Device
 
-/** Drains one pending screenshot into the unified Photos -> Chat attachment pipeline when the composer is ready. */
+/** Drains one pending screenshot into the Photos -> Chat attachment pipeline when the composer is ready. */
 export effect function drainPendingScreenshot(
   take: () => (PendingScreenshot | null)!! = takePendingScreenshot,
 ): boolean!!IntakeNeeds {

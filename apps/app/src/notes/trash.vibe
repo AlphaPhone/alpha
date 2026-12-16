@@ -182,5 +182,5 @@ const maintenance = started(effect {
   try Effect.all([Stream.runForEach(triggers, () => runMaintain), sweepDue], { concurrency: "unbounded" })
 }, "maintain Recently deleted")
 
-/** Notes Trash with the phone's durable attempt numbers, 3-day maintenance, and the agent's canonical store. */
+/** Notes Trash with the phone's durable attempt numbers, 3-day maintenance, and the agent's store. */
 export const trashing = together(reacting(Trash, { keep: 1, open: [{ type: "restart" }, phone], carry }), maintenance)

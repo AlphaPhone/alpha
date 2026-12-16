@@ -455,7 +455,7 @@ describe("Calendar without a connected account", () => {
 
     await reconnectAndResumeDraft(world, alpha, runtime);
     const drawnOptions = () => ["Once", "No repeat", "Daily", "Weekdays", "Weekly", "Video link", "None", "10 min"].filter((name) => button(name) !== undefined);
-    // spec/app/calendar/writing.md, "The form offers with the agent's calendar only what it holds, and keeps the calendar chosen": v119 45f6bed30 prototype/agent-calendar-adapter.ts:328 kept only a No repeat chip that sets the repeat back.
+    // spec/app/calendar/writing.md, "The form offers with the agent's calendar only what it holds, and keeps the calendar chosen"
     expect([button("Eliza Calendar")?.getAttribute("aria-pressed"), drawnOptions(), button("No repeat")?.getAttribute("aria-pressed")]).toEqual(["true", ["No repeat"], "false"]);
     await press("No repeat");
     await until(alpha, runtime, Editor, (state) => state.kept);
@@ -830,7 +830,7 @@ describe("on a phone", () => {
 
     // spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"; spec/app/calendar/index.md, "An event comes back only if an exact read finds it as it was left; otherwise it closes"
     await tap("Team lunch");
-    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it": v119 45f6bed30 prototype/agent-calendar-adapter.ts:273 named the event's calendar by its source's summary.
+    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-subview=calendar-detail]")?.textContent).toContain("Family"));
     await press("Open Cafe in Maps");
     await until(alpha, runtime, View, (s) => s.detail === "InMaps");
@@ -883,7 +883,7 @@ describe("on a phone", () => {
     await until(alpha, runtime, Editor, (e) => e.shown && e.receipts.status === "Loaded");
     await fill("Title", "Office closure");
     await press("All day");
-    // spec/app/calendar/writing.md, "The form offers with the agent's calendar only what it holds, and keeps the calendar chosen": v119 45f6bed30 prototype/template.html:1423-1497 shows Video link, Repeat and Alert on every new event of this phone's calendar, and the live adapter left them off the agent's calendar, not dimmed (45f6bed30 prototype/agent-calendar-adapter.ts:312, :328).
+    // spec/app/calendar/writing.md, "The form offers with the agent's calendar only what it holds, and keeps the calendar chosen"
     const agentChosen = () => button("Eliza Calendar")?.getAttribute("aria-pressed") === "true";
     const options = ["Once", "Daily", "Weekdays", "Weekly", "Video link", "None", "At start", "10 min", "1 hour"];
     const drawnOptions = () => options.filter((name) => button(name) !== undefined);
@@ -1325,13 +1325,13 @@ describe("on a phone", () => {
     expect([(await second.runtime.runPromise(Editor.use((e) => e.get()))).latched, (await second.runtime.runPromise(Held.use((d) => d.get()))).hiding]).toEqual([[standup, optician], standup]);
   });
 
-  it(`An earlier build reads the numbers this one keeps (spec/app/calendar/deletions.md, "Deletions hold the owner they are for, the deletion under review, the one waiting with its Undo window and whether its notice shows, the one being sent, and the one sent that a read has yet to confirm")`, async () => {
+  it(`The stored calendar number map round-trips cleanly (spec/app/calendar/deletions.md, "Deletions hold the owner they are for, the deletion under review, the one waiting with its Undo window and whether its notice shows, the one being sent, and the one sent that a read has yet to confirm")`, async () => {
     const world = morning(true);
     world.calendar.granted = true;
     const { alpha } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 1 && s.google.status === "Loaded");
     await later(alpha, 100);
-    const earlier = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ last: Schema.Number, numbers: Schema.Array(Schema.Tuple([Schema.String, Schema.Number])) })));
-    const read = await Effect.runPromise(Effect.match(earlier(localStorage.getItem("alpha.calendar.numbers") ?? ""), { onFailure: () => undefined, onSuccess: (kept) => kept.numbers.map(([name]) => name) }));
+    const stored = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ last: Schema.Number, numbers: Schema.Array(Schema.Tuple([Schema.String, Schema.Number])) })));
+    const read = await Effect.runPromise(Effect.match(stored(localStorage.getItem("alpha.calendar.numbers") ?? ""), { onFailure: () => undefined, onSuccess: (kept) => kept.numbers.map(([name]) => name) }));
     expect(read ?? []).toContain("Phone:p1");
   });
 
@@ -1436,15 +1436,15 @@ describe("on a phone", () => {
   });
 
   // spec/app/calendar/link.md, "Each control review is checked against the revision this setup wrote, and its destination against the owner's writable calendars"
-  it("requires the matching writable grant and an unambiguous account for a legacy calendar", () => {
+  it("requires the matching writable grant and an unambiguous account for an unattributed calendar", () => {
     const email = "owner@alpha.test";
     const active = { grantId: "active", email, read: true, write: true };
     const retired = { ...active, grantId: "retired", write: false };
-    const legacy = { connectorAccountId: "resident", providerCalendarId: "primary", accountEmail: " OWNER@alpha.test ", primary: true };
-    expect(writableDestination(legacy, [active])).toBe(true);
-    expect(writableDestination(legacy, [retired, active])).toBe(false);
-    expect(writableDestination({ ...legacy, grantId: "retired" }, [retired, active])).toBe(false);
-    const chosen = { ...legacy, grantId: "active", side: "owner", accessRole: "writer" };
+    const unattributed = { connectorAccountId: "resident", providerCalendarId: "primary", accountEmail: " OWNER@alpha.test ", primary: true };
+    expect(writableDestination(unattributed, [active])).toBe(true);
+    expect(writableDestination(unattributed, [retired, active])).toBe(false);
+    expect(writableDestination({ ...unattributed, grantId: "retired" }, [retired, active])).toBe(false);
+    const chosen = { ...unattributed, grantId: "active", side: "owner", accessRole: "writer" };
     expect(writableDestination(chosen, [retired, active])).toBe(true);
     expect(writableDestination({ ...chosen, accountEmail: "other@alpha.test" }, [active])).toBe(false);
     expect(writableDestination({ ...chosen, accessRole: "reader" }, [active])).toBe(false);
@@ -1868,18 +1868,18 @@ describe("on a phone", () => {
     return { world, alpha, agent, file };
   }
 
-  it("The card names the agent's own calendar as the Sunday demo build did (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
-    // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": eliza files the agent calendar's requests for calendar "primary", which v119 45f6bed30 named "Eliza Calendar" (prototype/calendar-approval-fields.ts:48, agent-calendar-adapter.ts:166).
+  it("The card names the agent's own calendar (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
+    // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
     const { world } = await openPrimaryApproval();
     expect(["Eliza Calendar", "Your agent's calendar"].map((text) => askedCard().includes(text))).toEqual([true, false]);
-    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": v119 headed a new event's card "Add event" (prototype/calendar-approval-fields.ts:46)
+    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"
     expect(["Add event", "Create an event"].map((text) => askedCard().includes(text))).toEqual([true, false]);
     expect(button("Approve")).toBeDefined();
     expect(world.calendar.writes).toEqual([]);
   });
 
-  it("The card names the calendar its request names by the summary the agent lists for it, as the Sunday demo build did (spec/app/calendar/presentation.md, \"The agent's calendar goes by the name the agent lists for it\")", async () => {
-    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it": v119 45f6bed30 prototype/calendar-approval-fields.ts:17 and 48 printed the summary of the request's source, for "primary" and for the calendar the agent lists alike.
+  it("The card names the calendar its request names by the summary the agent lists for it (spec/app/calendar/presentation.md, \"The agent's calendar goes by the name the agent lists for it\")", async () => {
+    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
     const { world, alpha, agent, file } = await openPrimaryApproval("Family");
     expect(["Family", "Eliza Calendar", "Agent Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false, false]);
     await press("Decline");
@@ -1896,7 +1896,7 @@ describe("on a phone", () => {
     const world = { ...morning(true), signedIn: false };
     const { alpha, agent, file } = await askingCalendar(world);
     expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).not.toContain("Calendar");
-    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it": v119 45f6bed30 prototype/calendar-approval-fields.ts:17 printed the summary of the source it read for the card; demo frame v100-077 shows Eliza Calendar.
+    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
     await file("approval-home", "camera setup", 9, "primary");
     await until(alpha, agent, Changes, (a) => a.stage === "Awaiting");
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
@@ -1933,9 +1933,9 @@ describe("on a phone", () => {
   });
 
   it("A card filed from Ask Alpha on Home before the owner signed in shows whole in Calendar, and is approved only so (spec/app/calendar/agent.md, \"The agent proposes one change at a time, for the revision of the event it selected, and the card shows it\"; spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
-    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": the demo gate's D17 on develop 680960bfb, a resident calendar whose feed is unavailable, as on a fresh agent with no Google
+    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"
     const { world, alpha, agent } = await unavailableCard({ ...morning(true), signedIn: false }, "approval-home");
-    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": v119 45f6bed30 prototype/model.js:5822-5830 kept a request's card open until it was answered or replaced; Back and leaving Calendar leave it waiting
+    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"
     await openCalendar(alpha);
     await until(alpha, agent, View, (s) => s.front);
     // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app": the card's sheet stays over Calendar, so Back lowers it before it leaves Calendar.
@@ -1948,7 +1948,7 @@ describe("on a phone", () => {
     world.signedIn = true;
     await openCalendar(alpha);
     await until(alpha, agent, View, (s) => s.front && s.owner > 0);
-    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": v119 45f6bed30 prototype/calendar-approval-fields.ts:46-48 always printed the card's heading, calendar and fields, and calendar-approval-review.ts:19-24 offered Approve only on a complete card
+    // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"
     await vi.waitFor(() => expect(["Add event", "Waiting for you", "camera setup", "Eliza Calendar", "Unavailable"].map((text) => askedCard().includes(text))).toEqual([true, true, true, true, false]));
     expect([Boolean(button("Approve")), world.calendar.writes]).toEqual([true, []]);
     await press("Approve");
@@ -2492,7 +2492,7 @@ describe("on a phone", () => {
   });
 
   it("With Google connected, a card for the agent's own calendar names it by its own summary, and one for Google's calendar by Google's (spec/app/calendar/presentation.md, \"The agent's calendar goes by the name the agent lists for it\")", async () => {
-    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it": eliza lists its resident "primary" calendar first and then each Google calendar, Google's own marked primary too (plugin-calendar providers.vibe:237, plugin-calendar-client feed/broker.vibe:79); v119 45f6bed30 prototype/calendar-approval-fields.ts:12-17 named the card by the source its request matched
+    // spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it"
     const world = morning(true);
     world.calendar.listed = [
       { provider: "eliza", side: "owner", calendarId: "primary", summary: "Eliza Calendar", primary: true },
@@ -3163,7 +3163,7 @@ describe("in a browser", () => {
   });
 });
 
-describe("Calendar Wave 1 regressions", () => {
+describe("Calendar serialization, store, and agent regressions", () => {
   it('Serializes description on agent payloads and exclusive next-day endAt for all-day events (spec/app/calendar/writing.md, "An agent update to an all-day event names whole UTC dates")', () => {
     const baseDay = civilDay(new Date(2026, 10, 24, 10, 0).getTime());
     const begin = wallDateTime(baseDay, 10, 0);
@@ -3370,7 +3370,7 @@ describe("the agent on a phone", () => {
     await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined, agenda: { sourceId: "local", sourceRevision: "0".repeat(64) } }));
     await tap("Standup");
     await until(alpha, runtime, View, (s) => s.open !== 0 && s.detail === "Showing");
-    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: 0, event: { kind: "canonical-calendar-event", id: "ev-standup", revision: "1" } }));
+    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: 0, event: { kind: "calendar-event", id: "ev-standup", revision: "1" } }));
     await hardware("back");
     await until(alpha, runtime, View, (s) => s.open === 0);
     await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined, agenda: { sourceId: "local", sourceRevision: "0".repeat(64) } }));

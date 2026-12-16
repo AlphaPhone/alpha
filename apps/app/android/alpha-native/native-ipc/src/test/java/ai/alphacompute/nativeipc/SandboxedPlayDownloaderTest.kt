@@ -362,9 +362,9 @@ class SandboxedPlayDownloaderTest {
     fun android17ChecksPackageAndVariantRequirementsBeforeDownload() {
         val root = JSONObject(sampleMetadataJson(defaultPayloads()))
         val packages = root.getJSONObject("packages")
-        val legacy = JSONObject()
+        val gsfEntry = JSONObject()
             .put("staticDeps", JSONArray(listOf("app.grapheneos.gmscompat >= 1000", "android < 35")))
-        packages.put("com.google.android.gsf", legacy)
+        packages.put("com.google.android.gsf", gsfEntry)
         val gms = packages.getJSONObject(SandboxedPlayPolicy.PACKAGE_GMS)
         val device = pixelProfile.copy(sdkInt = 37, gmsCompatVersionCode = 1011L)
         fun select() = GraphenePlayRepository.parseAndSelectPlan(root.toString().toByteArray(), device)
@@ -376,7 +376,7 @@ class SandboxedPlayDownloaderTest {
         assertEquals(263234035L, select().packages.first().versionCode)
 
         for (requirement in listOf(
-            legacy.getJSONArray("staticDeps"),
+            gsfEntry.getJSONArray("staticDeps"),
             JSONArray(listOf("app.grapheneos.gmscompat >= 1012")),
             JSONArray(listOf("android >= invalid")),
             JSONArray(listOf("other.runtime >= 1")),

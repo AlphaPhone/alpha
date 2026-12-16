@@ -1541,7 +1541,7 @@ export function qaDriveSeed(now = Date.now(), email = "gmail@alpha.test", name =
             layoutId: "layout-title-body",
             title: "Google Drive Integration",
             body: "Native Drive, Docs, Sheets, and Slides.",
-            speakerNotes: "Highlight offline emulator parity.",
+            speakerNotes: "Highlight offline emulator fidelity.",
             backgroundHex: "#f8f9fa",
           },
         ],

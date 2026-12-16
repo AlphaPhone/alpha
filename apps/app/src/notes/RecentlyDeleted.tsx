@@ -9,7 +9,7 @@ import { useMachine as useTrash } from "../../gen/app__notes__trash.react.ts";
 import { Machine as RecoveryMachine } from "../../gen/app__notes__voiceDeletion.effect.vibe";
 import { useMachine as useRecovery } from "../../gen/app__notes__voiceDeletion.react.ts";
 import { layerVisit, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { suiteScreenDestination } from "../assistant/suite-web-screen.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -68,7 +68,7 @@ export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
   const showRecording = { type: "showRow", covered: reviewing || selected !== undefined } as const;
   const dismissRecording = { type: "putAside" } as const;
   const keepRecording = { type: "decide", choice: "Retire" } as const;
-  const eraseRecording = { type: "decide", choice: "FinishCanonical" } as const;
+  const eraseRecording = { type: "decide", choice: "FinishNoteDelete" } as const;
   const reviewingRecording = state.showing && !showRecording.covered && recovery.state?.review.showing === true;
   const recordingNeedsReview = recovery.can(showRecording, "Owner");
   const observed = captureNotesReturn !== undefined && ordinaryTrash(state) && !reviewingRecording && can(back);
@@ -101,7 +101,7 @@ export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
   const captureEmptyCancel = (button: HTMLButtonElement) => {
     const before = read();
     const panel = panelRef.current;
-    const dialog = button.closest(`[role="dialog"][data-alpha-thin-layer="${emptyReviewLayer}"][data-state="open"]`);
+    const dialog = button.closest(`[role="dialog"][data-alpha-suite-layer="${emptyReviewLayer}"][data-state="open"]`);
     if (!offersEmptyCancel || !panel?.isConnected || !dialog || layerVisit(dialog) === undefined || !before.showing || before.opened !== 0
       || before.question !== "AskEmpty" || before.owner !== state.owner || before.read.status !== "Loaded"
       || before.read.ticket !== state.read.ticket || before.entries !== state.entries || before.review !== state.review) return undefined;
@@ -114,7 +114,7 @@ export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
   };
   const bindCancel = (button: HTMLButtonElement | null) => {
     if (!button || !offersEmptyCancel) return;
-    return thinScreenDestination(button, () => captureEmptyCancel(button), `${state.owner}/${state.read.ticket}/${state.review.shown}`);
+    return suiteScreenDestination(button, () => captureEmptyCancel(button), `${state.owner}/${state.read.ticket}/${state.review.shown}`);
   };
   const cancelQuestion = (button: HTMLButtonElement) => {
     const returned = captureEmptyCancel(button);
@@ -129,11 +129,11 @@ export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
   return <>
     {state.showing && <section ref={panelRef} aria-label="Recently deleted" data-alpha-subview="notes-trash"
       data-alpha-trash-read={state.read.status === "Loaded" ? state.read.ticket : undefined}
-      data-alpha-thin-layer={observed ? "notes-trash" : undefined} data-alpha-thin-describe={observed ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
+      data-alpha-suite-layer={observed ? "notes-trash" : undefined} data-alpha-suite-describe={observed ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
       <AppHeader title="Recently deleted" detail
         className="shrink-0 [&>h1]:ml-1 [&>h1]:font-display [&>h1]:text-title [&>h1]:leading-serif [&>h1]:font-light [&>button[data-notes-empty][aria-label]]:h-12 [&>button[data-notes-empty][aria-label]]:w-auto"
         leading={<Button size="icon" variant="ghost" aria-label="Back to notes" disabled={!can(back)}
-          data-alpha-thin-control={observed ? "notes-list" : undefined} ref={observed ? bindBack : undefined}
+          data-alpha-suite-control={observed ? "notes-list" : undefined} ref={observed ? bindBack : undefined}
           data-screen-press-receipt={observed ? "" : undefined} onClick={(event) => leave(event.currentTarget)}><ChevronLeft /></Button>}>
         {state.entries.length > 0 && <Button data-notes-empty="" data-screen-withheld="" aria-label="Empty Recently deleted" className="px-3.5 text-base"
           variant="ghost" disabled={!can(askEmpty)} onClick={() => send(askEmpty)}>Empty</Button>}
@@ -168,12 +168,12 @@ export function RecentlyDeleted({ runtime, collection, captureNotesReturn }: {
     <Sheet open={reviewing || selected !== undefined} onOpenChange={(open) => { if (!open && can(back)) send(back); }}>
       <SheetContent title={heading} description={details} data-alpha-notes-trash-sheet="" ref={pageMark("alpha-notes-trash-sheet")}
         withAskAlpha={offersEmptyCancel} data-screen-withheld={offersEmptyCancel ? undefined : ""}
-        data-alpha-thin-layer={offersEmptyCancel ? emptyReviewLayer : undefined} data-alpha-thin-describe={offersEmptyCancel ? "" : undefined}
+        data-alpha-suite-layer={offersEmptyCancel ? emptyReviewLayer : undefined} data-alpha-suite-describe={offersEmptyCancel ? "" : undefined}
         {...(!reviewing && { "data-alpha-notes-recovery": "", "aria-labelledby": undefined, "aria-label": `Recover “${title}”?` })}
         className="bottom-27 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_8.75rem)] gap-2 bg-card px-6 pt-7.5 shadow-none pb-[calc(0.75rem+max(1.75rem,calc(max(var(--alpha-native-inset-bottom,0px),env(safe-area-inset-bottom))+0.75rem)))] before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/45 [&>div:first-child]:gap-2 [&>div:last-child]:mt-4 [&>div:last-child]:gap-2.5 [&>div:last-child>*]:h-13 [&>div:last-child>*]:text-base [&>p]:leading-plain [&>div:first-child>h2]:pt-0"
         actions={reviewing ? <>
           <Button variant="secondary" size="lg" className="text-base" disabled={!can(cancel)} ref={offersEmptyCancel ? bindCancel : undefined}
-            data-alpha-thin-control={offersEmptyCancel ? "notes-trash" : undefined} data-screen-press-receipt={offersEmptyCancel ? "" : undefined}
+            data-alpha-suite-control={offersEmptyCancel ? "notes-trash" : undefined} data-screen-press-receipt={offersEmptyCancel ? "" : undefined}
             onClick={(event) => cancelQuestion(event.currentTarget)}>Cancel</Button>
           <Button size="lg" className={cn("text-base", contrast)} data-screen-withheld="" disabled={!can(confirm)} onClick={() => send(confirm)}>
             <Trash2 className="size-4.5" /> {full ? "Delete now" : emptying ? "Delete all" : "Delete"}

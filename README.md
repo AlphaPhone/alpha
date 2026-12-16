@@ -22,9 +22,9 @@ If you already use Alpha OS, keep your installation. Launcher updates arrive sep
 - [Security policy](SECURITY.md) — how to report vulnerabilities privately
 - [Report a bug](https://github.com/AlphaPhone/alpha/issues/new?template=bug_report.yml) or [share a device report](https://github.com/AlphaPhone/alpha/issues/new?template=device_report.yml)
 
-## This branch
+## Architecture
 
-`vibestack` rebuilds Alpha on the [Vibestack](vibestack/README.md)
+Alpha is built on the [Vibestack](vibestack/README.md)
 toolchain: requirements as stories and rules with their Quint in
 [`spec/`](spec/index.md), a generated and proved core, the shell in VibeLang
 on Effect, and the interface in React on one design system.
@@ -134,9 +134,7 @@ The same test uses Alpha’s local fixture by default. With the shared provider 
 
 APK builds, emulator HOME-role tests, an AOSP image boot, real integrations
 and device or owner acceptance are separate results; record each on its own,
-and never one as proof of another. Historical references to the pre-migration
-tree point at Alpha `develop` at
-[`bd70db55b2b`](https://github.com/eliza-research/alpha/tree/bd70db55b2b3cab4c6f0ec2f4faa28edfa83979a).
+and never one as proof of another.
 
 ### Screen awareness
 
@@ -358,7 +356,7 @@ both example identifiers with the AVD name and serial for that emulator.
 
 ```sh
 pnpm cli qa native --only floats-native-apps,stowed-over-app-bar-apps,calendar-dock-and-back,hidden-on-lock-screen --serial emulator-5632
-pnpm cli alpha-next emulator-e2e --overlay-lab --target all --avd AlphaReview --serial emulator-5632
+pnpm cli suite emulator-e2e --overlay-lab --target all --avd AlphaReview --serial emulator-5632
 ```
 
 The first command checks all 20 native launchers. Camera and the full
@@ -647,8 +645,7 @@ and back to **1 of 2**. **Close find in page** closed the bar and kept the
 same public page open. The Browser APK uses the lab Eliza build from
 `68bdd807b6`. Its parent `e0819d84b9` already has the native match steps.
 The lab revision repairs the Inbox route declarations so the resident can
-start. At the former pin `32593d70b1`, Ask Alpha offered the Find field
-and Close. The current pin `5d83ada8add` provides the native match-step
+start. The current pin `5d83ada8add` provides the native match-step
 interface used for both arrows.
 [Eliza Inbox route fix](https://github.com/elizaOS/eliza/pull/41775) ·
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
@@ -673,7 +670,7 @@ The launcher and its optional per-view Android tasks share the React
 renderer. The 18 companion APKs package views from that renderer in
 separate activities, where the current view opts in its supported controls.
 To list their application IDs and build tasks, run
-`node apps/app/android/suite/build-thin.ts --all --dry-run --json`.
+`node apps/app/android/suite/build-suite.ts --all --dry-run --json`.
 Compose Notes, Phone and Messages and the native Settings hub publish their
 own offers. Nested menus, drafts and detail views use a fresh offer when
 they replace the prior view.
@@ -800,7 +797,7 @@ on Android 35. The Android lab verified each installed digest. The shared
 Launcher-control, Reminders and Calendar Chromium journeys passed all
 71 tests at the same revision.
 
-The signed monolithic Launcher from `4ba2f96f55` served as Android 35's
+The signed integrated Launcher from `4ba2f96f55` served as Android 35's
 selected Home on the isolated lab device. With Calendar access granted,
 Ask Alpha described the Calendar day and the blank editor, opened **New
 event**, filled **Title**, and pressed **Back to calendar**. A new screen
@@ -1018,20 +1015,20 @@ Clock** dismissed the Clock alarms dialog and returned to the same Add to
 Workflows screen. Core confirmed the press. Reopening Clock alarms showed
 the same unsent synthetic alarm label in the draft.
 
-In the signed monolithic Launcher from `7a54535ecf`, the Ask Alpha
+In the signed integrated Launcher from `7a54535ecf`, the Ask Alpha
 composer opened inside the actual **Describe a workflow** sheet. **Fill
 What should it do? with Alpha launcher workflow fixture** set the exact
 prompt. **Press Cancel** closed the sheet without adding a workflow
 step. Reopening it showed the original prompt. Mounted Chromium separately
 checked cancellation during generation and discarding a completed suggestion.
 
-In the signed monolithic Launcher from `dd35873b82` on Android 35,
+In the signed integrated Launcher from `dd35873b82` on Android 35,
 Ask Alpha pressed **Add to Home** from portrait Home edit mode. The
 chooser opened with its own mounted Ask Alpha composer. **Press Close
 Add to Home** from that composer dismissed the chooser and returned to
 the same edit mode with all 14 tiles in their original order.
 
-In the signed monolithic Launcher from `fddc213e23`, the owner opened a
+In the signed integrated Launcher from `fddc213e23`, the owner opened a
 Calendar event draft and denied Android’s Calendar permission. Ask Alpha
 answered **What do you see on screen?** and **What controls are visible
 right now?** from that editor, listing **Title** and **Start time** while
@@ -1712,7 +1709,7 @@ needs to describe the labels on its current screen.
 theme first and writes the page to `dist/` in `apps/site`, the page already
 drawn in its HTML and every image named by its content's hash, plus
 `og.png`, the 1200 by 630 social card, and `alpha-home.webp` and
-`alpha-mark.svg`, the URLs the earlier page published, at the root; `pnpm --filter @repo/site dev` serves it.
+`alpha-mark.svg`, at the root; `pnpm --filter @repo/site dev` serves it.
 The page keeps one phone in view while the visitor scrolls: Home, then a
 passage each for the calendar, a text Alpha asks before sending, a map, the
 inbox and a spoken note, and the phone plays the scene of the passage reached
@@ -1724,10 +1721,8 @@ resting on Home; the script (React and the demo's Effect runtime) only plays
 the scenes, and under reduced motion shows each whole. `og.png` in
 `apps/site/public` is the social card that `og:image` and `twitter:image`
 name: the page's headline beside two of its phones, drawn from the page's own
-scenes. `alpha-home.webp` in `apps/site/src`, the earlier card, is cut from
-`alpha-screens.png` in
-[Alpha `develop`'s docs assets](https://github.com/eliza-research/alpha/tree/bd70db55b2b3cab4c6f0ec2f4faa28edfa83979a/docs/assets)
-at 370 by 813 and saved as WebP.
+scenes. `alpha-home.webp` in `apps/site/src` is a 370 by 813 WebP
+home-screen image.
 
 The Alpha site workflow, `.github/workflows/site-deploy.yml`, runs on `main`
 when the site, its spec, the design system, `@repo/ui`, the toolchain or the
@@ -1848,7 +1843,7 @@ because signed apps use them for sign-in and verified App Links.
   that CA. Railway's TCP proxy passes through the database certificate, whose
   name is `localhost`. Resource preflight and Worker deployment use the
   original database origin from `ALPHA_CLOUD_ENV`.
-- **Inference cutover:** Each environment in the Alpha Railway project has its own
+- **Inference routing:** Each environment in the Alpha Railway project has its own
   Redis REST service and persistent volume. Stop admitting calls on the database-backed
   revision and drain its provider requests before directing inference traffic to the
   cache-backed Worker. For rollback, drain streams and reconcile pending usage before
@@ -1881,22 +1876,19 @@ because signed apps use them for sign-in and verified App Links.
   an issue, chat or pull request. Hand the owner the `smoke` output, the
   `apps/cloud/resources.json` change, where (not what) the backups are, and
   anything that needed a workaround.
-- **Android cutover.** Release only after a signed staging build passes email
+- **Android release.** Release only after a signed staging build passes email
   and Google sign-in with verified App Links. On a separate device, upgrade an
-  enrolled Eliza Cloud build to the signed production candidate with app data
+  enrolled build to the signed production candidate with app data
   intact. Verify it opens signed out, then sign in again and confirm the session
   survives relaunch. The Eliza SDK keys device credentials by API origin, so
-  the new Alpha Cloud origin uses a fresh namespace. Each phone signs in again.
+  the Alpha Cloud origin uses a dedicated namespace. Each phone signs in again.
   Existing Eliza Cloud accounts, subscriptions and Google grants stay with Eliza
-  Cloud. Roll back with a newer signed build that restores the earlier hosts.
+  Cloud. Roll back with a newer signed build that restores the configured hosts.
 
 ### Maps through the Cloud
 
 Maps uses Google Maps Platform through the Cloud the phone signs in to.
-Older builds use Eliza Cloud, and builds after the cutover use Alpha Cloud.
-Both use eliza's routes. The Eliza Cloud operator manages the provider and
-allowances for older builds, as in
-[develop's Maps runbook](https://github.com/eliza-research/alpha/blob/bd70db55b2b3cab4c6f0ec2f4faa28edfa83979a/docs/runbooks/667-maps-provider-coverage.md).
+Alpha builds use Alpha Cloud via eliza's routes.
 
 - **Key:** one Google Cloud project with billing, Places API (New),
   Geocoding, Routes and Map Tiles enabled, and a separate server key for
@@ -1956,11 +1948,10 @@ definitions, then the system prompt, then the messages) for 10 to 20 minutes;
 one changed byte in a tool definition makes the rest a miss. The window is
 131,072 tokens and a call writes at most 40,960, reasoning included.
 
-The current branch still needs its own model context audit and cache probe.
-The earlier [audit runbook](https://github.com/eliza-research/alpha/blob/bd70db55b2b3cab4c6f0ec2f4faa28edfa83979a/docs/runbooks/agent-context-audit.md)
-records the evidence collected before the runtime migration. On this
-tree's runtime the model calls are in the on-device store's `device_records`
-(`logs` collection), which a port of the audit must read. That runbook also
+The [audit runbook](docs/runbooks/agent-context-audit.md)
+records model-context and cache audit findings. On this
+runtime the model calls are in the on-device store's `device_records`
+(`logs` collection), which the audit reads. That runbook also
 records what eliza's pin already settles: since elizaOS/eliza#40250 every
 request with tools carries `RESTORE_CONTEXT` in one form, so it no longer
 changes the cached prefix, and #40249 bounds the re-send on the direct
@@ -2094,8 +2085,8 @@ or conversation text.
   `adb shell dumpsys connectivity` shows it; stop it, then
   `adb shell pm verify-app-links --re-verify ai.alphacompute.alphaphone`.
 - **Rollback:** reflash the kept image the same way, without wiping. It
-  restores the system partitions, not Alpha's data, and does not show that the old runtime
-  reads state the new one wrote.
+  restores the system partitions, not Alpha's data, and does not establish
+  cross-release `/data` read compatibility.
 - **Carrier & SIM setup** (Settings → General) reads, on request, each slot's
   IMEI, each active SIM's ICCID and network, and the hardware and baseband;
   the EID is a separate read. Android decides what it may read, and shown

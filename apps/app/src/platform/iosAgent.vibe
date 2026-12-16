@@ -176,7 +176,7 @@ function routed(method: AgentRoute["method"], input: { readonly path: string; re
   }
 }
 
-function unifiedBridge(host: IosElizaAgentHost): RuntimeJsonBridge {
+function iosBridge(host: IosElizaAgentHost): RuntimeJsonBridge {
   const status = async (): Promise<RuntimeStatus> => {
     await host.ensureRuntime()
     return { available: true, state: "running", requestBodyLimit: 2_097_152 }
@@ -201,7 +201,7 @@ function unifiedBridge(host: IosElizaAgentHost): RuntimeJsonBridge {
   }
 }
 
-function unifiedDirect(host: IosElizaAgentHost): Remote {
+function iosDirect(host: IosElizaAgentHost): Remote {
   return {
     effect call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
       const route = try toRoute(request)
@@ -244,7 +244,7 @@ function unifiedDirect(host: IosElizaAgentHost): Remote {
   }
 }
 
-function unifiedLife(host: IosElizaAgentHost): Life {
+function iosLife(host: IosElizaAgentHost): Life {
   const readyStatus = (): AgentStatus!(Unsent | Unreachable) =>
     tryPromise({
       try: async (): Promise<AgentStatus> => {
@@ -277,13 +277,13 @@ function liveFeed(host: IosElizaAgentHost, topic: AgentTopic): Stream.Stream<unk
 }
 
 function reachedFor(host: IosElizaAgentHost): Reached {
-  const bridge = unifiedBridge(host)
-  const direct = unifiedDirect(host)
+  const bridge = iosBridge(host)
+  const direct = iosDirect(host)
   const runtime = createRuntimeJsonClient({ bridge: () => bridge, ...waits })
   return {
     runtime,
     feed: (topic: AgentTopic) => liveFeed(host, topic),
-    life: unifiedLife(host),
+    life: iosLife(host),
     call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
       if (request.method === "GET" || request.method === "POST") {
         return effect {
@@ -308,7 +308,7 @@ export function iosAgentFor(host: IosElizaAgentHost) {
 }
 
 /**
- * Unified iOS `Agent` layer: routes to the real in-process `@elizaos/core` `AgentRuntime`
+ * iOS `Agent` layer: routes to the real in-process `@elizaos/core` `AgentRuntime`
  * (with Apple `FoundationModels` registered as its `TEXT_SMALL`/`TEXT_LARGE` model provider)
  * when on-device, or forwards transparently to a paired remote `apps/agent` host via native Swift `URLSession`.
  */

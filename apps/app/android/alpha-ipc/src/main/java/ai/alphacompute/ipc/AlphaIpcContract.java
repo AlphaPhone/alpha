@@ -11,7 +11,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
+/** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha OS app suite. */
 public final class AlphaIpcContract {
     public static final int DOCK_NAV_MIN_DP = 24;
     public static final int DOCK_BOTTOM_MARGIN_DP = 8;
@@ -36,8 +36,8 @@ public final class AlphaIpcContract {
     public static final String CORE_UPDATE_CONFIRMATION_ACTIVITY = CORE_PACKAGE + ".AlphaUpdateConfirmationActivity";
     public static final String EXTRA_UPDATE_ACTIVATION_ID = "alpha.updateActivationId";
     public static final String OS_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
-    public static final String LEGACY_MESSAGES_DRAFT_PLUGIN = "AlphaLegacyMessagesDraft";
-    public static final String LEGACY_MESSAGES_DRAFT_PRESENCE = "presence";
+    public static final String IMPORTED_MESSAGES_DRAFT_PLUGIN = "AlphaImportedMessagesDraft";
+    public static final String IMPORTED_MESSAGES_DRAFT_PRESENCE = "presence";
     public static final String PERMISSION_AGENT_IPC = "ai.alphacompute.permission.AGENT_IPC";
 
     public static final String ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER";
@@ -96,8 +96,8 @@ public final class AlphaIpcContract {
     public static final String KEY_LLM_MODE_CHOSEN = "alpha.llmModeChosen";
     public static final String KEY_VOICE_MODE_CHOSEN = "alpha.voiceModeChosen";
     public static final String KEY_LOCAL_MODEL = "alpha.localModel";
-    public static final String KEY_LEGACY_APPEARANCE = "alpha.appearance.v1";
-    public static final String KEY_LEGACY_PREFERENCES = "alpha.browser.device.v1";
+    public static final String KEY_STORED_APPEARANCE = "alpha.appearance.v1";
+    public static final String KEY_STORED_PREFERENCES = "alpha.browser.device.v1";
 
     public static final Set<String> SHARED_PREFERENCE_KEYS = Set.of(
         KEY_APPEARANCE,
@@ -123,8 +123,8 @@ public final class AlphaIpcContract {
         KEY_LLM_MODE_CHOSEN,
         KEY_VOICE_MODE_CHOSEN,
         KEY_LOCAL_MODEL,
-        KEY_LEGACY_APPEARANCE,
-        KEY_LEGACY_PREFERENCES
+        KEY_STORED_APPEARANCE,
+        KEY_STORED_PREFERENCES
     );
 
     public static final int INLINE_BODY_LIMIT_BYTES = 65_536;
@@ -257,7 +257,7 @@ public final class AlphaIpcContract {
         return key != null && SHARED_PREFERENCE_KEYS.contains(key);
     }
 
-    /** Whether {@code key} may be read from {@code AlphaPreferencesProvider}, including legacy migration keys. */
+    /** Whether {@code key} may be read from {@code AlphaPreferencesProvider}, including stored preference keys. */
     public static boolean isReadablePreferenceKey(String key) {
         return key != null && READABLE_PREFERENCE_KEYS.contains(key);
     }

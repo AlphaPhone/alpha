@@ -42,7 +42,7 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoo
         const Icon = icons[name];
         const navigate = name === folder || refused(name) ? undefined : thinChoose?.(name);
         return (
-          <Chip key={name} ref={navigate} data-alpha-thin-control={navigate === undefined ? undefined : "inbox-list"}
+          <Chip key={name} ref={navigate} data-alpha-suite-control={navigate === undefined ? undefined : "inbox-list"}
             data-story='spec/app/inbox/index.md, "Story: See my mail"' data-quint="chooseFolder"
             aria-current={name === folder ? "page" : undefined}
             pressed={name === folder} disabled={refused(name)} onPressedChange={() => name !== folder && onChoose?.(name)} className="h-11 shrink-0 [&>button]:h-11 [&>button]:px-3">
@@ -53,13 +53,13 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoo
       <Menu>
         <MenuTrigger asChild>
           <Button ref={triggerRef} variant="secondary" size="sm" aria-label={moreSelected ? `${moreLabel}, more folders` : "More folders"}
-            data-alpha-thin-control={onChoose === undefined ? undefined : "inbox-folders"} data-consequence="none" disabled={!onChoose}
+            data-alpha-suite-control={onChoose === undefined ? undefined : "inbox-folders"} data-consequence="none" disabled={!onChoose}
             onPointerDown={() => { pointerRef.current = true; }} onKeyDown={() => { pointerRef.current = false; }}
             className={cn("h-11 gap-3 px-3.5 before:inset-0", moreSelected && "w-28 justify-start bg-foreground text-background hover:bg-foreground active:bg-foreground")}>
             {moreLabel}<ChevronDown aria-hidden className="size-4" />
           </Button>
         </MenuTrigger>
-        <MenuContent align="end" sideOffset={8} aria-label="Mail folders" data-alpha-thin-layer="inbox-folders"
+        <MenuContent align="end" sideOffset={8} aria-label="Mail folders" data-alpha-suite-layer="inbox-folders"
           onCloseAutoFocus={(event) => {
             if (!pointerRef.current) return;
             event.preventDefault();
@@ -72,7 +72,7 @@ export function InboxFolderBar({ folder, unavailable = false, onChoose, thinChoo
             return (
               <MenuItem key={name} role="menuitemradio" aria-checked={current} disabled={refused(name)}
                 data-story='spec/app/inbox/index.md, "Story: See my mail"' data-quint="chooseFolder"
-                ref={current ? undefined : thinMenuChoice?.(name)} data-alpha-thin-control={current || !thinMenuChoice ? undefined : "inbox-list"}
+                ref={current ? undefined : thinMenuChoice?.(name)} data-alpha-suite-control={current || !thinMenuChoice ? undefined : "inbox-list"}
                 onSelect={() => !current && onChoose?.(name)}
                 className={cn("min-h-12 rounded-option px-3 py-2.5 leading-row hover:bg-secondary data-highlighted:bg-secondary", current && "bg-secondary font-semibold")}>
                 <Icon aria-hidden className="size-5" /><span className="min-w-0 flex-1">{inboxFolders[name]}</span><Check aria-hidden className={cn("size-4.5", !current && "invisible")} />

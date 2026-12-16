@@ -46,7 +46,7 @@ data class AssistTurn(
     internal fun withoutCalendar(): AssistTurn = if (calendar == null) this else copy(calendar = null)
 }
 
-/** OG Alpha dock presentation mode for the overlay bar and expanded sheet. */
+/** Alpha dock presentation mode for the overlay bar and expanded sheet. */
 enum class OverlayDockMode {
     EXPANDED_SHEET,
     IDLE_BAR,
@@ -55,7 +55,7 @@ enum class OverlayDockMode {
     ACTING_STRIP,
 }
 
-/** Canonical OG Alpha voice pipeline phase matching VoiceWaveform.tsx and tokens.json. */
+/** Alpha voice pipeline phase matching VoiceWaveform.tsx and tokens.json. */
 enum class OverlayVoiceUiPhase {
     IDLE,
     LISTENING,
@@ -74,7 +74,7 @@ data class InlineApprovalRequest(
     val declineLabel: String = "Decline",
 )
 
-/** Immutable state for the pure native Ask Alpha System Bottom Sheet and OG dock. */
+/** Immutable state for the pure native Ask Alpha System Bottom Sheet and dock. */
 data class AssistSheetState(
     val contexts: List<ActiveAppContext> = emptyList(),
     val activeContextIndex: Int = 0,

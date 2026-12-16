@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Generated from packages/design-system/tokens.json by pnpm cli alpha-next sync-tokens -->
+<!-- Generated from packages/design-system/tokens.json by pnpm cli suite sync-tokens -->
 <resources>
   <color name="alpha_color_accent">#E6E6E6</color>
   <color name="alpha_color_accent_foreground">#000000</color>

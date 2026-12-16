@@ -2,5 +2,5 @@
 build/
 generated/
 out/
-thin-app/build/
-thin-app/src/*/assets/
+suite-app/build/
+suite-app/src/*/assets/

@@ -2,7 +2,7 @@ export { alphaApkIdentity } from "./commands/ota/identity.ts";
 export { commands } from "./commands/index.ts";
 export { nativeHostAtRest } from "./commands/qa/native.ts";
 export { visibleKeyboardFrame } from "./commands/qa/device-adb.ts";
-export type { AlphaNextSubcommand } from "./commands/alpha-next.ts";
+export type { SuiteSubcommand } from "./commands/suite.ts";
 export {
   REQUIRED_CORE_COMPONENTS,
   assertSafeEmulatorSerial,
@@ -13,7 +13,7 @@ export {
   inspectCorePackageDump,
   inspectCrossAppIpcLog,
   inspectLauncherActivities,
-  inspectThinAppLaunchLog,
+  inspectSuiteAppLaunchLog,
   inspectVoiceAndOverlayDump,
   resolveAndroidAvdHome,
   resolveInstalledBlockedGuards,
@@ -26,9 +26,9 @@ export {
   type EmulatorStageResult,
   type EmulatorToolchainPlan,
   type LauncherActivityInspection,
-  type ThinAppLaunchInspection,
+  type SuiteAppLaunchInspection,
   type VoiceOverlayInspection,
-} from "./commands/alpha-next-emulator.ts";
+} from "./commands/suite-emulator.ts";
 export {
   buildGcpAospPlan,
   isGcpAospAction,
@@ -39,7 +39,7 @@ export {
   type GcpAospReport,
   type GcpAospTarget,
   type GcpMachineProfile,
-} from "./commands/alpha-next-gcp-aosp.ts";
+} from "./commands/suite-gcp-aosp.ts";
 export {
   CORE_AUTH_BACKUP_DIR,
   CORE_AUTH_DEVICE_DIR,
@@ -52,7 +52,7 @@ export {
   SYSTEM_UPDATER_PACKAGE,
   buildPixelDeploySteps,
   discoverLocalModels,
-  evaluatePixelCompatibility,
+  evaluatePixelReadiness,
   inspectLocalSelfTestLog,
   mergeLocalSelfTestStages,
   parsePixelPackageSummary,
@@ -64,23 +64,23 @@ export {
   type InstalledCoreSummary,
   type LocalSelfTestResult,
   type LocalSuiteApkSummary,
-  type PixelCompatibilityReport,
+  type PixelReadinessReport,
   type PixelDeployFlags,
   type PixelDeployReport,
   type PixelDeviceInspection,
-  type ThinAppSuiteCheck,
-} from "./commands/alpha-next-pixel-deploy.ts";
+  type SuiteAppCheck,
+} from "./commands/suite-pixel-deploy.ts";
 export type {
   PixelDeployExecutionResult,
   PixelDeployStageResult,
-} from "./commands/alpha-next-pixel-deploy-exec.ts";
+} from "./commands/suite-pixel-deploy-exec.ts";
 export {
   buildWalkthroughPlan,
   type CapturedArtifact,
   type WalkthroughAction,
   type WalkthroughPlan,
   type WalkthroughReport,
-} from "./commands/alpha-next-walkthrough.ts";
+} from "./commands/suite-walkthrough.ts";
 export {
   WALKTHROUGH_VIEWS,
   buildStoryboardHtml,
@@ -89,7 +89,7 @@ export {
   type WalkthroughRenderReport,
   type WalkthroughVideoMetadata,
   type WalkthroughViewDescriptor,
-} from "./commands/alpha-next-walkthrough-render.ts";
+} from "./commands/suite-walkthrough-render.ts";
 export {
   cssLengthToDp,
   findWoff2Decompressor,
@@ -106,7 +106,7 @@ export {
   type SyncFontsReport,
   type SyncTokensReport,
   type TokenSyncTarget,
-} from "./commands/alpha-next-tokens.ts";
+} from "./commands/suite-tokens.ts";
 export {
   resolveAapt2Path,
   scanSecurityInvariants,
@@ -115,7 +115,7 @@ export {
   type SecurityInvariantResult,
   type SuiteManifestReport,
   type ValidateReport,
-} from "./commands/alpha-next-validate.ts";
+} from "./commands/suite-validate.ts";
 export {
   defineCommand,
   defineLazyCommand,

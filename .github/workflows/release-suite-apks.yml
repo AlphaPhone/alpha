@@ -13,8 +13,8 @@ on:
         required: false
         default: true
         type: boolean
-      include_thin_suite:
-        description: Also build and sign thin-suite Capacitor APKs alongside the 21 pure-native APKs
+      include_capacitor_suite:
+        description: Also build and sign Capacitor suite APKs alongside the 21 pure-native APKs
         required: false
         default: false
         type: boolean
@@ -90,14 +90,14 @@ jobs:
           python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
           python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
       - uses: ./.github/actions/setup
-        if: inputs.include_thin_suite || inputs.include_headless_core
+        if: inputs.include_capacitor_suite || inputs.include_headless_core
         with:
           job: release-suite-apks
           verification: "false"
           cache-verification: "false"
           eliza: "true"
       - name: Prepare workspace and pinned Eliza for suite builds
-        if: inputs.include_thin_suite || inputs.include_headless_core
+        if: inputs.include_capacitor_suite || inputs.include_headless_core
         shell: bash
         run: |
           set -euo pipefail
@@ -108,7 +108,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - uses: ./.github/actions/native-messages
-        if: ${{ !inputs.include_thin_suite && !inputs.include_headless_core }}
+        if: ${{ !inputs.include_capacitor_suite && !inputs.include_headless_core }}
       - name: Build unsigned pure-native release APKs
         working-directory: apps/app/android/alpha-native
         shell: bash
@@ -214,8 +214,8 @@ jobs:
               ):
                   raise SystemExit("Headless Core web assets contain a Telegram registration secret.")
           PYAPK
-      - name: Build unsigned thin-suite release APKs
-        if: inputs.include_thin_suite
+      - name: Build unsigned Capacitor suite release APKs
+        if: inputs.include_capacitor_suite
         shell: bash
         env:
           ALPHA_VERSION_CODE: ${{ steps.validate.outputs.resolved_version }}
@@ -225,7 +225,7 @@ jobs:
           set -euo pipefail
           unset ELIZAOS_KEYSTORE_PATH ELIZAOS_KEYSTORE_PASSWORD ELIZAOS_KEY_ALIAS ELIZAOS_KEY_PASSWORD
           unset ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD
-          node apps/app/android/suite/build-thin.ts --all --release --version-code "$ALPHA_VERSION_CODE"
+          node apps/app/android/suite/build-suite.ts --all --release --version-code "$ALPHA_VERSION_CODE"
       - name: Stage unsigned APKs and write checksums
         id: stage
         shell: bash
@@ -233,7 +233,7 @@ jobs:
           VERSION_CODE: ${{ inputs.version_code }}
           RESOLVED_VERSION: ${{ steps.validate.outputs.resolved_version }}
           INCLUDE_HEADLESS_CORE: ${{ steps.validate.outputs.include_headless_core }}
-          INCLUDE_THIN_SUITE: ${{ inputs.include_thin_suite }}
+          INCLUDE_CAPACITOR_SUITE: ${{ inputs.include_capacitor_suite }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/unsigned-apks"
@@ -275,21 +275,21 @@ jobs:
             cp "$core_src" "$out/alpha-core-headless-release-unsigned.apk"
             core_count=1
           fi
-          thin_count=0
-          if [[ "$INCLUDE_THIN_SUITE" == "true" ]]; then
+          suite_count=0
+          if [[ "$INCLUDE_CAPACITOR_SUITE" == "true" ]]; then
             shopt -s nullglob
             for src in apps/app/android/suite/out/*-release.apk; do
               base=$(basename "$src" -release.apk)
-              cp "$src" "$out/alpha-thin-${base}-release-unsigned.apk"
-              thin_count=$((thin_count + 1))
+              cp "$src" "$out/alpha-suite-${base}-release-unsigned.apk"
+              suite_count=$((suite_count + 1))
             done
             shopt -u nullglob
-            (( thin_count > 0 )) || { echo "Expected at least one thin-suite release APK." >&2; exit 1; }
+            (( suite_count > 0 )) || { echo "Expected at least one Capacitor suite release APK." >&2; exit 1; }
           fi
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           mapfile -t staged < <(cd "$out" && LC_ALL=C ls -1 -- *.apk)
           apk_count="${#staged[@]}"
-          expected_count=$((21 + core_count + thin_count))
+          expected_count=$((21 + core_count + suite_count))
           (( apk_count == expected_count )) || {
             echo "Unexpected total APK count: found $apk_count, expected $expected_count" >&2
             exit 1
@@ -309,10 +309,10 @@ jobs:
             --arg requestedVersionCode "$VERSION_CODE" \
             --arg resolvedVersion "$RESOLVED_VERSION" \
             --argjson includeHeadlessCore "$( [[ "$INCLUDE_HEADLESS_CORE" == "true" ]] && echo true || echo false )" \
-            --argjson includeThinSuite "$( [[ "$INCLUDE_THIN_SUITE" == "true" ]] && echo true || echo false )" \
+            --argjson includeCapacitorSuite "$( [[ "$INCLUDE_CAPACITOR_SUITE" == "true" ]] && echo true || echo false )" \
             --arg headlessCoreApk "$( [[ "$INCLUDE_HEADLESS_CORE" == "true" ]] && echo "alpha-core-headless-release.apk" || echo "" )" \
             --argjson apkCount "$apk_count" \
-            '{sourceSha:$sourceSha,runId:$runId,runAttempt:$runAttempt,requestedVersionCode:$requestedVersionCode,resolvedVersion:$resolvedVersion,includeHeadlessCore:$includeHeadlessCore,includeThinSuite:$includeThinSuite,headlessCoreApk:(if $headlessCoreApk == "" then null else $headlessCoreApk end),apkCount:$apkCount}' \
+            '{sourceSha:$sourceSha,runId:$runId,runAttempt:$runAttempt,requestedVersionCode:$requestedVersionCode,resolvedVersion:$resolvedVersion,includeHeadlessCore:$includeHeadlessCore,includeCapacitorSuite:$includeCapacitorSuite,headlessCoreApk:(if $headlessCoreApk == "" then null else $headlessCoreApk end),apkCount:$apkCount}' \
             > "$out/build-manifest.json"
           echo "apk_count=$apk_count" >> "$GITHUB_OUTPUT"
       - name: Verify unsigned suite APK versions

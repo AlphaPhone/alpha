@@ -104,14 +104,13 @@ request is proposed while no change is under way. The card shows the
 change as the request holds it: the title, the day and times with their
 time zone, the place, the calendar, the people and that no invitations are
 sent unless the request says so, all day, and this occurrence or every one.
-Its heading names the change as Sunday's v119 did: Add event for a new
+Its heading names the change: Add event for a new
 event and Change event for a change.
 A request gone from the list is withdrawn; a new revision of the same
 request is a change of its event. What a read of the list finds counts
 only for the card it was read for: an answer that comes back after that
 card ended, or after another card took its place, neither revises nor
-completes the card shown then. A card waits until the owner answers it, as
-Sunday's v119 kept each request's card until it was answered: leaving
+completes the card shown then. A card waits until the owner answers it: leaving
 Calendar, Back, a hidden page or a locked screen leave it waiting, in
 Calendar and under the reply that filed it. A card shows only with the
 request Calendar read for it: a changed owner drops the requests Calendar
@@ -322,8 +321,8 @@ so the owner approves where they asked and never has to open Calendar to
 find it. Which replies filed a request is read from the Calendar action's
 own result, never from the owner's words. While a change is under way its
 card stays at the foot of each conversation where a reply filed one. Once
-it ends, how it ended shows under the reply that filed it, as Sunday's v119
-showed each request on its own reply's card, so it never reads as a later
+it ends, how it ended shows under the reply that filed it, on its own
+reply's card, so it never reads as a later
 reply's outcome, until the owner asks something else or dismisses it.
 
 The card at the foot of a conversation is bound to the request the

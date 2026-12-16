@@ -45,7 +45,7 @@ internal fun CalendarUiState.canOpenVisibleEventRows(): Boolean = draft == null 
 
 // spec/app/calendar/index.md, "An event opens from the rows shown, with what it offers"
 private fun CalendarEvent.ordinaryPhoneEvent(): Boolean =
-    source == CalendarSource.DEVICE && !backedByLifeOps && !repeating && cancellationMode != CalendarEvent.DECLINE_CANCELLATION_MODE
+    source == CalendarSource.DEVICE && !backedByAgent && !repeating && cancellationMode != CalendarEvent.DECLINE_CANCELLATION_MODE
 
 internal fun CalendarStore.calendarScreenSurface(
     frame: CalendarScreenFrame,

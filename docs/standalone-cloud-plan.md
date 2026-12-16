@@ -1,7 +1,7 @@
 # Standalone product clouds: review and plan
 
 Date: 2026-11-11. Status: review complete; the first Alpha Phone steps are built (section 7).
-No upstream change, deployment or cutover has happened.
+No upstream change, deployment or switchover has happened.
 
 Goal: Alpha Phone and Grace each run their own cloud (own domain, Cloudflare account, database,
 Google Cloud project, mail sender, Stripe account, app ids), built from upstream Eliza Cloud
@@ -186,7 +186,7 @@ is never edited in place.
 | A4 | Derive test host literals, Quint probe pins and audit ban strings from the policy | Now, incrementally. |
 | A5 | `cloud/` directory per section 2.2 | When U5 to U7 publish. Until then, a wrangler config in this repo pointing at the pinned source is the interim (*inferred* to work; A1 will confirm). |
 | A6 | `cloud-readiness.ts` runs the conformance suite against any deployment | With U12. |
-| A7 | Cutover change: production row to the Alpha origins, append the new namespace to `STORAGE_NAMESPACES`, namespace migration, new asset links and app-link host, operator docs | Only at cutover. |
+| A7 | Switchover change: production row to the Alpha origins, append the Alpha namespace to `STORAGE_NAMESPACES`, namespace migration, asset links and app-link host, operator docs | Only at switchover. |
 
 The provider id `elizacloud` and the `eliza_mobile_` key prefix are upstream protocol names,
 not deployment identity; they stay.
@@ -215,13 +215,13 @@ certificate fingerprints for asset links.
 | Identity guard | A non-Eliza deployment bundle contains no `eliza.app`, `elizacloud.ai`, `elizacloud` tenant or "Eliza Cloud" | Upstream CI (U12) |
 | Fail-closed config | Each required identity field, when unset, stops the worker at start instead of falling back | Upstream unit tests (U3) |
 | Published-artifact test | A scratch project installs the packed tarballs, defines a deployment and boots `createCloudWorker` under `wrangler --local` | Upstream release workflow |
-| Default-deploy parity | eliza.app built through the public API passes the existing cloud test and certification suites unchanged | Upstream (U11) |
+| Default-deploy equivalence | eliza.app built through the public API passes the existing cloud test and certification suites unchanged | Upstream (U11) |
 | Conformance suite | Sign-in (email code, Google), app-auth PKCE, entitlement token and keys, inference, embeddings, STT and TTS, Maps, Google connector, key self-revocation | Against local harness, Alpha staging, Alpha production |
 | Migration test | A fresh database reaches the current schema from the baseline; an existing Eliza database is unaffected | Upstream |
 | App against candidate cloud | Existing flows (`test/cloud-deployment.test.mjs`, sign-in, voice, Maps, Gmail and Calendar suites) pass with the `candidate` row | This repo, explicit browser test/preview with `ELIZA_DEV_ALLOW_TEST_MOCKS=1` |
-| Production unchanged | `pnpm verify`, `apps/app/scripts/android.ts audit`, storage fingerprint equal to the current namespace, the launcher release built with the required resident runtime | This repo, every change before cutover |
+| Production unchanged | `pnpm verify`, `apps/app/scripts/android.ts audit`, storage fingerprint equal to the current namespace, the launcher release built with the required resident runtime | This repo, every change before switchover |
 | Device | Release-signed APK: App Link verified for the new host, Google native sign-in, resident agent first reply, voice, Maps | Emulator HOME-role test, then real device; neither proves the other |
-| Cutover rehearsal | Upgrade an installed, signed-in build to the cutover build: namespace migration, re-sign-in prompt, old key revoked | Device |
+| Switchover rehearsal | Upgrade an installed, signed-in build to the Alpha Cloud build: namespace migration, re-sign-in prompt, existing key revoked | Device |
 
 ## 5. Phases
 
@@ -234,14 +234,14 @@ certificate fingerprints for asset links.
    with `ELIZA_DEV_ALLOW_TEST_MOCKS=1` uses it as `candidate`.
 5. **Alpha cloud production, dark**: deployed and conformance green while shipped builds still
    use Eliza Cloud.
-6. **Cutover**: A7 in one release. Grace follows the same phases from G1.
+6. **Switchover**: A7 in one release. Grace follows the same phases from G1.
 
 ## 6. Risks and decisions for the owner
 
 - **Accounts do not move by themselves.** Steward users, `eliza_mobile_` keys, subscriptions,
   entitlements (issuer is the API origin) and Cloud-held Gmail and Calendar grants live in
-  Eliza Cloud's database. Recommended: users sign in again on the new cloud at cutover and
-  reconnect Google; the cutover build revokes the old key first. The alternative, an export
+  Eliza Cloud's database. Recommended: users sign in again on Alpha Cloud at switchover and
+  reconnect Google; the switchover build revokes the existing key first. The alternative, an export
   and import from Eliza Cloud, needs Eliza operator work and moves secrets between databases.
 - **Google verification lead time.** A new OAuth client asking for Gmail and Calendar scopes
   needs Google's consent-screen verification; restricted Gmail scopes need a security
@@ -357,7 +357,7 @@ Neither branch is pushed or proposed upstream; that needs the owner's go-ahead.
   Pages proxy refuses to fall back to Eliza's API for a product deployment.
 - `pnpm --filter @repo/cloud exec node -- check` now renders and checks all five components for both
   environments. On 2026-11-11 all ten passed with networking disabled, bundling from the
-  installed tree of the earlier branch revision. Limits of that check: the login container
+  installed tree of the recorded branch revision. Limits of that check: the login container
   image is not built, the web check compiles Pages Functions only (not the web app), and
   nothing is deployed.
 - Still Eliza-bound in component source: Pages Functions compile in the Eliza domain map

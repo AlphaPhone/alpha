@@ -726,8 +726,8 @@ export function telephonyPlugins(world: TelephonyScene, now: () => number): Reco
 }
 
 /**
- * The image the dev server shows with `ALPHA_FAKES=phone`: the people, calls, voicemail and conversations of develop's
- * fixtures, dated from `now`, so Phone, Messages and Contacts can be laid beside develop's. It is enrolled as an Alpha
+ * The image the dev server shows with `ALPHA_FAKES=phone`: fixture people, calls, voicemail and conversations
+ * dated from `now`, for Phone, Messages and Contacts. It is enrolled as an Alpha
  * image's host enrolls it, so the agent `ALPHA_AGENT` names is offered this phone's device actions and the page shows
  * their review cards. Journeys use `telephonyScene`.
  */

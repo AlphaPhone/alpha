@@ -346,7 +346,7 @@ final class AgentDaemonDirectKeyTests: XCTestCase {
         let createdMode = (createdAttrs[.posixPermissions] as? NSNumber)?.intValue ?? -1
         XCTAssertEqual(createdMode & 0o777, 0o700, "New state directory must be mode 0700")
 
-        // Simulate a legacy state directory left at 0755 and verify it is tightened back to 0700.
+        // Simulate a state directory left at 0755 and verify it is tightened back to 0700.
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: newStateDir.path)
         let loosenedMode = ((try fm.attributesOfItem(atPath: newStateDir.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777
         XCTAssertEqual(loosenedMode, 0o755)

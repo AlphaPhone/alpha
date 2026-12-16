@@ -39,8 +39,7 @@ pure def changesNothing(operation: Operation): bool =
 ### Showing, glancing, and opening a web page whose address the owner typed are the allow-list of what may run without review
 
 Reading the owner's notes or messages, and writing a note or taking a
-photo, always need review: unlike the old app, writing a note is no longer
-run without asking, because it makes something.
+photo, always need review, because writing a note creates data.
 
 ```quint
 pure def allowListed(operation: Operation, typed: bool): bool =

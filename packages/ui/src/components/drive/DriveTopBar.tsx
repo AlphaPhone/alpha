@@ -11,7 +11,7 @@ const iconBtn = cn(
 );
 
 export type DriveTopBarProps = {
-  /** Optional leading control (e.g. Back to Home in monolithic launcher). */
+  /** Optional leading control (e.g. Back to Home in the integrated launcher). */
   leading?: ReactNode;
   /** Active Google account shown in the outer 32px avatar button. */
   account: DriveAccount;

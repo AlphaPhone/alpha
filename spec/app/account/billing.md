@@ -618,7 +618,7 @@ pure def returnedCold(b: Billing, visit: int): Moved = { state: { ...b, visit: O
 
 ### A visit can be orphaned by a restart
 
-An older build saved a portal visit as a funding visit with an amount.
+If a persisted portal visit carries a funding amount,
 Alpha discards that amount, keeps the visit number and applies the same
 restart rules. Restart never opens a page or retries a purchase.
 

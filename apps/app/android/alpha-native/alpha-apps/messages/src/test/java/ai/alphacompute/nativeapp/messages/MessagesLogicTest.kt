@@ -1282,12 +1282,12 @@ class MessagesLogicTest {
     }
 
     @Test
-    fun smsPersistencePlannerResolvesRoleSmsWithoutLegacyFilterFailureAndBuildsSentInboxRecords() {
+    fun smsPersistencePlannerResolvesRoleSmsWithoutFallbackFilterFailureAndBuildsSentInboxRecords() {
         assertTrue(
             SmsPersistencePlanner.resolveDefaultSmsApp(
                 sdkInt = 35,
                 isRoleSmsHeld = { true },
-                legacyDefaultSmsPackage = { throw SecurityException("AppsFilter blocked") },
+                fallbackDefaultSmsPackage = { throw SecurityException("AppsFilter blocked") },
                 ownPackageName = "ai.alphacompute.native.messages",
             ),
         )
@@ -1295,7 +1295,7 @@ class MessagesLogicTest {
             SmsPersistencePlanner.resolveDefaultSmsApp(
                 sdkInt = 35,
                 isRoleSmsHeld = { false },
-                legacyDefaultSmsPackage = { "com.other.sms" },
+                fallbackDefaultSmsPackage = { "com.other.sms" },
                 ownPackageName = "ai.alphacompute.native.messages",
             ),
         )
@@ -1303,7 +1303,7 @@ class MessagesLogicTest {
             SmsPersistencePlanner.resolveDefaultSmsApp(
                 sdkInt = 28,
                 isRoleSmsHeld = { false },
-                legacyDefaultSmsPackage = { "ai.alphacompute.native.messages" },
+                fallbackDefaultSmsPackage = { "ai.alphacompute.native.messages" },
                 ownPackageName = "ai.alphacompute.native.messages",
             ),
         )

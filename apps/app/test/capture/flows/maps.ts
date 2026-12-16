@@ -571,8 +571,8 @@ export const maps: AreaFlows = {
       },
     },
     {
-      id: "saved-previous",
-      title: "A phone updated from the previous Alpha keeps its places",
+      id: "saved-imported",
+      title: "An empty saved list imports stored places",
       stories: ['spec/app/maps/places.md, "Story: Keep my saved places"', 'spec/app/maps/places.md, "Story: Keep only what identifies a saved place"'],
       phone: () => {
         localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items: [
@@ -584,7 +584,7 @@ export const maps: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await openMaps(capture);
-        await shot("the previous Alpha's places on the map");
+        await shot("the imported places on the map");
         await listed(page, "Office").click();
         await shot("a kept place opened");
       },

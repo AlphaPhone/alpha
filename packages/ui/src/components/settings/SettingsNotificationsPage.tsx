@@ -44,8 +44,7 @@ export type SettingsNotificationsPageProps = SettingsAndroidProps & Pick<Setting
 
 /**
  * The row that opens Android's notification access, given to the collection drawn in `collectionPolicy` so it sits
- * second in that one card, after Other apps, as the Sunday v119 demo build drew it (Alpha 45f6bed30,
- * prototype/settings-adapter.ts:1150-1155).
+ * second in that one card, after Other apps.
  */
 export const NotificationAccessRowContext = createContext<ReactNode>(null);
 

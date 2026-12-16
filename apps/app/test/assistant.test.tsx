@@ -51,10 +51,7 @@ import * as From from "../src/runtime/senders.auth.vibe";
 underAct();
 afterEach(closeAll);
 
-/**
- * Ask Alpha in full at its place, and Settings with the Agent activity page, where the owner lists, restores and
- * starts conversations as in Alpha's Sunday v119 build (45f6bed30, settings-adapter.ts:1038-1043).
- */
+/** Ask Alpha in full at its place, and Settings with the Agent activity page, where the owner lists, restores and starts conversations. */
 const mounts: Mount[] = [
   { at: "assistant", load: () => import("../src/assistant/index.tsx") },
   { at: "view:Settings", load: () => import("../src/settings/index.tsx") },
@@ -892,7 +889,7 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   const review = textReview(world.notes.owner, "native-notes-fill", fillSearch);
   world.telephony.textReview = review;
   let messages = false;
-  let messageDraft = "Private earlier draft";
+  let messageDraft = "Private stored draft";
   const endpoint: Faked = () => ({
     getNativeScreen: () => Promise.resolve({
       screen: messages ? {
@@ -973,8 +970,8 @@ it('Works the labeled controls of foreground native apps through Ask Alpha (spec
   await vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 });
   const card = button("Approve")?.closest("[data-screen-withheld]");
   expect(card?.textContent).toContain(fillDraft.value);
-  expect(card?.textContent).not.toContain("Private earlier draft");
-  expect(messageDraft).toBe("Private earlier draft");
+  expect(card?.textContent).not.toContain("Private stored draft");
+  expect(messageDraft).toBe("Private stored draft");
   expect(review.receipts).toHaveLength(2);
   expect(world.ask.metadata?.at(-1)).toHaveProperty("screen.controls", [{ role: "field", label: "Text message", consequence: "destructive" }]);
   await press("Approve");
@@ -1259,7 +1256,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect([(document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "").includes("Alpha Cloud couldn’t authorize this reply."), Boolean(button("Manage plan"))]).toEqual([true, true]);
     world.ask.refusal = undefined;
 
-    // spec/app/assistant/reply.md, "At most five reply notices of at most 500 units reach the conversation, and only the latest system notice stays, until a real reply follows it": a runtime error the agent stored in answer to the owner's message is v119's one line, "Agent error · Send again", with no control of its own.
+    // spec/app/assistant/reply.md, "At most five reply notices of at most 500 units reach the conversation, and only the latest system notice stays, until a real reply follows it"
     world.ask.kept.get("c1")?.messages.push({ id: "n1u", role: "user", text: "Ping" }, { id: "n1a", role: "assistant", text: systemNoticeText("runtime-error") });
     // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing": with no Earlier, read around the first message directly.
     expect(button("Earlier")).toBeUndefined();
@@ -1758,7 +1755,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"; spec/app/assistant/reply.md, "A failure refused before any output replaces the streamed text; any other failure is added after it": spent credits stored without Cloud's code keep their own words, and only the reply stored with it reads as the one out-of-funds line.
     const kept = [...document.querySelectorAll("[role=log] article")].map((line) => line.textContent ?? "");
     expect([kept.filter((text) => text.includes("The AI provider declined this request.")).length, kept.filter((text) => text.includes("Alpha Cloud couldn’t authorize this reply.")).length]).toEqual([1, 1]);
-    // spec/app/assistant/reply.md, "At most five reply notices of at most 500 units reach the conversation, and only the latest system notice stays, until a real reply follows it": a runtime error stored after the agent's own reply, with nothing of the owner's waiting, is v119's "Agent degraded".
+    // spec/app/assistant/reply.md, "At most five reply notices of at most 500 units reach the conversation, and only the latest system notice stays, until a real reply follows it"
     expect([kept.filter((text) => text.includes("Agent degraded")).length, kept.some((text) => text.includes("Agent error"))]).toEqual([1, false]);
 
     // spec/app/assistant/search.md, "Only the newest asking's hits are shown, a page at a time, after those already shown": a search that fails says so.
@@ -2417,35 +2414,35 @@ it('Carries AlphaNetworkLocation indoors on a near-me turn when GPS is absent (s
 });
 
 // spec/app/assistant/composer.md, "Story: Keep what I am writing"
-it("Keep what I was writing in the earlier Alpha: an unused slot takes its draft once, and a text it was sending waits for review (spec/app/assistant/composer.md, \"A draft the earlier Alpha kept for the conversation is taken once into an unused slot, and one it was sending comes back for review\")", async () => {
+it('Import a stored conversation draft: an unused slot takes its draft once, and a text it was sending waits for review (spec/app/assistant/composer.md, "An imported conversation draft is taken once into an unused slot, and one that was sending comes back for review")', async () => {
   const { createHash } = await import("node:crypto");
   const binding = JSON.stringify(["https://device.alpha.invalid", "agent-owner", "agent-owner", null]);
   const slot = `assistant-draft:v1:${createHash("sha256").update(binding).digest("hex")}`;
   const kept = (text: string, sending: boolean) => JSON.stringify(sending ? { version: 1, binding, revision: "r1", text, sending: true } : { version: 1, binding, revision: "r1", text });
 
   const world = { ...scene(), phone: true };
-  world.platform.earlier.set(slot, kept("Half a thought", false));
+  world.platform.storedSlots.set(slot, kept("Half a thought", false));
   const first = await open(world, mounts);
   let runtime = assistant.runtime(first.alpha);
   await until(first.alpha, runtime, Composer, (s) => s.slot === "Open" && s.editor.text);
-  expect([composerText(), world.platform.earlier.has(slot)]).toEqual(["Half a thought", false]);
+  expect([composerText(), world.platform.storedSlots.has(slot)]).toEqual(["Half a thought", false]);
   expect(JSON.parse(world.ask.drafts.get(draftKey(world.notes.ownerIdentity, world.notes.owner)) ?? "{}")).toMatchObject({ text: "Half a thought", sending: false });
   await first.close();
 
-  world.platform.earlier.set(slot, kept("Something else", false));
+  world.platform.storedSlots.set(slot, kept("Something else", false));
   const second = await open(world, mounts);
   runtime = assistant.runtime(second.alpha);
   await until(second.alpha, runtime, Composer, (s) => s.slot === "Open" && s.editor.text);
-  expect([composerText(), world.platform.earlier.has(slot)]).toEqual(["Half a thought", true]);
+  expect([composerText(), world.platform.storedSlots.has(slot)]).toEqual(["Half a thought", true]);
   await second.close();
 
   world.ask.drafts.clear();
-  world.platform.earlier.set(slot, kept("Book the table", true));
+  world.platform.storedSlots.set(slot, kept("Book the table", true));
   const third = await open(world, mounts);
   runtime = assistant.runtime(third.alpha);
   await until(third.alpha, runtime, Composer, (s) => s.slot === "Open" && s.unsettled);
   await until(third.alpha, runtime, Conversation, (s) => s.ready);
-  expect([world.ask.said, world.platform.earlier.has(slot)]).toEqual([[], false]);
+  expect([world.ask.said, world.platform.storedSlots.has(slot)]).toEqual([[], false]);
 });
 
 describe('Keep what I am writing, settled without a word by the field (spec/app/assistant/composer.md, "Story: Keep what I am writing")', () => {
@@ -3496,7 +3493,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
   it("routes general text turns through the resident agent without shadow history, opens exact view commands locally, and forwards follow-ups directly", async () => {
     const world = { ...scene(), phone: true, signedIn: true };
-    world.voice.unifiedCloud = true;
+    world.voice.voiceStream = true;
     world.ask.metadata = [];
     world.ask.nextReplyChunks = ["Paris is the capital of France."];
     const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("view:Clock")]);
@@ -3505,7 +3502,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
     await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Settled");
-    expect([world.voice.unifiedTextTurns, world.ask.said]).toEqual([[], ["What is the capital of France?"]]);
+    expect([world.voice.voiceTextTurns, world.ask.said]).toEqual([[], ["What is the capital of France?"]]);
     expect(lines()).toEqual(["What is the capital of France?", "Paris is the capital of France."]);
 
     world.ask.stalled = true;
@@ -3513,14 +3510,14 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await press("Send");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Clock"));
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
-    expect([world.voice.unifiedTextTurns.length, world.ask.said]).toEqual([0, ["What is the capital of France?"]]);
+    expect([world.voice.voiceTextTurns.length, world.ask.said]).toEqual([0, ["What is the capital of France?"]]);
 
     world.ask.stalled = false;
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
     write("Show me the clock");
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 3 && s.turn.reply === "Complete");
-    expect(world.voice.unifiedTextTurns).toEqual([]);
+    expect(world.voice.voiceTextTurns).toEqual([]);
     expect(world.ask.said).toEqual(["What is the capital of France?", "Show me the clock"]);
     expect((world.ask.metadata.at(-1) as { recentVoiceTurns?: unknown } | undefined)?.recentVoiceTurns).toBeUndefined();
   });

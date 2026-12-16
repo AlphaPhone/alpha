@@ -34,7 +34,7 @@ enum class OobeNavigationMode(
     THREE_BUTTON(
         wireValue = AlphaOobeContract.NAV_MODE_THREE_BUTTON,
         displayName = "3-button navigation",
-        description = "Classic Back, Home, and Overview buttons at the bottom.",
+        description = "Three-button Back, Home, and Overview navigation at the bottom.",
     ),
     ;
 

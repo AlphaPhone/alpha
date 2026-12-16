@@ -15,7 +15,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Native Alpha Day widget styled after OG HomeAgendaCard with date badge and schedule readout. */
+/** Native Alpha Day widget styled after HomeAgendaCard with date badge and schedule readout. */
 public final class AlphaDayWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_REFRESH = "ai.alphacompute.alphaphone.widget.DAY_REFRESH";
     public static final String ACTION_OPEN_DAY = "ai.alphacompute.alphaphone.widget.DAY_OPEN";

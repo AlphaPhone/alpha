@@ -6,7 +6,7 @@ import * as Voice from "../../gen/app__notes__voice.effect.vibe"
 import * as Link from "../../gen/app__notes__linkNote.effect.vibe"
 import { Machine as Actions } from "../../gen/app__notes__actions.effect.vibe"
 import * as Mic from "../../gen/app__notes__microphone.effect.vibe"
-import * as Previous from "../../gen/app__notes__previous.effect.vibe"
+import * as SavedImport from "../../gen/app__notes__savedImport.effect.vibe"
 import * as Recorder from "../../gen/app__notes__recording.effect.vibe"
 import * as Transfer from "../../gen/app__notes__transfer.effect.vibe"
 import * as Trash from "../../gen/app__notes__trash.effect.vibe"
@@ -65,7 +65,7 @@ export effect function covering(voice: boolean) {
   const trash = try (try Trash.Machine).get()
   const editor = try (try Editor.Machine).get()
   const microphone = try (try Mic.Machine).get()
-  return Previous.canBack(try (try Previous.Machine).get()) || Recorder.unfinished(recorder) || Recorder.canBack(recorder)
+  return SavedImport.canBack(try (try SavedImport.Machine).get()) || Recorder.unfinished(recorder) || Recorder.canBack(recorder)
     || microphone.asking || microphone.browserDenied || (try (try Transfer.Machine).get()).job !== "NoJob"
     || Link.canBack(try (try Link.Machine).get()) || (try (try Voice.Machine).get()).showing
     || trash.showing || trash.question !== "NoQuestion" || Trash.canBack(trash)

@@ -136,7 +136,7 @@ class WorkflowsLogicTest {
         assertTrue(store.refreshAll())
         val all = store.uiState.value
         assertEquals(statuses, all.filteredRoutines.map { it.id })
-        val active = all.copy(filters = all.filters.copy(status = OgStatusFilter.ACTIVE))
+        val active = all.copy(filters = all.filters.copy(status = StatusFilter.ACTIVE))
         assertEquals(open, active.filteredRoutines.map { it.id })
         fun writes() = probe.requests.filter { it.method == "POST" }.map { it.path }
         for (id in statuses) {
@@ -537,7 +537,7 @@ class WorkflowsLogicTest {
         assertFalse(done.isCompleted)
         render(home)
         assertEquals(true, done.await())
-        assertEquals(WorkflowFilters(kind = OgKindFilter.SCHEDULES, status = OgStatusFilter.PAUSED), store.uiState.value.filters)
+        assertEquals(WorkflowFilters(kind = KindFilter.SCHEDULES, status = StatusFilter.PAUSED), store.uiState.value.filters)
         assertEquals(listOf(schedule), store.uiState.value.filteredRoutines)
         assertEquals("1", WorkflowsContextBuilder.fromState(store.uiState.value).metadata["routinesCount"])
         assertNull(store.uiState.value.filterDraft)

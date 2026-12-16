@@ -241,7 +241,7 @@ effect function played(fx: Extract<Voice.Effect, { readonly tag: "Plays" }>): Vo
 // spec/app/notes/voice.md, "Ask Alpha about this transcript hands Ask Alpha the transcript the note holds"
 effect function askAbout(fx: Extract<Voice.Effect, { readonly tag: "AsksAlpha" }>): void!!(NotesSelection | MediaHandoff) {
   const selected = try notesSelection()
-  if (selected?.kind !== "canonical-note") return
+  if (selected?.kind !== "saved-note") return
   const detail = try Voice.Machine
   const voice = try detail.get()
   const collection = try (try NoteContent).collection()
@@ -254,7 +254,7 @@ effect function askAbout(fx: Extract<Voice.Effect, { readonly tag: "AsksAlpha" }
     owner: voice.owner,
     number: voice.note,
     opened: voice.opened,
-    record: { kind: "canonical-note", id: selected.id, revision: selected.revision },
+    record: { kind: "saved-note", id: selected.id, revision: selected.revision },
     title: note.title.trim() || "Voice note",
   }))
 }
