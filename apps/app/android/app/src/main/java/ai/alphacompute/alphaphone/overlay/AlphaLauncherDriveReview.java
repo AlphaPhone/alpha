@@ -33,7 +33,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -77,22 +76,31 @@ public final class AlphaLauncherDriveReview {
         }
     }
 
-    /** True when {@code method} and {@code path} target {@code GET} or {@code POST /api/conversations}. */
+    /** True when {@code method} and {@code path} return conversation-to-room records ({@code GET}/{@code POST /api/conversations} or {@code POST /api/conversations/{id}/fork}). */
     public static boolean isConversationsCollectionRoute(String method, String path) {
         if (method == null || path == null) return false;
         String m = method.trim();
-        if (!"GET".equalsIgnoreCase(m) && !"POST".equalsIgnoreCase(m)) return false;
         String clean = path.trim();
         int query = clean.indexOf('?');
         if (query >= 0) clean = clean.substring(0, query);
-        return "/api/conversations".equals(clean) || "/api/conversations/".equals(clean);
+        if ("/api/conversations".equals(clean) || "/api/conversations/".equals(clean)) {
+            return "GET".equalsIgnoreCase(m) || "POST".equalsIgnoreCase(m);
+        }
+        return "POST".equalsIgnoreCase(m)
+            && clean.startsWith("/api/conversations/")
+            && clean.endsWith("/fork")
+            && clean.indexOf('/', "/api/conversations/".length()) == clean.length() - "/fork".length();
     }
 
     /** Records conversation-to-room mappings from a {@code /api/conversations} response for {@code epoch}. */
     public void recordConversationRooms(long epoch, byte[] responseBody) {
+        recordConversationRooms(epoch, responseBody, null);
+    }
+
+    private void recordConversationRooms(long epoch, byte[] responseBody, String priorityConversationId) {
         if (epoch <= 0L || responseBody == null || responseBody.length == 0) return;
         try {
-            recordConversationRoomsJson(epoch, new JSONObject(new String(responseBody, StandardCharsets.UTF_8)));
+            recordConversationRoomsJson(epoch, new JSONObject(new String(responseBody, StandardCharsets.UTF_8)), priorityConversationId);
         } catch (JSONException ignored) {
         }
     }
@@ -101,25 +109,17 @@ public final class AlphaLauncherDriveReview {
     public void recordConversationRooms(long epoch, Object data) {
         if (epoch <= 0L || data == null || data == JSONObject.NULL) return;
         if (data instanceof JSONObject root) {
-            recordConversationRoomsJson(epoch, root);
+            recordConversationRoomsJson(epoch, root, null);
         } else if (data instanceof String text && !text.isBlank()) {
-            recordConversationRooms(epoch, text.getBytes(StandardCharsets.UTF_8));
+            recordConversationRooms(epoch, text.getBytes(StandardCharsets.UTF_8), null);
         } else if (data instanceof byte[] bytes) {
-            recordConversationRooms(epoch, bytes);
+            recordConversationRooms(epoch, bytes, null);
         }
     }
 
-    private void recordConversationRoomsJson(long epoch, JSONObject root) {
+    private void recordConversationRoomsJson(long epoch, JSONObject root, String priorityConversationId) {
         if (epoch <= 0L || root == null) return;
-        Map<String, String> parsed = new LinkedHashMap<>();
-        AlphaBrokerTurnBridge.collectRoomObject(parsed, root);
-        AlphaBrokerTurnBridge.collectRoomObject(parsed, root.optJSONObject("conversation"));
-        JSONArray list = root.optJSONArray("conversations");
-        if (list != null) {
-            for (int i = 0; i < list.length(); i++) {
-                AlphaBrokerTurnBridge.collectRoomObject(parsed, list.optJSONObject(i));
-            }
-        }
+        Map<String, String> parsed = AlphaBrokerTurnBridge.parseConversationRooms(root, priorityConversationId);
         if (parsed.isEmpty()) return;
         synchronized (roomLock) {
             syncEpochLocked(epoch);
@@ -158,7 +158,7 @@ public final class AlphaLauncherDriveReview {
         try {
             AgentChannel.Response resp = listing.get(ROOM_LOOKUP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             if (resp != null && resp.status() >= 200 && resp.status() < 300 && active.getAsBoolean()) {
-                recordConversationRooms(epoch, resp.body());
+                recordConversationRooms(epoch, resp.body(), conversationId);
             } else if (resp != null) {
                 warnSkip("room_lookup_http status=" + resp.status());
             } else {
@@ -236,8 +236,16 @@ public final class AlphaLauncherDriveReview {
             return new PreparedStreamTurn(sanitizedBody, null);
         }
         String roomId = resolveRoomId(channel, epoch, convId, active);
-        if (roomId.isEmpty() || channel.policy().servingEpoch() != epoch || !active.getAsBoolean()) {
-            warnSkip("room_not_found_or_epoch_changed");
+        if (roomId.isEmpty()) {
+            warnSkip("room_not_found");
+            return new PreparedStreamTurn(sanitizedBody, null);
+        }
+        if (channel.policy().servingEpoch() != epoch) {
+            warnSkip("epoch_changed");
+            return new PreparedStreamTurn(sanitizedBody, null);
+        }
+        if (!active.getAsBoolean()) {
+            warnSkip("turn_inactive");
             return new PreparedStreamTurn(sanitizedBody, null);
         }
         String turnScope = UUID.randomUUID().toString();
