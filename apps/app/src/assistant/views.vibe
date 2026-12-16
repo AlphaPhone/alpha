@@ -195,10 +195,13 @@ export effect function appCommand(text: string, shown: readonly string[]) {
   if (root === undefined) return undefined
   const receipt = appOpenAcknowledgment(text, localApps(shown))
   if (receipt === undefined) return undefined
-  const launch = root === "Messages" && !shown.includes(name) ? try messagesApp() : undefined
-  if (launch === undefined && !shown.includes(name)) return undefined
-  return { kind: "app", root, receipt, launch } as const
+  if (shown.includes(name)) return { kind: "app", root, receipt, launch: undefined } as const
+  if (root !== "Messages") return undefined
+  const launch = try messagesApp()
+  return launch === undefined ? undefined : { kind: "app", root, receipt, launch } as const
 }
+
+export type AppCommand = NonNullable<Effect.Success<ReturnType<typeof appCommand>>>
 
 export const handoffs = Layer.effect(Views, effect {
   const clientId = renderer()

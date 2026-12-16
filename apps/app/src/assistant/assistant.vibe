@@ -80,7 +80,7 @@ import { agentWarmUp } from "./warm-up.vibe"
 import { checkedPermission, refresh } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
-import { Views, appCommand, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
+import { type AppCommand, Views, appCommand, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
@@ -1155,6 +1155,37 @@ effect function phoneCommandForTurn<F extends { readonly id: string; readonly mi
   return { readableOpenFile, attachesOpenFile, command, finish }
 }
 
+/** Keep one launch until this turn's acknowledgment has been recorded in the selected chat. */
+effect function holdAppCommand(command: AppCommand, source: {
+  readonly ticket: number
+  readonly pageTicket: number
+  readonly chosen: number
+  readonly seat: DraftSeat
+}) {
+  const { ticket, pageTicket, chosen, seat } = source
+  const views = try Views
+  const asked = try views.begin()
+  const launch = command.launch
+  if (launch === undefined) return try views.hold(ticket, { asked, root: command.root })
+  const { board } = try Talk
+  const conversation = try Conversation.Machine
+  const history = try Chats.Machine
+  const owner = Effect.provideService(ownsSeat(board, seat), Agent, try Agent)
+  const current = effect {
+    if (!(try owner) || (try views.current()) !== asked || (try history.get()).chosen !== chosen) return false
+    const state = try conversation.get()
+    return state.observing && Conversation.canNavigate(state, ticket, command.root, false)
+  }
+  const openAsked = effect {
+    const opened = try launch(current)
+    if (!opened && (try current)) board.append(pageTicket, chosen, {
+      id: `phone-command-${ticket}-failed`, mine: false, text: `I couldn't open ${command.root}.`, phoneCommand: true,
+    })
+    return opened
+  }
+  try views.hold(ticket, { asked, openAsked })
+}
+
 function outgoingLine(ticket: number, text: string, quote: string | undefined, files: readonly Attached[], phoneCommand: boolean): Line {
   return {
     id: `sent ${ticket}`, mine: true, text,
@@ -1328,25 +1359,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         Queue.offerUnsafe(queue, { type: "lose", ticket })
       } else {
         const state = try conversation.get()
-        if (command.kind === "app") {
-          const asked = try views.begin()
-          const launch = command.launch
-          if (launch === undefined) try views.hold(ticket, { asked, root: command.root })
-          else {
-            const owner = Effect.provideService(ownsSeat(board, seat), Agent, try Agent)
-            const current = effect {
-              return (try owner) && (try views.current()) === asked && (try history.get()).chosen === chats.chosen
-                && Conversation.canNavigate(try conversation.get(), ticket, command.root, false)
-            }
-            try views.hold(ticket, { asked, openAsked: effect {
-              const opened = try launch(current)
-              if (!opened && (try current)) board.append(pageTicket, chats.chosen, {
-                id: `phone-command-${ticket}-failed`, mine: false, text: "I couldn't open Messages.", phoneCommand: true,
-              })
-              return opened
-            } })
-          }
-        }
+        if (command.kind === "app") try holdAppCommand(command, { ticket, pageTicket, chosen: chats.chosen, seat })
         const answer = command.kind === "app" ? command.receipt
           : command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
           : command.kind === "ownerReview" ? "Only you can approve this action. Review the details and choose on the card."

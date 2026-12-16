@@ -15,7 +15,7 @@ import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
-import { Views, appCommand, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
+import { type AppCommand, Views, appCommand, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
@@ -1321,7 +1321,7 @@ function createVoiceTurnTransport(runtime: TurnTransport) {
 }
 
 // spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
-effect function spokenApp(post: VoicePost, command: NonNullable<Effect.Success<ReturnType<typeof appCommand>>>, input: {
+effect function spokenApp(post: VoicePost, command: AppCommand, input: {
   readonly output: ReturnType<typeof voiceTurnOutput>
   readonly sourceRoute: number
   readonly atSource: boolean!!
