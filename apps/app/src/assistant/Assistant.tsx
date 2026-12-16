@@ -421,6 +421,12 @@ const composerDrawn = (writing: Writing | undefined) => writing === undefined ? 
 const previewable = (picking: ReturnType<typeof useAttachments>["state"]) => picking !== undefined && attachmentsAllow(picking, { type: "preview", attachment: 1 });
 /** Whether search over every conversation could open now. */
 const searchable = (finding: ReturnType<typeof useSearch>["state"]) => finding === undefined ? undefined : searchAllows(finding, { type: "openSearch" });
+/** The resting dock follows the view drawn on this surface. A nested conversation owns its own composer. */
+function dockForView(shell: Parameters<typeof dockForm>[0] | undefined, stow: Parameters<typeof dockForm>[1], inLayer: boolean) {
+  const currentView = shell === undefined ? undefined : drawnView(currentSurface(), shell);
+  const form = inLayer || !shell ? undefined : dockForm({ ...shell, trail: currentView === undefined ? [] : [currentView] }, stow);
+  return { currentView, onComms: isCommsView(currentView), compact: form === "CompactPill", stowed: form === "StowedPill", hidden: form === "HiddenDock" };
+}
 /** Active voice controls sit above the communications bar, leaving its input reachable. */
 const voiceOverCommsBar = "mb-[calc(max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))_+_clamp(4rem,18vw,4.625rem)_+_0.5rem)]";
 const dockSeen = (dock: ReturnType<typeof useDock>["state"]) => dock === undefined ? undefined : { stow: dock.stow, voice: dock.voice, placed: dock.placed, kept: dock.kept };
@@ -467,15 +473,10 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const keyboardOwner = useCallback(() => keyboardScope(runtime), [runtime]);
   const { onDictationKeyboard, takeFocus } = useTalkKeyboard(composerRef, keyboardOwner);
   const voicePanel = renderDictation?.(onDictationKeyboard);
-  const currentView = shell.state === undefined ? undefined : drawnView(currentSurface(), shell.state);
-  const onComms = isCommsView(currentView);
+  const { currentView, onComms, compact, stowed, hidden } = dockForView(shell.state, dock.state?.stow ?? "Resting", inLayer);
   const assistantDetent = shell.state?.assistant ?? "Bar";
-  const form = inLayer || !shell.state ? undefined
-    : dockForm({ ...shell.state, trail: currentView === undefined ? [] : [currentView] }, dock.state?.stow ?? "Resting");
-  const compact = form === "CompactPill";
-  const stowed = form === "StowedPill";
   const voice = voicePanel ?? renderVoice?.({ compactDock: compact, atBar: assistantDetent === "Bar" });
-  const voiceOverBar = form === "HiddenDock" && Boolean(voice);
+  const voiceOverBar = hidden && Boolean(voice);
   const composerField = useCallback((element: HTMLTextAreaElement | null) => {
     composerRef.current = element;
     if (element && !compact && assistantDetent === "Typing" && focusOnRevealRef.current) {
