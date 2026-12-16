@@ -1928,12 +1928,12 @@ function phoneNativeCapture(
   return { current: () => nativeCapture, openLocal, stop, retire }
 }
 
-function closeGap(owner: CloudVoiceSession, keep: boolean, immediate = false): { readonly flushed: string; readonly pendingFinal: boolean } {
+function closeGap(owner: CloudSpeechOwner, keep: boolean, immediate = false, buffered = false): { readonly flushed: string; readonly pendingFinal: boolean } {
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": words Stop finds waiting on the gap, or still being spoken, are still sent when the gap after them ends, Send flushes them immediately, and Mute drops them.
   if (keep) {
     const pendingFinal = owner.gap?.speaking ?? false
     const flushed = immediate ? (owner.gap?.flushNow() ?? "") : ""
-    owner.gap?.close()
+    owner.gap?.close(immediate && buffered)
     return { flushed, pendingFinal }
   }
   if (owner.gap !== undefined) {
@@ -2488,9 +2488,7 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
     config.clearPreview(session)
     let drain: CloseMicDrain | undefined
     if (keep) {
-      const pendingFinal = owner.gap?.speaking ?? false
-      const flushed = immediate ? (owner.gap?.flushNow() ?? "") : ""
-      owner.gap?.close()
+      const { flushed, pendingFinal } = closeGap(owner, keep, immediate, owner.hasAudio)
       try setAndroidUnifiedMuted(owner, true)
       if (immediate) {
         drain = {
@@ -3241,7 +3239,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       return keep && immediate ? { hasBufferedAudio: buffered, pendingFinal: false } : undefined
     }
     if (keep && immediate && unified !== undefined && !unified.isUnavailable()) {
-      const { flushed, pendingFinal } = closeGap(owner, true, true)
+      const { flushed, pendingFinal } = closeGap(owner, true, true, buffered)
       relay?.muteCaptureOnly(true)
       return {
         ...(flushed === "" ? {} : { transcript: flushed }),

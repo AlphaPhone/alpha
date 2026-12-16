@@ -1430,7 +1430,7 @@ final class AlphaUnifiedVoiceBridge {
 
    byte[] bufferedPcm;
    synchronized (uplinkLock) {
-    if (closed.get()) return;
+    if (closed.get() || turnId.equals(activeTurnId)) return;
     interruptPlaybackImmediate();
     cancelActiveHttpCall();
     vad.resetBargeIn();

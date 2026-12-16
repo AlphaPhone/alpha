@@ -1060,6 +1060,11 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     expect(page2.hasBufferedAudio(2)).toBe(false);
     PageUplink.last?.pushFrame(speechToneFrame(0.25));
     expect(page2.hasBufferedAudio(2)).toBe(true);
+    // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+    await page2.flushTurn(2);
+    expect(await page2.closeMic(2, true, true)).toMatchObject({ hasBufferedAudio: true });
+    await pause(0);
+    expect(page2.sent()).toEqual([]);
     await page2.stop();
   });
 });

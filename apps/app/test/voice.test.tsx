@@ -1685,6 +1685,11 @@ async function onComposer(world: Scene, ...otherMounts: Mount[]) {
 
 const listening = (state: Voice.Voice) => state.phase === "Listening" && state.mic === "On";
 
+async function endVoiceConversation(alpha: Alpha, area: ReturnType<typeof assistant.runtime>) {
+  await press("Stop voice conversation");
+  await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+}
+
 /** Ask Alpha alone on `world`, with Talk tapped from its composer and `ready`, listening unless it says otherwise. */
 async function talkingOnComposer(world: Scene, ready: (state: Voice.Voice) => boolean = listening) {
   const { alpha, area } = await onComposer(world);
@@ -2721,11 +2726,6 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   }
 
-  async function endVoiceConversation(alpha: Alpha, area: ReturnType<typeof assistant.runtime>) {
-    await press("Stop voice conversation");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-  }
-
   async function withUnifiedPageFetch(
     handler: (url: string, body: Record<string, unknown>) => Response,
     run: () => Promise<void>,
@@ -3149,6 +3149,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   it('answers typed and spoken screen reads locally when the peer cannot take the current screen (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.noOptionalFields = true;
+    // spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"
+    world.maps.here = undefined;
+    world.platform.network.failing = true;
+    const network = Promise.withResolvers<void>();
+    world.maps.networkAnswer = network.promise;
     const { alpha, area } = await onComposer(world);
     await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.support.status === "Loaded" && !state.observing);
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
@@ -3160,6 +3165,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     world.ask.nextReplyChunks = [oldReply];
     await sendScreenTurn(alpha, area, earlier, 1);
+    network.resolve();
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe(oldReply);
 
     await sendScreenTurn(alpha, area, "Describe the screen", 2);
@@ -4761,10 +4767,45 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
   }
 
   async function waitArmedTurn(world: Scene, area: VoiceRuntime) {
-    const sessionId = world.voice.activeMicSession!;
     await untilCondition(area, () => world.voice.unifiedContexts.length === 1, () => world.voice.unifiedContexts);
-    return { sessionId, armedTurnId: world.voice.unifiedContexts[0].turnId! };
+    return { sessionId: world.voice.activeMicSession!, armedTurnId: world.voice.unifiedContexts[0].turnId! };
   }
+
+  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
+  it.each(["during", "after"] as const)("sends waveform-only audio once when the cloud final arrives %s microphone close", async (arrival) => {
+    const { world, alpha, area } = await startUnifiedComposer();
+    const { sessionId, armedTurnId: turnId } = await waitArmedTurn(world, area);
+    const mute = Promise.withResolvers<void>();
+    world.voice.unifiedMuteGate = () => mute.promise;
+    const transcript = "What is two plus two?";
+    const text = "Four.";
+    const final = () => world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId, text: transcript, endOfTurn: true, autoCommitted: true });
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    await press("Send voice message");
+    await untilCondition(area, () => world.voice.unifiedMutes.some((entry) => entry.muted));
+    if (arrival === "during") await drawn(final);
+    mute.resolve();
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 || s.phase === "Listening");
+    expect((await getVoice(area)).sent).toBe(1);
+    if (arrival === "after") {
+      await untilCondition(area, () => world.voice.unifiedCommits.length > 0);
+      expect(world.voice.unifiedCommits).toEqual([{ sessionId, turnId, text: undefined, tts: true }]);
+      final();
+    } else {
+      expect(world.voice.unifiedCommits).toEqual([]);
+    }
+    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId, delta: text });
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId });
+    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId });
+    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId, transcript, text });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.turn === 2);
+    const { board } = await area.runPromise(Talk);
+    const saved = () => board.unifiedLinesFor(board.known(1)?.record.id ?? "");
+    await untilCondition(area, () => saved().length >= 2);
+    expect(saved().map((line) => line.text)).toEqual([transcript, text]);
+    expect(world.ask.said).toEqual([]);
+    await endVoiceConversation(alpha, area);
+  });
 
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
   it("refuses sendTurn while mic is Opening and keeps mic On across direct duplex Cloud turnEnded", async () => {

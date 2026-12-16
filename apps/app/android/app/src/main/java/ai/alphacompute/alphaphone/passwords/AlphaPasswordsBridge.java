@@ -2,6 +2,7 @@
 package ai.alphacompute.alphaphone.passwords;
 
 import android.content.Context;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +41,7 @@ public final class AlphaPasswordsBridge {
     static final int MAX_HEADER_BYTES = 8_192;
     static final int MAX_HEADERS = 32;
     static final int MAX_BODY_BYTES = 262_144;
+    private static final int MAX_BATCH_SIZE = 256;
     private static final int SOCKET_TIMEOUT_MS = 5_000;
     private static final int TOKEN_BYTE_LENGTH = 32;
 
@@ -181,12 +183,9 @@ public final class AlphaPasswordsBridge {
     private void serve(Socket client) {
         try (Socket socket = client) {
             socket.setSoTimeout(SOCKET_TIMEOUT_MS);
-            InputStream in = socket.getInputStream();
+            InputStream in = new BufferedInputStream(socket.getInputStream());
             OutputStream out = socket.getOutputStream();
-            if (!active || !current.getAsBoolean()) {
-                writeJson(out, 503, "Service Unavailable", errorBody("RETIRED", "Bridge retired"));
-                return;
-            }
+            if (rejectRetired(out)) return;
             String requestLine = readAsciiLine(in, MAX_HEADER_BYTES);
             if (requestLine == null || requestLine.isEmpty()) return;
             String[] parts = requestLine.split(" ");
@@ -241,17 +240,54 @@ public final class AlphaPasswordsBridge {
                 writeJson(out, 400, "Bad Request", errorBody("TRUNCATED_BODY", "Truncated request body"));
                 return;
             }
-            JSONObject req = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
-            if (!(req.opt("text") instanceof String text)) {
-                writeJson(out, 400, "Bad Request", errorBody("INVALID_TEXT", "Expected string text"));
+            JSONObject req;
+            try {
+                req = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
+            } catch (JSONException malformed) {
+                writeJson(out, 400, "Bad Request", errorBody("BAD_REQUEST", "Malformed request body"));
                 return;
             }
-            JSONObject result = backend.redact(text);
-            writeJson(out, 200, "OK", result);
-        } catch (JSONException malformed) {
-            // Connection closes after malformed JSON payload.
-        } catch (IOException ignored) {
+            String[] texts = requestedTexts(req);
+            if (texts == null) {
+                writeJson(out, 400, "Bad Request", errorBody("INVALID_TEXT", "Expected text or a bounded array of strings"));
+                return;
+            }
+            JSONArray results = new JSONArray();
+            for (String text : texts) {
+                if (rejectRetired(out)) return;
+                JSONObject result = backend.redact(text);
+                if (result == null || !Boolean.TRUE.equals(result.opt("ok"))) {
+                    writeJson(out, 503, "Service Unavailable", errorBody("REDACTION_FAILED", "Redaction unavailable"));
+                    return;
+                }
+                results.put(result);
+            }
+            if (rejectRetired(out)) return;
+            writeJson(out, 200, "OK", req.has("texts")
+                ? new JSONObject().put("ok", true).put("results", results)
+                : results.getJSONObject(0));
+        } catch (JSONException | IOException ignored) {
         }
+    }
+
+    private static String[] requestedTexts(JSONObject req) {
+        if (req.has("text")) {
+            return !req.has("texts") && req.opt("text") instanceof String text ? new String[] { text } : null;
+        }
+        JSONArray batch = req.optJSONArray("texts");
+        if (batch == null || batch.length() == 0 || batch.length() > MAX_BATCH_SIZE) return null;
+        String[] texts = new String[batch.length()];
+        for (int i = 0; i < texts.length; i++) {
+            if (!(batch.opt(i) instanceof String text)) return null;
+            texts[i] = text;
+        }
+        return texts;
+    }
+
+    private boolean rejectRetired(OutputStream out) throws IOException {
+        if (active && current.getAsBoolean()) return false;
+        writeJson(out, 503, "Service Unavailable", errorBody("RETIRED", "Bridge retired"));
+        return true;
     }
 
     private boolean authorized(String header) {

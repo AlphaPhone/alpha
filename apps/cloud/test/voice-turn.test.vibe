@@ -845,8 +845,12 @@ module node {
       const sttAttached = new Promise<void>((resolve) => {
         sttAttachedResolve = resolve
       })
+      const usages: VoiceTurnUsage[] = []
       const prefinalWorker = alphaCloudWorker(profileText, {
-        ...transport,
+        fetch: async (input, init) => String(input).endsWith("/stt") ? Response.json({ text: " " }) : transport.fetch(input, init),
+        reportUsage: async (usage) => {
+          usages.push(usage)
+        },
         connectWebSocket: async (url, headers, signal) => {
           if (url.includes("/stt/turns/websocket")) {
             sttAttachedResolve?.()
@@ -876,6 +880,43 @@ module node {
       await fastCollected.waitFor(() => fastCollected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "zero-stall-1"))
       const fastDone = fastCollected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "zero-stall-1") as { timing?: { sttMs?: number } } | undefined
       assert.strictEqual(fastDone?.timing?.sttMs, 0)
+
+      const messages = [{ role: "system", content: "Be brief." }, { role: "user", content: "Read the weather." }]
+      const completedRequests = cerebras.requests.length
+      directSttPair.server.addEventListener("message", (event) => {
+        if (typeof event.data === "string" && event.data.includes('"close"')) {
+          directSttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "" }))
+        }
+      })
+      fastClient.send(JSON.stringify({ t: "context", turnId: "silent-ws", messages }))
+      fastClient.send(new Uint8Array(640))
+      fastClient.send(JSON.stringify({ t: "commit", turnId: "silent-ws" }))
+      await fastCollected.waitFor(() => fastCollected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "silent-ws"))
+      const silentDone = fastCollected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "silent-ws")
+      assert.include(silentDone, { transcript: "", text: "", audioChunks: 0 })
+
+      const postTurn = async (turnId: string, audio?: { pcm16Base64: string }) => readNdjson(await prefinalWorker.fetch(
+        new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer fast-token", Origin: allowedOrigin, "Content-Type": "application/json" },
+          body: JSON.stringify({ turnId, messages, audio }),
+        }),
+        env,
+      ))
+      const silentEvents = await postTurn("silent-http", { pcm16Base64: toBase64(new Uint8Array(960)) })
+      assert.deepStrictEqual(silentEvents.map((event) => event.t), ["transcript", "done"])
+      assert.include(silentEvents[1], { turnId: "silent-http", transcript: "", text: "", audioChunks: 0 })
+      assert.strictEqual(cerebras.requests.length, completedRequests)
+      assert.strictEqual(usages.length, 3)
+      assert.include(usages[1], { sttBytes: 640, llmPromptChars: 0, llmChars: 0, ttsChars: 0 })
+      assert.include(usages[2], { sttBytes: 960, llmPromptChars: 0, llmChars: 0, ttsChars: 0 })
+
+      const textEvents = await postTurn("messages-http")
+      assert.include(textEvents.at(-1), { t: "done", turnId: "messages-http", text: done?.text })
+      fastClient.send(JSON.stringify({ t: "commit", turnId: "messages-ws", messages }))
+      await fastCollected.waitFor(() => fastCollected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "messages-ws"))
+      assert.strictEqual(fastCollected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "messages-ws")?.text, done?.text)
+      assert.strictEqual(cerebras.requests.length, completedRequests + 2)
       client.close(1000, "done")
       fastClient.close(1000, "done")
     } finally {

@@ -1840,7 +1840,7 @@ module voiceWire {
           if (abortController.signal.aborted) return
           emit({ t: "transcript", turnId, text: transcript, ms: sttMs })
         }
-        if (transcript.length === 0 && messages.length === 0) {
+        if (audioPcm && transcript.length === 0) {
           emit({
             t: "done",
             turnId,
@@ -1849,7 +1849,7 @@ module voiceWire {
             audioChunks: 0,
             timing: { sttMs, llmFirstTokenMs: 0, ttsFirstAudioMs: 0, totalMs: Math.max(0, now() - startedAt) },
           })
-          const sttBytes = audioPcm?.byteLength ?? 0
+          const sttBytes = audioPcm.byteLength
           if (sttBytes > 0) {
             scheduleUsage(runtime, auth.keyHash, bound, execution, {
               principal: auth.principal,
@@ -2385,7 +2385,8 @@ module voiceWire {
       sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "insufficient_credits" })
       return
     }
-    if (transcript.trim().length === 0 && messages.length === 0) {
+    const hasAudio = ctx.sttStreamedBytes > 0 || ctx.sttBufferBytes > 0
+    if (transcript.trim().length === 0 && (hasAudio || messages.length === 0)) {
       abortSpeculativeWsTurn(ctx)
       sendWsJson(ctx.server, {
         t: "turn_done",

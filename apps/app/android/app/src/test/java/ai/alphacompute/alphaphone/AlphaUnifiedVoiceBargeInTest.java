@@ -831,6 +831,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertEquals(401, events.get(errIdx).getInt("status"));
  }
 
+ // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
  @Test public void zeroRttAutoCommitAdoptsTurnSupportsBargeInAndDisconnect() throws Exception {
   CountDownLatch readySeen = new CountDownLatch(1);
   CountDownLatch sttResumeSeen = new CountDownLatch(1);
@@ -918,10 +919,14 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue("Expected auto-committed audioStart", audioStartTurn1.await(5, TimeUnit.SECONDS));
   assertFalse("Expected zero client commit frames for 0-RTT auto-commit", receivedCommitFrame.get());
 
+  bridge.commit("sess-auto", "auto-turn-1", messages, null, "voice-a", true, 128);
+  assertEquals("Send must keep the automatic reply playing", 1L, audioEndTurn1.getCount());
+
   AlphaDebugAudioFeed.shared().injectSpeechBurst(420, 0.65f, "wait stop");
   assertTrue("Expected bargeIn with adopted auto-turn-1 turnId", bargeInTurn1.await(5, TimeUnit.SECONDS));
   assertTrue("Expected audioEnd with adopted auto-turn-1 turnId", audioEndTurn1.await(5, TimeUnit.SECONDS));
   assertTrue("Expected WS cancel frame for adopted auto-turn-1", cancelTurn1Seen.await(5, TimeUnit.SECONDS));
+  assertFalse("Send must not submit the adopted turn again", receivedCommitFrame.get());
 
   bridge.updateContext("sess-auto", "auto-turn-2", messages, "voice-a", true, 128);
   assertTrue("Expected mid-turn disconnect error for adopted auto-turn-2", disconnectTurn2Seen.await(5, TimeUnit.SECONDS));
