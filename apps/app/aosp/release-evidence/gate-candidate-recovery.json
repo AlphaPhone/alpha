@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "gate": "candidate-recovery",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+  "policy": "Applied updates stay on hold until the release owner signs recovery to the source or completion of the named superseded update. A network error does not authorize either action.",
+  "observedFeed": "https://alpha-input-lab-4f8fca.endpoints.alpha-aosp-lab-20261024.cloud.goog/alpha-os-update.json",
+  "withdrawal": {
+    "action": "recover-withdrawn",
+    "source": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+    "sourceRecord": {
+      "file": "aosp/release-evidence/release-v1508.json",
+      "sha256": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+    },
+    "applied": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+    "appliedRecord": {
+      "file": "aosp/release-evidence/qual-release-49672936838.json",
+      "sha256": "e905369ae02a3f54b308f5e3fc2849225c1174a33ed77c711a858615e0d6c4fe"
+    },
+    "appliedOtaSha256": "b2b27509b233320bffab1f84df7bba079705ab96e722b44582230b180f982849",
+    "updaterSha256": "c862cc01a6e058e8ce3fa234d67c68ad1b27e6ee3f7be9934cee6adbc314c69c",
+    "heldBootIdSha256": "ff38a6523a3c411f00add149b61a5b6643d59c6f8ee1a4d76e1258816df26fe5",
+    "heldAt": 1797391761472,
+    "engineState": "UPDATED_NEED_REBOOT",
+    "currentSlot": "_b",
+    "appliedSlot": "_a",
+    "automaticRebootHeld": true,
+    "challengeSha256": "0a75ae75b8ed8fd44dd660ebde254483d0278c08aef7741e7fbc34183a16bf11",
+    "challengeExpiresEpochSeconds": 1797395439,
+    "requestGeneration": "1797391923272742",
+    "protectedDecisionRun": "49710793621",
+    "protectedDecisionCommit": "369948102b922c21286cd182d5dffc892c99588d",
+    "signatureSha256": "883f849be1a636e73d160ec4d58c70f97fe68a4d5c59e5f092fa16cd061da977",
+    "signatureGeneration": "1797393353000701",
+    "operatorVerifiedAt": 1797393377354,
+    "recoveredAt": 1797393408404,
+    "ordinaryRebootAt": 1797393429440,
+    "returnedAt": 1797393462473,
+    "booted": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+    "observedSlot": "_b",
+    "returnedBootIdSha256": "33123f4ea481100d725ff217387fedb574fa9ffaa3120fad6d72b0e2a76ee4f8",
+    "result": "retained-source",
+    "withdrawal": "manifest removed by operator and origin returned HTTP 404",
+    "journal": "SOURCE_RETAINED",
+    "samePackageReoffered": true,
+    "reofferedPackageRefused": true,
+    "privateEvidenceDigests": {
+      "beforeSha256": "024664e8569c0ef7c6ef3f364a9cff5d636e9ab928469b46c7c007b7f370536f",
+      "heldSha256": "781ee6b1a19b57d8548956f668803614816acd71ef74168c017243be7ad78c3f",
+      "recoveredSha256": "a8a9334fbffee0a43454defdeb573793fea8d217b238b2e769a7a7d85b060ff9",
+      "recoveryRestartSha256": "e4a8a4eb346aa18ed5842fd28d445bae5cfad8ad4634ff80ebf6821767264961",
+      "returnedSha256": "5bfdbe7c0abd4afa13f132c12fdfd02c2184cad4425b6e7d20ae512907cf7dfc",
+      "reviewSummarySha256": "cbbabb6c4febb4b1085b8d62ea691c5c284c16b7592545a2bb0838c4af630b57",
+      "updateLogSha256": "827375bc0b0491a5f73d35081113107de2c66fd483ae9ae17c4a583b4303c442",
+      "rejectionLogSha256": "a941331a5095b06972c8375934ecaac13dd59eff70e217d5de1409c2038867a1",
+      "publishingLogSha256": "a3e112cc91af921a0d9e20e3a21b5c5aeda7d37adc6252e3c8bd24eb37de0a4d",
+      "challengeReviewSha256": "6c49c76559d527d2d064def75b4ebfbd2dab7e867cf1beb3e8929a35e3d3d34c",
+      "signatureVerifiedSha256": "5ee3b78366fbae7af1b5a6704d9e3676e9cd0018dd3f28c15f66920bbb91a065"
+    }
+  }
+}
