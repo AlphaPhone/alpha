@@ -229,7 +229,9 @@ internal fun PhoneUseScreen(
                         enabled = state.controlBridgeV2Connected,
                         onCheckedChange = onAccessibilityToggle,
                         titleModifier = if (state.controlBridgeV2Connected) {
-                            choices.track(CONTROL_TIER, NativeSettingsScreen.ACCESSIBILITY_FALLBACK, state.accessibilityActive)
+                            with(choices) {
+                                Modifier.track(CONTROL_TIER, NativeSettingsScreen.ACCESSIBILITY_FALLBACK, state.accessibilityActive)
+                            }
                         } else Modifier,
                     )
                 }
@@ -261,7 +263,9 @@ internal fun PhoneUseScreen(
                             summary = mode.summary,
                             selected = state.executionMode == mode,
                             onClick = { onExecutionModeChange(mode) },
-                            titleModifier = choices.track(EXECUTION_DISPLAY, mode.label, state.executionMode == mode),
+                            titleModifier = with(choices) {
+                                Modifier.track(EXECUTION_DISPLAY, mode.label, state.executionMode == mode)
+                            },
                         )
                     }
                 }
@@ -304,9 +308,9 @@ internal fun PhoneUseScreen(
                             onApply = {
                                 if (current() && currentState.previewingProfile == null) onApplyProfile(preset.id)
                             },
-                            previewModifier = choices.track(
-                                PROFILES, preset.label, false, VisibleSettingsChoices.Change.Open { openPreview(preset) },
-                            ),
+                            previewModifier = with(choices) {
+                                Modifier.track(PROFILES, preset.label, false, VisibleSettingsChoices.Change.Open { openPreview(preset) })
+                            },
                         )
                     }
                 }
@@ -394,8 +398,12 @@ internal fun PhoneUseScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { onDismissPreview(preview.visit) },
-                                    modifier = previewChoices.track(PROFILES, NativeSettingsScreen.CANCEL_PREVIEW, false,
-                                        VisibleSettingsChoices.Change.Open { cancelPreview(preview.visit) }, preview.visit),
+                                    modifier = with(previewChoices) {
+                                        Modifier.track(
+                                            PROFILES, NativeSettingsScreen.CANCEL_PREVIEW, false,
+                                            VisibleSettingsChoices.Change.Open { cancelPreview(preview.visit) }, preview.visit,
+                                        )
+                                    },
                                 ) {
                                     Text(NativeSettingsScreen.CANCEL_PREVIEW)
                                 }

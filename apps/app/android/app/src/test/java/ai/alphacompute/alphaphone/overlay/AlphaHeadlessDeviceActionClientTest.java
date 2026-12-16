@@ -5012,6 +5012,77 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals("failed", deleteFailedReceipt.getJSONObject("result").getString("status"));
     }
 
+    @Test
+    public void idleRefreshProposalProbeOmitsOlderReminderVersionSoBusyProposalsAreNeverMasked() throws Exception {
+        var exec = new FakeDeviceActionExecutor();
+        exec.installedApps.clear();
+        exec.installedApps.addAll(List.of("messages", "files", "notes"));
+        exec.display = true;
+        exec.viewOpen = false;
+        exec.telephonyReads = false;
+        exec.contactWrites = false;
+        exec.calendarReads = false;
+
+        var client = new AlphaHeadlessDeviceActionClient(slot -> TEST_KEY, ignored -> null, exec, testExecutor, () -> true);
+        AtomicBoolean revokeCalled = new AtomicBoolean(false);
+        AtomicReference<String> probeCapsHeader = new AtomicReference<>("");
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+            try {
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    return okJson(new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("identityId", TEST_IDENTITY_ID)
+                        .put("deviceActions", new JSONObject().put("protocol", 1).put("capabilities", new JSONArray(
+                            List.of(
+                                "sms.compose.v1",
+                                "files.browser.v1",
+                                "reminders.local-record.v1",
+                                "reminders.local-record.v2"
+                            )
+                        ))));
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    JSONObject ctx = new JSONObject()
+                        .put("agentId", TEST_AGENT_ID)
+                        .put("installationId", TEST_AGENT_ID)
+                        .put("subjectUserId", TEST_IDENTITY_ID)
+                        .put("enrollmentId", TEST_ENROLLMENT_ID);
+                    if ("registered-capabilities-v1".equals(headers.get("x-eliza-device-context"))) {
+                        ctx.put("registeredCapabilities", new JSONArray(List.of("sms.compose.v1")));
+                    }
+                    return okJson(ctx);
+                }
+                if ("GET".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                    String capHeader = String.valueOf(headers.get(AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES));
+                    probeCapsHeader.set(capHeader);
+                    List<String> caps = List.of(capHeader.split(","));
+                    if (caps.contains("reminders.local-record.v1") && caps.contains("reminders.local-record.v2")) {
+                        return okJson(new JSONObject().put("proposals", new JSONArray()));
+                    }
+                    return okJson(new JSONObject().put("proposals", new JSONArray().put(
+                        proposalJson("busy-recon", TEST_DIGEST, TEST_ENROLLMENT_ID, "reconciliation_required", "2026-12-09T19:00:00Z", new JSONObject())
+                    )));
+                }
+                if ("POST".equals(method) && AlphaHeadlessDeviceActionClient.ROUTE_REVOKE.equals(path)) {
+                    revokeCalled.set(true);
+                    return okJson(new JSONObject().put("revoked", true));
+                }
+                return statusJson(404, new JSONObject());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        };
+
+        var enrolled = client.ensureEnrolled(rpc, 1L);
+        assertNotNull(enrolled);
+        assertEquals(TEST_ENROLLMENT_ID, enrolled.enrollmentId());
+        assertFalse("Busy proposal must NEVER be masked by sending both reminder record versions", revokeCalled.get());
+        List<String> sent = List.of(probeCapsHeader.get().split(","));
+        assertTrue(sent.contains("reminders.local-record.v2"));
+        assertFalse(sent.contains("reminders.local-record.v1"));
+    }
+
     private static CompletableFuture<AgentChannel.Response> okJson(JSONObject obj) {
         return statusJson(200, obj);
     }

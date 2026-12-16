@@ -261,7 +261,9 @@ internal fun NotificationsScreen(
                         leadingIcon = Icons.AutoMirrored.Rounded.ShortText,
                         checked = state.shadeSummariesEnabled,
                         onCheckedChange = onShadeSummariesToggle,
-                        titleModifier = choices.track(SHADE_CHOICES, NativeSettingsScreen.NOTIFICATION_SUMMARIES, state.shadeSummariesEnabled),
+                        titleModifier = with(choices) {
+                            Modifier.track(SHADE_CHOICES, NativeSettingsScreen.NOTIFICATION_SUMMARIES, state.shadeSummariesEnabled)
+                        },
                     )
                 }
                 item {
@@ -271,7 +273,9 @@ internal fun NotificationsScreen(
                         leadingIcon = Icons.Rounded.Layers,
                         checked = state.smartBundlesEnabled,
                         onCheckedChange = { onSmartBundlesToggle(it) },
-                        titleModifier = choices.track(SHADE_CHOICES, NativeSettingsScreen.SMART_BUNDLES, state.smartBundlesEnabled, bundles),
+                        titleModifier = with(choices) {
+                            Modifier.track(SHADE_CHOICES, NativeSettingsScreen.SMART_BUNDLES, state.smartBundlesEnabled, bundles)
+                        },
                     )
                 }
             }

@@ -51,6 +51,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -129,6 +130,8 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_NOTES_ORGANIZE_V1 = "notes.organize.v1";
     static final String CAP_SYSTEM_CONTROLS_V1 = "system.controls.v1";
     static final String CAP_SCREEN_CONTROL_V1 = "screen.control.v1";
+    static final String CAP_REMINDERS_LOCAL_RECORD_V1 = "reminders.local-record.v1";
+    static final String CAP_REMINDERS_LOCAL_RECORD_V2 = "reminders.local-record.v2";
     static final Set<String> OWNER_CONTROL_CAPABILITIES = Set.of(CAP_NOTES_ORGANIZE_V1, CAP_SYSTEM_CONTROLS_V1);
 
     static final String ROUTE_CAPABILITIES = "/api/client-devices/capabilities";
@@ -1937,12 +1940,39 @@ public final class AlphaHeadlessDeviceActionClient {
         return now != null ? now : Instant.now();
     }
 
+    /**
+     * Shapes an offered capability set into a server-admitted {@code x-eliza-device-capabilities}
+     * header list for proposal reads and settlement. Eliza's capability negotiation refuses any
+     * header that advertises both {@code reminders.local-record.v1} and
+     * {@code reminders.local-record.v2}; keeping v2 satisfies both v1 and v2 reminder operations
+     * while preserving v1 when v2 is absent.
+     */
+    static List<String> admittedProposalCapabilities(Collection<String> offered) {
+        if (offered == null || offered.isEmpty()) {
+            return List.of();
+        }
+        Set<String> admitted = new LinkedHashSet<>();
+        for (String raw : offered) {
+            if (raw == null) continue;
+            String trimmed = raw.trim();
+            if (!trimmed.isEmpty()) {
+                admitted.add(trimmed);
+            }
+        }
+        if (admitted.contains(CAP_REMINDERS_LOCAL_RECORD_V2)) {
+            admitted.remove(CAP_REMINDERS_LOCAL_RECORD_V1);
+        }
+        return List.copyOf(admitted);
+    }
+
     private static boolean isIdleForEnrollmentRefresh(Rpc rpc, String agentId, String key, Set<String> offered, Instant now) {
         try {
+            List<String> headerCapabilities = admittedProposalCapabilities(offered);
+            if (headerCapabilities.isEmpty()) return false;
             Map<String, Object> headers = Map.of(
                 HEADER_DEVICE_ID, agentId,
                 HEADER_DEVICE_KEY, key,
-                HEADER_DEVICE_CAPABILITIES, String.join(",", offered)
+                HEADER_DEVICE_CAPABILITIES, String.join(",", headerCapabilities)
             );
             var reply = rpc.request("GET", ROUTE_PROPOSALS, null, headers).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             if (reply == null || reply.status() != 200 || reply.body() == null) return false;
@@ -3157,17 +3187,24 @@ public final class AlphaHeadlessDeviceActionClient {
             (!askFirst && canExecuteDirectlyWithoutReview(proposal) && (!files || turn.requestedDirectly(proposal))
                 && (!systemControl || directlyRequestedSystemControl(state, proposal, turn)));
         if (files && !direct && turn.mode() == AlphaFilesReply.Mode.SPOKEN) {
+            handledProposalIds.remove(proposal.id());
             return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
         }
         BoundAction prepared = tab != null ? tabs.bind().apply(tab) : !files ? null : direct && turn.frame() != null
             ? turn.frame().prepareBound(op) : actionExecutor.prepareFiles(op, state.servingEpoch(), !direct);
         AtomicBoolean answered = new AtomicBoolean();
-        if (!live.getAsBoolean()) return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        if (!live.getAsBoolean()) {
+            handledProposalIds.remove(proposal.id());
+            return CompletableFuture.completedFuture(ExecutionOutcome.UNREVIEWED);
+        }
         if (tab != null && (prepared == null || !prepared.current())) {
             return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
         }
         if (files && prepared == null) {
-            if (refreshed || !(op instanceof FilesFolderCreateOperation)) {
+            boolean waitForFiles = op instanceof FilesFolderCreateOperation
+                || (!direct && op instanceof FilesOpenOperation open && open.path() != null && open.shown() == null);
+            if (refreshed || !waitForFiles) {
+                handledProposalIds.remove(proposal.id());
                 return CompletableFuture.completedFuture(ExecutionOutcome.UNAVAILABLE);
             }
             String reviewId = reviewIdForProposal(proposal.id());
@@ -3176,6 +3213,7 @@ public final class AlphaHeadlessDeviceActionClient {
                 if (!answered.compareAndSet(false, true)) return;
                 turn.dismiss().accept(reviewId);
                 if (!valid) {
+                    handledProposalIds.remove(proposal.id());
                     settled.complete(ExecutionOutcome.UNREVIEWED);
                     return;
                 }

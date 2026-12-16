@@ -317,6 +317,158 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void brokerOverlayAvailabilityWorksOverSignedCalendarWithoutAccessibility() throws Exception {
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        users.setIsSystemUser(true);
+        shadowOf(app.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+
+        var packages = shadowOf(app.getPackageManager());
+        var coreSig = new android.content.pm.Signature("30820122300d06092a864886f70d01010105000382010f00");
+        var coreInfo = packages.getInternalMutablePackageInfo(app.getPackageName());
+        coreInfo.signatures = new android.content.pm.Signature[] {coreSig};
+        coreInfo.signingInfo = new android.content.pm.SigningInfo();
+        shadowOf(coreInfo.signingInfo).setSignatures(coreInfo.signatures);
+        packages.setPackagesForUid(android.os.Process.myUid(), app.getPackageName());
+
+        String calendarPkg = "ai.alphacompute.native.calendar";
+        int calendarUid = 20411;
+        var calInfo = new android.content.pm.PackageInfo();
+        calInfo.packageName = calendarPkg;
+        calInfo.applicationInfo = new android.content.pm.ApplicationInfo();
+        calInfo.applicationInfo.packageName = calendarPkg;
+        calInfo.applicationInfo.uid = calendarUid;
+        calInfo.signatures = new android.content.pm.Signature[] {coreSig};
+        calInfo.signingInfo = new android.content.pm.SigningInfo();
+        shadowOf(calInfo.signingInfo).setSignatures(calInfo.signatures);
+        packages.installPackage(calInfo);
+        packages.setPackagesForUid(calendarUid, calendarPkg);
+
+        var registryHost = Robolectric.buildService(ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.class).create();
+        var serviceBinder = registryHost.get().onBind(new Intent(AlphaIpcContract.ACTION_CONTEXT_REGISTRY));
+        var registry = ai.alphacompute.ipc.IAlphaContextRegistry.Stub.asInterface(new android.os.Binder() {
+            @Override protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags)
+                throws android.os.RemoteException {
+                return serviceBinder.transact(code, data, reply, flags);
+            }
+        });
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        try {
+            ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.clearResident();
+            assertNull(AlphaAccessibilityService.live());
+            setField(overlay, "mode", AlphaFloatingOverlayController.Mode.PILL);
+            var token = new android.os.Binder();
+            org.robolectric.shadows.ShadowBinder.setCallingUid(calendarUid);
+            long t1 = Math.max(1L, SystemClock.elapsedRealtimeNanos() - 10L);
+            assertTrue(registry.publishForegroundContext(token, t1, "calendar", "alpha://calendar/day", "{}", false, 30_000L));
+
+            var brokerSheet = overlay.captureBrokerCalendarRead(AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE);
+            assertNotNull(brokerSheet);
+            assertTrue(brokerSheet.current().getAsBoolean());
+            assertTrue(brokerSheet.availability().getAsBoolean());
+
+            assertTrue(registry.clearForegroundContext(token, t1, true));
+            assertFalse(brokerSheet.availability().getAsBoolean());
+        } finally {
+            ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.clearResident();
+            registryHost.destroy();
+            overlay.chatClientForTest().close();
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    @Test public void availabilityWorksOverAssistVerifiedHomeWithoutAccessibilityAndRetiresOnLeaveOrSecondActivity() throws Exception {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var app = org.robolectric.RuntimeEnvironment.getApplication();
+        var users = shadowOf(app.getSystemService(android.os.UserManager.class));
+        users.setUserForeground(true);
+        users.setUserUnlocked(true);
+        users.setIsSystemUser(true);
+        shadowOf(app.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+        var lock = shadowOf(app.getSystemService(android.app.KeyguardManager.class));
+        lock.setKeyguardLocked(false);
+        lock.setIsDeviceLocked(false);
+        Settings.Secure.putInt(app.getContentResolver(), "assist_structure_enabled", 1);
+
+        String homePkg = "com.android.launcher3";
+        String homeAct = "com.android.launcher3.uioverrides.QuickstepLauncher";
+        var homeIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        var resolved = new android.content.pm.ResolveInfo();
+        resolved.isDefault = true;
+        resolved.activityInfo = new android.content.pm.ActivityInfo();
+        resolved.activityInfo.packageName = homePkg;
+        resolved.activityInfo.name = homeAct;
+        shadowOf(app.getPackageManager()).setResolveInfosForIntent(homeIntent, List.of(resolved));
+
+        AlphaFloatingOverlayController previousShared = getStaticField(AlphaFloatingOverlayController.class, "instance");
+        var overlay = new AlphaFloatingOverlayController(app, () -> null);
+        setStaticField(AlphaFloatingOverlayController.class, "instance", overlay);
+        var role = new VoiceInteractionSession(app) {
+            @Override public int getUserDisabledShowContext() { return 0; }
+        };
+        var session = new AlphaVoiceInteractionSession(app, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(app));
+        var screen = new AlphaNativeScreen(role, app, new android.os.Handler(Looper.getMainLooper()), unused -> {});
+        setField(session, "nativeScreen", screen);
+        VoiceInteractionSession.VisibleActivityCallback visibility = callConstructor(
+            Class.forName(AlphaNativeScreen.class.getName() + "$Visibility")
+                .asSubclass(VoiceInteractionSession.VisibleActivityCallback.class),
+            from(AlphaNativeScreen.class, screen)
+        );
+        setField(screen, "visibility", visibility);
+        var homeVisible = visibleActivity();
+        var otherVisible = visibleActivity();
+        var homeComponent = new ComponentName(homePkg, homeAct);
+        var visit = session.new CoreAssistVisit();
+        setField(session, "coreAssistVisit", visit);
+        setField(overlay, "coreAssistVisit", visit);
+        setField(overlay, "mode", AlphaFloatingOverlayController.Mode.SHEET);
+        setField(overlay, "sheetPresentation", new Object());
+        setField(overlay, "rootView", new View(app));
+        overlay.setSeeScreenEnabledForTest(true);
+        try {
+            ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.clearResident();
+            assertNull(AlphaAccessibilityService.live());
+            long now = SystemClock.uptimeMillis();
+            session.onHandleAssist(fakeAssistState(homeVisible.getActivityId(), homeComponent, now, now, 1, false));
+            // Not confirmed visible yet until VisibleActivityCallback reports homeVisible.
+            assertFalse(overlay.captureCalendarRead().availability().getAsBoolean());
+
+            visibility.onVisible(homeVisible);
+            var captured = overlay.captureCalendarRead();
+            assertNotNull(captured);
+            assertTrue(captured.current().getAsBoolean());
+            assertTrue(captured.availability().getAsBoolean());
+
+            // Appearing second activity (split-screen / overlay activity) retires availability permanently.
+            visibility.onVisible(otherVisible);
+            assertFalse(captured.availability().getAsBoolean());
+            visibility.onInvisible(otherVisible.getActivityId());
+            assertFalse(captured.availability().getAsBoolean());
+
+            // A blocked (FLAG_SECURE / assistBlocked) AssistStructure on Home must fail closed.
+            var blockedVisit = session.new CoreAssistVisit();
+            setField(session, "coreAssistVisit", blockedVisit);
+            setField(overlay, "coreAssistVisit", blockedVisit);
+            var blockedHome = visibleActivity();
+            session.onHandleAssist(fakeAssistState(blockedHome.getActivityId(), homeComponent, now, now, 1, true));
+            visibility.onVisible(blockedHome);
+            assertFalse(overlay.captureCalendarRead().availability().getAsBoolean());
+        } finally {
+            setField(overlay, "coreAssistVisit", null);
+            setField(session, "coreAssistVisit", null);
+            setField(screen, "visibility", null);
+            setStaticField(AlphaFloatingOverlayController.class, "instance", previousShared);
+            ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService.clearResident();
+            overlay.chatClientForTest().close();
+        }
+    }
+
     @Test public void collapseToPillForViewOpenForceCollapsesHalfHeightSheetOnlyWhenForced() {
         var app = org.robolectric.RuntimeEnvironment.getApplication();
         var overlay = new AlphaFloatingOverlayController(app, () -> null);

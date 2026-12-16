@@ -295,15 +295,32 @@ internal fun resolveOpenTargetPath(rootPath: String, currentDirectoryPath: Strin
 
 internal fun filesReceipt(action: String): String = """{"view":"files","action":"$action"}"""
 
+internal suspend fun resolveFilesActionOwner(
+    current: () -> ResidentSession?,
+    awaitOwner: suspend () -> ResidentSession?,
+    remainingMs: Long,
+    maxWaitMs: Long = 1_500L,
+): ResidentSession? {
+    current()?.let { return it }
+    if (remainingMs !in 1L..5_000L) return null
+    return withTimeoutOrNull(minOf(remainingMs, maxWaitMs)) { awaitOwner() }
+}
+
 /** Only Core receives this callback through its signature-protected registration. No activity switch is needed. */
 internal class FilesActionSource(activity: FilesActivity) : IAlphaFilesActionSource.Stub() {
     private val host = WeakReference(activity)
     private var pending: FilesActionReview? = null
     private var turn: FilesTurnFrame? = null
+    private var lastOwner: ResidentSession? = null
 
     fun retire() {
         pending = null
         turn = null
+    }
+
+    fun syncOwner(owner: ResidentSession?) {
+        if (lastOwner != null && lastOwner !== owner) retire()
+        lastOwner = owner
     }
 
     override fun bindFrame(
@@ -388,12 +405,14 @@ internal class FilesActionSource(activity: FilesActivity) : IAlphaFilesActionSou
             !AlphaCameraCaptureHandoff.signedOnlyPackage(activity, Binder.getCallingUid(), AlphaIpcContract.CORE_PACKAGE)
         ) return
         activity.lifecycleScope.launch {
-            val owner = activity.filesOwner()
-            val frame = activity.filesFrame()
-            val remaining = deadline - SystemClock.elapsedRealtime()
+            val initialRemaining = deadline - SystemClock.elapsedRealtime()
             var result: String? = null
             var failure = "NotReady"
             try {
+                if (initialRemaining !in 1L..5_000L || !reply.asBinder().isBinderAlive) return@launch
+                val owner = resolveFilesActionOwner(activity::filesOwner, activity::awaitFilesOwner, initialRemaining)
+                val frame = activity.filesFrame()
+                val remaining = deadline - SystemClock.elapsedRealtime()
                 if (owner == null || owner.ownerScope != scope || owner.epoch != epoch || frame == null ||
                     remaining !in 1L..5_000L || !reply.asBinder().isBinderAlive
                 ) return@launch

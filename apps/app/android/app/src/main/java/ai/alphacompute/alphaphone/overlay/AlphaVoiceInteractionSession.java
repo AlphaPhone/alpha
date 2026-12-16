@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaPageInsets;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
@@ -440,6 +441,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         private volatile boolean initialAssistObserved;
         private volatile boolean initialScreenBlocked;
         private volatile ActivityId initialActivity;
+        private volatile ComponentName initialComponent;
         private volatile ScreenRefresh screenRefresh;
         private ScreenScreenshot screenScreenshot;
         private final Runnable expireScreenScreenshot = this::cancelAssistScreenshot;
@@ -489,6 +491,20 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                 && target != null
                 && screenshotAllowed()
                 && nativeScreen.isInitialCaptureTargetClear(target);
+        }
+
+        // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+        boolean isVerifiedAvailabilitySurface(Context context) {
+            ActivityId target = initialActivity;
+            ComponentName component = initialComponent;
+            return open()
+                && !localAssistant
+                && !initialScreenBlocked
+                && target != null
+                && component != null
+                && !AlphaAccessibilityService.isRecentsOrSystemUiActivity(component.getPackageName(), component.getClassName())
+                && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(context, component.getPackageName(), component.getClassName())
+                && nativeScreen.isInitialActivitySoleVisible(target);
         }
 
         private boolean screenshotAllowed() {
@@ -662,6 +678,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             screenRefresh = null;
             acceptsInitialAssist = false;
             initialActivity = null;
+            initialComponent = null;
             initialScreenBlocked = false;
             cameraOrigin = null;
             admittedOwnedApp = false;
@@ -1011,9 +1028,11 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                 if (state.getCount() == 1 && unprotected && component != null && !blocked
                     && !nativeScreen.isSignedLocalAssistant(component) && state.getActivityId() != null) {
                     visit.initialActivity = state.getActivityId();
+                    visit.initialComponent = component;
                     nativeScreen.watchInitialCaptureTarget(visit.initialActivity);
                 } else {
                     visit.initialActivity = null;
+                    visit.initialComponent = null;
                     nativeScreen.retireInitialCaptureTarget();
                 }
                 AlphaFloatingOverlayController.shared(getContext()).onAssistScreenStateChanged(visit);

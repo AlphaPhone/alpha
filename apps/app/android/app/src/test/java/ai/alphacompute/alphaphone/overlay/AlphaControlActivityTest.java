@@ -108,12 +108,25 @@ public final class AlphaControlActivityTest implements AlphaControlActivity.Visi
                 return ok(out);
             }
             if ("GET".equals(method) && ROUTE_PROPOSALS.equals(path)) {
-                assertEquals(String.join(",", offered), headers.get(HEADER_DEVICE_CAPABILITIES));
+                String capHeader = String.valueOf(headers.get(HEADER_DEVICE_CAPABILITIES));
+                List<String> caps = List.of(capHeader.split(","));
+                if (caps.contains("reminders.local-record.v1") && caps.contains("reminders.local-record.v2")) {
+                    return ok(new JSONObject().put("proposals", new JSONArray()));
+                }
+                List<String> expectedCaps = offered.stream()
+                    .filter(c -> !(offered.contains("reminders.local-record.v2") && "reminders.local-record.v1".equals(c)))
+                    .toList();
+                assertEquals(String.join(",", expectedCaps), capHeader);
                 JSONArray array = new JSONArray();
                 for (JSONObject item : proposals) array.put(new JSONObject(item.toString()));
                 return ok(new JSONObject().put("proposals", array));
             }
             if ("POST".equals(method) && path.endsWith("/decision")) {
+                String capHeader = String.valueOf(headers.get(HEADER_DEVICE_CAPABILITIES));
+                List<String> caps = List.of(capHeader.split(","));
+                if (caps.contains("reminders.local-record.v1") && caps.contains("reminders.local-record.v2")) {
+                    return status(409, new JSONObject().put("error", "proposal_scope_refused"));
+                }
                 JSONObject req = new JSONObject(bodyText);
                 String id = path.substring((ROUTE_PROPOSALS + "/").length(), path.length() - "/decision".length());
                 JSONObject row = findRow(id);
@@ -125,6 +138,11 @@ public final class AlphaControlActivityTest implements AlphaControlActivity.Visi
                 return ok(new JSONObject().put("digest", row.getString("digest")).put("proposal", new JSONObject(row.toString())));
             }
             if ("POST".equals(method) && path.endsWith("/receipt")) {
+                String capHeader = String.valueOf(headers.get(HEADER_DEVICE_CAPABILITIES));
+                List<String> caps = List.of(capHeader.split(","));
+                if (caps.contains("reminders.local-record.v1") && caps.contains("reminders.local-record.v2")) {
+                    return status(409, new JSONObject().put("error", "proposal_scope_refused"));
+                }
                 JSONObject req = new JSONObject(bodyText);
                 String id = path.substring((ROUTE_PROPOSALS + "/").length(), path.length() - "/receipt".length());
                 JSONObject row = findRow(id);
@@ -141,6 +159,11 @@ public final class AlphaControlActivityTest implements AlphaControlActivity.Visi
                 return ok(new JSONObject().put("digest", row.getString("digest")).put("proposal", new JSONObject(row.toString())));
             }
             if ("POST".equals(method) && path.endsWith("/reconciliation")) {
+                String capHeader = String.valueOf(headers.get(HEADER_DEVICE_CAPABILITIES));
+                List<String> caps = List.of(capHeader.split(","));
+                if (caps.contains("reminders.local-record.v1") && caps.contains("reminders.local-record.v2")) {
+                    return status(409, new JSONObject().put("error", "proposal_scope_refused"));
+                }
                 JSONObject req = new JSONObject(bodyText);
                 String id = path.substring((ROUTE_PROPOSALS + "/").length(), path.length() - "/reconciliation".length());
                 JSONObject row = findRow(id);
@@ -283,5 +306,51 @@ public final class AlphaControlActivityTest implements AlphaControlActivity.Visi
         proposals.add(proposal("dup-1", DIGEST_2, "done", "att-2",
             "2026-12-15T10:05:00Z", ENROLLMENT, new JSONObject().put("type", "system_appearance"), false));
         assertNull(activity(1L).read(binder));
+    }
+
+    @Test public void proposalHeaderOmitsOlderReminderVersionWhenBothAreOfferedByCapabilities() throws Exception {
+        offered = List.of(
+            "reminders.local-record.v1",
+            "reminders.local-record.v2",
+            "contacts.show.v1",
+            "contacts.write.v1",
+            "contacts.write.v2",
+            CAP_SYSTEM_CONTROLS_V1,
+            CAP_NOTES_ORGANIZE_V1
+        );
+        proposals.add(proposal("p-contact-upd", DIGEST_1, "reconciliation_required", "att-upd",
+            "2026-12-15T10:15:00Z", ENROLLMENT, new JSONObject().put("type", "contact_update").put("query", "Test User"), false));
+        proposals.add(proposal("p-contact-show", DIGEST_2, "executing", "att-show",
+            "2026-12-15T10:15:00Z", ENROLLMENT, new JSONObject().put("type", "contact_show").put("query", "Test User"), false));
+
+        var act = activity(11L);
+        var rows = act.read(binder);
+        assertNotNull(rows);
+        assertEquals("Phone actions must not silently return empty when server offers both reminder versions", 2, rows.size());
+        assertEquals("Update contact", rows.get(0).title());
+        assertEquals("Show contact", rows.get(1).title());
+
+        String sentCaps = String.valueOf(sentHeaders.get(sentHeaders.size() - 1).get(HEADER_DEVICE_CAPABILITIES));
+        List<String> sentList = List.of(sentCaps.split(","));
+        assertTrue(sentList.contains("reminders.local-record.v2"));
+        assertFalse("Must satisfy spec oneReminderVersion by omitting v1 when v2 is offered", sentList.contains("reminders.local-record.v1"));
+
+        var res1 = act.decide(binder, rows.get(0).ref(), AlphaControlActivity.ACTION_DID_NOT_HAPPEN);
+        assertNotNull(res1);
+        assertTrue(res1.confirmed());
+        assertEquals("done", findRow("p-contact-upd").getString("state"));
+
+        var secondRow = res1.rows().stream().filter(AlphaControlActivity.ActivityRow::unsettled).findFirst().orElseThrow();
+        var res2 = act.decide(binder, secondRow.ref(), AlphaControlActivity.ACTION_DID_NOT_HAPPEN);
+        assertNotNull(res2);
+        assertTrue(res2.confirmed());
+        assertEquals("done", findRow("p-contact-show").getString("state"));
+
+        // When only reminders.local-record.v1 is offered (without v2), retain v1.
+        offered = List.of("reminders.local-record.v1", CAP_SYSTEM_CONTROLS_V1);
+        var v1OnlyRows = act.read(binder);
+        assertNotNull(v1OnlyRows);
+        String v1Caps = String.valueOf(sentHeaders.get(sentHeaders.size() - 1).get(HEADER_DEVICE_CAPABILITIES));
+        assertTrue(List.of(v1Caps.split(",")).contains("reminders.local-record.v1"));
     }
 }

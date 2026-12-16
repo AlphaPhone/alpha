@@ -441,6 +441,7 @@ fun ChatComposerBar(
     placeholder: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
+    modifier: Modifier = Modifier,
     onRequestAiDraft: (() -> Unit)? = null,
     isDraftLoading: Boolean = false,
     isSending: Boolean = false,
@@ -451,7 +452,7 @@ fun ChatComposerBar(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.background,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .ownerComposerPadding(visit, CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE),
     ) {

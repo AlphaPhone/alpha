@@ -25,7 +25,7 @@ import {
   createAlphaAppsPlugin,
   withNotesAskFirst,
 } from "../src/plugins/index.ts";
-import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
+import { type AgentAction, type AgentRuntimeLike, asRecord, readString } from "../src/plugins/types.ts";
 import { createDeviceRuntime } from "./fakes/device-runtime.ts";
 
 type MessageArg = Parameters<AgentAction["handler"]>[1];
@@ -926,9 +926,8 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(noteFolderId(snapOut.notes[0]?.format)).toBeUndefined();
   });
 
-  it("delivers verified Ask-First confirmation without untold wipeout on NOTES_DELETE, confirms on Turn 2, and exposes NOTES_RESTORE on Layer 0 (D24 & NOT02)", async () => {
-    const { runtime, agentId, ownerId, roomId, worldId, storedMemories } = createDeviceRuntime("alpha-not02");
-
+  async function createNotesTurnHarness(runtimeSeed: string, now?: () => number) {
+    const { runtime, agentId, ownerId, roomId, worldId, storedMemories } = createDeviceRuntime(runtimeSeed);
     const rawNotesModule = await Effect.runPromise(
       notesModuleWith()({
         runtime,
@@ -940,7 +939,7 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
         launch: {} as never,
       }),
     );
-    const wrappedNotes = withNotesAskFirst(rawNotesModule);
+    const wrappedNotes = withNotesAskFirst(rawNotesModule, now);
     const serviceClass = wrappedNotes.plugin.services?.[0];
     expect(serviceClass).toBeDefined();
     const notesService = await serviceClass!.start(runtime);
@@ -977,7 +976,7 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
           usage: { promptTokens: 10, completionTokens: 10 },
         });
       },
-      "test-not02",
+      `test-${runtimeSeed}`,
     );
 
     const messageService = ownerMessageService(
@@ -989,12 +988,12 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
       { user: ownerId, world: worldId },
     );
 
-    const runTurn = async (idSeed: string, text: string, askBeforeActing: boolean) => {
+    const runTurn = async (idSeed: string, text: string, askBeforeActing: boolean, targetRoomId = roomId) => {
       const msg: Memory = {
         id: stringToUuid(idSeed),
         entityId: ownerId,
         agentId,
-        roomId,
+        roomId: targetRoomId,
         worldId,
         createdAt: Date.now() + storedMemories.length * 1000,
         content: {
@@ -1010,7 +1009,7 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
           id: stringToUuid(`${idSeed}-reply-${delivered.length}`),
           entityId: agentId,
           agentId,
-          roomId,
+          roomId: targetRoomId,
           worldId,
           createdAt: Date.now() + storedMemories.length * 1000 + 1,
           content: { ...replyContent, source: "device" },
@@ -1025,10 +1024,36 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     const readNotesState = () =>
       (notesService as unknown as {
         snapshot: () => Promise<{
-          notes: ReadonlyArray<{ id: string; title: string }>;
-          trash?: ReadonlyArray<{ note: { id: string; title: string } }>;
+          notes: ReadonlyArray<{ id: string; title: string; body: string }>;
+          trash?: ReadonlyArray<{ note: { id: string; title: string; body: string } }>;
         }>;
       }).snapshot();
+
+    return {
+      runtime,
+      roomId,
+      wrappedNotes,
+      scripted,
+      seenToolNamesPerCall,
+      getReaskAttempts: () => reaskAttempts,
+      resetReaskAttempts: () => {
+        reaskAttempts = 0;
+      },
+      runTurn,
+      readNotesState,
+    };
+  }
+
+  it("delivers verified Ask-First confirmation without untold wipeout on NOTES_DELETE, confirms on Turn 2, and exposes NOTES_RESTORE on Layer 0 (D24 & NOT02)", async () => {
+    const {
+      runtime,
+      wrappedNotes,
+      scripted,
+      seenToolNamesPerCall,
+      getReaskAttempts,
+      runTurn,
+      readNotesState,
+    } = await createNotesTurnHarness("alpha-not02");
 
     const createAct = wrappedNotes.plugin.actions?.find((entry) => entry.name === "NOTES_CREATE");
     expect(createAct).toBeDefined();
@@ -1068,7 +1093,7 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     const turn1Reply = turn1.res.responseContent?.text ?? "";
     expect(turn1.res.responseContent?.untoldActions).toBeUndefined();
     expect(turn1Reply.trim().length).toBeGreaterThan(0);
-    expect(reaskAttempts).toBe(0);
+    expect(getReaskAttempts()).toBe(0);
     expect(turn1Reply).toContain("qa delete gate");
     expect(turn1Reply).toContain("Nothing was changed yet");
     expect((await readNotesState()).notes.map((n) => n.title)).toEqual(["qa delete gate"]);
@@ -1121,5 +1146,243 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     const afterRestore = await readNotesState();
     expect(afterRestore.notes.map((n) => n.title)).toEqual(["qa delete gate"]);
     expect((afterRestore.trash ?? []).map((entry) => entry.note.title)).toEqual([]);
+  });
+
+  it("disambiguates room-deleted NOTES_RESTORE, accepts title alias, coaches conflicting targets, and prevents blank-reply wipeout on ambiguous or missing restores (NOT02 v1613)", async () => {
+    let clockMs = 1_700_000_000_000;
+    const {
+      runtime,
+      roomId,
+      wrappedNotes,
+      scripted,
+      getReaskAttempts,
+      resetReaskAttempts,
+      runTurn,
+      readNotesState,
+    } = await createNotesTurnHarness("alpha-not02-restore", () => clockMs);
+
+    const createAct = wrappedNotes.plugin.actions!.find((entry) => entry.name === "NOTES_CREATE")!;
+    const deleteAct = wrappedNotes.plugin.actions!.find((entry) => entry.name === "NOTES_DELETE")!;
+    const restoreAct = wrappedNotes.plugin.actions!.find((entry) => entry.name === "NOTES_RESTORE")!;
+
+    const priorRoom = stringToUuid("prior-v1612-room");
+    const seededOld = await createAct.handler(
+      runtime as never,
+      turnMessage({ id: "seed-old-create", roomId: priorRoom }),
+      emptyState,
+      { parameters: { content: "qa delete gate", body: "older trash entry" } },
+    );
+    expect(seededOld?.success).toBe(true);
+    const oldNoteId = readString(asRecord(seededOld?.data), "noteId") ?? readString(asRecord(seededOld?.data), "id");
+    expect(oldNoteId).toBeDefined();
+    if (oldNoteId === undefined) throw new Error("Expected old note id");
+    const deletedOld = await deleteAct.handler(
+      runtime as never,
+      turnMessage({ id: "seed-old-delete", roomId: priorRoom }),
+      emptyState,
+      { parameters: { noteId: oldNoteId } },
+    );
+    expect(deletedOld?.success).toBe(true);
+
+    clockMs += 60_000;
+    const seededNew = await createAct.handler(
+      runtime as never,
+      turnMessage({ id: "seed-new-create", roomId }),
+      emptyState,
+      { parameters: { content: "qa delete gate", body: "current room verification" } },
+    );
+    expect(seededNew?.success).toBe(true);
+    const newNoteId = readString(asRecord(seededNew?.data), "noteId") ?? readString(asRecord(seededNew?.data), "id");
+    expect(newNoteId).toBeDefined();
+    if (newNoteId === undefined) throw new Error("Expected new note id");
+
+    scripted.push(
+      { text: "", toolCalls: [{ id: "c-ask-1", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate" } }] },
+      { text: '[answer] Confirm deleting "qa delete gate"?' },
+    );
+    const t1 = await runTurn("restore-t1", "Delete the note titled qa delete gate", true);
+    expect(t1.res.responseContent?.text).toContain("Nothing was changed yet");
+
+    scripted.push(
+      { text: "", toolCalls: [{ id: "c-del-2", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } }] },
+      { text: '[answer] Deleted "qa delete gate".' },
+    );
+    const t2 = await runTurn("restore-t2", "Yes, confirm deleting the note qa delete gate", true);
+    expect(t2.res.didRespond).toBe(true);
+    expect((await readNotesState()).trash?.length).toBe(2);
+
+    resetReaskAttempts();
+    scripted.push(
+      { text: "", toolCalls: [{ id: "c-res-3", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }] },
+      { text: '[answer] Restored "qa delete gate" from Recently deleted.' },
+      { text: "not valid json for reask" },
+    );
+    const t3 = await runTurn("restore-t3", "Restore the deleted note titled qa delete gate", true);
+    expect(t3.res.didRespond).toBe(true);
+    expect(t3.res.responseContent?.untoldActions).toBeUndefined();
+    expect((t3.res.responseContent?.text ?? "").trim().length).toBeGreaterThan(0);
+    expect(getReaskAttempts()).toBe(0);
+    const t3Restore = t3.res.actionResults?.find((entry) => entry.data?.actionName === "NOTES_RESTORE");
+    expect(t3Restore?.success).toBe(true);
+    expect(t3Restore?.userFacingText).toBe('Restored note "qa delete gate".');
+    const snapAfterT3 = await readNotesState();
+    expect(snapAfterT3.notes.map((n) => ({ id: n.id, body: n.body.trim() }))).toEqual([
+      { id: newNoteId, body: "current room verification" },
+    ]);
+    expect((snapAfterT3.trash ?? []).map((entry) => entry.note.id)).toEqual([oldNoteId]);
+
+    const delAgain = await deleteAct.handler(
+      runtime as never,
+      turnMessage({ id: "del-again", roomId }),
+      emptyState,
+      { parameters: { noteId: newNoteId } },
+    );
+    expect(delAgain?.success).toBe(true);
+
+    scripted.length = 0;
+    resetReaskAttempts();
+    scripted.push(
+      { text: "", toolCalls: [{ id: "c-title-alias", name: "NOTES_RESTORE", arguments: { cue: "", title: "qa delete gate" } }] },
+      { text: '[answer] Restored "qa delete gate".' },
+    );
+    const tTitle = await runTurn("restore-title-alias", "Restore qa delete gate", true);
+    expect(tTitle.res.responseContent?.untoldActions).toBeUndefined();
+    expect((await readNotesState()).notes.map((n) => n.id)).toEqual([newNoteId]);
+
+    const delForCoach = await deleteAct.handler(
+      runtime as never,
+      turnMessage({ id: "del-for-coach", roomId }),
+      emptyState,
+      { parameters: { noteId: newNoteId } },
+    );
+    expect(delForCoach?.success).toBe(true);
+
+    scripted.length = 0;
+    resetReaskAttempts();
+    scripted.push(
+      { text: "", toolCalls: [{ id: "c-both", name: "NOTES_RESTORE", arguments: { cue: "", noteId: newNoteId, content: "qa delete gate" } }] },
+      { text: "", toolCalls: [{ id: "c-only-id", name: "NOTES_RESTORE", arguments: { cue: "", noteId: newNoteId } }] },
+      { text: '[answer] Restored "qa delete gate".' },
+    );
+    const tCoach = await runTurn("restore-coach", "Restore qa delete gate", true);
+    expect(tCoach.res.responseContent?.untoldActions).toBeUndefined();
+    expect(getReaskAttempts()).toBe(0);
+    expect((await readNotesState()).notes.map((n) => n.id)).toEqual([newNoteId]);
+
+    const delForTtl = await deleteAct.handler(
+      runtime as never,
+      turnMessage({ id: "del-for-ttl", roomId }),
+      emptyState,
+      { parameters: { noteId: newNoteId } },
+    );
+    expect(delForTtl?.success).toBe(true);
+
+    clockMs += 31 * 60_000;
+    scripted.length = 0;
+    resetReaskAttempts();
+    scripted.push(
+      { text: "", toolCalls: [{ id: "c-ambig-ttl", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }] },
+      { text: '[answer] I found two deleted notes titled "qa delete gate". Which one would you like me to restore?' },
+      { text: "not valid json for reask" },
+    );
+    const tExpiredAmbig = await runTurn("restore-ambig-ttl", "Restore qa delete gate", true);
+    expect(tExpiredAmbig.res.didRespond).toBe(true);
+    expect(tExpiredAmbig.res.responseContent?.untoldActions).toBeUndefined();
+    expect(getReaskAttempts()).toBe(0);
+    expect(tExpiredAmbig.res.responseContent?.text).toContain("Which one");
+    expect((await readNotesState()).notes).toEqual([]);
+
+    const otherRoom = stringToUuid("other-unrelated-room");
+    const ambigOtherRoom = await restoreAct.handler(
+      runtime as never,
+      turnMessage({ id: "ambig-other-room", roomId: otherRoom }),
+      emptyState,
+      { parameters: { content: "qa delete gate" } },
+    );
+    expect(ambigOtherRoom?.success).toBe(true);
+    expect(ambigOtherRoom?.data).toMatchObject({
+      code: "NOTES_AMBIGUOUS_NOTE",
+      readOnlyOperation: true,
+      awaitingUserInput: true,
+      requiresInput: true,
+    });
+    expect((await readNotesState()).notes).toEqual([]);
+
+    const restoreForDouble = await restoreAct.handler(
+      runtime as never,
+      turnMessage({ id: "restore-for-double", roomId: priorRoom }),
+      emptyState,
+      { parameters: { noteId: newNoteId } },
+    );
+    expect(restoreForDouble?.success).toBe(true);
+    const delDoubleA = await deleteAct.handler(
+      runtime as never,
+      turnMessage({ id: "del-double-a", roomId: priorRoom }),
+      emptyState,
+      { parameters: { noteId: newNoteId } },
+    );
+    expect(delDoubleA?.success).toBe(true);
+    const restoreOld = await restoreAct.handler(
+      runtime as never,
+      turnMessage({ id: "restore-old-for-double", roomId: priorRoom }),
+      emptyState,
+      { parameters: { noteId: oldNoteId } },
+    );
+    expect(restoreOld?.success).toBe(true);
+    const delDoubleB = await deleteAct.handler(
+      runtime as never,
+      turnMessage({ id: "del-double-b", roomId: priorRoom }),
+      emptyState,
+      { parameters: { noteId: oldNoteId } },
+    );
+    expect(delDoubleB?.success).toBe(true);
+
+    const sameRoomDouble = await restoreAct.handler(
+      runtime as never,
+      turnMessage({ id: "ambig-same-room-double", roomId: priorRoom }),
+      emptyState,
+      { parameters: { content: "qa delete gate" } },
+    );
+    expect(sameRoomDouble?.success).toBe(true);
+    expect(sameRoomDouble?.data).toMatchObject({
+      code: "NOTES_AMBIGUOUS_NOTE",
+      readOnlyOperation: true,
+      awaitingUserInput: true,
+      requiresInput: true,
+    });
+    expect((await readNotesState()).notes).toEqual([]);
+
+    const emptyTarget = await restoreAct.handler(
+      runtime as never,
+      turnMessage({ id: "restore-empty-target", roomId }),
+      emptyState,
+      { parameters: {} },
+    );
+    expect(emptyTarget?.success).toBe(false);
+    expect(emptyTarget?.transcriptVisibility).toBe("internal");
+    expect(emptyTarget?.data).toMatchObject({ code: "NOTES_RESTORE_TARGET_INVALID", coachingFailure: true });
+
+    const conflictingLookup = await restoreAct.handler(
+      runtime as never,
+      turnMessage({ id: "restore-conflicting-lookup", roomId }),
+      emptyState,
+      { parameters: { title: "qa delete gate", content: "different title" } },
+    );
+    expect(conflictingLookup?.success).toBe(false);
+    expect(conflictingLookup?.transcriptVisibility).toBe("internal");
+    expect(conflictingLookup?.data).toMatchObject({ code: "NOTES_RESTORE_TARGET_INVALID", coachingFailure: true });
+
+    scripted.length = 0;
+    resetReaskAttempts();
+    scripted.push(
+      { text: "", toolCalls: [{ id: "c-missing", name: "NOTES_RESTORE", arguments: { cue: "", content: "nonexistent note" } }] },
+      { text: "[answer] I couldn't find that note." },
+      { text: "not valid json for reask" },
+    );
+    const tMissing = await runTurn("restore-missing", "Restore nonexistent note", true);
+    expect(tMissing.res.didRespond).toBe(true);
+    expect(tMissing.res.responseContent?.untoldActions).toBeUndefined();
+    expect((tMissing.res.responseContent?.text ?? "").trim().length).toBeGreaterThan(0);
+    expect(tMissing.res.responseContent?.text).toContain("Recently deleted");
   });
 });

@@ -52,6 +52,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -214,6 +215,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        lifecycleScope.launch {
+            transport.ownerSession.collect { actions.syncOwner(it) }
+        }
         contextPublisher = AlphaContextPublisher(
             "files", AndroidBinderContextRegistryChannel(applicationContext), clientTokenProvider = { actions },
         )
@@ -239,6 +243,13 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                 LaunchedEffect(isActivityResumed, top, contextSnapshot) {
                     if (isActivityResumed && top != null && top === visit.value) {
                         reportScreenContext(contextPublisher, contextSnapshot)
+                        val renewMs = (contextSnapshot.leaseMs * 3 / 4).coerceAtLeast(1_000L)
+                        while (isActivityResumed && top === visit.value) {
+                            delay(renewMs)
+                            if (isActivityResumed && top === visit.value) {
+                                reportScreenContext(contextPublisher, contextSnapshot, force = true)
+                            }
+                        }
                     }
                 }
 
@@ -499,6 +510,9 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     }
 
     internal fun filesOwner() = transport.ownerSession.value
+
+    internal suspend fun awaitFilesOwner(): ResidentSession? =
+        transport.ownerSession.value ?: transport.ownerSession.first { it != null }
 
     internal fun filesFrame(): FilesScreenFrame? = currentScreen()?.takeIf {
         it.state.listing == FilesListing.READY && AlphaCrossAppIntents.isUnlocked(this) && storageGranted()

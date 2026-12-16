@@ -190,12 +190,16 @@ internal fun SandboxedPlayScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(installLabel, modifier = choices.track(PLAY_HERO, installLabel, false))
+                                Text(installLabel, modifier = with(choices) {
+                                    Modifier.track(PLAY_HERO, installLabel, false)
+                                })
                             }
 
                             if (inspected) {
                                 OutlinedButton(onClick = onUninstall) {
-                                    Text(NativeSettingsScreen.REMOVE_PLAY, modifier = choices.track(PLAY_HERO, NativeSettingsScreen.REMOVE_PLAY, false))
+                                    Text(NativeSettingsScreen.REMOVE_PLAY, modifier = with(choices) {
+                                        Modifier.track(PLAY_HERO, NativeSettingsScreen.REMOVE_PLAY, false)
+                                    })
                                 }
                             }
                         }

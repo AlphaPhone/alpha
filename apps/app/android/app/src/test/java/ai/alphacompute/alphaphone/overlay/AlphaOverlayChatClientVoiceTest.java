@@ -24,6 +24,7 @@ import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.alphacompute.ipc.IAlphaBrowserPageReply;
 import ai.alphacompute.ipc.IAlphaBrowserPageSource;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
+import ai.alphacompute.ipc.IAlphaFilesActionSource;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
@@ -3727,6 +3728,154 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertFalse(registry.registerBrowserVisit(newer, mark));
             assertFalse(registry.publishBrowserContext(newer, "late", "{}", false, 30_000L));
             assertEquals(1, newer.unlinks);
+        } finally {
+            ShadowBinder.reset();
+            registryHost.destroy();
+        }
+    }
+
+    private static final class FakeFilesActionSource extends IAlphaFilesActionSource.Stub {
+        final AtomicInteger binds = new AtomicInteger();
+        volatile boolean acceptBind = true;
+
+        @Override public void prepare(String ownerScope, long epoch, long deadlineMs, String ticket,
+            String parent, String name, int shown, IAlphaActionCallback reply) {}
+
+        @Override public void verify(String ownerScope, long epoch, long deadlineMs, String ticket,
+            IAlphaActionCallback reply) {}
+
+        @Override public void commit(String ownerScope, long epoch, long deadlineMs, String ticket,
+            IAlphaActionCallback reply) {}
+
+        @Override public void bindFrame(String ownerScope, long epoch, long deadlineMs, String visit,
+            IAlphaActionCallback reply) throws RemoteException {
+            binds.incrementAndGet();
+            if (acceptBind) {
+                reply.onResult(visit, true, "{\"view\":\"files\",\"action\":\"ready\"}", null);
+            } else {
+                reply.onResult(visit, false, null, "NotReady");
+            }
+        }
+
+        @Override public void prepareBound(String ownerScope, long epoch, long deadlineMs, String ticket,
+            String visit, String path, int shown, String filterUri, IAlphaActionCallback reply) {}
+    }
+
+    // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
+    @Test public void directFilesTurnUsesSignedFilesVisitWithAccessibilityOffAndFailsClosedOtherwise() throws Exception {
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        try {
+            var registry = IAlphaContextRegistry.Stub.asInterface(registryHost.get().onBind(new Intent()));
+            var packages = Shadows.shadowOf(app.getPackageManager());
+            var signer = new Signature("01");
+            useOverlayFixtureSigner(packages.getInternalMutablePackageInfo(app.getPackageName()), signer);
+            final String filesPkg = "ai.alphacompute.native.files";
+            installOverlayFixtureCaller(filesPkg, signer, 22019);
+            ShadowBinder.setCallingUid(22019);
+            var source = new FakeFilesActionSource();
+            long mark = SystemClock.elapsedRealtimeNanos();
+            String listing = new JSONObject()
+                .put("screen", "browse")
+                .put("meta", new JSONObject().put("section", "browse"))
+                .toString();
+            assertTrue(registry.publishForegroundContext(source, mark - 10, "files", "/files/browse", listing, false, 30_000L));
+            assertNotNull(AlphaContextRegistryService.currentFilesSource());
+
+            // Accessibility is OFF: applyActiveContext keeps owned Files metadata withheld from ScreenSnapshot.
+            var captured = AlphaOverlayChatClient.applyActiveContext(
+                new AlphaOverlayChatClient.ScreenSnapshot("", "", null, false, false, "", 0),
+                AlphaContextRegistryService.currentActiveContextJson()
+            );
+            assertEquals("", captured.packageName);
+            assertFalse(captured.canShare());
+
+            var session = new AlphaAgentService.Session(7L, "a".repeat(64));
+            var askFirst = new AtomicBoolean(false);
+            var sheetLive = new AtomicBoolean(true);
+            var listener = new AlphaOverlayChatClient.Listener() {
+                @Override public void onAssistantDelta(String accumulatedText) {}
+                @Override public void onAssistantDone(String finalText, boolean spoken) {}
+                @Override public void onAssistantError(String message) {}
+                @Override public void onVoiceState(boolean listening, String statusText) {}
+                @Override public void onLeaseRequested(String packageName, String appLabel) {}
+                @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+                @Override public java.util.function.BooleanSupplier filesDirectVisit() { return sheetLive::get; }
+            };
+            try (var client = new AlphaOverlayChatClient(app, listener, null, null, null, () -> session)) {
+                client.setAskBeforeActingSupplierForTest(askFirst::get);
+                java.util.Map<String, Object> headers = java.util.Map.of(
+                    AlphaHeadlessDeviceActionClient.HEADER_DEVICE_CAPABILITIES,
+                    AlphaHeadlessDeviceActionClient.CAP_FILES_BROWSER_V1
+                );
+                java.util.concurrent.Callable<AlphaOverlayChatClient.StreamedReply> runConfigure = () -> {
+                    var reply = new AlphaOverlayChatClient.StreamedReply("Open alpha_qa_demo.txt in Files");
+                    var metadata = new JSONObject().put("voiceUi", new JSONObject()
+                        .put("viewDelivery", "completed-action")
+                        .put("uiClientId", "alpha-headless-files"));
+                    client.configureDeviceTurn(reply, metadata, headers, captured, () -> false, false, false, true);
+                    reply.words.append(metadata.getJSONObject("voiceUi").optString("agentActionMode", ""));
+                    return reply;
+                };
+                var task = new FutureTask<>(runConfigure);
+                new Thread(task).start();
+                var reply = task.get(5, TimeUnit.SECONDS);
+                assertEquals(AlphaFilesReply.Mode.TYPED, reply.filesMode);
+                assertEquals("direct-files-v1", reply.words.toString());
+                assertNotNull(reply.filesFrame);
+                assertTrue(reply.filesSource.getAsBoolean());
+                assertEquals(1, source.binds.get());
+
+                // Closing/hiding the overlay sheet revokes directSource authority immediately.
+                sheetLive.set(false);
+                assertFalse(reply.filesSource.getAsBoolean());
+                sheetLive.set(true);
+                assertTrue(reply.filesSource.getAsBoolean());
+
+                // Replacing the signed Files visit immediately revokes directSource authority.
+                ShadowBinder.setCallingUid(22019);
+                var replacement = new FakeFilesActionSource();
+                assertTrue(registry.publishForegroundContext(replacement, mark - 5, "files", "/files/browse", listing, false, 30_000L));
+                assertFalse(reply.filesSource.getAsBoolean());
+
+                // Ask before Alpha acts = ON keeps Mode.REVIEW and never binds a direct frame.
+                askFirst.set(true);
+                var askTask = new FutureTask<>(runConfigure);
+                new Thread(askTask).start();
+                var reviewed = askTask.get(5, TimeUnit.SECONDS);
+                assertEquals(AlphaFilesReply.Mode.REVIEW, reviewed.filesMode);
+                assertEquals("", reviewed.words.toString());
+                assertNull(reviewed.filesFrame);
+                askFirst.set(false);
+
+                // A conflicting non-Files foreground snapshot (e.g. Accessibility sees another app) must fail closed.
+                var bank = new AlphaOverlayChatClient.ScreenSnapshot("com.example.bank", "Bank", null, false, false, "", 0);
+                var bankTask = new FutureTask<AlphaOverlayChatClient.StreamedReply>(() -> {
+                    var r = new AlphaOverlayChatClient.StreamedReply("Open alpha_qa_demo.txt in Files");
+                    var m = new JSONObject().put("voiceUi", new JSONObject()
+                        .put("viewDelivery", "completed-action")
+                        .put("uiClientId", "alpha-headless-files"));
+                    client.configureDeviceTurn(r, m, headers, bank, () -> true, false, false, true);
+                    r.words.append(m.getJSONObject("voiceUi").optString("agentActionMode", ""));
+                    return r;
+                });
+                new Thread(bankTask).start();
+                var bankReply = bankTask.get(5, TimeUnit.SECONDS);
+                assertEquals(AlphaFilesReply.Mode.REVIEW, bankReply.filesMode);
+                assertEquals("", bankReply.words.toString());
+                assertNull(bankReply.filesFrame);
+                assertFalse(bankReply.filesSource.getAsBoolean());
+
+                // Marking Files context sensitive revokes direct authority.
+                ShadowBinder.setCallingUid(22019);
+                assertTrue(registry.publishForegroundContext(replacement, mark - 5, "files", "/files/protected", "{}", true, 30_000L));
+                var sensitiveTask = new FutureTask<>(runConfigure);
+                new Thread(sensitiveTask).start();
+                var sensitiveReply = sensitiveTask.get(5, TimeUnit.SECONDS);
+                assertEquals(AlphaFilesReply.Mode.REVIEW, sensitiveReply.filesMode);
+                assertEquals("", sensitiveReply.words.toString());
+                assertNull(sensitiveReply.filesFrame);
+                assertFalse(sensitiveReply.filesSource.getAsBoolean());
+            }
         } finally {
             ShadowBinder.reset();
             registryHost.destroy();

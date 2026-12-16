@@ -69,6 +69,7 @@ fun LinuxTerminalScreen(
     onToggleLinuxBridge: (Boolean) -> Unit,
     onRotateToken: () -> Unit,
     onCopySetupCommand: () -> Unit,
+    modifier: Modifier = Modifier,
     refreshModifier: Modifier = Modifier,
 ) {
     val avfTone = when (avfState.availability) {
@@ -97,6 +98,7 @@ fun LinuxTerminalScreen(
 
     AndroidSettingsScaffold(
         title = NativeSettingsScreen.LINUX_TERMINAL_TITLE,
+        modifier = modifier,
         onNavigateBack = onBack,
         actions = {
             IconButton(onClick = onRefresh, modifier = refreshModifier) {

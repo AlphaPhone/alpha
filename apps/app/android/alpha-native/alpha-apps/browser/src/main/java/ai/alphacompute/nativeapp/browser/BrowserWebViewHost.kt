@@ -18,6 +18,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -29,6 +30,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
@@ -162,6 +164,85 @@ internal object LegacyBrowserIcons {
     }.getOrDefault(false)
 }
 
+private fun stripFragment(url: String?): String? =
+    BrowserUrlEngine.sanitizeWebUrl(url)?.substringBefore('#')
+
+// spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+internal fun resolveSameDocumentAddress(
+    visibleUrl: String?,
+    baseUrl: String?,
+    startedUrl: String?,
+    pendingMainUrl: String?,
+): String? {
+    val visibleRaw = visibleUrl?.takeIf { it.isNotBlank() } ?: return null
+    val visible = BrowserUrlEngine.sanitizeWebUrl(visibleRaw) ?: return null
+    val base = BrowserUrlEngine.sanitizeWebUrl(baseUrl) ?: return null
+    val started = BrowserUrlEngine.sanitizeWebUrl(startedUrl) ?: return null
+    if (!BrowserUrlEngine.sameOrigin(base, visible)) return null
+    if (!BrowserUrlEngine.sameOrigin(started, visible)) return null
+    if (pendingMainUrl != null) {
+        val pending = stripFragment(pendingMainUrl)
+        if (pending != stripFragment(started) && pending != stripFragment(base)) return null
+    }
+    return visibleRaw
+}
+
+internal fun resolveFinishedPageUrl(
+    callbackUrl: String?,
+    visibleUrl: String?,
+    startedUrl: String?,
+    pendingMainUrl: String?,
+): String? {
+    if (callbackUrl.isNullOrBlank() || visibleUrl.isNullOrBlank()) return null
+    if (callbackUrl == visibleUrl) return callbackUrl
+    if (startedUrl == null || callbackUrl != startedUrl) return null
+    return resolveSameDocumentAddress(
+        visibleUrl = visibleUrl,
+        baseUrl = callbackUrl,
+        startedUrl = startedUrl,
+        pendingMainUrl = pendingMainUrl,
+    )
+}
+
+// spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+internal class PendingMainAddress {
+    // shouldInterceptRequest can report a new request on another thread, even for the same URL.
+    private class Request(val url: String)
+    private val latest = AtomicReference<Request?>(null)
+
+    fun set(url: String?) = latest.set(url?.let(::Request))
+
+    fun commitReplacement(
+        visibleUrl: String?,
+        baseUrl: String,
+        startedUrl: String?,
+        accept: (String) -> Boolean,
+    ): String? {
+        val pending = latest.get()
+        val url = resolveSameDocumentAddress(visibleUrl, baseUrl, startedUrl, pending?.url) ?: return null
+        if (!accept(url)) return null
+        if (pending != null && stripFragment(pending.url) == stripFragment(url)) {
+            latest.compareAndSet(pending, null)
+        }
+        return url
+    }
+
+    fun commitFinish(
+        callbackUrl: String?,
+        visibleUrl: String?,
+        startedUrl: String?,
+        accept: (String) -> Boolean,
+    ): String? {
+        val pending = latest.get()
+        val url = resolveFinishedPageUrl(callbackUrl, visibleUrl, startedUrl, pending?.url) ?: return null
+        if (!accept(url)) return null
+        if (pending != null && stripFragment(pending.url) == stripFragment(startedUrl)) {
+            latest.compareAndSet(pending, null)
+        }
+        return url
+    }
+}
+
 // spec/app/browser/index.md, "A tab gets its native tab when it is the one shown and loads a page, and loses it if Android cannot make one"
 internal inline fun <T : Any> BrowserTab.createNativePage(
     onError: (String, String, BrowserLoad?) -> Unit,
@@ -198,6 +279,7 @@ class BrowserWebViewPool(
     private val isCurrentSearch: (String, Long) -> Boolean,
     private val onSearchForm: (String, Long, String?, String?) -> Unit,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
+    private val onAddressReplaced: (BrowserLoad, String, String?, Boolean, Boolean) -> Boolean = { _, _, _, _, _ -> false },
 ) {
     private data class ManagedWebView(
         val webView: WebView,
@@ -209,6 +291,8 @@ class BrowserWebViewPool(
         var findSeq: Long? = null,
         var navigationGen: Long = 0L,
         var committedAddress: String? = null,
+        var startedAddress: String? = null,
+        val pendingMainAddress: PendingMainAddress,
         var load: BrowserLoad? = null,
     )
 
@@ -403,6 +487,7 @@ class BrowserWebViewPool(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(tab: BrowserTab, pageView: WebView): ManagedWebView? {
+        val pendingMainAddress = PendingMainAddress()
         val webView = pageView.apply {
             if (tab.isPrivate) {
                 val name = privateProfile ?: (PRIVATE_PREFIX + UUID.randomUUID()).also {
@@ -471,7 +556,13 @@ class BrowserWebViewPool(
                     }
                     return when (BrowserUrlEngine.classifyNavigationUrl(rawUrl)) {
                         WebNavigationPolicy.ALLOW_IN_WEBVIEW -> {
-                            val name = BrowserUrlEngine.releaseDownloadName(rawUrl) ?: return false
+                            val name = BrowserUrlEngine.releaseDownloadName(rawUrl)
+                            if (name == null) {
+                                if (request?.isForMainFrame == true && rawUrl.isNotBlank()) {
+                                    pendingMainAddress.set(rawUrl)
+                                }
+                                return false
+                            }
                             if (view == null || request?.isForMainFrame != true || request.isRedirect ||
                                 !request.hasGesture() || request.method != "GET"
                             ) return true
@@ -499,20 +590,53 @@ class BrowserWebViewPool(
                     }
                 }
 
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    if (view === pageView && request?.isForMainFrame == true) {
+                        request.url?.toString()?.takeIf { it.isNotBlank() }?.let(pendingMainAddress::set)
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
-                    if (current.committedAddress != null && current.committedAddress != url) {
-                        current.navigationGen += 1L
-                        onAddressChanged(tab.id)
+                    val committed = current.committedAddress ?: return
+                    if (committed == url) return
+                    current.navigationGen += 1L
+                    onAddressChanged(tab.id)
+                    if (isReload) return
+                    val load = current.load ?: return
+                    val page = current.webView
+                    val replacedUrl = current.pendingMainAddress.commitReplacement(
+                        visibleUrl = url?.takeIf { it == page.url },
+                        baseUrl = committed,
+                        startedUrl = current.startedAddress,
+                    ) { address ->
+                        onAddressReplaced(load, address, page.title, page.canGoBack(), page.canGoForward())
+                    } ?: return
+                    current.committedAddress = replacedUrl
+                    val expectedGen = ++current.navigationGen
+                    val secure = BrowserUrlEngine.isSecureUrl(replacedUrl) &&
+                        runCatching { page.certificate != null }.getOrDefault(false)
+                    if (!tab.isPrivate && secure && BrowserUrlEngine.isEligibleForPageTextExtraction(replacedUrl)) {
+                        checkPageFields(
+                            managed = current,
+                            tabId = tab.id,
+                            expectedUrl = replacedUrl,
+                            expectedGen = expectedGen,
+                        )
                     }
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     val current = entries[tab.id]?.takeIf { it.webView === view } ?: return
                     current.committedAddress = null
+                    current.startedAddress = url?.takeIf { it.isNotBlank() }
                     current.navigationGen += 1L
                     clearFind(current)
-                    current.load = url?.takeIf { it.isNotBlank() }?.let {
+                    current.load = current.startedAddress?.let {
                         onPageStarted(tab.id, it, current.lastExecutedCommandSeq)
                     }
                 }
@@ -521,10 +645,11 @@ class BrowserWebViewPool(
                     val managed = entries[tab.id]?.takeIf { it.webView === view } ?: return
                     val load = managed.load ?: return
                     val page = managed.webView
-                    val finishedUrl = url?.takeIf { it == page.url } ?: return
-                    val secure = BrowserUrlEngine.isSecureUrl(finishedUrl) && runCatching { page.certificate != null }.getOrDefault(false)
-                    val accepted = onPageFinished(load, finishedUrl, page.title, page.canGoBack(), page.canGoForward(), secure)
-                    if (!accepted) return
+                    var secure = false
+                    val finishedUrl = managed.pendingMainAddress.commitFinish(url, page.url, managed.startedAddress) { address ->
+                        secure = BrowserUrlEngine.isSecureUrl(address) && runCatching { page.certificate != null }.getOrDefault(false)
+                        onPageFinished(load, address, page.title, page.canGoBack(), page.canGoForward(), secure)
+                    } ?: return
                     managed.committedAddress = finishedUrl
                     val expectedGen = ++managed.navigationGen
                     if (managed.pendingSearch && !managed.isPrivate && secure && page.isShown &&
@@ -591,6 +716,7 @@ class BrowserWebViewPool(
             mobileUserAgent = mobileUa,
             isPrivate = tab.isPrivate,
             isDesktopMode = tab.isDesktopMode,
+            pendingMainAddress = pendingMainAddress,
         ).also { managed ->
             applyDesktopMode(managed, tab.isDesktopMode)
         }
@@ -621,6 +747,8 @@ class BrowserWebViewPool(
             else -> {
                 managed.load = null
                 managed.committedAddress = null
+                managed.startedAddress = null
+                managed.pendingMainAddress.set(null)
                 managed.navigationGen += 1L
             }
         }

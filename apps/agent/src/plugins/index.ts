@@ -8,6 +8,7 @@ import {
   registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
 } from "./app-guide.ts";
 import { DestructiveActionGate } from "./ask-first.ts";
+import { guardCalendarAvailabilitySurface } from "./calendar-availability.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
 import { type ContactsBackend, contactsActions, selectContactsBackend } from "./contacts.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
@@ -110,6 +111,7 @@ export function createAlphaAppsPlugin(options: {
       guardFilesPlaces(runtime);
       guardSettingsViews(runtime);
       guardPhoneDialFallback(runtime);
+      guardCalendarAvailabilitySurface(runtime);
       void localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);
       registerAlphaDecisionModels(runtime, {
@@ -333,6 +335,9 @@ export { isSavedMessagesQuery, withTelegramSavedMessages } from "./telegram.ts";
 
 /** @public Downgrades `phone_call` to reviewed `phone_dial` when a phone lacks `phone.call.v1`. */
 export { guardPhoneDialFallback } from "./phone-dial.ts";
+
+/** @public Refuses `calendar_availability` proposals when the foreground surface is unverified. */
+export { guardCalendarAvailabilitySurface, isCalendarAvailabilitySurfaceUnverified } from "./calendar-availability.ts";
 
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";

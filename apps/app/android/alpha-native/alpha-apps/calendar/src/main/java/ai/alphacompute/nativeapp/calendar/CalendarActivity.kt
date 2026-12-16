@@ -162,10 +162,13 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
         task.setSession(task.agentProbe.ownerSession.value)
         lifecycleScope.launch {
             task.agentProbe.ownerSession.collect { session ->
+                val changed = task.owner !== session
                 feedRead?.cancel()
                 if (!task.isCurrent()) retireAvailability()
-                contextPublisher.clear()
-                task.setSession(session)
+                if (changed) {
+                    contextPublisher.clear()
+                    task.setSession(session)
+                }
                 if (session != null && isActivityResumed) refreshRemote()
             }
         }
@@ -203,7 +206,13 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
                     if (isActivityResumed) refreshRemote()
                 }
 
-                PublishScreenContext(contextPublisher, isActivityResumed, contextSnapshot) {
+                PublishScreenContext(
+                    contextPublisher,
+                    isActivityResumed,
+                    contextSnapshot,
+                    source = task.owner to nowMinutes,
+                    force = true,
+                ) {
                     availability == null && !store.uiState.value.reminderBusy && task.isCurrent()
                 }
 

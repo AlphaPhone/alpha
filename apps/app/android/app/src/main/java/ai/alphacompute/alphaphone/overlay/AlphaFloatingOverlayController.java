@@ -1133,6 +1133,7 @@ public final class AlphaFloatingOverlayController implements
             out.println("fixedControls=" + (fixedControls != null && foregroundPackage.equals(fixedControls.owner()))
                 + " dockMarginDp=" + (activePlacement != null ? activePlacement.yMarginDp() : -1));
             out.println("setupHidden=" + setupHidden + " keyguardHidden=" + keyguardHidden
+                + " systemSheetHidden=" + AlphaContextRegistryService.hasForegroundSystemSheet()
                 + " foregroundConfirmed=" + foregroundConfirmed
                 + " signedForeground=" + AlphaContextRegistryService.hasSignedForegroundVisit()
                 + " fallbackBound=" + (fallbackServiceHost != null)
@@ -1741,6 +1742,25 @@ public final class AlphaFloatingOverlayController implements
     }
 
     // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    private BooleanSupplier signedCalendarAvailability(BooleanSupplier current) {
+        final String calendarPkg = "ai.alphacompute.native.calendar";
+        if (AlphaContextRegistryService.currentSignedCalendarVisit() <= 0L
+            || !AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")) {
+            return null;
+        }
+        var sameVisit = sameSignedCalendarVisit(AlphaContextRegistryService::currentSignedCalendarVisit);
+        BooleanSupplier available = () -> sameVisit.getAsBoolean()
+            && current.getAsBoolean()
+            && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")
+            && sameVisit.getAsBoolean();
+        try {
+            return available.getAsBoolean() ? available : null;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
     AlphaHeadlessDeviceActionClient.CalendarReadSource captureBrokerCalendarRead(String caller) {
         if (NATIVE_ASSISTANT_PACKAGE.equals(caller)) {
             return new AlphaHeadlessDeviceActionClient.CalendarReadSource(captureBrokerDirectOpenSource(), () -> false);
@@ -1750,7 +1770,14 @@ public final class AlphaFloatingOverlayController implements
         String underlay = service == null ? null : service.currentForegroundPackage();
         BooleanSupplier sheet = service == null ? () -> AlphaAccessibilityService.live() == null
             : captureBrokerCalendarSheet(() -> service.clearAskSheetWindow(underlay));
-        return calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay, null);
+        var visit = calendarReadVisit(() -> mode != Mode.SHEET && sheet.getAsBoolean(), service, underlay, null);
+        if (visit != null && service == null) {
+            BooleanSupplier signed = signedCalendarAvailability(visit.current());
+            if (signed != null) {
+                return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), signed);
+            }
+        }
+        return visit;
     }
 
     @Override public AlphaHeadlessDeviceActionClient.CalendarReadSource captureCalendarRead() {
@@ -1762,21 +1789,24 @@ public final class AlphaFloatingOverlayController implements
         var visit = calendarReadVisit(() -> visibleCalendarSheet(presentation), service, underlay, surface);
         if (visit == null) return null;
         if (service == null) {
-            // Without Accessibility, only a live signed Calendar foreground visit from AlphaContextRegistryService
-            // can prove Calendar is in front and non-sensitive for availability checks.
-            final String calendarPkg = "ai.alphacompute.native.calendar";
-            if (AlphaContextRegistryService.currentSignedCalendarVisit() <= 0L
-                || !AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")) {
-                return visit;
+            // Without Accessibility, only a live signed Calendar foreground visit or a verified sole-visible
+            // Assist Home/Calendar visit can prove Home or Calendar is in front and non-sensitive.
+            BooleanSupplier signed = signedCalendarAvailability(visit.current());
+            if (signed != null) {
+                return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), signed);
             }
-            var sameVisit = sameSignedCalendarVisit(AlphaContextRegistryService::currentSignedCalendarVisit);
-            BooleanSupplier available = () -> sameVisit.getAsBoolean()
-                && visit.current().getAsBoolean()
-                && AlphaHeadlessViewOpenHandler.isAvailabilitySurface(appContext, calendarPkg, "")
-                && sameVisit.getAsBoolean();
-            try {
-                if (available.getAsBoolean()) return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
-            } catch (RuntimeException unavailable) {
+            AlphaVoiceInteractionSession.CoreAssistVisit assist = coreAssistVisit;
+            if (assist != null && assist.isVerifiedAvailabilitySurface(appContext)) {
+                BooleanSupplier available = () -> assist == coreAssistVisit
+                    && visit.current().getAsBoolean()
+                    && assist.isVerifiedAvailabilitySurface(appContext)
+                    && assist == coreAssistVisit;
+                try {
+                    if (available.getAsBoolean()) {
+                        return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), available);
+                    }
+                } catch (RuntimeException unavailable) {
+                }
             }
             return new AlphaHeadlessDeviceActionClient.CalendarReadSource(visit.current(), () -> false);
         }
@@ -1795,7 +1825,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean visibleCalendarSheet(Object presentation) {
         var answer = new CompletableFuture<Boolean>();
         runOnMain(() -> answer.complete(sheetPresentation == presentation && mode == Mode.SHEET &&
-            !sheetDismissing && !systemOverlayHidden && !pickerHidden && !screenConsentHidden && isRootVisible()));
+            !sheetDismissing && !isSystemOverlayHidden() && !pickerHidden && !screenConsentHidden && isRootVisible()));
         try {
             return answer.get(300L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
@@ -1898,7 +1928,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     boolean isSystemOverlayHidden() {
-        return systemOverlayHidden;
+        return systemOverlayHidden || AlphaContextRegistryService.hasForegroundSystemSheet();
     }
 
     boolean isExternalImeVisible() {
@@ -3245,6 +3275,9 @@ public final class AlphaFloatingOverlayController implements
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         if (unstowedAppBarVisit != AlphaContextRegistryService.currentForegroundAppBarVisit()) unstowedAppBarVisit = 0L;
+        if (AlphaContextRegistryService.hasForegroundSystemSheet() && mode == Mode.SHEET) {
+            collapseSheet();
+        }
         reconcileAssistantSheet();
         if (mode == Mode.SHEET && splitHidesFallback() && mainHandler.hasCallbacks(expireUnfocusedSheet)) {
             expireUnfocusedSheet.run();
@@ -3758,6 +3791,17 @@ public final class AlphaFloatingOverlayController implements
         long generation = interactionGeneration.get();
         Object presentation = sheetPresentation;
         return () -> presentation != null && presentation == sheetPresentation && generation == interactionGeneration.get();
+    }
+
+    @Override public BooleanSupplier filesDirectVisit() {
+        long generation = interactionGeneration.get();
+        Object presentation = sheetPresentation;
+        long visit = brokerForegroundVisit.get();
+        return () -> presentation != null && presentation == sheetPresentation
+            && generation == interactionGeneration.get()
+            && brokerForegroundVisit.get() == visit
+            && mode == Mode.SHEET
+            && !keyguardHidden && !isSensitiveHidden() && !protectedForeground && !isDeviceLocked();
     }
 
     // A reviewed read answers after onAssistantDone has already retired the streaming bubble.
@@ -9998,7 +10042,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean choicesAvailable(ReplyChoices offer) {
         return offer == replyChoices && newestReply(offer.entry()) && offer.entry().container.getParent() == messagesList
             && !composerBusy() && !controlActive && queuedReviews.isEmpty()
-            && !protectedForeground && !sheetDismissing && !systemOverlayHidden && externalScreenReveal == null && isRootVisible()
+            && !protectedForeground && !sheetDismissing && !isSystemOverlayHidden() && externalScreenReveal == null && isRootVisible()
             && currentComposer(offer.visit()) && offer.scope().equals(retryScope());
     }
 
@@ -11332,7 +11376,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean isWindowHiddenPassThrough() {
         return keyguardHidden
             || isSensitiveHidden()
-            || systemOverlayHidden
+            || isSystemOverlayHidden()
             || (mode == Mode.PILL && !controlActive && !isVoiceSessionActive()
                 && (isAssistantSurfaceActive() || (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                     && AlphaContextRegistryService.splitSheetOwnsRestingDock())))

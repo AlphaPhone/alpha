@@ -38,10 +38,10 @@ dependencies {
     api(project(":alpha-play-bridge"))
     api(project(":alpha-theme-bridge"))
 
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("androidx.core:core-ktx:1.16.0")
+    api(libs.coroutines.android)
+    implementation(libs.core.ktx)
 
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
-    testImplementation("org.json:json:20250517")
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.json)
 }

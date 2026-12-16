@@ -1,5 +1,5 @@
-import { CalendarGlyph, DriveBrandIcon } from "@repo/ui";
-import { Camera, Clock, Folder, Globe, Hash, Image, ListChecks, type LucideIcon, Mail, MapPin, MessageCircle, MessageSquare, Phone, Send, Settings, StickyNote, UserRound, Wallet, Workflow } from "lucide-react";
+import { CalendarGlyph } from "@repo/ui";
+import { Camera, Clock, Folder, Globe, HardDrive, Hash, Image, ListChecks, type LucideIcon, Mail, MapPin, MessageCircle, MessageSquare, Phone, Send, Settings, StickyNote, UserRound, Wallet, Workflow } from "lucide-react";
 import type { ComponentType } from "react";
 import type { View } from "../../gen/app__shell.ts";
 
@@ -22,7 +22,7 @@ export const views = {
   Notes: { label: "Notes", icon: StickyNote },
   Contacts: { label: "Contacts", icon: UserRound },
   Files: { label: "Files", icon: Folder },
-  Drive: { label: "Drive", icon: DriveBrandIcon },
+  Drive: { label: "Drive", icon: HardDrive },
   Workflows: { label: "Workflows", icon: Workflow },
   Wallet: { label: "Wallet", icon: Wallet },
   Settings: { label: "Settings", icon: Settings },

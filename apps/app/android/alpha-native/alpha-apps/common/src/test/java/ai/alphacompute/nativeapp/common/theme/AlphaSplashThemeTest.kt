@@ -14,7 +14,7 @@ class AlphaSplashThemeTest {
             val candidate = File(dir, "alpha-native/native-ui/src/main/res/drawable/ic_alpha_splash_starburst.xml")
             if (candidate.isFile) return dir
             val direct = File(dir, "native-ui/src/main/res/drawable/ic_alpha_splash_starburst.xml")
-            if (direct.isFile) return dir.parentFile
+            if (direct.isFile) return checkNotNull(dir.parentFile)
             dir = dir.parentFile
         }
         error("Could not locate android root from ${System.getProperty("user.dir")}")
@@ -41,7 +41,9 @@ class AlphaSplashThemeTest {
         assertTrue(splashXml.contains("""android:scaleY="0.38""""))
         assertTrue(splashXml.contains("""android:fillColor="#FFFFFFFF""""))
         assertTrue(splashXml.contains("""android:fillType="evenOdd""""))
-        assertTrue(splashXml.contains(canonicalPath!!))
+        assertTrue(splashXml.contains("""android:pathData="@string/alpha_native_starburst_path""""))
+        val contours = File(androidRoot, "alpha-native/native-ui/src/main/res/values/alpha_starburst.xml").readText()
+        assertTrue(contours.contains("""<string name="alpha_native_starburst_path" translatable="false">$canonicalPath</string>"""))
     }
 
     @Test

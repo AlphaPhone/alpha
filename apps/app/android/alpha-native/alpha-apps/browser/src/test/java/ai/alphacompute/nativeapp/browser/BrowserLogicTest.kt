@@ -3810,5 +3810,316 @@ class BrowserLogicTest {
         assertTrue(script.contains("return collapsed || {missing:true};"))
     }
 
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun sameOriginReplaceStateDuringSiteSearchCommitsAndPermitsTabSwitch() = runTest {
+        val owner = session(1L, "a")
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val store = createStore(sessions = sessions)
+        val sharing = BrowserPageSharing(
+            scope = backgroundScope,
+            sessions = sessions,
+            pages = store.uiState,
+            readChoice = { true },
+            publish = {},
+            clear = {},
+        )
+        sharing.resume()
+        runCurrent()
+
+        // 1. Site search (063) opens the site in a new tab and submits the site search URL.
+        assertTrue(store.searchFromAgent("felines", "https://example.org/", owner))
+        val wikiId = store.uiState.value.activeTabId
+        val siteSeq = requireNotNull(store.uiState.value.activeTab?.lastCommand?.seq)
+        val siteLoad = requireNotNull(store.onWebPageStarted(wikiId, "https://www.example.org/", siteSeq))
+        assertTrue(store.onWebPageFinished(siteLoad, "https://www.example.org/", "Example", false, false, true))
+        store.onWebPageTextExtracted(wikiId, "https://www.example.org/", "", false, false)
+
+        var confirmRedirect: (() -> Unit)? = null
+        store.completeSiteSearch(
+            tabId = wikiId,
+            seq = siteSeq,
+            form = "https://www.example.org/search-redirect",
+            field = "search",
+            reviewRedirect = { _, _, _, run -> confirmRedirect = run },
+        )
+        // Same canonical apex/www site runs directly without reviewRedirect.
+        assertNull(confirmRedirect)
+        val searchSeq = requireNotNull(store.uiState.value.activeTab?.lastCommand?.seq)
+        assertTrue(requireNotNull(store.uiState.value.activeTab).hasUnfinishedSearch)
+
+        // 2. Redirect lands at /wiki/Felines, then history.replaceState rewrites visible URL to /wiki/Feline before onPageFinished.
+        val startedUrl = "https://en.example.org/wiki/Felines"
+        val replacedUrl = "https://en.example.org/wiki/Feline"
+        val redirectLoad = requireNotNull(store.onWebPageStarted(wikiId, startedUrl, searchSeq))
+        val finishedUrl = resolveFinishedPageUrl(
+            callbackUrl = startedUrl,
+            visibleUrl = replacedUrl,
+            startedUrl = startedUrl,
+            pendingMainUrl = startedUrl,
+        )
+        assertEquals(replacedUrl, finishedUrl)
+        assertTrue(store.onWebPageFinished(redirectLoad, requireNotNull(finishedUrl), "Feline - Example", true, false, true))
+        store.onWebPageTextExtracted(wikiId, replacedUrl, "", false, false)
+
+        val wikiTab = requireNotNull(store.uiState.value.tabs.firstOrNull { it.id == wikiId })
+        assertEquals(replacedUrl, wikiTab.url)
+        assertFalse(wikiTab.isLoading)
+        assertTrue(wikiTab.committed)
+        assertTrue(wikiTab.isSecure)
+        assertFalse(wikiTab.hasUnfinishedSearch)
+        assertTrue(wikiTab.canAskAlpha)
+        assertTrue(store.uiState.value.history.any { it.url == replacedUrl })
+
+        // 3. Open a third tab (other site) and switch back to the example tab (067).
+        val otherId = requireNotNull(store.openUrlInNewTab("https://search.test/"))
+        val otherSeq = requireNotNull(store.uiState.value.activeTab?.lastCommand?.seq)
+        val otherLoad = requireNotNull(store.onWebPageStarted(otherId, "https://search.test/", otherSeq))
+        assertTrue(store.onWebPageFinished(otherLoad, "https://search.test/", "Search", false, false, true))
+        store.onWebPageTextExtracted(otherId, "https://search.test/", "", false, false)
+
+        val frames = BrowserScreenFrames().also { it.foregroundChanged(true) }
+        val activeState = store.uiState.value
+        val activeTab = requireNotNull(activeState.activeTab)
+        val visit = requireNotNull(
+            BrowserTabVisit.bind(
+                ticket = "12345678-1234-1234-1234-1234567890ab",
+                owner = owner,
+                tab = activeTab.id,
+                revision = activeTab.pageTextRevision.toString(),
+                frame = frames.capture(activeState),
+            ),
+        )
+        val permitted: (BrowserTab) -> Boolean = { tab ->
+            if (tab.id == store.uiState.value.activeTabId) sharing.permitsSelection(tab)
+            else sharing.permitsTabTarget(tab)
+        }
+        assertTrue(
+            visit.change(
+                store, frames.capture(store.uiState.value), owner,
+                "12345678-1234-1234-1234-1234567890ab", "browser_tab_switch", "example", false, false, permitted,
+            ),
+        )
+        assertTrue(
+            visit.change(
+                store, frames.capture(store.uiState.value), owner,
+                "12345678-1234-1234-1234-1234567890ab", "browser_tab_switch", "example", false, true, permitted,
+            ),
+        )
+        assertEquals(wikiId, store.uiState.value.activeTabId)
+    }
+
+    // spec/app/browser/address.md, "Another origin, or another document, is never taken as the same load"
+    @Test
+    fun sameOriginAndFinishedUrlResolutionRejectCrossOriginAndNewDocumentNavigations() {
+        assertTrue(BrowserUrlEngine.sameOrigin("https://en.example.org/wiki/Felines", "https://en.example.org/wiki/Feline"))
+        assertTrue(BrowserUrlEngine.sameOrigin("https://en.example.org/wiki/Felines", "https://EN.EXAMPLE.ORG:443/wiki/Feline#Top"))
+        assertTrue(BrowserUrlEngine.sameOrigin("http://example.org/a", "http://example.org:80/b"))
+        assertFalse(BrowserUrlEngine.sameOrigin("https://www.example.org/a", "https://en.example.org/a"))
+        assertFalse(BrowserUrlEngine.sameOrigin("https://en.example.org/a", "http://en.example.org/a"))
+        assertFalse(BrowserUrlEngine.sameOrigin("https://en.example.org/a", "https://en.example.org:8443/a"))
+        assertFalse(BrowserUrlEngine.sameOrigin("https://user@en.example.org/a", "https://en.example.org/a"))
+        assertFalse(BrowserUrlEngine.sameOrigin("javascript:alert(1)", "https://en.example.org/a"))
+
+        val started = "https://en.example.org/wiki/Felines"
+        val replaced = "https://en.example.org/wiki/Feline"
+        assertEquals(started, resolveFinishedPageUrl(started, started, started, started))
+        assertEquals(replaced, resolveFinishedPageUrl(started, replaced, started, started))
+        assertEquals(replaced, resolveFinishedPageUrl(started, replaced, started, null))
+        assertEquals(
+            "https://en.example.org/wiki/Feline#Zoology",
+            resolveFinishedPageUrl(
+                callbackUrl = "https://en.example.org/wiki/Felines#Zoology",
+                visibleUrl = "https://en.example.org/wiki/Feline#Zoology",
+                startedUrl = "https://en.example.org/wiki/Felines#Zoology",
+                pendingMainUrl = "https://en.example.org/wiki/Felines",
+            ),
+        )
+        // Cross-origin, scheme/port change, new same-origin document, stale callback, and unsafe URLs are all rejected.
+        assertNull(resolveFinishedPageUrl(started, "https://other.example.org/wiki/Feline", started, started))
+        assertNull(resolveFinishedPageUrl(started, "http://en.example.org/wiki/Feline", started, started))
+        assertNull(resolveFinishedPageUrl(started, "https://en.example.org:8443/wiki/Feline", started, started))
+        assertNull(resolveFinishedPageUrl(started, "https://en.example.org/wiki/Other", started, "https://en.example.org/wiki/Other"))
+        assertNull(resolveFinishedPageUrl(started, replaced, "https://en.example.org/wiki/Other", "https://en.example.org/wiki/Other"))
+        assertNull(resolveFinishedPageUrl(started, "https://user:pw@en.example.org/wiki/Feline", started, started))
+        assertNull(resolveFinishedPageUrl(started, "javascript:alert(1)", started, started))
+    }
+
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun replaceStateToSensitivePathDuringLoadWithholdsTabFromSharingAndSwitching() = runTest {
+        val owner = session(1L, "a")
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val store = createStore(sessions = sessions)
+        val sharing = BrowserPageSharing(
+            scope = backgroundScope,
+            sessions = sessions,
+            pages = store.uiState,
+            readChoice = { true },
+            publish = {},
+            clear = {},
+        )
+        sharing.resume()
+        runCurrent()
+
+        val tabId = requireNotNull(store.openUrlInNewTab("https://en.example.org/start"))
+        val seq = requireNotNull(store.uiState.value.activeTab?.lastCommand?.seq)
+        val load = requireNotNull(store.onWebPageStarted(tabId, "https://en.example.org/start", seq))
+        val finished = requireNotNull(
+            resolveFinishedPageUrl(
+                callbackUrl = "https://en.example.org/start",
+                visibleUrl = "https://en.example.org/login",
+                startedUrl = "https://en.example.org/start",
+                pendingMainUrl = "https://en.example.org/start",
+            ),
+        )
+        assertTrue(store.onWebPageFinished(load, finished, "Sign in", false, false, true))
+        val tab = requireNotNull(store.uiState.value.tabs.firstOrNull { it.id == tabId })
+        assertEquals("https://en.example.org/login", tab.url)
+        assertTrue(tab.committed)
+        assertFalse(tab.isLoading)
+        assertTrue(tab.pageTextSensitive)
+        assertFalse(tab.canAskAlpha)
+        assertFalse(sharing.permitsTabTarget(tab))
+    }
+
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun postCommitSameDocumentAddressReplacementKeepsLoadAndEnforcesMonotonicSensitivity() = runTest {
+        val owner = session(1L, "a")
+        val sessions = MutableStateFlow<ResidentSession?>(owner)
+        val store = createStore(sessions = sessions)
+        val sharing = BrowserPageSharing(
+            scope = backgroundScope,
+            sessions = sessions,
+            pages = store.uiState,
+            readChoice = { true },
+            publish = {},
+            clear = {},
+        )
+        sharing.resume()
+        runCurrent()
+
+        val tabId = requireNotNull(store.openUrlInNewTab("https://en.example.org/wiki/Felines"))
+        val seq = requireNotNull(store.uiState.value.activeTab?.lastCommand?.seq)
+        val load = requireNotNull(store.onWebPageStarted(tabId, "https://en.example.org/wiki/Felines", seq))
+        assertTrue(store.onWebPageFinished(load, "https://en.example.org/wiki/Felines", "Felines", true, false, true))
+        store.onWebPageTextExtracted(tabId, "https://en.example.org/wiki/Felines", "", false, false)
+
+        val generationBefore = requireNotNull(store.uiState.value.activeTab).navigationGeneration
+        val historyCountBefore = store.uiState.value.history.size
+
+        // Same-origin same-document rewrite updates URL/omnibox, keeps load generation, clears page text, and adds no duplicate history visit.
+        val resolved = resolveSameDocumentAddress(
+            visibleUrl = "https://en.example.org/wiki/Feline",
+            baseUrl = "https://en.example.org/wiki/Felines",
+            startedUrl = "https://en.example.org/wiki/Felines",
+            pendingMainUrl = null,
+        )
+        assertEquals("https://en.example.org/wiki/Feline", resolved)
+        assertTrue(store.onWebAddressReplaced(load, requireNotNull(resolved), "Feline - Example", true, false))
+        assertEquals(
+            "https://en.example.org/wiki/Feline#Zoology",
+            resolveSameDocumentAddress(
+                visibleUrl = "https://en.example.org/wiki/Feline#Zoology",
+                baseUrl = "https://en.example.org/wiki/Feline",
+                startedUrl = "https://en.example.org/wiki/Felines",
+                pendingMainUrl = "https://en.example.org/wiki/Feline#Zoology",
+            ),
+        )
+
+        val afterReplace = requireNotNull(store.uiState.value.activeTab)
+        assertEquals("https://en.example.org/wiki/Feline", afterReplace.url)
+        assertEquals("https://en.example.org/wiki/Feline", store.uiState.value.omniboxText)
+        assertEquals(generationBefore, afterReplace.navigationGeneration)
+        assertEquals(historyCountBefore, store.uiState.value.history.size)
+        assertTrue(afterReplace.committed)
+        assertFalse(afterReplace.isLoading)
+        assertEquals(0L, afterReplace.pageTextCapturedAtMs)
+        assertFalse(afterReplace.pageTextSensitive)
+
+        // Cross-origin and no-op replacements are rejected.
+        assertFalse(store.onWebAddressReplaced(load, "https://other.example.org/wiki/Feline", "Other", true, false))
+        assertFalse(store.onWebAddressReplaced(load, "https://en.example.org/wiki/Feline", "Same", true, false))
+        assertNull(
+            resolveSameDocumentAddress(
+                visibleUrl = "https://en.example.org/wiki/Cat",
+                baseUrl = "https://en.example.org/wiki/Feline",
+                startedUrl = "https://en.example.org/wiki/Felines",
+                pendingMainUrl = "https://en.example.org/wiki/Cat",
+            ),
+        )
+
+        // Post-commit rewrite to sensitive path marks pageTextSensitive monotonically (never cleared by later same-document rewrite).
+        assertTrue(store.onWebAddressReplaced(load, "https://en.example.org/checkout", "Checkout", true, false))
+        val sensitiveTab = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(sensitiveTab.pageTextSensitive)
+        assertFalse(sharing.permitsTabTarget(sensitiveTab))
+
+        assertTrue(store.onWebAddressReplaced(load, "https://en.example.org/wiki/Feline", "Feline", true, false))
+        val stillSensitive = requireNotNull(store.uiState.value.activeTab)
+        assertTrue(stillSensitive.pageTextSensitive)
+        assertFalse(sharing.permitsTabTarget(stillSensitive))
+    }
+
+    // spec/app/browser/address.md, "A page that replaces its own address at its own origin, without loading another document, is still the same load"
+    @Test
+    fun acceptedFragmentDoesNotBlockLaterAddressReplacements() {
+        val store = createStore()
+        val pending = PendingMainAddress()
+        val start = "https://example.org/a"
+        val tab = requireNotNull(store.openUrlInNewTab(start))
+        val load = requireNotNull(store.onWebPageStarted(tab, start))
+        assertTrue(store.onWebPageFinished(load, start, "A", false, false, true))
+        val history = store.uiState.value.history
+
+        fun replace(url: String) {
+            val base = requireNotNull(store.uiState.value.activeTab).url
+            val accepted = pending.commitReplacement(url, base, start) { address ->
+                store.onWebAddressReplaced(load, address, "Article", true, false)
+            }
+            assertEquals(url, accepted)
+            assertEquals(url, store.uiState.value.omniboxText)
+        }
+        replace("https://example.org/b")
+        val section = "https://example.org/b#section"
+        pending.set(section)
+        replace(section)
+        replace("https://example.org/c")
+        replace("https://example.org/d")
+        assertTrue(load.matches(requireNotNull(store.uiState.value.activeTab)))
+        assertEquals(history, store.uiState.value.history)
+    }
+
+    // spec/app/browser/address.md, "Another origin, or another document, is never taken as the same load"
+    @Test
+    fun onlyTheAcceptedRequestIsClearedEvenWhenItsUrlIsReused() {
+        val pending = PendingMainAddress()
+        val start = "https://example.org/a"
+        val base = "https://example.org/b"
+        val next = "https://example.org/c"
+        val later = "https://example.org/d"
+        val section = "$base#section"
+        pending.set(section)
+        assertEquals(section, pending.commitReplacement(section, base, start) {
+            pending.set(section)
+            true
+        })
+        assertEquals(next, pending.commitReplacement(next, section, start) { true })
+        assertNull(pending.commitReplacement(later, next, start) { true })
+
+        pending.set(start)
+        assertEquals(start, pending.commitFinish(start, start, start) {
+            pending.set(next)
+            true
+        })
+        assertNull(pending.commitReplacement(next, start, start) { true })
+        assertNull(pending.commitReplacement(later, next, start) { false })
+        assertNull(pending.commitReplacement(next, start, start) { true })
+    }
+
     private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()
 }

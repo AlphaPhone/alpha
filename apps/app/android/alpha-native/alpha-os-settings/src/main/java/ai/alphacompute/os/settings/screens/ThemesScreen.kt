@@ -73,7 +73,9 @@ internal fun ThemesScreen(
     @Composable
     fun trackTheme(itemKey: String, mode: AlphaThemeMode): Modifier {
         val select = VisibleSettingsChoices.Change.Select(true) { onSelectTheme(mode, true) }
-        return choices.track(itemKey, mode.displayName, state.activeThemeMode == mode, select.takeUnless { state.osOverlaysSupported })
+        return with(choices) {
+            Modifier.track(itemKey, mode.displayName, state.activeThemeMode == mode, select.takeUnless { state.osOverlaysSupported })
+        }
     }
 
     AndroidSettingsScaffold(
@@ -159,7 +161,9 @@ internal fun ThemesScreen(
                             summary = navMode.summary,
                             selected = state.activeNavMode == navMode,
                             onClick = { onSelectNavMode(navMode) },
-                            titleModifier = choices.track(NAVIGATION_ROWS, navMode.title, state.activeNavMode == navMode),
+                            titleModifier = with(choices) {
+                                Modifier.track(NAVIGATION_ROWS, navMode.title, state.activeNavMode == navMode)
+                            },
                         )
                     }
                 }

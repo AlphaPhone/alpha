@@ -73,12 +73,13 @@ fun AlphaEntrySheet(
 fun AlphaEntryHeader(
     title: String,
     onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
     titleModifier: Modifier = Modifier,
     cancelModifier: Modifier = Modifier,
     cancelLabel: String = "Cancel",
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth()) {
         Spacer(
             Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 6.dp)
                 .size(width = 34.dp, height = 4.dp)

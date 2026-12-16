@@ -141,6 +141,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onExternalScheme = ::openExternalLink,
             onReleaseDownload = ::reviewReleaseDownload,
             onPageTextExtracted = store::onWebPageTextExtracted,
+            onAddressReplaced = store::onWebAddressReplaced,
             isCurrentSearch = store::isCurrentSearch,
             onSearchForm = { id, seq, form, field ->
                 if (topVisit.active && isActivityResumed && AlphaCrossAppIntents.isUnlocked(this)) {
@@ -646,7 +647,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         ) {
             if (store.uiState.value.activeTab !== page || !current()) return@reviewBrowserChange pageChanged()
             val queued = runCatching {
-                val request = DownloadManager.Request(Uri.parse(url))
+                val request = DownloadManager.Request(url.toUri())
                     .setTitle(name)
                     .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)

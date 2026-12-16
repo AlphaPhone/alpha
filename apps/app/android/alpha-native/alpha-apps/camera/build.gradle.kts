@@ -44,17 +44,16 @@ dependencies {
     implementation(project(":alpha-apps:common"))
     implementation(project(":alpha-ipc"))
 
-    val cameraXVersion = "1.5.3"
-    implementation("androidx.camera:camera-core:$cameraXVersion")
-    implementation("androidx.camera:camera-camera2:$cameraXVersion")
-    implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
-    implementation("androidx.camera:camera-video:$cameraXVersion")
-    implementation("androidx.camera:camera-view:$cameraXVersion")
-    implementation("androidx.concurrent:concurrent-futures-ktx:1.2.0")
-    implementation("com.google.zxing:core:3.5.3")
+    implementation(libs.camera.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.video)
+    implementation(libs.camera.view)
+    implementation(libs.futures.ktx)
+    implementation(libs.zxing)
 
-    testImplementation("androidx.exifinterface:exifinterface:1.4.2")
-    testImplementation("org.robolectric:robolectric:4.16.1")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation(libs.exifinterface)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

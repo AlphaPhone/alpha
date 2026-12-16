@@ -1787,6 +1787,18 @@ final class AlphaNativeScreen {
         }
     }
 
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive"
+    boolean isInitialActivitySoleVisible(ActivityId expected) {
+        if (expected == null || visibility == null || !unlockedOwner() || PasswordSurfaces.visible()
+            || !allowsForegroundObservation()) {
+            return false;
+        }
+        synchronized (captureTargetLock) {
+            return visibility != null && !captureTargetRetired && expected.equals(captureTarget)
+                && captureTargetSeenVisible && captureTargetSoleVisible;
+        }
+    }
+
     private boolean allowsAssistScreenshotContext() {
         try {
             return (session.getUserDisabledShowContext()
