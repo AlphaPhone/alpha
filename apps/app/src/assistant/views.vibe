@@ -14,7 +14,7 @@ import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { appOpenAcknowledgment, readOperation } from "@elizaos/agent"
 import { catalog } from "../home/catalog.vibe"
-import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
+import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask, dismissOverlayHost, isAndroidNative, messagesApp, openAppViaOverlayAndWait } from "../platform/index.vibe"
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
 import { AccountSections, accountSections } from "../account/sections.vibe"
 import { FilesPlaces, filesPlaces } from "../files/places.vibe"
@@ -175,20 +175,29 @@ export function screenViewIds(image: boolean, contacts: boolean): readonly strin
   return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Browser" ? ["browser", ...browserLibrary.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
 }
 
+/** Android can open its default SMS app without offering the agent a Messages view. */
+function localApps(shown: readonly string[]): readonly string[] {
+  return shown.length > 0 && !shown.includes("messages") && isAndroidNative() ? [...shown, "messages"] : shown
+}
+
 /** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
 export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
-  return appOpenAcknowledgment(text, shown) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
+  return appOpenAcknowledgment(text, localApps(shown)) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
 }
 
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
-/** An explicit command naming one built-in app offered here, never a tab, installed label or inferred destination. */
-export function appCommand(text: string, shown: readonly string[]) {
+/** An explicit command naming one available app, never a tab, installed label or inferred destination. */
+export effect function appCommand(text: string, shown: readonly string[]) {
   if (currentSurface().mode === "overlay") return undefined
   const name = /^(?:please[, ]+)?(?:open(?: up)?|launch|bring up|switch to|go to)\s+(?:the\s+)?([a-z]+)(?:\s+app)?(?:,?\s+please)?[.!]?$/iu.exec(text.trim())?.[1]?.toLowerCase()
-  if (name === undefined || !shown.includes(name)) return undefined
+  if (name === undefined || shown.length === 0) return undefined
   const root = voiceViews.find((view) => view.toLowerCase() === name)
-  const receipt = appOpenAcknowledgment(text, shown)
-  return root === undefined || receipt === undefined ? undefined : { kind: "app", root, receipt } as const
+  if (root === undefined) return undefined
+  const receipt = appOpenAcknowledgment(text, localApps(shown))
+  if (receipt === undefined) return undefined
+  const launch = root === "Messages" && !shown.includes(name) ? try messagesApp() : undefined
+  if (launch === undefined && !shown.includes(name)) return undefined
+  return { kind: "app", root, receipt, launch } as const
 }
 
 export const handoffs = Layer.effect(Views, effect {

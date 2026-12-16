@@ -1,7 +1,7 @@
 // spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: See the apps on this phone"
 import type { InstalledApp, SystemClient } from "@elizaos/os-bridges"
 import type { Why } from "../../gen/app__home.effect.vibe"
-import { isIOS, registered } from "./device.vibe"
+import { isAndroidNative, isIOS, pageVisible, registered } from "./device.vibe"
 
 module held {
   import type * as SystemBridge from "@elizaos/os-bridges"
@@ -21,6 +21,28 @@ import { bridge } from held
 /** eliza's client of the phone's `ElizaSystem` plugin, from the one bridge the launcher loads. */
 export function phoneSystem(): Promise<SystemClient> {
   return bridge().then((loaded) => loaded.System)
+}
+
+// spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"
+/** Bind the owner's command to Android's current SMS app. Recheck the default and the screen before opening it. */
+export effect function messagesApp() {
+  if (!isAndroidNative() || !registered("ElizaSystem")) return undefined
+  const system = tryPromise(phoneSystem) catch () => undefined
+  if (system === undefined) return undefined
+  const read = effect {
+    const status = tryPromise(() => system.getStatus()) catch () => undefined
+    const roles = status?.roles.filter((role) => role.role === "sms")
+    const sms = roles?.[0]
+    if (roles?.length !== 1 || !sms?.available || sms.held || sms.holders.length !== 1) return undefined
+    const holder = sms.holders[0]
+    return holder && holder !== status?.packageName ? holder : undefined
+  }
+  const packageName = try read
+  if (packageName === undefined) return undefined
+  return effect (current: boolean!!) => {
+    if ((try read) !== packageName || !(try current) || !pageVisible()) return false
+    return try Effect.isSuccess(tryPromise(() => system.launchApp({ packageName })))
+  }
 }
 
 /** How Alpha is presented, as the phone says: as its launcher, as the assistant alone, or as an ordinary app. */

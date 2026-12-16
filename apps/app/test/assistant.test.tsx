@@ -41,7 +41,7 @@ import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
-import { scene } from "./fakes/scene.ts";
+import { installSmsDefault, scene } from "./fakes/scene.ts";
 import { bindDirect } from "./review-support.tsx";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -254,6 +254,20 @@ it('switches between Notes and Clock while resident replies are stalled (spec/ap
   world.ask.stalled = false;
   await sendTurn({ alpha, runtime, close }, "Open Clock and set a timer");
   await sendTurn({ alpha, runtime, close }, "Open Messages");
+  expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages"]);
+  const holders = installSmsDefault(world);
+  world.ask.stalled = true;
+  for (const refused of [false, true]) {
+    if (refused) world.launcher.refusing.set("org.fixture.sms", "disabled");
+    write("Open Messages");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+    await press("Send");
+    await drawn(() => vi.waitFor(() => expect(lines().slice(refused ? -3 : -2)).toEqual(
+      refused ? ["Open Messages", "Sure.", "I couldn't open Messages."] : ["Open Messages", "Sure."],
+    )));
+    await drawn(() => vi.waitFor(() => expect(world.launcher.opened).toEqual(refused ? [...holders, ...holders] : holders)));
+    await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  }
   expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages"]);
 });
 
