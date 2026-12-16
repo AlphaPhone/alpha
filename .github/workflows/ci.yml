@@ -526,6 +526,7 @@ jobs:
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
+          skip-prepare: "true"
       - run: pnpm eliza
       - name: Materialize app test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
@@ -567,11 +568,52 @@ jobs:
           eliza: "true"
           playwright: "true"
           chromium-mode: shell
+          skip-prepare: "true"
       - run: pnpm eliza
       - name: Materialize app browser test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/ui#gen --concurrency=4 --log-order=stream
       - name: Run @repo/app browser test shard ${{ matrix.shard }}/4
-        run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/4
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          output=$(python3 - "$SHARD" "$SHARDS" <<'PY'
+          import pathlib, re, subprocess, sys
+          shard, shards = int(sys.argv[1]), int(sys.argv[2])
+          app = pathlib.Path("apps/app")
+          raw = subprocess.check_output(
+              ["pnpm", "--filter", "@repo/app", "exec", "vitest", "list", "--project", "browser", "--filesOnly"],
+              text=True,
+          )
+          files = []
+          for line in raw.splitlines():
+              text = line.strip()
+              m = re.match(r"^\[[^\]]+\]\s+(.+)$", text)
+              rel = m.group(1).strip() if m else text
+              if rel and (app / rel).is_file():
+                  files.append(rel)
+          files = sorted(set(files))
+          if not files:
+              raise SystemExit("No @repo/app browser test files discovered")
+          loads = [0] * shards
+          buckets = [[] for _ in range(shards)]
+          for rel in sorted(files, key=lambda p: (-len((app / p).read_bytes().splitlines()), p)):
+              weight = max(1, len((app / rel).read_bytes().splitlines()))
+              idx = min(range(shards), key=lambda i: (loads[i], i))
+              buckets[idx].append(rel)
+              loads[idx] += weight
+          for rel in buckets[shard - 1]:
+              print(rel)
+          PY
+          )
+          if [[ -z "$output" ]]; then
+            echo "No browser tests assigned to shard $SHARD/$SHARDS."
+            exit 0
+          fi
+          mapfile -t selected <<< "$output"
+          printf 'Shard %s/%s (%d files): %s\n' "$SHARD" "$SHARDS" "${#selected[@]}" "${selected[*]}"
+          pnpm --filter @repo/app exec vitest run --project browser "${selected[@]}"
 
   verify-docs:
     name: verify-docs

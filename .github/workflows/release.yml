@@ -271,7 +271,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           [[ "$TELEGRAM_API_ID" =~ ^[1-9][0-9]*$ && "$TELEGRAM_API_HASH" =~ ^[0-9a-fA-F]{32}$ ]] || { echo 'Android Telegram registration is unavailable.' >&2; exit 1; }
-          pnpm --filter @repo/app android build --release
+          pnpm --filter @repo/app android build --release --release-only
           python3 - <<'PYAPK'
           import os
           import re
