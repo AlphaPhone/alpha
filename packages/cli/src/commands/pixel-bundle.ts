@@ -8,7 +8,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
-import { completedPublication, pixelObjectPrefix, pixelOtaAttemptKey, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
+import { completedPublication, pixelObjectPrefix, pixelOtaAttemptKey, formatManifest, isVersionedPixelTag, publishStable, reservedStablePublication, runAll, stableOsHosts, stableOsManifest, stableOsTag as stableTag, stablePublicationReceipts, type PixelPublication } from "./pixel-stable.ts";
 import { HEADLESS_CORE_APK_NAME, PIXEL_NATIVE_SUITE_ENTRIES, parseSuiteChecksums } from "./pixel-native-suite.ts";
 import { defineCommand } from "../runner.ts";
 
@@ -265,13 +265,6 @@ export async function bundleParts(file: File, dir: string, limit = githubLimit, 
     await truncate(path.join(dir, file.name), offset);
   }
   return parts;
-}
-
-async function runAll<T>(tasks: readonly Promise<T>[]): Promise<T[]> {
-  const results = await Promise.allSettled(tasks);
-  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-  if (failed) throw failed.reason;
-  return results.map(result => (result as PromiseFulfilledResult<T>).value);
 }
 
 function uploadAsset(releaseId: number, dir: string, file: File): Promise<void> {

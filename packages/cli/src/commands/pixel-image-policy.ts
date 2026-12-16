@@ -9,6 +9,7 @@ import { Transform } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
+import { runAll } from "./pixel-stable.ts";
 
 const policyMember = /^(?:SYSTEM|PRODUCT|SYSTEM_EXT|VENDOR|ODM)\/(?:[a-z_]+\/)*etc\/selinux\/[\w.-]*mac_permissions\.xml$/;
 const policyName = /^[\w.-]*mac_permissions\.xml$/;
@@ -26,13 +27,6 @@ const execFileAsync = promisify(execFile);
 async function outputAsync(program: string, args: string[], maxBuffer = policyLimit): Promise<Buffer> {
   const { stdout } = await execFileAsync(program, args, { maxBuffer, encoding: "buffer" });
   return stdout;
-}
-
-async function runAll<T>(tasks: readonly Promise<T>[]): Promise<T[]> {
-  const results = await Promise.allSettled(tasks);
-  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-  if (failed) throw failed.reason;
-  return results.map((result) => (result as PromiseFulfilledResult<T>).value);
 }
 
 function inventory(archive: string) {

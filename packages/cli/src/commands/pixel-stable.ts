@@ -6,6 +6,14 @@ export const stableOsTag = "os-stable";
 export const stableOsManifest = "https://github.com/AlphaPhone/alpha/releases/download/" + stableOsTag + "/alpha-os-update.json";
 export const stableOsHosts: readonly string[] = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 
+/** Awaits every concurrent task before throwing the first rejection, so child processes and streams finish before cleanup. */
+export async function runAll<T>(tasks: readonly Promise<T>[]): Promise<T[]> {
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed) throw failed.reason;
+  return results.map((result) => (result as PromiseFulfilledResult<T>).value);
+}
+
 export function pixelObjectPrefix(purpose: "release" | "qualification", run: string, attempt: string, jobAttempt: string): string {
   const root = purpose === "qualification" ? "pixel-qualification" : "pixel-builds";
   return jobAttempt === attempt ? `${root}/${run}/${attempt}` : `${root}/${run}/${attempt}/${jobAttempt}`;
