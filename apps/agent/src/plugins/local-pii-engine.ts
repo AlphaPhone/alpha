@@ -422,6 +422,7 @@ export function createLoopbackPasswordsRedactorBackend(
           headers: {
             "content-type": "application/json",
             authorization: `Bearer ${token}`,
+            connection: "keep-alive",
           },
           body: JSON.stringify({ text }),
           signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
