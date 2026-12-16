@@ -953,7 +953,7 @@ export type AbfsOutManifest = {
 const abfsBinary = path.join(abfsBinDir, "abfs");
 const abfsHashPattern = /^[0-9a-f]{40}$/;
 export const ABFS_OUT_MIN_FREE_BYTES = 150 * 1024 * 1024 * 1024;
-const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.socket", ".abfs.mount-details", ".ninjago.conf", "out"]);
+const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.sock", ".abfs.socket", ".abfs.mount-details", ".abfs_mismatches", ".ninjago.conf", "out"]);
 const abfsSkippedVendor = new Set(["alphaphone", "abfs"]);
 const abfsOutSaveScrubPaths = [
   ".lock",
@@ -1389,10 +1389,20 @@ async function withAbfsWorkspace<T>(
     casfsMounted = true;
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      if (existsSync(path.join(abfsMountRoot, ".ctrl/tap")) && existsSync(path.join(abfsMountRoot, ".abfs.socket"))) return;
+      if (
+        existsSync(path.join(abfsMountRoot, ".abfs.sock")) &&
+        existsSync(path.join(abfsMountRoot, ".abfs.mount-details"))
+      ) {
+        try {
+          stringFrom(captureAbfs(["hash", abfsMountRoot], abfsMountRoot), abfsHashPattern, "CASFS root hash");
+          return;
+        } catch {
+          void 0;
+        }
+      }
       await sleepMs(250);
     }
-    throw new Error("CASFS mount did not expose .ctrl/tap and .abfs.socket");
+    throw new Error("CASFS mount did not expose .abfs.sock, .abfs.mount-details, and root hash");
   };
 
   try {
