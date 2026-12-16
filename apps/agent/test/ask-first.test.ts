@@ -1117,9 +1117,6 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
         text: "",
         toolCalls: [{ id: "call-del-2", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } }],
       },
-      {
-        text: '[answer] Done — "qa delete gate" is deleted and in Recently deleted.',
-      },
     );
     const turn2 = await runTurn("not02-turn2", "Yes, delete it", true);
     expect(turn2.res.didRespond).toBe(true);
@@ -1128,13 +1125,11 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect((afterDelete.trash ?? []).map((entry) => entry.note.title)).toEqual(["qa delete gate"]);
 
     const callIndexBeforeRestore = seenToolNamesPerCall.length;
+    scripted.length = 0;
     scripted.push(
       {
         text: "",
         toolCalls: [{ id: "call-restore-1", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }],
-      },
-      {
-        text: '[answer] Restored "qa delete gate" from Recently deleted.',
       },
     );
     const turn3 = await runTurn("not02-turn3", "Restore the deleted note titled qa delete gate", false);
@@ -1203,19 +1198,18 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     const t1 = await runTurn("restore-t1", "Delete the note titled qa delete gate", true);
     expect(t1.res.responseContent?.text).toContain("Nothing was changed yet");
 
+    scripted.length = 0;
     scripted.push(
       { text: "", toolCalls: [{ id: "c-del-2", name: "NOTES_DELETE", arguments: { cue: "", content: "qa delete gate", confirmed: true } }] },
-      { text: '[answer] Deleted "qa delete gate".' },
     );
     const t2 = await runTurn("restore-t2", "Yes, confirm deleting the note qa delete gate", true);
     expect(t2.res.didRespond).toBe(true);
     expect((await readNotesState()).trash?.length).toBe(2);
 
     resetReaskAttempts();
+    scripted.length = 0;
     scripted.push(
       { text: "", toolCalls: [{ id: "c-res-3", name: "NOTES_RESTORE", arguments: { cue: "", content: "qa delete gate" } }] },
-      { text: '[answer] Restored "qa delete gate" from Recently deleted.' },
-      { text: "not valid json for reask" },
     );
     const t3 = await runTurn("restore-t3", "Restore the deleted note titled qa delete gate", true);
     expect(t3.res.didRespond).toBe(true);

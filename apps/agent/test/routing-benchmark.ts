@@ -17,6 +17,12 @@ import {
   validateDecisionParams,
 } from "../src/plugins/decision-models.ts";
 import {
+  type FastRetrieverScreenState,
+  type FastToolRetriever,
+  createFastToolRetriever,
+  runFastToolRetriever,
+} from "../src/plugins/tool-retriever.ts";
+import {
   type BenchmarkCategory,
   type CatalogToolEntry,
   type RoutingBenchmarkCase,
@@ -24,7 +30,7 @@ import {
   buildGoldenRoutingDataset,
 } from "./routing-benchmark-dataset.ts";
 
-export type RouterId = "baseline-bm25" | "fixed-lexical" | "decision-model";
+export type RouterId = "baseline-bm25" | "fixed-lexical" | "fast-bm25f-retriever" | "decision-model";
 export type CatalogId = "A" | "B";
 
 export interface RouterDecision {
@@ -1563,6 +1569,33 @@ async function mapWithConcurrency<T, R>(
   return out;
 }
 
+/** Execute the production pre-indexed BM25F local tool retriever on one benchmark case. */
+export function runFastBm25fRouter(
+  testCase: RoutingBenchmarkCase,
+  retriever: FastToolRetriever,
+): RouterDecision {
+  const started = performance.now();
+  const screenState: FastRetrieverScreenState = {
+    view: testCase.startView,
+    layer: testCase.screenState.layer,
+    sensitive: testCase.screenState.sensitive,
+    selectedObjectKind: testCase.screenState.selectedObject?.kind,
+    selectedObjectId: testCase.screenState.selectedObject?.id,
+    activeDraftApp: testCase.screenState.activeDraft?.app,
+    controls: testCase.screenState.controls?.map((ctrl) => ctrl.label),
+    hasScreenshot: testCase.screenState.hasScreenshot,
+  };
+  const result = runFastToolRetriever(retriever, testCase.prompt, screenState);
+  return {
+    tools: result.tools,
+    confidence: result.confidence,
+    promptTokens: 650 + result.estimatedSchemaTokens,
+    decisionInputTokens: 0,
+    imagesSent: 0,
+    latencyMs: performance.now() - started,
+  };
+}
+
 export async function runRoutingBenchmark(options: {
   readonly runs?: number;
   readonly concurrency?: number;
@@ -1579,7 +1612,12 @@ export async function runRoutingBenchmark(options: {
   const casesA = allCases.filter((c) => c.catalogMin !== "B");
   const casesB = allCases;
 
-  const routers: readonly RouterId[] = options.routers ?? ["baseline-bm25", "fixed-lexical", "decision-model"];
+  const routers: readonly RouterId[] = options.routers ?? [
+    "baseline-bm25",
+    "fixed-lexical",
+    "fast-bm25f-retriever",
+    "decision-model",
+  ];
   const catalogs: readonly { readonly id: CatalogId; readonly tools: readonly CatalogToolEntry[]; readonly cases: readonly RoutingBenchmarkCase[] }[] = [
     { id: "A", tools: prodCatalog, cases: casesA },
     { id: "B", tools: scaledCatalog, cases: casesB },
@@ -1588,6 +1626,7 @@ export async function runRoutingBenchmark(options: {
   const results: RouterCatalogMetrics[] = [];
   for (const cat of catalogs) {
     const decisionClient = options.decisionClient ?? createOfflineCalibratedDecisionClient(cat.tools);
+    const fastRetriever = createFastToolRetriever(cat.tools);
     for (const router of routers) {
       let lastOutcomes: RouterCaseOutcome[] = [];
       const runLatencies: number[] = [];
@@ -1598,6 +1637,8 @@ export async function runRoutingBenchmark(options: {
             decision = runBaselineBm25Router(testCase, cat.tools);
           } else if (router === "fixed-lexical") {
             decision = runFixedLexicalRouter(testCase, cat.tools);
+          } else if (router === "fast-bm25f-retriever") {
+            decision = runFastBm25fRouter(testCase, fastRetriever);
           } else {
             decision = await runDecisionModelRouter(testCase, cat.tools, decisionClient);
           }

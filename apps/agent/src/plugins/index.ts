@@ -1,8 +1,9 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import { type AgentPlugin, type ModuleContext, type ModuleFactory, turnNotes } from "@elizaos/agent-host";
+import { type AgentPlugin, type DeviceTurn, deviceTurnFor, type ModuleContext, type ModuleFactory, readTurnContext, turnNotes } from "@elizaos/agent-host";
+import { canActionRun, readActionAllowlist, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Effect } from "effect";
 import {
-  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DIRECT_DEVICE_OPS, ALPHA_FAST_CORE_TOOLS,
   ALPHA_LAYER0_CORE_TOOLS, ALPHA_LAYER0_DOMAIN_TOOLS, ALPHA_LAYER0_META_TOOLS,
   ALPHA_MACOS_LAYER0_DOMAIN_TOOLS, type AlphaAppGuideSection, type AlphaPlannerProfile,
   registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
@@ -32,8 +33,146 @@ import { remindersAction, remindersProvider, remindersRoutes } from "./reminders
 import { guardFilesPlaces, guardSettingsViews } from "./screen-premodel.ts";
 import { guardSlackHistory } from "./slack.vibe";
 import { AlphaAppsStore } from "./store.ts";
-import type { AgentRuntimeLike } from "./types.ts";
+import { buildRetrievedToolsTurnNote, type FastRetrieverScreenState } from "./tool-retriever.ts";
+import { type AgentRuntimeLike, asRecord } from "./types.ts";
 import { selectWeatherBackend, type WeatherBackend, weatherActions } from "./weather.ts";
+
+interface FastRetrieverOwnerScope {
+  readonly ownerEntityId?: string;
+  readonly conversationWorldId?: string;
+}
+
+const GROUP_CHANNEL_TYPES = new Set(["GROUP", "WORLD", "VOICE_GROUP"]);
+
+/** Compute the closed set of device operations admitted by a live device turn's negotiated capabilities. */
+function allowedDeviceOpsForTurn(turn: DeviceTurn | undefined): ReadonlySet<string> {
+  if (turn === undefined || turn.negotiation.tag === "Refused" || turn.capabilities.length === 0) {
+    return new Set<string>();
+  }
+  const caps = new Set(turn.capabilities);
+  const has = (name: string): boolean => caps.has(name);
+  const hasAnyNonClock = turn.capabilities.some((name) => name !== "clock.handoff.v1" && name !== "clock.handoff.v2");
+  const allowed = new Set<string>();
+  const allowIf = (ok: boolean, ops: readonly string[]): void => {
+    if (!ok) return;
+    for (const op of ops) allowed.add(op);
+  };
+  allowIf(has("system.controls.v1"), ["system_volume", "system_appearance", "system_text_size"]);
+  allowIf(has("screen.control.v1"), ["screen_press", "screen_fill"]);
+  allowIf(has("sms.send.v1"), ["sms_send"]);
+  allowIf(has("mms.send.v1"), ["mms_send"]);
+  allowIf(has("sms.compose.v1") || has("sms.compose.v2"), ["sms_compose"]);
+  allowIf(has("sms.compose.v1"), ["sms_reply_selected"]);
+  allowIf(has("sms.latest-sender.v1") || has("sms.latest-sender.v2"), ["sms_latest_sender"]);
+  allowIf(has("phone.dial.v1"), ["phone_dial"]);
+  allowIf(has("phone.call.v1"), ["phone_call"]);
+  allowIf(has("phone.keypad.v1"), ["phone_keypad"]);
+  allowIf(has("contacts.draft.v1"), ["contact_create"]);
+  allowIf(has("contacts.show.v1"), ["contact_show"]);
+  allowIf(has("contacts.read.v1"), ["contact_read_selected"]);
+  allowIf(has("contacts.write.v1"), ["contact_update", "contact_delete"]);
+  allowIf(has("messages.read.v1"), ["messages_read_selected"]);
+  allowIf(has("messages.recent-read.v1"), ["messages_read_recent"]);
+  allowIf(has("calls.recent-read.v1"), ["calls_read_recent"]);
+  allowIf(has("voicemail.read.v1"), ["voicemail_read_selected"]);
+  allowIf(has("voicemail.delete.v1"), ["voicemail_delete_selected"]);
+  allowIf(has("camera.capture-photo.v1"), ["camera_capture_photo"]);
+  allowIf(has("photos.library.v1"), ["photo_library_search", "photo_library_inspect", "photo_library_select", "photo_library_review"]);
+  allowIf(has("photos.library.v1") && has("photos.view.v1"), ["photos_filter", "photos_open", "photos_album_create", "photos_share"]);
+  allowIf(has("files.browser.v1"), ["files_filter", "files_open", "files_share", "files_move", "files_trash", "files_folder_create"]);
+  allowIf(hasAnyNonClock || has("browser.open-new-tab.v1"), ["browser_navigate"]);
+  allowIf(has("browser.search.v1"), ["browser_search"]);
+  allowIf(has("browser.tabs.v1"), ["browser_tab_new", "browser_tab_switch", "browser_tab_close"]);
+  allowIf(has("browser.tabs.show.v1"), ["browser_tabs_show"]);
+  allowIf(has("browser.find.v1"), ["browser_find"]);
+  allowIf(has("browser.history.v1"), ["browser_history"]);
+  allowIf(has("calendar.draft.v1"), ["calendar_create_local"]);
+  allowIf(has("calendar.edit-draft.v1"), ["calendar_edit_local"]);
+  allowIf(has("calendar.day-read.v1"), ["calendar_read_day"]);
+  allowIf(has("calendar.next-read.v1"), ["calendar_read_next"]);
+  allowIf(has("calendar.availability-read.v1"), ["calendar_availability"]);
+  allowIf(has("calendar.local-event.v1"), ["calendar_create", "calendar_read_selected", "calendar_update", "calendar_delete"]);
+  allowIf(has("calendar.local-event.v1") && (has("calendar.named-read.v1") || has("device.named-target.v1")), ["calendar_named"]);
+  allowIf(has("reminders.create.v1"), ["reminder_create"]);
+  const hasReminderRecord = has("reminders.local-record.v1") || has("reminders.local-record.v2");
+  allowIf(hasReminderRecord, ["reminder_read_selected", "reminder_update", "reminder_complete", "reminder_snooze", "reminder_cancel"]);
+  allowIf(has("device.named-target.v1") && hasReminderRecord, ["reminder_named"]);
+  allowIf(has("notes.local-record.v1"), ["notes_read_selected", "notes_update", "notes_delete"]);
+  allowIf(has("notes.search.v1") && has("notes.local-record.v1"), ["notes_search"]);
+  allowIf(has("device.named-target.v1") && has("notes.local-record.v1"), ["notes_named"]);
+  allowIf(has("notes.list-filter.v1"), ["notes_list_filter"]);
+  allowIf(has("notes.organize.v1"), ["notes_folder_create"]);
+  allowIf(has("notes.organize.v1") && has("notes.local-record.v1"), ["notes_filter", "notes_move", "notes_restore"]);
+  allowIf(has("notes.record.v1") || (has("notes.organize.v1") && has("notes.local-record.v1")), ["notes_record"]);
+  allowIf(has("notes.query.v1") && has("notes.local-record.v1"), ["notes_query"]);
+  allowIf(has("maps.selected-read.v1"), ["maps_read_selected"]);
+  allowIf(has("clock.handoff.v1") || has("clock.handoff.v2"), ["clock_handoff"]);
+  allowIf(hasAnyNonClock, [
+    "read_selected_notes",
+    "read_calendar_range",
+    "read_selected_reminders",
+    "post_notification",
+    "speak_text",
+    "create_note",
+    "create_reminder",
+    "open_view",
+  ]);
+  return allowed;
+}
+
+/** Build the pre-turn `[retrieved_tools]` planner note from owner words and trusted structured screen state only. */
+function buildFastRetrieverTurnNote(
+  runtime: IAgentRuntime,
+  message: Memory,
+  ownerScope: FastRetrieverOwnerScope,
+): string | undefined {
+  const registered = runtime.actions ?? [];
+  if (registered.length === 0) return undefined;
+  const content = asRecord(message.content);
+  if (typeof content.channelType === "string" && GROUP_CHANNEL_TYPES.has(content.channelType)) return undefined;
+  const turn = deviceTurnFor(runtime, message);
+  const rawOwnerText = turn?.ownerText ?? (typeof content.text === "string" ? content.text : "");
+  const ownerText = rawOwnerText.trim();
+  if (ownerText === "") return undefined;
+  const metadata = asRecord(content.metadata);
+  const { observation, screen } = readTurnContext(turn?.message ?? message);
+  const sensitive = metadata.sensitive === true || observation?.sensitive === true;
+  const screenState: FastRetrieverScreenState = sensitive
+    ? { sensitive: true }
+    : {
+        ...(observation?.view === undefined ? {} : { view: observation.view }),
+        ...(screen?.layer === undefined ? {} : { layer: screen.layer }),
+        sensitive: false,
+        ...(observation?.selectedObject?.kind === undefined ? {} : { selectedObjectKind: observation.selectedObject.kind }),
+        ...(screen === undefined ? {} : { controls: screen.controls.map((control) => control.label).slice(0, 24) }),
+      };
+  const hasCodingAccess = content.source === "device"
+    && turn !== undefined
+    && (ownerScope.ownerEntityId === undefined || message.entityId === ownerScope.ownerEntityId)
+    && (ownerScope.conversationWorldId === undefined || message.worldId === ownerScope.conversationWorldId)
+    && message.entityId !== runtime.agentId;
+  const activeContexts = hasCodingAccess ? (["general", "code"] as const) : (["general"] as const);
+  const allowlist = readActionAllowlist();
+  const allowedActionNames = new Set<string>();
+  for (const candidate of registered) {
+    if (allowlist !== null && !allowlist.has(candidate.name)) continue;
+    if (canActionRun(candidate, { message, userRoles: ["OWNER"], activeContexts })) {
+      allowedActionNames.add(candidate.name);
+    }
+  }
+  if (allowedActionNames.size === 0) return undefined;
+  const allowedDeviceOps = allowedActionNames.has("PROPOSE_DEVICE_ACTION")
+    ? allowedDeviceOpsForTurn(turn)
+    : new Set<string>();
+  return buildRetrievedToolsTurnNote({
+    runtime,
+    message,
+    ownerText,
+    screenState,
+    allowedActionNames,
+    allowedDeviceOps,
+  });
+}
 
 /** Product plugin name registered with eliza's resident agent. */
 export const alphaAppsPluginName = "alpha-apps";
@@ -57,6 +196,7 @@ export function createAlphaAppsPlugin(options: {
   readonly environment?: Readonly<Record<string, string>>;
   readonly controlWaitTimeoutMs?: number;
   readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
+  readonly ownerEntityId?: string;
   readonly earlierImport?: {
     readonly legacyStoreDir?: string;
     readonly owner?: CloudAccount;
@@ -98,6 +238,22 @@ export function createAlphaAppsPlugin(options: {
   const weather = selectWeatherBackend({ backend: options.weather, environment: options.environment });
   const timeZone = options.timeZone ?? "UTC";
   const askFirst = new DestructiveActionGate();
+  const clock = clockActions(store, timeZone, askFirst);
+  const retrieverOwnerScope: FastRetrieverOwnerScope = {
+    ownerEntityId: options.ownerEntityId,
+    conversationWorldId: options.earlierImport?.conversationWorldId,
+  };
+  const clockWorld = clock.find((action) => action.name === "CLOCK_WORLD");
+  if (clockWorld !== undefined) {
+    const priorClockWorldNote = turnNotes.get(clockWorld);
+    turnNotes.set(clockWorld, (runtime, message) => {
+      const prior = priorClockWorldNote?.(runtime, message);
+      const retrieved = buildFastRetrieverTurnNote(runtime, message, retrieverOwnerScope);
+      if (prior === undefined) return retrieved;
+      if (retrieved === undefined) return prior;
+      return `${prior}\n${retrieved}`;
+    });
+  }
   const reminders = remindersAction(store, timeZone, askFirst);
   turnNotes.set(reminders, (_runtime, message) => formatRecentVoiceTurnsNote(message));
   const decidePendingReview = decidePendingReviewAction();
@@ -181,7 +337,7 @@ export function createAlphaAppsPlugin(options: {
       }
     },
     actions: [
-      ...clockActions(store, timeZone, askFirst),
+      ...clock,
       reminders,
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...(memoryGraphEnabled ? memoryGraphActions(memoryGraph) : []),
@@ -234,6 +390,7 @@ export function alphaAppsModuleWith(options: {
       environment,
       decisionClient,
       configurePlannerProfile: options.configurePlannerProfile,
+      ownerEntityId: context.ownerEntityId,
       earlierImport: {
         legacyStoreDir: environment?.ALPHA_LEGACY_STORE_DIR,
         owner: parseEarlierOwner(environment?.ALPHA_LEGACY_OWNER),
@@ -349,6 +506,7 @@ export { withWorkflowScheduleCompat } from "./workflow-schedule.ts";
 export {
   ALPHA_APP_GUIDE_SECTIONS,
   ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_FAST_CORE_TOOLS,
   ALPHA_LAYER0_CORE_TOOLS,
   ALPHA_LAYER0_DOMAIN_TOOLS,
   ALPHA_LAYER0_META_TOOLS,

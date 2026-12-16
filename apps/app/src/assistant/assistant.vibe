@@ -79,7 +79,7 @@ import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
+import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
@@ -547,7 +547,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     seeSelection && view === "maps" ? effect { return try (try MapsContext).selected() } : succeed(undefined),
     seeSelection && view === "browser" ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
     wantsNotesFolders ? notesFolders() : succeed(undefined),
-    told ? phoneStatus() : succeed(undefined),
+    seeSelection ? phoneStatus() : succeed(undefined),
   ], { concurrency: "unbounded" })
   const [location, attachment, safariFront] = try Effect.all([
     whereabouts(screenSensitive(view, context.sensitive, nativeScreen), told),
@@ -686,29 +686,6 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
       try Effect.provideService(Effect.provideService(
         settleSpoken(board, seat, chosen, record, result, spoken, resent, current), Chats.Machine, chats), Agent, agent)
       fork.detached Effect.provideContext(syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId }), apps)
-    },
-    settleUnified: effect (spoken, answer) => {
-      if (board.draftSeat !== seat) return
-      const base = `unified-voice-${session}-${turn}-${fresh()}`
-      const lines: Line[] = []
-      if (spoken !== "") lines.push({ id: `${base}-user`, mine: true, text: spoken })
-      if (answer !== "") lines.push({ id: `${base}-reply`, mine: false, text: answer })
-      if (lines.length === 0) return
-      const canShow = try selected
-      const live = canShow ? try chats.get() : undefined
-      const onLivePage = live !== undefined && live.chosen === chosen && live.around === 0 && board.draftSeat === seat
-      const page = onLivePage ? live.page.ticket : undefined
-      const prior = page === undefined ? undefined : board.page(page)
-      const afterId = prior !== undefined ? (prior.at(-1)?.id ?? "") : board.unifiedLinesFor(record.id).at(-1)?.id
-      board.recordUnifiedTurn(record.id, lines, afterId)
-      if (!onLivePage || page === undefined || prior === undefined) return
-      const added = lines.filter((line) => !prior.some((other) => other.id === line.id))
-      if (added.length > 0) {
-        for (const line of added) board.messageNumber(line.id)
-        board.putPage(page, chosen, [...prior, ...added])
-        try Effect.provideService(keepUpTo(board, added.length, (now) => board.draftSeat === seat
-          && now.chosen === chosen && now.around === 0 && now.page.ticket === page), Chats.Machine, chats)
-      }
     },
   }
 }
@@ -1348,14 +1325,12 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const marked = request === undefined && currentComposer.away === "Asked" ? draftSlot(board, currentComposer.binding) : undefined
     const store = try KeyValueStore.KeyValueStore
     const mark = { revision: currentComposer.draft.base, length: board.outgoing.length }
-    const recentVoice = recentVoiceTurnsPayload(choice === undefined ? board.unsyncedUnifiedLinesFor(known.record.id) : [])
     const sent = effect (direct: boolean) => {
       const metadata = {
         ...screen,
         ...(choice !== undefined && told ? { askBeforeActing: true } : {}),
         ...(effectiveTold ? delivery(views.clientId, try views.shown(), direct ? "direct-files-v1" : undefined) : {}),
         ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
-        ...(recentVoice.turns.length > 0 ? { recentVoiceTurns: recentVoice.turns } : {}),
         ...(quoted === undefined ? {} : { replyToMessageId: quoted.id }),
       }
       const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
@@ -1415,7 +1390,6 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     if (request !== undefined && (heard || event.type !== "refuse")) try clearAcceptedRequest(board, request)
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
     if (result?.kind === "Replied" && finishing) {
-      if (recentVoice.ids.length > 0) board.markUnifiedSynced(known.record.id, recentVoice.ids)
       try settleReplied({
         newNote: plainWords !== undefined && !context.sensitive && attachedPage === undefined && openFile === undefined
           && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),

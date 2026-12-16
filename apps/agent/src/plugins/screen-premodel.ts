@@ -1,7 +1,7 @@
 // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
 import { randomUUID } from "node:crypto";
 import { chooseScreenControl, literalScreenFill, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl, type ScreenDescription } from "@elizaos/agent";
-import { deviceTurnFor, GET_LIVE_CONTEXT_NAME, plannerProfileOf, turnNotes, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
+import { deviceTurnFor, GET_LIVE_CONTEXT_NAME, plannerProfileOf, RUN_ACTION_NAME, turnNotes, viewHostServiceKey, type DeviceTurn } from "@elizaos/agent-host";
 import { getTrajectoryContext, SecretSwapSession, serviceOf, validateUuid, type IAgentRuntime, type Memory } from "@elizaos/core";
 import { Option, Schema } from "effect";
 import { localTimeLeft } from "../../gen/agent.ts";
@@ -201,7 +201,7 @@ type ScreenTarget = { readonly turn: DeviceTurn; readonly tool: Record<string, u
   | { readonly name: "VIEWS"; readonly view: string }
   | { readonly name: "INBOX_COMPOSE_EMAIL"; readonly recipient: string }
   | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly review: Extract<DeviceOperation, { type: "sms_compose"; target: unknown }>; readonly branch: Record<string, unknown> }
-  | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation }
+  | { readonly name: typeof PROPOSE_DEVICE_ACTION; readonly operation: NamedScreenOperation; readonly deferred?: boolean }
 );
 
 function filesViewFor(request: string): string | undefined {
@@ -408,7 +408,16 @@ async function screenTarget(
   const homeEdit = homeEditTarget(request);
   if (!opening && !systemCheck && !homeEdit && !recipient && !sms && !exactScreenRequest(request)) return undefined;
   const name = opening || systemCheck ? "VIEWS" : recipient ? "INBOX_COMPOSE_EMAIL" : PROPOSE_DEVICE_ACTION;
-  const [tool, ...duplicates] = tools.map(asRecord).filter((item) => item.name === name);
+  const toolRecords = tools.map(asRecord);
+  const [directTool, ...duplicates] = toolRecords.filter((item) => item.name === name);
+  const [runActionTool, ...runActionDuplicates] = name === PROPOSE_DEVICE_ACTION
+    ? toolRecords.filter((item) => item.name === RUN_ACTION_NAME)
+    : [];
+  const deferredRunAction = directTool === undefined && name === PROPOSE_DEVICE_ACTION
+    && runActionTool !== undefined && runActionDuplicates.length === 0
+    && (homeEdit || !sms)
+    && (!Array.isArray(runtime.actions) || runtime.actions.some((action) => action.name === PROPOSE_DEVICE_ACTION));
+  const tool = directTool ?? (deferredRunAction ? runActionTool : undefined);
   if (!tool || duplicates.length) return undefined;
   const message = await liveTurnMessage(runtime, signal);
   if (!message || (roomId !== undefined && message.roomId !== roomId) || message.content.inReplyTo || message.content.attachments?.length) return undefined;
@@ -436,6 +445,7 @@ async function screenTarget(
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
   if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
+  if (deferredRunAction && (asRecord(properties.action).type !== "string" || asRecord(properties.args).type !== "object")) return undefined;
   if (opening) {
     if (!turn.completedActionNavigation || turn.ownerText !== request || turn.message.content.text !== request
       || asRecord(properties.view).type !== "string" || !Array.isArray(schema.required)
@@ -527,13 +537,16 @@ async function screenTarget(
     return { turn, tool, name: "INBOX_COMPOSE_EMAIL", recipient };
   }
   const command = authenticatedScreenCommand(request, turn, screen);
-  if (!command || !offersNamedScreenAction({ type: "function", function: { name, parameters: schema } },
+  if (!command) return undefined;
+  if (deferredRunAction) {
+    if (!turn.capabilities.includes("screen.control.v1")) return undefined;
+  } else if (!offersNamedScreenAction({ type: "function", function: { name, parameters: schema } },
     command.type === "unavailable" ? command.action : command.type)) return undefined;
   if (command.type === "unavailable") return command;
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label ||
     (operation.type === "screen_fill" && (command.type !== "screen_fill" || operation.value !== command.value))) return undefined;
-  return { turn, tool, name: PROPOSE_DEVICE_ACTION, operation };
+  return { turn, tool, name: PROPOSE_DEVICE_ACTION, operation, ...(deferredRunAction ? { deferred: true } : {}) };
 }
 
 function slimReadOnlyScreenParams(params: Record<string, unknown>): void {
@@ -676,6 +689,25 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
     delete narrowed.note;
     narrowed.view = { ...asRecord(properties.view), enum: [target.view] };
     instruction = "Open the requested view with VIEWS using the view id from the schema.";
+  } else if (target.deferred === true) {
+    const command = target.operation;
+    const opProps: Record<string, unknown> = {
+      type: { type: "string", enum: [command.type] },
+      label: { type: "string", enum: [command.label] },
+      ...(command.type === "screen_fill" ? { value: { type: "string", enum: [command.value] } } : {}),
+    };
+    const opRequired = command.type === "screen_fill" ? ["type", "label", "value"] : ["type", "label"];
+    narrowed.action = { type: "string", enum: [PROPOSE_DEVICE_ACTION] };
+    narrowed.args = {
+      type: "object",
+      additionalProperties: false,
+      required: ["operation"],
+      properties: {
+        operation: { type: "object", additionalProperties: false, required: opRequired, properties: opProps },
+      },
+    };
+    instruction = "Call run_action exactly once. Copy these arguments as data. Return only the tool call.\n"
+      + JSON.stringify({ cue: "", action: PROPOSE_DEVICE_ACTION, args: { operation: command } });
   } else {
     const command = target.operation;
     const operation = asRecord(properties.operation);
@@ -1291,12 +1323,12 @@ function screenToolExchange(messages: LocalModelParams["messages"]) {
   const contactKinds = afterCue && contactsAt >= 0 ? cue.slice(contactsAt + HOST_CONTACT_KINDS.length) : undefined;
   const tool = afterCue ? messages?.at(-2) : last;
   const answer = messages?.at(afterCue ? -3 : -2);
-  if (tool?.role !== "tool" || tool.name !== PROPOSE_DEVICE_ACTION || typeof tool.toolCallId !== "string"
-    || !tool.toolCallId.trim() || answer?.role !== "assistant"
+  if (tool?.role !== "tool" || (tool.name !== PROPOSE_DEVICE_ACTION && tool.name !== RUN_ACTION_NAME)
+    || typeof tool.toolCallId !== "string" || !tool.toolCallId.trim() || answer?.role !== "assistant"
     || !Array.isArray(answer.toolCalls) || answer.toolCalls.length !== 1) return undefined;
   const call = asRecord(answer.toolCalls[0]);
-  return call.id === tool.toolCallId && call.name === PROPOSE_DEVICE_ACTION
-    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content, contactKinds, owner: messages?.at(afterCue ? -4 : -3) } : undefined;
+  return call.id === tool.toolCallId && call.name === tool.name
+    ? { id: tool.toolCallId, toolName: tool.name, arguments: call.arguments, result: tool.content, contactKinds, owner: messages?.at(afterCue ? -4 : -3) } : undefined;
 }
 
 /** Completes a pending exact screen tool proposal deterministically once the phone accepts or requests review. */
@@ -1323,7 +1355,15 @@ function pendingScreenReply(
     if (!exchange.contactKinds.endsWith(".") || !exchange.contactKinds.slice(0, -1).split(", ").every((item) => known.has(item))) return undefined;
   }
   const args = typeof exchange.arguments === "string" ? parseJsonRecord(exchange.arguments) : asRecord(exchange.arguments);
-  const operation = turn.admit(args?.operation)?.operation;
+  const rawOperation = exchange.toolName === RUN_ACTION_NAME
+    ? (() => {
+        const inner = asRecord(args?.args);
+        if (args?.action === PROPOSE_DEVICE_ACTION) return inner.operation;
+        if (args?.action === "screen_press" || args?.action === "screen_fill") return { type: args.action, ...inner };
+        return undefined;
+      })()
+    : args?.operation;
+  const operation = turn.admit(rawOperation)?.operation;
   if (operation?.type !== expected.type || operation.label !== expected.label
     || (operation.type === "screen_fill" && (expected.type !== "screen_fill" || operation.value !== expected.value))) return undefined;
   const result = pendingScreenResult(exchange.result);
@@ -1368,10 +1408,12 @@ export async function exactScreenTool(
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
     return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", operation: target.review } }] };
   }
-  const { turn, operation } = target;
+  const { turn, operation, deferred } = target;
   calls.set(turn, { id, operation });
   return {
     text: "", finishReason: "tool_calls",
-    toolCalls: [{ id, name: PROPOSE_DEVICE_ACTION, arguments: { cue: "", operation } }],
+    toolCalls: [deferred === true
+      ? { id, name: RUN_ACTION_NAME, arguments: { cue: "", action: PROPOSE_DEVICE_ACTION, args: { operation } } }
+      : { id, name: PROPOSE_DEVICE_ACTION, arguments: { cue: "", operation } }],
   };
 }

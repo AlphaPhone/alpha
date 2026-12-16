@@ -527,7 +527,7 @@ function formatNaturalNoteResult(
   const sourceText = rawUserText ?? rawText;
   if (sourceText === undefined || sourceText.trim() === "") return result;
   const existingData = asRecord(result.data);
-  if (existingData.approvalRequired === true || existingData.awaitingUserInput === true) return result;
+  if (existingData.approvalRequired === true || existingData.awaitingUserInput === true || existingData.requiresInput === true) return result;
   const extracted = extractNoteMetadataFromText(rawText ?? sourceText);
   const noteRecord = asRecord(existingData.note);
   const resolvedTitle = readString(noteRecord, "title") ?? readString(existingData, "title") ?? fallbackTitle;
@@ -547,7 +547,7 @@ function formatNaturalNoteResult(
     text: cleanText,
     userFacingText: cleanText,
     ...(mergedData !== undefined ? { data: mergedData } : {}),
-    ...(actionName === "NOTES_CREATE" ? { turnComplete: true } : {}),
+    ...(NATURAL_NOTE_ACTIONS.has(actionName) ? { turnComplete: true } : {}),
   };
 }
 

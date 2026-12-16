@@ -188,11 +188,11 @@ actual owner and engine readiness before the worker sends any audio. Every batch
 still belong to that account and launch. Only the transcript returns to
 the conversation. Stop discards or drains the worker's outstanding audio
 under the same authority, and a stopped or replaced owner gets no late
-transcript. The on-device speech route needs no network for capture. The transcript
-is sent to the agent as a text turn using its configured backend, or, in
-Local Voice + Cloud LLM mode when no resident-agent tool, review or screen
-context is needed, streamed directly through the unified Cloud LLM turn
-endpoint (`tts: false`) and spoken by the phone's own speech output.
+transcript. The on-device speech route needs no network for capture. Every
+spoken transcript is sent to the resident agent as a turn (`VOICE_DM`) using
+its configured backend, preserving full action capability, on-device secret
+and PII protection, and Ask-First reviews, and spoken by the active speech
+output.
 
 The native overlay can also record one clip for recognition on this
 phone, including when continuing a recording from another app or when
@@ -548,9 +548,9 @@ end-of-speech pause passes after the relay's final words with no new
 speech, or immediately when the owner presses Send. Speech that starts
 again before the pause ends continues the same turn: its words join the
 ones before, so a pause inside a sentence never sends half of it. Speech
-on the phone keeps its own timing. On the unified streaming route, a sent
-turn streams the LLM reply text first and TTS audio chunks immediately on
-the same connection.
+on the phone keeps its own timing. Every sent turn flows through the
+resident agent (`VOICE_DM`) and streams its settled reply clauses into the
+active speech output.
 
 Before a turn is sent, the owner can discard unsent words by pressing Mute
 or cancel the conversation at once by pressing Stop. The relay drops the
@@ -726,11 +726,8 @@ held closed through every reply, so speaking over Alpha never stopped it.
 Where the capture does not cancel Alpha's voice, the microphone stays
 closed until the whole reply has been heard, as v119 held its Cloud
 streaming input closed through the reply (voice-adapter.ts:889 and
-984-986), so Alpha's own voice never reaches it. On the unified streaming
-route, continuous TTS audio for a turn is tracked as a single playback unit
-(`queued == 1`) from its first audio chunk until audio drain completes or
-`Hush` silences it; `Hush` cuts local playback immediately and cancels both
-in-flight LLM generation and TTS streaming on the server.
+984-986), so Alpha's own voice never reaches it. `Hush` silences active
+speech output immediately and aborts the in-flight resident-agent turn.
 
 ```quint
 pure def canSentence(v: Voice, session: int, turn: int): bool =
@@ -996,11 +993,8 @@ while the editor is empty and no other send is in hand. An unsent draft
 keeps its own slot. Typed and spoken turns take the same exclusive posting
 place while either may still reach the agent. The recorded user and reply
 rows appear under the identities the agent confirms, on the latest page
-of that conversation; conversational turns answered on the unified
-streaming fast path record client-local rows on that latest page
-(`settleUnified`) and carry unsynced recent voice turns (`recentVoiceTurns`)
-to the resident agent on subsequent agent-handled turns so follow-ups keep
-full context. Opening older history keeps its place. An explicit
+of that conversation, so spoken and typed turns share one history in the
+resident agent with no shadow store. Opening older history keeps its place. An explicit
 voice mode command uses that same posting place and the active
 owner. Its phone-handled answer is spoken and appears with the utterance
 on the latest page of the selected conversation on this phone. A command
@@ -1215,7 +1209,7 @@ only at the final, 1.4 seconds after the owner spoke. When they began is when
 the speech started, not when the recognizer's final arrived after its
 end-of-speech silence. A capture that cannot cancel Alpha's voice keeps the
 microphone closed while Alpha speaks. On a full-duplex echo-cancelled capture
-(on-device recognizer or Cloud/unified speech), sustained user voice
+(on-device recognizer or Cloud speech relay), sustained user voice
 onset (`VoiceDetected` — echo-cancelled and filtered speech activity,
 distinct from brief clicks, ambient noise without voice, or identified echo)
 interrupts Alpha immediately while it is Speaking or Thinking, hushing

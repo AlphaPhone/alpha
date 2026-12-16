@@ -14,7 +14,7 @@ import { VoiceBridge, classifyVoiceFault, phoneVoiceBridge, refusedForFunds } fr
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { together, untimed, whole } from "../src/runtime/reactor.vibe";
 import { shell } from "../src/shell/shell.vibe";
-import { needsResidentAgent, openDictation, placeOf, VoiceWords, voicing } from "../src/voice/voice.vibe";
+import { openDictation, placeOf, VoiceWords, voicing } from "../src/voice/voice.vibe";
 import { normalizeSpokenDomains } from "../src/voice/spoken-domain.ts";
 import { DictationClock } from "../src/voice/dictation-clock.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -159,8 +159,9 @@ it.each(["stop", "new session", "sign-in"])("drops a late Cloud microphone crede
     if (change === "new session") expect(replacement).toBeDefined();
     pending.resolve();
     expect((await first)._tag).toBe("Failure");
-    expect(world.voice.unifiedStarts.map((start) => start.sessionId)).toEqual(replacement === undefined ? [] : [replacement]);
-    expect(world.voice.unifiedStops).toEqual([]);
+    expect(world.voice.startCloudSpeechCalls).toBe(replacement === undefined ? 0 : 1);
+    expect(world.voice.stopCloudSpeechCalls).toBe(0);
+    expect(world.voice.unifiedStarts).toEqual([]);
     expect(world.voice.activeMicSession).toBe(replacement);
   } finally {
     pending.resolve();
@@ -2584,31 +2585,6 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   }
 
-  async function withUnifiedPageFetch(
-    handler: (url: string, body: Record<string, unknown>) => Response,
-    run: () => Promise<void>,
-  ) {
-    const meta = Object.assign(document.createElement("meta"), { name: "alpha-cloud-speech", content: "/cloud" });
-    document.head.append(meta);
-    const priorDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
-    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: () => Promise.resolve({ getTracks: () => [], getAudioTracks: () => [] }) } });
-    const originalFetch = globalThis.fetch;
-    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (!url.endsWith("/api/v1/alpha/voice/turn")) return originalFetch(input, init);
-      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      return Promise.resolve(handler(url, body));
-    });
-    try {
-      await run();
-    } finally {
-      vi.unstubAllGlobals();
-      meta.remove();
-      if (priorDevices) Object.defineProperty(navigator, "mediaDevices", priorDevices);
-      else Reflect.deleteProperty(navigator, "mediaDevices");
-    }
-  }
-
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
   it("over the Cloud relay, Send within the gap commits the finished sentence immediately with zero gap wait, Alpha answers it, and Talk stays listening", async () => {
     const { world, alpha, area, state, heard } = await startCloudTalk();
@@ -2663,56 +2639,21 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
-  it("in Local Voice + Cloud LLM mode, streams unified NDJSON clauses directly into local Paradee TTS before the LLM finishes", async () => {
-    const restGate = Promise.withResolvers<void>();
-    const encoder = new TextEncoder();
-    const seenRequests: Array<{ readonly url: string; readonly body: Record<string, unknown> }> = [];
+  it("in Local Voice mode, routes conversational turns through the resident agent and speaks formatted clauses into local Paradee TTS", async () => {
     const { world, alpha, area } = await openPhoneTalk(false);
+    world.ask.nextReplyChunks = ["Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes at 3 pm."];
     await raiseSheet(alpha);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
-    try {
-      await withUnifiedPageFetch((url, body) => {
-        seenRequests.push({ url, body });
-        const turnId = typeof body.turnId === "string" ? body.turnId : "turn-1";
-        const stream = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Sunlight scatters across tiny air molecules, and " })}\n`));
-            await restGate.promise;
-            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "shorter blue waves reach our eyes at 3 pm." })}\n`));
-            controller.enqueue(encoder.encode(`${JSON.stringify({
-              t: "done",
-              turnId,
-              transcript: "Why is the sky blue?",
-              text: "Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes at 3 pm.",
-              audioChunks: 0,
-            })}\n`));
-            controller.close();
-          },
-        });
-        return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
-      }, async () => {
-        await drawn(() => speakUtterance(world, "Why is the sky blue?"));
-        await settleComposer(alpha, () => world.voice.spoken.length === 1);
-        expect(seenRequests.some((req) => req.url === "/cloud/api/v1/alpha/voice/turn" && req.body.tts === false && req.body.text === "Why is the sky blue?")).toBe(true);
-        expect(world.voice.spoken).toEqual([
-          { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
-        ]);
-        expect(document.querySelector("[data-alpha-voice-reply]")?.textContent).toContain("Sunlight scatters across tiny air molecules,");
-        expect(world.ask.said).toEqual([]);
 
-        restGate.resolve();
-        await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
-        expect(world.voice.spoken).toEqual([
-          { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
-          { text: "and shorter blue waves reach our eyes at three P M.", append: true, replace: false, channel: "local" },
-        ]);
-        expect(world.ask.said).toEqual([]);
-        await endVoiceConversation(alpha, area);
-      });
-    } finally {
-      restGate.resolve();
-    }
+    await drawn(() => speakUtterance(world, "Why is the sky blue?"));
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toEqual(["Why is the sky blue?"]);
+    expect(world.voice.spoken).toEqual([
+      { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
+      { text: "and shorter blue waves reach our eyes at three P M.", append: true, replace: false, channel: "local" },
+    ]);
+    await endVoiceConversation(alpha, area);
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens"
@@ -2746,86 +2687,25 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
-  it("routes needsResidentAgent accurately, passes settleUnified history to resident-agent follow-ups via metadata.recentVoiceTurns, and interleaves unified turns chronologically on reload", async () => {
-    const conversational = [
-      "How do musical notes work in a scale?",
-      "Tell me about major historical events of Rome.",
-      "How do you calculate cylinder volume with radius three?",
-      "Explain how a lithium battery works.",
-      "Let us call it a day and relax.",
-      "Read me a short poem about winter.",
-    ];
-    for (const phrase of conversational) expect(needsResidentAgent(phrase), phrase).toBe(false);
-
-    const residentNeeded = [
-      "What is the weather today?",
-      "Give me today's breaking news.",
-      "Turn up the volume.",
-      "Check my battery level.",
-      "Take a note about buying milk.",
-      "Text Sarah that I am running late.",
-      "Call Mom right now.",
-      "Open my calendar.",
-      "Remind me at five.",
-      "What is on my screen?",
-      "Save that for later.",
-    ];
-    for (const phrase of residentNeeded) expect(needsResidentAgent(phrase), phrase).toBe(true);
-
+  it("routes both conversational and action spoken turns through the resident agent without shadow history or recentVoiceTurns metadata", async () => {
     const { world, alpha, area } = await openPhoneTalk(false);
     const seenMetadata: unknown[] = [];
     world.ask.metadata = seenMetadata;
     await raiseSheet(alpha);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
-    await withUnifiedPageFetch((_url, body) => {
-      const turnId = typeof body.turnId === "string" ? body.turnId : "turn-u1";
-      const lines = [
-        JSON.stringify({ t: "llm_delta", turnId, delta: "Blue light scatters more strongly across air molecules." }),
-        JSON.stringify({ t: "done", turnId, transcript: "Why is the sky blue?", text: "Blue light scatters more strongly across air molecules.", audioChunks: 0 }),
-      ];
-      return new Response(`${lines.join("\n")}\n`, { status: 200, headers: { "content-type": "application/x-ndjson" } });
-    }, async () => {
-      await drawn(() => speakUtterance(world, "Why is the sky blue?"));
-      await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
-      expect(world.ask.said).toEqual([]);
 
-      world.ask.nextReplyChunks = ["Saved to your notes."];
-      await drawn(() => speakUtterance(world, "Save that to a note"));
-      await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2 && s.turn === 3);
-      expect(world.ask.said).toEqual(["Save that to a note"]);
+    world.ask.nextReplyChunks = ["Blue light scatters more strongly across air molecules."];
+    await drawn(() => speakUtterance(world, "Why is the sky blue?"));
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
 
-      const lastMeta = seenMetadata.at(-1) as { readonly recentVoiceTurns?: ReadonlyArray<{ readonly role: string; readonly content: string }> } | undefined;
-      expect(lastMeta?.recentVoiceTurns).toEqual([
-        { role: "user", content: "Why is the sky blue?" },
-        { role: "assistant", content: "Blue light scatters more strongly across air molecules." },
-      ]);
+    world.ask.nextReplyChunks = ["Saved to your notes."];
+    await drawn(() => speakUtterance(world, "Save that to a note"));
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2 && s.turn === 3);
 
-      const board = await area.runPromise(Effect.map(Talk, (t) => t.board));
-      const storedRecord = board.known(1);
-      expect(storedRecord).toBeDefined();
-      if (storedRecord !== undefined) {
-        board.recordUnifiedTurn(storedRecord.record.id, [
-          { id: "u-anchor-user", mine: true, text: "Anchored voice question" },
-          { id: "u-anchor-reply", mine: false, text: "Anchored voice answer" },
-        ], "srv-before");
-        board.takeHistory(
-          999,
-          1,
-          [
-            { id: "srv-before", mine: true, text: "Earlier server message" },
-            { id: "srv-after", mine: false, text: "Later server reply" },
-          ],
-          new Set(),
-          {},
-          [],
-        );
-        const orderedIds = board.page(999).map((line) => line.id);
-        expect(orderedIds.indexOf("srv-before")).toBeLessThan(orderedIds.indexOf("u-anchor-user"));
-        expect(orderedIds.indexOf("u-anchor-reply")).toBeLessThan(orderedIds.indexOf("srv-after"));
-      }
-      await endVoiceConversation(alpha, area);
-    });
+    expect(world.ask.said).toEqual(["Why is the sky blue?", "Save that to a note"]);
+    expect(seenMetadata.every((meta) => (meta as { readonly recentVoiceTurns?: unknown } | undefined)?.recentVoiceTurns === undefined)).toBe(true);
+    await endVoiceConversation(alpha, area);
   });
 
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
@@ -4596,11 +4476,12 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
   });
 });
 
-describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence")', () => {
-  async function startUnifiedComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
+describe('Duplex Cloud voice transitions over ElizaCloudSpeech (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence")', () => {
+  async function startDuplexCloudComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.unifiedCloud = true;
-    if (options.holdOpen !== undefined) world.voice.unifiedStartGate = () => options.holdOpen!;
+    world.voice.relayEchoCancelled = true;
+    if (options.holdOpen !== undefined) world.voice.cloudStartGate = () => options.holdOpen!;
     const { alpha, area } = await onComposer(world, ...(options.mounts ?? []));
     await drawnUntil(alpha, area, Conversation, (s) => s.ready);
     await drawnUntil(alpha, area, Composer, (s) => s.slot === "Open" && s.binding.owner > 0);
@@ -4609,70 +4490,72 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     return { world, alpha, area };
   }
 
-  async function waitArmedTurn(world: Scene, area: VoiceRuntime) {
-    const sessionId = world.voice.activeMicSession!;
-    await untilCondition(area, () => world.voice.unifiedContexts.length === 1, () => world.voice.unifiedContexts);
-    return { sessionId, armedTurnId: world.voice.unifiedContexts[0].turnId! };
-  }
-
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
-  it("refuses sendTurn while mic is Opening and keeps mic On across direct duplex Cloud turnEnded", async () => {
+  it("refuses sendTurn while mic is Opening, keeps mic On across duplex Cloud turnEnded, and speaks resident-agent replies via Cloud TTS", async () => {
     const openGate = Promise.withResolvers<void>();
-    const { world, alpha, area } = await startUnifiedComposer({ holdOpen: openGate.promise });
+    const { world, alpha, area } = await startDuplexCloudComposer({ holdOpen: openGate.promise });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Starting" && s.mic === "Opening");
     expect(Voice.canSendTurn(await getVoice(area))).toBe(false);
 
     openGate.resolve();
-    world.voice.unifiedStartGate = undefined;
+    world.voice.cloudStartGate = undefined;
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
     const liveListening = await getVoice(area);
     expect(Voice.canSendTurn(liveListening)).toBe(true);
     expect(Voice.canSendTurn({ ...liveListening, mic: "Opening" })).toBe(false);
+    expect(world.voice.unifiedStarts).toEqual([]);
+    expect(world.voice.cloudStarts.length).toBe(1);
 
     const phases: Array<readonly [string, string]> = [];
     const watch = area.runFork(Stream.runForEach(
       (await area.runPromise(Voice.Machine)).changes,
       (s) => Effect.sync(() => { phases.push([s.phase, s.mic]); }),
     ));
-    const { sessionId, armedTurnId } = await waitArmedTurn(world, area);
-
-    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "Tell me a quick joke", endOfTurn: true, autoCommitted: true });
-    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: armedTurnId, delta: "Why did the clock laugh?" });
-    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: armedTurnId });
-    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: armedTurnId });
-    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: armedTurnId, transcript: "Tell me a quick joke", text: "Why did the clock laugh?" });
-
+    const sessionId = world.voice.activeMicSession!;
+    world.ask.nextReplyChunks = ["Why did the clock laugh?"];
+    await drawn(() => {
+      world.voice.emitCloud?.({ type: "speech-start", sessionId });
+      world.voice.emitCloud?.({ type: "speech-end", sessionId, text: "Tell me a quick joke" });
+    });
+    await later(alpha, CLOUD_TURN_GAP_MS);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
     await area.runPromise(Fiber.interrupt(watch));
     expect(phases.some(([phase]) => phase === "Transcribing")).toBe(false);
-    expect(world.voice.unifiedCommits).toEqual([]);
-    expect(world.voice.unifiedMutes).toEqual([]);
+    expect(world.ask.said).toEqual(["Tell me a quick joke"]);
+    expect(world.voice.spoken).toEqual([
+      { text: "Why did the clock laugh?", append: false, replace: false, channel: "cloud" },
+    ]);
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
-  it("cancels a 0-RTT auto-committed turn for resident-agent actions, commits audio-only endpoint turns, and ends quietly on idle insufficient_credits", async () => {
-    const { world, alpha, area } = await startUnifiedComposer({ mounts: only("notice") });
+  it("routes both action and conversational Cloud turns to the resident agent with Cloud TTS and ends quietly on idle insufficient_credits", async () => {
+    const { world, alpha, area } = await startDuplexCloudComposer({ mounts: only("notice") });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
-    const { sessionId, armedTurnId } = await waitArmedTurn(world, area);
+    const sessionId = world.voice.activeMicSession!;
 
-    expect(needsResidentAgent("Check my calendar tomorrow")).toBe(true);
-    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "Check my calendar tomorrow", endOfTurn: true, autoCommitted: true });
+    world.ask.nextReplyChunks = ["You have two meetings tomorrow."];
+    await drawn(() => {
+      world.voice.emitCloud?.({ type: "speech-start", sessionId });
+      world.voice.emitCloud?.({ type: "speech-end", sessionId, text: "Check my calendar tomorrow" });
+    });
+    await later(alpha, CLOUD_TURN_GAP_MS);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
-    expect(world.ask.said).toContain("Check my calendar tomorrow");
-    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === armedTurnId)).toBe(true);
 
-    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
-    world.voice.emitUnified?.({ sessionId, type: "endpoint" });
-    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
-    const endpointTurnId = world.voice.unifiedCommits[0].turnId!;
-    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: endpointTurnId, text: "What is two plus two?", endOfTurn: true });
-    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: endpointTurnId, delta: "Four." });
-    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: endpointTurnId });
-    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: endpointTurnId });
-    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: endpointTurnId, transcript: "What is two plus two?", text: "Four." });
+    world.ask.nextReplyChunks = ["Four."];
+    await drawn(() => {
+      world.voice.emitCloud?.({ type: "speech-start", sessionId });
+      world.voice.emitCloud?.({ type: "speech-end", sessionId, text: "What is two plus two?" });
+    });
+    await later(alpha, CLOUD_TURN_GAP_MS);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 2 && s.turn === 3);
 
-    world.voice.emitUnified?.({ sessionId, type: "error", code: "insufficient_credits", message: "Account credits exhausted" });
+    expect(world.ask.said).toEqual(["Check my calendar tomorrow", "What is two plus two?"]);
+    expect(world.voice.spoken.every((item) => item.channel === "cloud")).toBe(true);
+    expect(world.voice.unifiedStarts).toEqual([]);
+
+    await drawn(() => {
+      world.voice.emitCloud?.({ type: "error", sessionId, code: "insufficient_credits" });
+    });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
     const after = await getVoice(area);
     expect([after.failure, after.retries, fundingRows()]).toEqual(["NoFailure", 0, 1]);

@@ -10,7 +10,7 @@ export const VOICE_FRAME_SAMPLES = 512;
 export const VOICE_FRAME_BYTES = VOICE_FRAME_SAMPLES * 2;
 
 /** Maximum bounded ring-buffer capacity: 15 seconds of 16 kHz mono PCM16 (480 KB). */
-export const VOICE_RING_BUFFER_BYTES = VOICE_SAMPLE_RATE * 2 * 15;
+const VOICE_RING_BUFFER_BYTES = VOICE_SAMPLE_RATE * 2 * 15;
 
 /** Pre-roll PCM16 audio retained on voice-onset barge-in: 400 ms at 16 kHz mono (12.8 KB). */
 export const BARGE_IN_PREROLL_BYTES = Math.floor(VOICE_SAMPLE_RATE * 2 * 0.4);
@@ -19,21 +19,21 @@ export const BARGE_IN_PREROLL_BYTES = Math.floor(VOICE_SAMPLE_RATE * 2 * 0.4);
 export const VOICE_BINARY_AUDIO_TAG = 0x01;
 
 /** Single-request streaming HTTP NDJSON path for unified STT -> LLM -> TTS and Local STT -> Cloud LLM turns. */
-export const ALPHA_VOICE_TURN_PATH = "/api/v1/alpha/voice/turn";
+const ALPHA_VOICE_TURN_PATH = "/api/v1/alpha/voice/turn";
 
 /** Full-duplex streaming WebSocket path for unified voice sessions. */
-export const ALPHA_VOICE_STREAM_PATH = "/api/v1/alpha/voice/stream";
+const ALPHA_VOICE_STREAM_PATH = "/api/v1/alpha/voice/stream";
 
 const UTF8_DECODER = new TextDecoder();
 
 /** One chat turn passed to the unified voice pipeline. */
-export interface UnifiedVoiceMessage {
+interface UnifiedVoiceMessage {
   readonly role: "system" | "user" | "assistant";
   readonly content: string;
 }
 
 /** Structured error thrown when Alpha Cloud refuses or fails a unified voice turn. */
-export interface UnifiedVoiceError {
+interface UnifiedVoiceError {
   readonly status?: number;
   readonly code: string;
   readonly retryAfter?: number;
@@ -41,7 +41,7 @@ export interface UnifiedVoiceError {
 }
 
 /** Input for streaming a single unified voice turn over HTTP NDJSON or WebSocket. */
-export interface UnifiedVoiceRequest {
+interface UnifiedVoiceRequest {
   readonly turnId: string;
   readonly text?: string;
   readonly audioPcm16?: Uint8Array<ArrayBuffer>;
@@ -59,7 +59,7 @@ export interface UnifiedVoiceRequest {
 }
 
 /** Result returned when a unified voice turn completes or requests fallback to the resident agent. */
-export interface UnifiedVoiceOutcome {
+interface UnifiedVoiceOutcome {
   readonly transcript: string;
   readonly text: string;
   readonly playedAudio: boolean;
@@ -67,7 +67,7 @@ export interface UnifiedVoiceOutcome {
 }
 
 /** Convert an HTTP base URL or path to its matching WebSocket base URL. @throws {never} */
-export function unifiedSocketOrigin(base: string): string {
+function unifiedSocketOrigin(base: string): string {
   const clean = base.replace(/\/+$/, "");
   if (clean.startsWith("http://") || clean.startsWith("https://")) return clean.replace(/^http/, "ws");
   const pageOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
@@ -76,12 +76,12 @@ export function unifiedSocketOrigin(base: string): string {
 }
 
 /** Join a base path or origin with a leading-slash API path without duplicate slashes. @throws {never} */
-export function joinVoiceUrl(base: string, path: string): string {
+function joinVoiceUrl(base: string, path: string): string {
   return `${base.replace(/\/+$/, "")}${path}`;
 }
 
 /** Encode PCM16 bytes to base64 in 32 KB chunks without overflowing argument stacks. @throws {never} */
-export function encodePcm16Base64(bytes: Uint8Array): string {
+function encodePcm16Base64(bytes: Uint8Array): string {
   if (bytes.byteLength === 0) return "";
   const parts: string[] = [];
   const stride = 0x8000;
@@ -93,7 +93,7 @@ export function encodePcm16Base64(bytes: Uint8Array): string {
 }
 
 /** Decode base64 PCM16 bytes directly into a Uint8Array without intermediate arrays. @throws {never} */
-export function decodePcm16Base64(raw: string): Uint8Array<ArrayBuffer> {
+function decodePcm16Base64(raw: string): Uint8Array<ArrayBuffer> {
   const binary = atob(raw);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
@@ -101,7 +101,7 @@ export function decodePcm16Base64(raw: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Parse a binary WebSocket TTS frame `[0x01, turnIdLen, ...turnIdUtf8, ...pcm16Le]`. @throws {never} */
-export function parseBinaryAudioFrame(
+function parseBinaryAudioFrame(
   data: ArrayBuffer | Uint8Array,
 ): { readonly turnId: string; readonly pcm16: Uint8Array<ArrayBuffer> } | undefined {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
@@ -291,7 +291,7 @@ export class PcmFrameAssembler {
 }
 
 /** Configuration bounds for lightweight adaptive voice-onset barge-in detection. */
-export interface SpeechOnsetVadOptions {
+interface SpeechOnsetVadOptions {
   readonly requiredFrames?: number;
   readonly minRmsThreshold?: number;
   readonly floorMultiplier?: number;
@@ -536,7 +536,7 @@ function makeUnifiedError(status: number | undefined, code: string, message: str
  * Execute a single uncached streaming turn against `POST /api/v1/alpha/voice/turn` over NDJSON.
  * Supports both Cloud Voice + Cloud LLM (`tts: true`, audio or text) and Local Voice + Cloud LLM (`tts: false`, text).
  */
-export async function streamUnifiedVoiceHttp(
+async function streamUnifiedVoiceHttp(
   base: string,
   request: UnifiedVoiceRequest,
 ): Promise<UnifiedVoiceOutcome> {
@@ -689,7 +689,7 @@ export async function streamUnifiedVoiceHttp(
 }
 
 /** Ahead-of-time conversation context pushed over `/api/v1/alpha/voice/stream` while listening so the server can auto-commit at 0 ms on `turn.end`. */
-export interface UnifiedContextRequest {
+interface UnifiedContextRequest {
   readonly turnId: string;
   readonly messages: ReadonlyArray<UnifiedVoiceMessage>;
   readonly voiceId?: string;
@@ -698,7 +698,7 @@ export interface UnifiedContextRequest {
 }
 
 /** Shared STT and session callbacks exposed by browser unified voice transport. */
-export interface UnifiedSttCallbacks {
+interface UnifiedSttCallbacks {
   readonly onSttInterim?: (text: string) => void;
   readonly onSttFinal?: (text: string, endOfTurn: boolean, turnId?: string, autoCommitted?: boolean) => void;
   readonly onSttResume?: () => void;
@@ -706,14 +706,14 @@ export interface UnifiedSttCallbacks {
 }
 
 /** Optional configuration for `createBrowserUnifiedVoice`. */
-export interface BrowserUnifiedVoiceOptions extends UnifiedSttCallbacks {
+interface BrowserUnifiedVoiceOptions extends UnifiedSttCallbacks {
   readonly sharedPlayer?: StreamingPcmPlayer;
   readonly onReady?: () => void;
   readonly onSocketFallback?: (interrupted: boolean) => void;
 }
 
 /** Browser-side unified voice transport managing persistent WS `/api/v1/alpha/voice/stream`, HTTP NDJSON fallback, and gapless playback. */
-export interface BrowserUnifiedVoice {
+interface BrowserUnifiedVoice {
   readonly player: StreamingPcmPlayer;
   /** @throws {never} */
   isSocketReady(): boolean;

@@ -240,15 +240,96 @@ effect function receivedVolume(stream: SystemVolumeStream, call: () => Promise<u
   }
 }
 
+module nativeBridgeCache {
+  const ttlMs = 5_000
+  const staleMs = 2_500
+
+  interface CacheEntry {
+    value: unknown
+    at: number
+    refreshing: boolean
+  }
+
+  const stores = new Map<string, WeakMap<object, CacheEntry>>()
+
+  function pluginObject(name: string): object | undefined {
+    const cap = (globalThis as { Capacitor?: { Plugins?: Record<string, unknown> } }).Capacitor
+    const found = cap?.Plugins?.[name]
+    return typeof found === "object" && found !== null ? found : undefined
+  }
+
+  function storeOf(key: string): WeakMap<object, CacheEntry> {
+    let found = stores.get(key)
+    if (found === undefined) {
+      found = new WeakMap<object, CacheEntry>()
+      stores.set(key, found)
+    }
+    return found
+  }
+
+  /** Reads a short-TTL SWR cache keyed by the live native plugin object. @throws {never} */
+  export function readNativeBridgeCache<T>(
+    pluginName: string,
+    cacheKey: string,
+  ): { readonly hit: true; readonly value: T; readonly refresh: boolean } | { readonly hit: false } {
+    const target = pluginObject(pluginName)
+    if (target === undefined) return { hit: false }
+    const entry = storeOf(`${pluginName}:${cacheKey}`).get(target)
+    if (entry === undefined) return { hit: false }
+    const age = Date.now() - entry.at
+    if (age >= ttlMs) return { hit: false }
+    if (age >= staleMs && !entry.refreshing) {
+      entry.refreshing = true
+      return { hit: true, value: entry.value as T, refresh: true }
+    }
+    return { hit: true, value: entry.value as T, refresh: false }
+  }
+
+  /** Stores a fresh native bridge answer under the live native plugin object. @throws {never} */
+  export function saveNativeBridgeCache<T>(pluginName: string, cacheKey: string, value: T | undefined): void {
+    if (value === undefined) return
+    const target = pluginObject(pluginName)
+    if (target === undefined) return
+    storeOf(`${pluginName}:${cacheKey}`).set(target, { value, at: Date.now(), refreshing: false })
+  }
+
+  /** Clears the in-flight SWR refresh flag after a background read completes or times out. @throws {never} */
+  export function finishNativeBridgeRefresh(pluginName: string, cacheKey: string): void {
+    const target = pluginObject(pluginName)
+    if (target === undefined) return
+    const entry = storeOf(`${pluginName}:${cacheKey}`).get(target)
+    if (entry !== undefined) entry.refreshing = false
+  }
+
+  /** Invalidates all cached bridge reads for `pluginName` on the current live plugin object. @throws {never} */
+  export function invalidateNativeBridgeCache(pluginName: string): void {
+    const target = pluginObject(pluginName)
+    if (target === undefined) return
+    const prefix = `${pluginName}:`
+    for (const [key, map] of stores) {
+      if (key.startsWith(prefix)) map.delete(target)
+    }
+  }
+}
+import { finishNativeBridgeRefresh, invalidateNativeBridgeCache, readNativeBridgeCache, saveNativeBridgeCache } from nativeBridgeCache
+export { finishNativeBridgeRefresh, invalidateNativeBridgeCache, readNativeBridgeCache, saveNativeBridgeCache }
+
 /** Ask Android for a level and observe both the value and the stream's actual mute state where supported. */
 export effect function setSystemStreamVolume(input: Parameters<SystemClient["setVolume"]>[0]): (SystemStreamChange | undefined)!! {
-  if (streamMethodAvailable("setStreamLevel")) return try receivedVolume(input.stream, () => levelOf(input))
-  return (tryPromise(async () => (await systemOf()).setVolume(input)) catch () => undefined)
+  const result = streamMethodAvailable("setStreamLevel")
+    ? try receivedVolume(input.stream, () => levelOf(input))
+    : (tryPromise(async () => (await systemOf()).setVolume(input)) catch () => undefined)
+  invalidateNativeBridgeCache("ElizaSystem")
+  return result
 }
 
 /** Ask Android to mute a stream, or to set true Silent for the ringer, and observe what it applied. */
 export effect function muteSystemStream(stream: SystemVolumeStream): (SystemStreamChange | undefined)!! {
-  if (streamMethodAvailable("setStreamMuted")) return try receivedVolume(stream, () => muteOf(stream))
+  if (streamMethodAvailable("setStreamMuted")) {
+    const result = try receivedVolume(stream, () => muteOf(stream))
+    invalidateNativeBridgeCache("ElizaSystem")
+    return result
+  }
   if (stream !== "music") return { stream, reading: { kind: "not-allowed" }, muted: "unknown" }
   return try setSystemStreamVolume({ stream, volume: 0, showUi: true })
 }

@@ -52,6 +52,12 @@ export function homeTileInstructions(request = "", launcher?: "launcher-home-men
   return "To edit Home, long press an empty spot on Home. Tap Add to Home to " + add + ", drag " + move + ", or tap " + remove + ". Tap Done to finish.";
 }
 
+/** Cache-locked minimal Layer-0 domain tool set for fast pre-turn tool retrieval. */
+export const ALPHA_FAST_CORE_TOOLS = [
+  "DEVICE_CONTROL",
+  "VIEWS",
+] as const;
+
 export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "CLOCK_ALARM",
   "CLOCK_STOPWATCH",
@@ -693,8 +699,8 @@ export function selectAlphaCoreTools(runtime: AgentRuntimeLike | undefined): rea
   const registered = (runtime as unknown as HybridRuntimeLike | undefined)?.actions ?? [];
   const isMacOs = registered.some((action) => typeof action.name === "string" && MACOS_ACTION_SET.has(action.name));
   const combined = isMacOs
-    ? [...ALPHA_LAYER0_DOMAIN_TOOLS, ...ALPHA_MACOS_LAYER0_DOMAIN_TOOLS]
-    : [...ALPHA_LAYER0_DOMAIN_TOOLS];
+    ? [...ALPHA_FAST_CORE_TOOLS, ...ALPHA_MACOS_LAYER0_DOMAIN_TOOLS]
+    : [...ALPHA_FAST_CORE_TOOLS];
   return combined.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
