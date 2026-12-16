@@ -45,7 +45,7 @@ import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { cloudRoute } from "./fakes/maps.ts";
 import { publish } from "./fakes/platform.ts";
 import { listenerCount, rejection } from "./fakes/phone.ts";
-import { installSmsDefault, scene, type Scene } from "./fakes/scene.ts";
+import { scene, type Scene } from "./fakes/scene.ts";
 import { note, prepared } from "./fakes/notes.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { agentRequest } from "./fakes/calendar.ts";
@@ -1419,9 +1419,8 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   });
 
   // spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
-  it.each(["finish", "stop", "move", "Android", "changed default"] as const)("opens an exact app command after speech only while current across %s", async (event) => {
-    const world = { ...scene(), phone: true, image: event !== "Android" && event !== "changed default", signedIn: false };
-    const holders = installSmsDefault(world);
+  it.each(["finish", "stop", "move"] as const)("opens an exact app command after speech only while current across %s", async (event) => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
     const { runtime, heard, route } = await askToOpenMessages(world);
     const playback = Promise.withResolvers<void>();
     world.ask.stalled = true;
@@ -1430,17 +1429,14 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
       speakUtterance(world, "Open Messages");
       await untilCondition(runtime, () => heard().length === 1);
       expect((await getShell(runtime)).trail).toEqual([]);
-      expect(world.launcher.opened).toEqual([]);
-      if (event === "changed default") holders[0] = "org.fixture.lookalike";
       if (event === "stop") await sendVoice(runtime, { type: "stop", keyboard: false });
       if (event === "move") await sendShell(runtime, { type: "openView", view: "Notes" });
     } finally {
       playback.resolve();
     }
     await until(runtime, Voice.Machine, (s) => event === "stop" ? s.phase === "Idle" : listening(s) && s.sent === 1 && s.claim === 0);
-    expect(world.launcher.opened).toEqual(event === "Android" ? ["org.fixture.sms"] : []);
     expect({ trail: (await getShell(runtime)).trail, heard: heard(), sent: world.ask.said, claims: route() })
-      .toEqual({ trail: event === "finish" ? ["Messages"] : event === "move" ? ["Notes"] : [], heard: event === "changed default" ? ["Sure.", "I couldn't open Messages."] : ["Sure."], sent: [], claims: [] });
+      .toEqual({ trail: event === "finish" ? ["Messages"] : event === "move" ? ["Notes"] : [], heard: ["Sure."], sent: [], claims: [] });
   });
 
   // spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"; spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"

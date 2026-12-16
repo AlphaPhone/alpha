@@ -15,7 +15,7 @@ import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
-import { type AppCommand, Views, appCommand, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
+import { Views, appCommand, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
 import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
@@ -1321,7 +1321,7 @@ function createVoiceTurnTransport(runtime: TurnTransport) {
 }
 
 // spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"; spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
-effect function spokenApp(post: VoicePost, command: AppCommand, input: {
+effect function spokenApp(post: VoicePost, command: NonNullable<ReturnType<typeof appCommand>>, input: {
   readonly output: ReturnType<typeof voiceTurnOutput>
   readonly sourceRoute: number
   readonly atSource: boolean!!
@@ -1342,9 +1342,7 @@ effect function spokenApp(post: VoicePost, command: AppCommand, input: {
   if (settled.kind !== "Kept") return completed
   memory.retireSaid(session, turn)
   memory.lastReply = settled.text
-  const opened = command.launch !== undefined ? try command.launch(current)
-    : try openRouteForVoice(placeOf(command.root), sourceRoute, session, turn, current, memory, voice, shell)
-  if (opened) return completed
+  if (try openRouteForVoice(placeOf(command.root), sourceRoute, session, turn, current, memory, voice, shell)) return completed
   if (!(try current)) return completed
   output.finishSpeech(`I couldn't open ${command.root}.`)
   return { ...completed, says: true }
@@ -1476,7 +1474,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   if (!leaseOk || !(try currentRequest)) return try refusedAt("LeaseRefused")
   const app = post.finalized && sameScreen && views !== undefined && file === undefined && observation?.metadata?.observation?.sensitive !== true
     && pendingBeforeTurn.summaries.length === 0 && priorSpokenSms.length === 0
-    ? try appCommand(spoken, try views.shown()) : undefined
+    ? appCommand(spoken, try views.shown()) : undefined
   if (app !== undefined && !(try hasPendingVoiceReview(chat))) {
     return try spokenApp(post, app, { output, sourceRoute, atSource, chat, memory, voice, shell })
   }

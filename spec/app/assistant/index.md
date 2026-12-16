@@ -1030,14 +1030,6 @@ its acknowledgment stay together in this conversation on this phone.
 A typed command finishes under its own composer ticket before the move.
 Only the latest request can move the unchanged, nonsensitive screen.
 
-On Android without the built-in Messages view, “Open Messages” can
-open the current user's default SMS app. The same checks apply to a
-typed or spoken command. The phone checks for one external default and
-checks it again after the acknowledgment, while Alpha is still visible.
-If the default changes or Android refuses the launch, Alpha says it
-couldn't open Messages. This gives the agent no extra view, opens no
-draft and reads no messages.
-
 This shortcut needs a current owner, an observed screen and no pending
 review, quote, attachment or card prompt. Installed app labels, a tab,
 another instruction, or a request that needs interpretation stay with
