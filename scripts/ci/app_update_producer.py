@@ -529,11 +529,8 @@ def queue_pixel(publication, identity_poll=2, identity_window=120):
             print("::notice title=Pixel OS on hold::Launcher published. No OS build requested before first fleet enrollment.")
             return
         require(matches(COMMIT, enrollment[0]["sha"]), "Invalid Pixel enrollment commit")
-        suite = os.environ.get("NATIVE_SUITE_RUN")
-        signed = os.environ.get("NATIVE_SUITE_ATTEMPT")
-        require(positive_id(suite) and positive_id(signed), "Missing the signed native suite for Pixel production")
-        payload = {"ref": "main", "inputs": {"purpose": "release", "publish_run": publication, "publish_attempt": attempt,
-                                             "native_ui": True, "suite_run": suite, "suite_attempt": signed}}
+        payload = {"ref": "main", "inputs": {"purpose": "release", "publish_run": publication,
+                                             "publish_attempt": attempt, "native_ui": False}}
         result = subprocess.check_output(["gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
                                           f"repos/{REPOSITORY}/{workflow}/dispatches", "--input", "-"],
                                          input=json.dumps(payload).encode(), timeout=90)

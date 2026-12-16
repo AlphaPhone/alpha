@@ -1,13 +1,9 @@
 name: release-suite-apks
-run-name: ${{ inputs.launcher_publication != '' && format('Native v{0} for launcher {1}', inputs.version_code, inputs.launcher_publication) || format('Release suite APKs{0}{1}{2}', inputs.version_code != '' && format(' v{0}', inputs.version_code) || '', inputs.include_headless_core && ' (+core)' || '', inputs.include_thin_suite && ' (+thin)' || '') }}
+run-name: Private suite APKs ${{ inputs.version_code || github.run_number }}
 
 on:
   workflow_dispatch:
     inputs:
-      launcher_publication:
-        description: Optional launcher publication run.attempt for a CI-verified Core update on the separate native channel
-        required: false
-        type: string
       version_code:
         description: Optional positive integer versionCode for all suite APKs (defaults to the workflow run number)
         required: false
@@ -19,11 +15,6 @@ on:
         type: boolean
       include_thin_suite:
         description: Also build and sign thin-suite Capacitor APKs alongside the 21 pure-native APKs
-        required: false
-        default: false
-        type: boolean
-      publish_release:
-        description: Publish signed APKs and SHA256SUMS.txt to an isolated prerelease tag (suite-v<version>)
         required: false
         default: false
         type: boolean
@@ -72,17 +63,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Require the protected publication before building a public Core update
-        if: inputs.launcher_publication != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LAUNCHER_PUBLICATION: ${{ inputs.launcher_publication }}
-          RESOLVED_VERSION: ${{ steps.validate.outputs.resolved_version }}
-          NATIVE_ONLY: ${{ inputs.include_headless_core && !inputs.include_thin_suite && inputs.publish_release && inputs.version_code != '' }}
-        run: |
-          set -euo pipefail
-          test "$NATIVE_ONLY" = true
-          python3 scripts/ci/native_update.py authorize
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -497,102 +477,3 @@ jobs:
           path: ${{ runner.temp }}/signed-apks
           retention-days: 30
           if-no-files-found: error
-
-  publish:
-    needs: [build, sign]
-    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.publish_release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: |
-            scripts/ci
-            apps/app/aosp/signing/release-signer.json
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-        with:
-          packages: build-tools;36.0.0
-          log-accepted-android-sdk-licenses: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: suite-apks-signed-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/signed-apks
-      - name: Re-verify signed APKs and publish isolated suite prerelease
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESOLVED_VERSION: ${{ needs.build.outputs.resolved-version }}
-          EXPECTED_APK_COUNT: ${{ needs.build.outputs.apk-count }}
-          INCLUDE_HEADLESS_CORE: ${{ needs.build.outputs.include-headless-core }}
-        run: |
-          set -euo pipefail
-          signed="$RUNNER_TEMP/signed-apks"
-          [[ "$RESOLVED_VERSION" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid resolved version: $RESOLVED_VERSION" >&2; exit 1; }
-          tag="suite-v${RESOLVED_VERSION}"
-          [[ "$tag" != "app-stable-alphacompute" && "$tag" != "os-stable" ]] || { echo "Refusing to touch production channel tag: $tag" >&2; exit 1; }
-          (cd "$signed" && sha256sum -c SHA256SUMS.txt)
-          expected_signer=$(jq -er '.signerSha256' apps/app/aosp/signing/release-signer.json | tr '[:upper:]' '[:lower:]')
-          [[ "$expected_signer" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid signerSha256 in release-signer.json." >&2; exit 1; }
-          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
-          mapfile -t apks < <(cd "$signed" && LC_ALL=C ls -1 -- *.apk)
-          [[ "${#apks[@]}" -eq "$EXPECTED_APK_COUNT" && "${#apks[@]}" -gt 0 ]] || {
-            echo "Signed APK count mismatch before publish: found ${#apks[@]}, expected $EXPECTED_APK_COUNT" >&2
-            exit 1
-          }
-          if [[ "$INCLUDE_HEADLESS_CORE" == "true" ]]; then
-            core_signed="$signed/alpha-core-headless-release.apk"
-            [[ -f "$core_signed" ]] || { echo "Missing signed Headless Core APK before publish: $core_signed" >&2; exit 1; }
-            xmltree=$("$aapt2" dump xmltree "$core_signed" --file AndroidManifest.xml)
-            if grep -Fq "android.intent.category.HOME" <<< "$xmltree"; then
-              echo "Refusing publish: Headless Core APK declares android.intent.category.HOME" >&2
-              exit 1
-            fi
-          fi
-          for name in "${apks[@]}"; do
-            cert_output=$("$apksigner" verify --print-certs "$signed/$name")
-            signer_count=$(printf '%s\n' "$cert_output" | grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' || true)
-            actual_signer=$(printf '%s\n' "$cert_output" | sed -n 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | tr '[:upper:]' '[:lower:]')
-            if [[ "$signer_count" -ne 1 || "$actual_signer" != "$expected_signer" ]]; then
-              echo "Signer re-verification failed before publish for $name" >&2
-              exit 1
-            fi
-          done
-          assets=()
-          for name in "${apks[@]}"; do
-            assets+=("$signed/$name")
-          done
-          assets+=("$signed/SHA256SUMS.txt" "$signed/build-manifest.json")
-          notes=$(printf 'Signed Alpha suite APKs for %s (run %s, signer %s). The suite has its own prerelease channel.' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$expected_signer")
-          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${assets[@]}" \
-              --target "$GITHUB_SHA" \
-              --prerelease \
-              --latest=false \
-              --title "Alpha Suite APKs v${RESOLVED_VERSION}" \
-              --notes "$notes"
-          fi
-          python3 - "$tag" "${assets[@]}" <<'PY'
-          import os, sys
-          from pathlib import Path
-          sys.path.insert(0, "scripts/ci")
-          from native_update import verify_suite
-          verify_suite(sys.argv[1], os.environ["GITHUB_SHA"], list(map(Path, sys.argv[2:])))
-          PY
-          echo "Published ${#apks[@]} signed APKs to prerelease tag \`$tag\`." >> "$GITHUB_STEP_SUMMARY"
-      - name: Verify the anonymous Core download and advance only its own pointer
-        if: inputs.launcher_publication != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LAUNCHER_PUBLICATION: ${{ inputs.launcher_publication }}
-          RESOLVED_VERSION: ${{ needs.build.outputs.resolved-version }}
-        run: python3 scripts/ci/native_update.py publish

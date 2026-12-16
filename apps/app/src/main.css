@@ -9,6 +9,17 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
+[data-alpha-launcher-home] {
+  background-image: url("../aosp/wallpaper/alpha-next-wallpaper.png");
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+[data-alpha-launcher-home] [data-home-tile] {
+  --muted-foreground: var(--color-white, white);
+}
+
 :root[data-alpha-surface-overlay],
 :root[data-alpha-surface-overlay] body {
   background: transparent !important;

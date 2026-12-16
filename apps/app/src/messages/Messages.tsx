@@ -916,7 +916,7 @@ function Compose({ runtime, title, labels, addresses, thread, currentReply }: Me
   const [text, type] = useTyped(state?.thread !== thread || state.slot.author === "Nobody" ? "" : runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread))), write);
   const media = useMemo(() => ({ camera: () => cameraInputRef.current?.click(), files: () => picturesInputRef.current?.click() }), []);
   if (!state || !phone || addresses.length === 0) return <CommsBar runtime={runtime} />;
-  const clearance = !standalone && !dock.open && "mb-16";
+  const clearance = !standalone && !dock.open && "in-data-[alpha-detent-drawn]:mb-16";
   if (state.thread !== thread) return <>
     <div className={cn("flex max-h-[34%] shrink-0 flex-col overflow-y-auto empty:hidden", clearance)}>
       {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}

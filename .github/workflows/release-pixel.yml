@@ -37,7 +37,7 @@ on:
         required: false
         type: string
       native_ui:
-        description: Opt-in normal-AOSP Alpha NEXT build (Launcher3 + Headless Core + 21 pure-native APKs)
+        description: Private qualification only, with Launcher3, Headless Core and the signed native suite
         required: false
         type: boolean
         default: false
@@ -64,6 +64,11 @@ jobs:
       actions: read
       contents: write
     steps:
+      - name: Require the original Alpha launcher for customer OTA
+        if: inputs.native_ui && inputs.purpose != 'qualification'
+        run: |
+          echo "::error::Public Pixel images require the published Alpha launcher. Native UI is private qualification only."
+          exit 1
       - name: Verify the successful main publication and its ancestry
         id: publication
         env:
@@ -381,7 +386,7 @@ jobs:
       ((needs.admit.result == 'success' && needs.retained-pair.result == 'skipped') ||
       (needs.admit.result == 'skipped' && needs.retained-pair.result == 'success')) }}
     concurrency:
-      group: alpha-production-pixel-compute
+      group: alpha-pixel-delivery-${{ inputs.purpose == 'qualification' && github.run_id || 'production' }}
       queue: max
     permissions:
       actions: write

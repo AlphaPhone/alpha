@@ -39,10 +39,6 @@ on:
 
 permissions: {}
 
-env:
-  VM: .github/actions/pixel-vm/transport.sh
-  PIXEL_PURPOSE: ${{ inputs.purpose }}
-
 jobs:
   host:
     if: github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none'
@@ -55,107 +51,35 @@ jobs:
 
   build:
     needs: host
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    environment: pixel-build
+    concurrency:
+      group: alpha-pixel-compiler
+      queue: max
     permissions:
       contents: read
       id-token: write
-    env:
-      PIXEL_ROLE: build
-      PIXEL_SOURCE: ${{ inputs.source }}
-      PIXEL_ATTEMPT: ${{ inputs.attempt }}
-      PIXEL_NATIVE_UI: ${{ inputs.native_ui }}
-    outputs:
-      ready: ${{ steps.wait.outputs.ready }}
-      owner: ${{ steps.create.outputs.owner }}
-      image_id: ${{ steps.image.outputs.id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: pixel-delivery-${{ inputs.attempt }}
-          path: ${{ runner.temp }}/delivery
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: inputs.native_ui
-        with:
-          name: pixel-suite-${{ inputs.attempt }}
-          path: ${{ runner.temp }}/suite-apks
-      - uses: ./.github/actions/pixel-vm
-        with:
-          image: ${{ needs.host.outputs.image }}
-          image-id: ${{ needs.host.outputs.image_id }}
-      - id: create
-        run: bash "$VM" create
-      - id: image
-        run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
-      - run: bash "$VM" connect
-      - run: |
-          if [[ "${PIXEL_NATIVE_UI:-false}" == true ]]; then
-            bash "$VM" prepare "$RUNNER_TEMP/delivery/private-storage-receipt.json" "$RUNNER_TEMP/suite-apks"
-          else
-            bash "$VM" prepare "$RUNNER_TEMP/delivery/private-storage-receipt.json"
-          fi
-      - run: bash "$VM" build
-      - id: wait
-        run: bash "$VM" wait 15000
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: steps.wait.outputs.ready == 'true'
-        with:
-          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ inputs.attempt }}
-          path: ${{ runner.temp }}/build-receipt.json
-          if-no-files-found: error
-      - if: always() && (steps.wait.outputs.ready != 'false' || failure() || cancelled())
-        run: if test -s "$RUNNER_TEMP/pixel-build/claim"; then bash "$VM" delete; fi
-
-  finish-build:
-    needs: [host, build]
-    if: needs.build.outputs.ready == 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 340
-    environment: pixel-build
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      PIXEL_ROLE: build
-      PIXEL_BUILD_OWNER: ${{ needs.build.outputs.owner }}
-      PIXEL_ATTEMPT: ${{ inputs.attempt }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pixel-vm
-        with:
-          image: ${{ needs.host.outputs.image }}
-          image-id: ${{ needs.host.outputs.image_id }}
-      - run: bash "$VM" connect
-      - id: wait
-        run: bash "$VM" wait 19200
-      - run: test "$READY" = true
-        env:
-          READY: ${{ steps.wait.outputs.ready }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ inputs.attempt }}
-          path: ${{ runner.temp }}/build-receipt.json
-          if-no-files-found: error
-      - if: always()
-        run: bash "$VM" delete
+    uses: ./.github/workflows/pixel-compile.yml
+    with:
+      image: ${{ needs.host.outputs.image }}
+      image_id: ${{ needs.host.outputs.image_id }}
+      source: ${{ inputs.source }}
+      purpose: ${{ inputs.purpose }}
+      attempt: ${{ inputs.attempt }}
+      native_ui: ${{ inputs.native_ui }}
 
   sign:
-    needs: [host, build, finish-build]
+    needs: [host, build]
+    concurrency:
+      group: alpha-production-pixel-compute
+      queue: max
     if: >-
       ${{ !cancelled() && ((needs.host.result == 'skipped' && needs.build.result == 'skipped' &&
       (github.event.inputs.legacy_ota == 'original-v1508-v1532' || github.event.inputs.legacy_ota == 'field') && inputs.purpose == 'release' && !inputs.native_ui) ||
-      (needs.build.result == 'success' && (needs.build.outputs.ready == 'true' || needs.finish-build.result == 'success'))) }}
+      (needs.build.result == 'success' && needs.build.outputs.ready == 'true')) }}
     permissions:
       actions: read
       contents: read
       id-token: write
-    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@0bc23c7f147c014c7e2165996b658af2ee41ca08
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@ded221b8ae5322ce9736ff5ab29a5e2bcfd2bab0
     secrets: inherit
     with:
       source: ${{ inputs.source }}

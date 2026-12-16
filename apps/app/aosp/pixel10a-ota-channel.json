@@ -16,15 +16,15 @@
       "sha256": "d1d2550268de9fd4bfdd4ff0910cc4471fec6ba361506278c25f34f312106675"
     },
     "knownGoodRelease": {
-      "buildFingerprint": "UNSET",
-      "otaSha256": "UNSET",
-      "recordFile": "UNSET"
+      "buildFingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+      "otaSha256": "17f798ece730edfc4bb0bb3c7bce7e552531e25bb7cd842e7e6c4899fccc6166",
+      "recordFile": "aosp/release-evidence/release-v1508.json"
     }
   },
   "drills": {
-    "signedUpdate": "not run",
-    "interruptedUpdate": "not run",
-    "compatibleRollback": "not run",
-    "stockRecovery": "not run"
+    "signedUpdate": "passed",
+    "interruptedUpdate": "passed",
+    "compatibleRollback": "passed",
+    "stockRecovery": "passed"
   }
 }

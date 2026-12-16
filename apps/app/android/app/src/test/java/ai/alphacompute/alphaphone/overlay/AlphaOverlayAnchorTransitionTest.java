@@ -214,7 +214,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(0f, ring.getTranslationY(), 0.001f);
     }
 
-    // spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"
+    // spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"
     @Test public void stowedCapsuleRestoresTheBarFromTheTopEdgeOfItsFullTouchTarget() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
@@ -299,7 +299,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertNull(getField(controller, "pillWidthAnimator"));
     }
 
-    // spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"
+    // spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"
     @Test public void immediateKeyboardReturnUsesTheNewBottomRowAndDisconnectReleasesIt() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.onForegroundWindowChanged("com.example.reader", "ReaderActivity", false, false);
@@ -434,7 +434,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         ));
     }
 
-    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void fallbackClearsOneBottomRowUntilTheForegroundIsConfirmed() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         layoutDockRoot();
@@ -474,7 +474,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(finalInset + Math.round(8 * density), lp.y);
     }
 
-    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void fixedPagerClearsImmediatelyAndLeavesNoGapOnTheNextApp() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         String pkg = "com.example.reader";
@@ -775,7 +775,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(0f, ring.getTranslationY(), 0.001f);
     }
 
-    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void movingDockNeverCountsItsWindowOffsetAsAnotherNavigationInset() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         layoutDockRoot();
@@ -919,7 +919,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         }
     }
 
-    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void signedNativeForegroundVisitRestoresNormalFallbackPlacementAndReleasesOnPauseClearOrDeath() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.detachFallbackService(app);
@@ -1087,7 +1087,7 @@ public final class AlphaOverlayAnchorTransitionTest {
         }
     }
 
-    // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+    // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha"
     @Test public void signedForegroundVisitPreservesManualStowEdgeCommsBarAndHeldDockTouch() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.detachFallbackService(app);

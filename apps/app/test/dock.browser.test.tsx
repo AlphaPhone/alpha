@@ -674,7 +674,7 @@ describe("Ask Alpha dock", () => {
     }
   });
 
-  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's Browser bar (45f6bed30 chat-overlay-motion-adapter.ts:637-646), a bar dragged down and let go is the pill where it is, with no entrance that drops it and lifts it again; spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's Browser bar (45f6bed30 chat-overlay-motion-adapter.ts:637-646), a bar dragged down and let go is the pill where it is, with no entrance that drops it and lifts it again; spec/app/assistant/dock.md, "Stowing leaves a small white pill wherever Ask Alpha draws its own dock"
   it("a swipe down on the Browser's bar stows it as the white pill in place, with no entrance, giving the page back the bar's room", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Browser" });
@@ -734,7 +734,7 @@ describe("Ask Alpha dock", () => {
     expect(await placed()).toEqual(clear);
   });
 
-  // spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet": as v119's pill, a swipe up that starts on Type carries the sheet with the finger and opens it without typing; once it is a drag the sheet holds the pointer, so later moves reach the sheet as a captured touch's do
+  // spec/app/assistant/dock.md, "In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha": as v119's pill, a swipe up that starts on Type carries the sheet with the finger and opens it without typing; once it is a drag the sheet holds the pointer, so later moves reach the sheet as a captured touch's do
   it("a swipe up from Type on the pill follows the finger and opens Sheet without typing", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Calendar" });

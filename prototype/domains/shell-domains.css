@@ -949,6 +949,7 @@
   z-index: var(--z-dock);
 }
 
+.asst-dock-shell.over-own-bar,
 .asst-dock-pill-wrap.over-own-bar,
 .asst-stowed-wrap.over-own-bar {
   bottom: calc(max(1rem, var(--alpha-safe-bottom)) + 4rem);
@@ -1447,41 +1448,6 @@
 }
 
 /* Composer */
-.phone-main:has(> .asst-dock-shell > .asst-inference) {
-  --alpha-dock-overlap: 7rem;
-}
-
-.asst-inference {
-  flex-shrink: 0;
-  margin: 0 auto 0.25rem;
-  padding: 0 0.5rem;
-  width: fit-content;
-  max-width: 100%;
-  text-align: center;
-  font-size: var(--text-xs);
-  line-height: 1rem;
-  border-radius: var(--radius-md);
-  background: var(--background);
-  color: var(--muted-foreground);
-}
-
-.asst-dock-shell > .asst-inference,
-.asst-inference {
-  pointer-events: none;
-}
-
-.asst-dock-pill-wrap:has(> .asst-inference) {
-  left: 0.875rem;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  pointer-events: none;
-}
-
-.asst-dock-pill-wrap > .asst-dock-pill {
-  pointer-events: auto;
-}
-
 .asst-composer-wrap {
   border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
   background: var(--background);

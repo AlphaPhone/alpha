@@ -1,9 +1,9 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { createWriteStream, existsSync, globSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -811,6 +811,11 @@ async function build(
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);
+  const otaKey = capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app);
+  const misc = capture("unzip", ["-p", targetFiles, "META/misc_info.txt"], guest.app);
+  if (otaKey !== "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem" || /^extra_(?:ota|recovery)_keys=[ \t]*\S/m.test(misc)) {
+    throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
+  }
   const productOut = path.join(aospRoot, "out/target/product/stallion");
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", effectiveApk, "--aosp-source", aospRoot,
     "--out", productOut, "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
@@ -1119,6 +1124,23 @@ async function signPrivateIncrementals(guest: GuestIdentity, run: Run, signer: R
   });
 }
 
+async function stageOtaPublicCertificate(guest: Guest, targetFiles: string) {
+  const reference = "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem";
+  if (capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app) !== reference) {
+    throw new Error("The Pixel target does not name the enrolled OTA public certificate");
+  }
+  const certificate = new X509Certificate(await readFile(path.join(guest.app, "aosp/signing/public/releasekey.x509.pem")));
+  if (createHash("sha256").update(certificate.raw).digest("hex") !== guest.enrollment.certificateSha256) {
+    throw new Error("The reviewed Pixel OTA public certificate differs from the enabled updater");
+  }
+  const vendor = path.join(aospRoot, "vendor");
+  if (await realpath(vendor) !== vendor) throw new Error("Unexpected Pixel vendor source location");
+  const file = path.join(aospRoot, reference);
+  await mkdir(path.dirname(path.dirname(file)), { mode: 0o700 });
+  await mkdir(path.dirname(file), { mode: 0o700 });
+  await writeFile(file, certificate.toString(), { mode: 0o400, flag: "wx" });
+}
+
 async function sign(guest: Guest, run: Run, controllerCommit: string, built: BuildReceipt, work: string, signer: SignerProvenance | undefined) {
   if (built.sdkCommit !== (signer?.productSdk ?? guest.sdkCommit) || built.sourceLockSha256 !== guest.sourceLockSha256) {
     throw new Error("Build receipt source differs from the prepared signing guest");
@@ -1144,6 +1166,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   await download(built.enrollment.receipt, applied);
   await confirmEnrollmentReceipt(guest.enrollment, applied);
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
+  await stageOtaPublicCertificate(guest, targetFiles);
 
   const tools = await preparedOtaTools(work);
   const request = path.join(work, "signing-request.json");

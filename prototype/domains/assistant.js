@@ -853,28 +853,14 @@ function renderComposerAction(S) {
   return ui.iconBtn({ icon: "mic", ariaLabel: "Talk to Alpha", act: "voice-start", id: "asst-talk-btn", disabled: !agentReady(S) });
 }
 
-function inferenceNotice(S) {
-  const account = S.account;
-  if (!account || account.records.agentState !== "Ready" || S.assistant.composerMode === "away") return "";
-  const model = account.ai;
-  const cloud = model.modelMode === "cloud" && account.signedIn && S.scenario !== "signed-out"
-    && S.scenario !== "loading" && ["Active", "Credits", "OfflineGrace"].includes(account.billing.standing);
-  const direct = model.modelMode === "key" && model.keys.cerebras.saved;
-  if (!cloud && !direct) return "";
-  const recipient = cloud ? "Alpha Cloud" : "Cerebras";
-  return `<div id="asst-inference" class="asst-inference" data-proto-id="asst-inference"
-    data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed">${recipient}</div>`;
-}
-
 function chatActionsButton() {
   return ui.iconBtn({ icon: "plus", ariaLabel: "Chat actions", act: "asst-actions-open", id: "asst-plus-btn" });
 }
 
 function renderComposerFooter(S) {
   const A = S.assistant;
-  const notice = inferenceNotice(S);
-  if (S.voice.active) return notice + renderTalkControls(S, false);
-  if (S.dictation.active) return notice + renderDictationControls(S);
+  if (S.voice.active) return renderTalkControls(S, false);
+  if (S.dictation.active) return renderDictationControls(S);
 
   const awayNotice = S.account?.records.agentState !== "Ready"
     ? `<div class="asst-composer-note" role="status" data-proto-id="asst-composer-unavailable">${ui.icon("wifiOff", "ico-xs")}<span>Alpha is unavailable. You can still edit your draft.</span></div>`
@@ -910,14 +896,14 @@ function renderComposerFooter(S) {
       </div>`
     : "";
 
-  return notice + `<div class="asst-composer-wrap" data-proto-id="asst-composer">
+  return `<div class="asst-composer-wrap" data-proto-id="asst-composer">
     ${awayNotice}
     ${quoteBar}
     ${editBar}
     ${attachStrip}
     <div class="asst-composer-row">
       ${chatActionsButton()}
-      <input type="text" class="asst-composer-input" placeholder="${S.assistantDetent === "Typing" ? "Ask Alpha" : "Message Alpha"}" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha"${notice ? ' aria-describedby="asst-inference"' : ""} />
+      <input type="text" class="asst-composer-input" placeholder="${S.assistantDetent === "Typing" ? "Ask Alpha" : "Message Alpha"}" value="${esc(A.draftText || "")}" data-input="asst-draft" data-enter="asst-send" data-proto-id="asst-composer-input" aria-label="Ask Alpha" />
       ${renderComposerAction(S)}
     </div>
   </div>`;
@@ -1298,10 +1284,11 @@ function renderAssistantSlot(S, ctx) {
 
   // 1. Bar detent (collapsed): either Voice compact pill, Dock compact pill (in non-Home/Browser/Comms apps), or Full Ask Alpha dock bar
   if (detent === "Bar") {
-    if (V.active) {
-      return `<div class="asst-dock-shell" data-proto-id="asst-dock-voice">${inferenceNotice(S)}${renderTalkControls(S, true)}</div>`;
-    }
     const overOwnBar = P.COMMS_VIEWS.has(S.view);
+    if (V.active) {
+      return `<div class="asst-dock-shell${overOwnBar ? " over-own-bar" : ""}" data-proto-id="asst-dock-voice">${renderTalkControls(S, true)}</div>`;
+    }
+    if (overOwnBar && !P.nativeSuite) return "";
     if (S.stow === "Stowed" || (overOwnBar && S.stow !== "Shown")) {
       return `<div class="asst-stowed-wrap${overOwnBar ? " over-own-bar" : ""}" data-swipe-up-act="asst-raise" data-proto-id="asst-stowed-pill">
         <button type="button" class="asst-stowed-pill" data-act="asst-show-pill" aria-label="Show Ask Alpha" data-proto-id="asst-stowed-show"></button>
@@ -1309,7 +1296,6 @@ function renderAssistantSlot(S, ctx) {
     }
     if (S.dockPill) {
       return `<div class="asst-dock-pill-wrap${overOwnBar ? " over-own-bar" : ""}" data-swipe-down-act="asst-stow" data-proto-id="asst-dock-pill">
-        ${inferenceNotice(S)}
         <div class="asst-dock-pill">
           <button type="button" class="asst-pill-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-pill-open">${ui.alphaMark()}</button>
           <button type="button" class="asst-pill-type" data-act="asst-open-typing" data-proto-id="asst-pill-type">Type</button>
@@ -1318,7 +1304,6 @@ function renderAssistantSlot(S, ctx) {
       </div>`;
     }
     return `<div class="asst-dock-shell" data-swipe-down-act="asst-stow" data-proto-id="asst-dock-bar">
-      ${inferenceNotice(S)}
       <div class="asst-dock-bar">
         <button type="button" class="asst-dock-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-dock-mark">${ui.alphaMark()}</button>
         ${chatActionsButton()}

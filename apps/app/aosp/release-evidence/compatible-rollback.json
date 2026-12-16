@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "drill": "compatible-rollback",
+  "result": "passed",
+  "recovery": {
+    "mechanism": "signed-known-good-factory",
+    "before": {
+      "at": "1797367740733",
+      "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "markerSha256": "0e37de197273f1617cd4b93a7f3e6852fee5d9602cae2ad64b71f982119d6673",
+      "boot": {
+        "tag": "OnAndroid",
+        "device": "stallion",
+        "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48757063906.1:user/release-keys",
+        "slot": "SlotB",
+        "selinux": "Enforcing",
+        "flashLocked": false,
+        "verifiedBoot": {
+          "tag": "BootRead",
+          "booted": "Orange"
+        }
+      }
+    },
+    "restored": {
+      "at": "1797368171956",
+      "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "boot": {
+        "tag": "OnAndroid",
+        "device": "stallion",
+        "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+        "slot": "SlotB",
+        "selinux": "Enforcing",
+        "flashLocked": false,
+        "verifiedBoot": {
+          "tag": "BootRead",
+          "booted": "Orange"
+        }
+      },
+      "priorMarkerAbsent": true
+    },
+    "flash": {
+      "at": "1797367748363",
+      "finishedAt": "1797367863395",
+      "stage": "known-good",
+      "step": "wipe-and-install-bound-factory",
+      "ledgerSha256": "9acba0df2067c2d4797e31fd4a95843869333a3723ac5c0ffef0e750764ea18b",
+      "verificationLedgerSha256": "01ec40e891dd93fd0d10a9155efe2854372404f8c53716739beb8773c28830c7",
+      "factorySha256": "36a4da01c50d139dd178467906f285beebcbdbdf2a9ac0bf1251f6e25493183c",
+      "factoryBytes": 1897703026,
+      "sourceRecordSha256": "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813",
+      "targetRecordSha256": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec",
+      "otaCertificateSha256": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+      "avbPublicKeySha256": "ef17e93cb331c37187cb15c666c09b3861d539f8b24662f4fa3fd7314d806daa",
+      "sourceVbmetaSha256": "ca8c4ba2006ddce93ee6e5b466245bdb137d6ac0e41848b7a22a9d10640d1419",
+      "restoredVbmetaSha256": "384a0c8dfae4be390bbe8902802ef75f0b7ef3a60e641efdf453b67d8cdf0517",
+      "snapshot": "none",
+      "signedSource": {
+        "0": 1791158400,
+        "1": 1791158400,
+        "2": 1791158400,
+        "3": 1791158400,
+        "4": 1791158400
+      },
+      "signedTarget": {
+        "0": 1791158400,
+        "1": 1791158400,
+        "2": 1791158400,
+        "3": 1791158400,
+        "4": 1791158400
+      },
+      "hardwareGetvar": {
+        "0": null,
+        "1": null,
+        "2": null,
+        "3": null,
+        "4": null
+      }
+    }
+  }
+}

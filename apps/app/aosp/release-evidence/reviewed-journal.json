@@ -1,0 +1,97 @@
+{
+  "schema": "alpha-private-ota-journal-review/v1",
+  "rawSha256": "c7723c2c4b253a881a7a0261c0df134f41dd4278c24650d6158812c5d8285d4d",
+  "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+  "journal": {
+    "schema": 1,
+    "kind": "aosp-ota-update-journal",
+    "binding": {
+      "serial": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "channel": "f4b031fdf20f441ee6e953534bb4ea122da3911f69504088cf85fa422f9b1dc1",
+      "installedRecord": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec",
+      "candidateRecord": "f8aaf0005ae81bb6b5f9d14ae5d8404afe6b8a54a094e6351e1e33d056d29b4f",
+      "ota": "dfd0573020dd9a502bf161d4c10e7ef6a6cba783acb4c0dff39e55d856181828"
+    },
+    "state": {
+      "phase": "Verified",
+      "start": {
+        "originalSlot": "SlotA",
+        "installedBuild": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+        "candidateBuild": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48757063906.1:user/release-keys"
+      }
+    },
+    "events": [
+      {
+        "at": "2026-12-15T20:42:43.525Z",
+        "phase": "AwaitingSideload",
+        "observed": {
+          "tag": "OnAndroid",
+          "device": "stallion",
+          "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+          "slot": "SlotA",
+          "selinux": "Enforcing",
+          "flashLocked": false,
+          "verifiedBoot": {
+            "tag": "BootRead",
+            "booted": "Orange"
+          }
+        }
+      },
+      {
+        "at": "2026-12-15T20:42:43.926Z",
+        "phase": "AwaitingSideload"
+      },
+      {
+        "at": "2026-12-15T20:43:20.566Z",
+        "phase": "Sideloading",
+        "observed": {
+          "tag": "InSideload"
+        }
+      },
+      {
+        "at": "2026-12-15T20:43:24.247Z",
+        "phase": "AwaitingSideload",
+        "note": "operator interrupted sideload"
+      },
+      {
+        "at": "2026-12-15T20:43:24.259Z",
+        "phase": "AwaitingSideload"
+      },
+      {
+        "at": "2026-12-15T20:45:01.603Z",
+        "phase": "AwaitingSideload"
+      },
+      {
+        "at": "2026-12-15T20:45:38.110Z",
+        "phase": "Sideloading",
+        "observed": {
+          "tag": "InSideload"
+        }
+      },
+      {
+        "at": "2026-12-15T20:47:13.543Z",
+        "phase": "Transferred"
+      },
+      {
+        "at": "2026-12-15T20:47:48.537Z",
+        "phase": "Verified",
+        "observed": {
+          "tag": "OnAndroid",
+          "device": "stallion",
+          "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48757063906.1:user/release-keys",
+          "slot": "SlotB",
+          "selinux": "Enforcing",
+          "flashLocked": false,
+          "verifiedBoot": {
+            "tag": "BootRead",
+            "booted": "Orange"
+          }
+        }
+      },
+      {
+        "at": "2026-12-15T20:47:48.561Z",
+        "phase": "Verified"
+      }
+    ]
+  }
+}
