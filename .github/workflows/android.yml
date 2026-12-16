@@ -259,6 +259,39 @@ jobs:
           else
             pnpm --filter @repo/app android build --release --without-telegram
           fi
+      - name: Build isolated Talk app for an attached Pixel
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/alpha-voice-pixel-test' && inputs.flavor == 'launcher'
+        working-directory: apps/app/android
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
+        run: |
+          export TWINS_TEST_ROOT="$RUNNER_TEMP/alpha-talk"
+          mkdir -p "$TWINS_TEST_ROOT"
+          for source in main launcher; do
+            sed -e 's/ai\.alphacompute\.permission\.AGENT_IPC/ai.alphacompute.alphaphone.talktest.permission.AGENT_IPC/g' \
+                -e 's/ai\.alphacompute\.alphaphone\.preferences/ai.alphacompute.alphaphone.talktest.preferences/g' \
+                -e '/android.intent.category.HOME/d' -e 's/@string\/app_name/Alpha Talk Test/g' \
+                "app/manifests/$source/AndroidManifest.xml" > "$TWINS_TEST_ROOT/$source.xml"
+          done
+          eliza_pin=$(node -p 'require(process.env.GITHUB_WORKSPACE + "/eliza.lock.json").commit')
+          engine_pin=$(node -p 'require(process.env.GITHUB_WORKSPACE + "/.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
+          ./gradlew --no-daemon --build-cache -I "$GITHUB_WORKSPACE/scripts/website-twins.gradle" \
+            "-PelizaInferenceEngineDir=$PWD/.cache/voice-engine/$engine_pin" \
+            "-PelizaParadeeNativeDir=$PWD/.cache/voice/$eliza_pin" \
+            -PelizaSpeechBridgeCapacitor=true -PelizaParadeeAbis=arm64-v8a,x86_64 :app:assembleLauncherDebug
+          apk=("$TWINS_TEST_ROOT"/build/outputs/apk/launcher/debug/*.apk)
+          test "${#apk[@]}" -eq 1
+          test "$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "${apk[0]}" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" = ai.alphacompute.alphaphone.talktest
+          cp "${apk[0]}" "$TWINS_TEST_ROOT/alpha-talk.apk"
+      - name: Keep the test install separate from the distribution
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/alpha-voice-pixel-test' && inputs.flavor == 'launcher'
+        uses: actions/upload-artifact@v7
+        with:
+          name: alpha-talk-pixel
+          path: ${{ runner.temp }}/alpha-talk/alpha-talk.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Save cached native voice libraries and models
         if: >-
           steps.restore-voice.outputs.cache-hit != 'true' &&

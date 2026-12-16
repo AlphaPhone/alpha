@@ -1,4 +1,15 @@
 allprojects { p ->
+    if (p.path == ":app") {
+        p.pluginManager.withPlugin("com.android.application") {
+            p.androidComponents.finalizeDsl { dsl ->
+                File dir = new File(System.getenv("TWINS_TEST_ROOT"))
+                dsl.buildTypes.debug.applicationIdSuffix = ".talktest"
+                dsl.sourceSets.main.manifest.srcFile(new File(dir, "main.xml"))
+                dsl.sourceSets.launcher.manifest.srcFile(new File(dir, "launcher.xml"))
+                p.layout.buildDirectory.set(new File(dir, "build"))
+            }
+        }
+    }
     if (p.path == ":alpha-apps:browser") {
         p.pluginManager.withPlugin("com.android.application") {
             p.androidComponents.finalizeDsl { dsl ->
