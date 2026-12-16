@@ -15,6 +15,18 @@ import ai.eliza.plugins.system.clock.ClockHandoff;
 
 @CapacitorPlugin(name = "ElizaSystem", permissions = @Permission(alias = "camera", strings = {Manifest.permission.CAMERA}))
 public final class AlphaSystemPlugin extends SystemPlugin {
+ @PluginMethod
+ public void getBatteryStatus(PluginCall call) {
+  AlphaHeadlessPhoneStatus.battery(getContext().getApplicationContext()).thenAccept(battery -> {
+   try {
+    if (battery == null) call.reject("Battery status is unavailable", "UNAVAILABLE");
+    else call.resolve(JSObject.fromJSONObject(battery));
+   } catch (JSONException unavailable) {
+    call.reject("Battery status is unavailable", "UNAVAILABLE");
+   }
+  });
+ }
+
  /** MainActivity is reusable. A signed assist entry sends a one-use Text Ask ticket or opens the native overlay. */
  @Override protected boolean isAssistantLaunch(android.content.Intent intent) {
   return false;

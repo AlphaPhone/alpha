@@ -778,7 +778,7 @@ class MapsTransportTest {
                 payload = payload,
                 replySink = AgentOpenReplySink { _, _, _, error -> errors += error },
             )
-            return MapsAgentOpenHandler.apply(store, open) { null }
+            return MapsAgentOpenHandler.apply(store, open)
         }
         assertFalse(ask("CoFfee"))
         store.setLocationPermissionGranted(true)
@@ -983,7 +983,7 @@ class MapsTransportTest {
             details.replaceFirst(""""id":""", """"providerPlaceId":"other","id":"""),
         )) {
             response = body
-            assertFalse(MapsAgentOpenHandler.apply(store, handoff()) { error("No location needed") })
+            assertFalse(MapsAgentOpenHandler.apply(store, handoff()))
             val card = requireNotNull(store.uiState.value.selectedPlace)
             assertFalse(card.canRequestDirections)
             assertFalse(card.canKeepOrShare)
@@ -996,7 +996,7 @@ class MapsTransportTest {
             handoff(extra = ""","provider":"google""""), handoff(extra = ""","provider":"unknown""""),
             handoff(extra = ""","placeId":"wrong""""), handoff(extra = ""","provider":"osm","providerId":"google""""),
             handoff(id = "maps_00000000-0000-4000-8000-000000000001"), handoff(id = "not/valid"),
-        )) assertFalse(MapsAgentOpenHandler.apply(store, invalid) { error("No location needed") })
+        )) assertFalse(MapsAgentOpenHandler.apply(store, invalid))
         assertTrue(requests.isEmpty())
         assertEquals(0, fallback.calls)
     }
@@ -1014,7 +1014,7 @@ class MapsTransportTest {
                 CloudProxyResponse(it.callId, 200, details)
             }, fallback)
             val store = MapsStore(service)
-            val reply = async { MapsAgentOpenHandler.apply(store, handoff()) { error("No location needed") } }
+            val reply = async { MapsAgentOpenHandler.apply(store, handoff()) }
             waiting.await()
             assertFalse(requireNotNull(store.uiState.value.selectedPlace).canRequestDirections)
             if (retire) {
@@ -1051,7 +1051,7 @@ class MapsTransportTest {
                     "alpha://maps/$route?lat=36&lng=-122&providerPlaceId=remote", null, 1, null,
                     provider?.let { """{"provider":"$it"}""" },
                 )
-                assertEquals(route == "place", MapsAgentOpenHandler.apply(store, intent) { error("No location needed") })
+                assertEquals(route == "place", MapsAgentOpenHandler.apply(store, intent))
                 val place = requireNotNull(store.uiState.value.selectedPlace)
                 assertFalse(place.canRequestDirections)
                 assertEquals("remote", place.id)

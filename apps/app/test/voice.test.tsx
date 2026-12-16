@@ -1440,7 +1440,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   });
 
   // spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"; spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
-  it.each(["speech", "stream", "location", "phone status"] as const)("acknowledges Open Messages before switching once, even with slow %s", async (slow) => {
+  it.each(["speech", "stream", "location", "location permission", "phone status"] as const)("acknowledges Open Messages before switching once, even with slow %s", async (slow) => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     const context = Promise.withResolvers<void>();
     if (slow === "location") {
@@ -1448,6 +1448,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
       world.platform.network.answer = context.promise;
     }
     const { runtime, heard, route } = await askToOpenMessages(world);
+    if (slow === "location permission") world.maps.permissionRead = () => context.promise;
     if (slow === "phone status") world.settings.gate = context.promise;
     const synthesis = Promise.withResolvers<void>();
     const playback = Promise.withResolvers<void>();

@@ -10,6 +10,7 @@ import { openHomeRecovery } from "./homeRecovery.vibe"
 import { calendarAccess } from "./calendar.vibe"
 import { openCarrierSettings } from "./carrier.vibe"
 import { registered } from "./device.vibe"
+import { allowedOf } from "./location.vibe"
 import { microphoneAccess } from "./voice.vibe"
 
 module held {
@@ -25,30 +26,37 @@ module held {
 
   type StreamLevel = Parameters<SystemClient["setVolume"]>[0]
 
-  interface VolumeHost {
+  interface SystemHost {
+    getBatteryStatus(): Promise<unknown>
     setStreamMuted(input: { stream: SystemVolumeStream; muted: boolean }): Promise<unknown>
     setStreamLevel(input: StreamLevel): Promise<unknown>
   }
 
-  /** Whether Alpha's Android host advertises an operation with a physical mute readback. @throws {never} */
-  export function streamMethodAvailable(method: keyof VolumeHost): boolean {
+  /** Whether Alpha's Android host advertises the named system operation. @throws {never} */
+  export function systemMethodAvailable(method: keyof SystemHost): boolean {
     const { PluginHeaders } = Capacitor as { PluginHeaders?: ReadonlyArray<{ name: string; methods?: ReadonlyArray<{ name: string }> }> }
     return PluginHeaders?.some((plugin) => plugin.name === "ElizaSystem" && plugin.methods?.some((entry) => entry.name === method)) === true
   }
 
-  function volumeHost(): VolumeHost {
-    const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaSystem as VolumeHost | undefined
-    return existing ?? capacitorPlugin<VolumeHost>("ElizaSystem")
+  function systemHost(): SystemHost {
+    const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaSystem as SystemHost | undefined
+    return existing ?? capacitorPlugin<SystemHost>("ElizaSystem")
+  }
+
+  /** Only the battery. The full settings report also contacts telephony, location and network services. */
+  export async function batteryOf(): Promise<unknown> {
+    await systemOf()
+    return systemHost().getBatteryStatus()
   }
 
   export async function muteOf(stream: SystemVolumeStream): Promise<unknown> {
     await systemOf()
-    return volumeHost().setStreamMuted({ stream, muted: true })
+    return systemHost().setStreamMuted({ stream, muted: true })
   }
 
   export async function levelOf(input: StreamLevel): Promise<unknown> {
     await systemOf()
-    return volumeHost().setStreamLevel(input)
+    return systemHost().setStreamLevel(input)
   }
 
   interface SettingsHost {
@@ -113,8 +121,8 @@ module held {
     return capacitorPlugin<SettingsHost>("AlphaDevice")
   }
 }
-import { type AppPermission, type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, streamMethodAvailable, systemOf, wifiOf } from held
-export { type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, noticeHostOf, noticesOf, passwordsOf, systemOf }
+import { type AppPermission, type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, systemMethodAvailable, systemOf, wifiOf } from held
+export { type PasswordProviderAction, type PasswordVaultClient, type SavedPaymentCardSummary, batteryOf, noticeHostOf, noticesOf, passwordsOf, systemOf }
 
 module web {
   /** The browser's own answer for `name`, or none where it has no such permission. */
@@ -242,13 +250,13 @@ effect function receivedVolume(stream: SystemVolumeStream, call: () => Promise<u
 
 /** Ask Android for a level and observe both the value and the stream's actual mute state where supported. */
 export effect function setSystemStreamVolume(input: Parameters<SystemClient["setVolume"]>[0]): (SystemStreamChange | undefined)!! {
-  if (streamMethodAvailable("setStreamLevel")) return try receivedVolume(input.stream, () => levelOf(input))
+  if (systemMethodAvailable("setStreamLevel")) return try receivedVolume(input.stream, () => levelOf(input))
   return (tryPromise(async () => (await systemOf()).setVolume(input)) catch () => undefined)
 }
 
 /** Ask Android to mute a stream, or to set true Silent for the ringer, and observe what it applied. */
 export effect function muteSystemStream(stream: SystemVolumeStream): (SystemStreamChange | undefined)!! {
-  if (streamMethodAvailable("setStreamMuted")) return try receivedVolume(stream, () => muteOf(stream))
+  if (systemMethodAvailable("setStreamMuted")) return try receivedVolume(stream, () => muteOf(stream))
   if (stream !== "music") return { stream, reading: { kind: "not-allowed" }, muted: "unknown" }
   return try setSystemStreamVolume({ stream, volume: 0, showUi: true })
 }
@@ -267,6 +275,7 @@ function filesGrantOf(access: FilesAccess | undefined): Grant | undefined {
 
 const HostFacts = Schema.Struct({
   androidRelease: Schema.optionalKey(Schema.NonEmptyString),
+  locationAccess: Schema.optionalKey(Schema.Literals(["precise", "approximate", "denied"])),
   systemUpdaterAvailable: Schema.optionalKey(Schema.Boolean),
   fieldUpdaterEligible: Schema.optionalKey(Schema.Boolean),
   bootCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
@@ -319,11 +328,10 @@ function bundled(packaged: string, versionCode?: unknown): ReadonlyArray<Reading
 
 /** What the phone reports through its SDK plugins and Alpha's own build facts. */
 effect function phoneReport(include?: { readonly autofill: boolean }): PhoneReport!! {
-  const [facts, status, build, located, stored, host, diag, photo, delivery, deviceSettings, collection, passwords] = try.all [
+  const [facts, status, build, stored, host, diag, photo, delivery, deviceSettings, collection, passwords] = try.all [
     settled(async () => (await systemOf()).getSystemFacts()),
     settled(async () => (await systemOf()).getStatus()),
     settled(async () => (await systemOf()).getBuildInfo()),
-    settled(() => locationOf().checkPermissions()),
     settled(() => filesOf().storageState()),
     hostFacts(),
     diagFacts(),
@@ -354,7 +362,7 @@ effect function phoneReport(include?: { readonly autofill: boolean }): PhoneRepo
     ...(storage === undefined ? [] : [storage]),
     ...(provider === undefined ? [] : [{ fact: "AutofillService" as const, value: provider }]),
   ]
-  const location = Option.isSome(located) ? grantOf(located.value.location, located.value.accuracy === "approximate") : undefined
+  const location = settings?.locationAccess
   const roles = Option.isSome(status) ? status.value.roles : []
   return {
     readings: [
@@ -369,7 +377,7 @@ effect function phoneReport(include?: { readonly autofill: boolean }): PhoneRepo
       ...boolGrant("CalendarAccess", settings?.permissions?.Calendar),
       ...boolGrant("NotificationsAccess", notices === undefined ? undefined : allowedAlerts),
       ...(Option.isSome(photo) ? [{ access: "PhotosAccess" as const, grant: photoGrant(photo.value.scope) }] : []),
-      ...(location === undefined ? [] : [{ access: "LocationAccess" as const, grant: location }]),
+      ...(location === undefined ? [] : [{ access: "LocationAccess" as const, grant: allowedOf(location) }]),
       ...(filesGrant === undefined ? [] : [{ access: "FilesAccess" as const, grant: filesGrant }]),
     ],
     home: Option.isSome(status) ? holderOf(roles, "home") : "NotAlpha",
@@ -470,10 +478,13 @@ effect function browserAccess(access: Access) {
 /** What a browser reports: no facts of a phone, the version this build was made as, and the browser's own answer for each access it knows. */
 effect function browserReport(): PhoneReport!! {
   const grants: AccessGrant[] = []
-  for (const access of ["CameraAccess", "MicrophoneAccess", "LocationAccess", "NotificationsAccess"] as const) {
+  const location = try Effect.forkChild(browserAccess("LocationAccess"), { startImmediately: true })
+  for (const access of ["CameraAccess", "MicrophoneAccess", "NotificationsAccess"] as const) {
     const seen = try browserAccess(access)
     if (Option.isSome(seen)) grants.push({ access, grant: seen.value.grant })
   }
+  const ready = location.pollUnsafe()
+  if (ready && Exit.isSuccess(ready) && Option.isSome(ready.value)) grants.push({ access: "LocationAccess", grant: ready.value.value.grant })
   return { ...empty, readings: bundled(""), grants }
 }
 

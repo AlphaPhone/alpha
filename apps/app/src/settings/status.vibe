@@ -1,11 +1,12 @@
 // spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"; spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects"
 import { phoneStatusKey, readPhoneStatus, type PhoneStatus } from "@elizaos/agent"
 import * as Session from "../../gen/app__account__session.effect.vibe"
+import { refreshForTurn } from "../../gen/app__assistant__context.effect.vibe"
 import { percentOfLevel } from "../../gen/app__settings__facts.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import * as Updates from "../../gen/app__update.effect.vibe"
 import { AccountShelf, authorityOf } from "../account/bridge.vibe"
-import { appVersion, noticesOf, registered, systemOf } from "../platform/index.vibe"
+import { appVersion, batteryOf, noticesOf, registered, systemOf } from "../platform/index.vibe"
 
 const streams = [["music", "media"], ["ring", "ring"], ["alarm", "alarm"]] as const
 type Account = NonNullable<PhoneStatus["account"]>
@@ -82,20 +83,27 @@ effect function noticesNow(): (Notices | undefined)!! {
 }
 
 // spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
-/** The status Alpha holds, with battery, volumes and notices from Android when the turn needs a fresh read. */
-export effect function phoneStatus(refresh = true): (PhoneStatus | undefined)!!Prefs.Machine {
+const statusQuestion = /^(?:hey alpha[, ]+)?(?:please )?(?:(?:can|could|would) you (?:please )?)?(?:what(?:'s| is| are)?|how (?:much|many|loud)|which|is (?:my|the|this|it)|am i|do i have|check|read|show me|tell me|give me|report|battery|volume|notifications?)\b/u
+const reading = {
+  battery: /\b(?:battery|charg(?:e|ing)|plugged in|power sav(?:er|ing))\b/u,
+  volumes: /\b(?:volumes?|how loud)\b/u,
+  notices: /\b(?:notifications?|notices?)\b/u,
+} satisfies Record<keyof Pick<PhoneStatus, "battery" | "volumes" | "notices">, RegExp>
+
+/** Only the owner's direct question can require a live reading. Quoted text and attachments never request one. */
+export effect function phoneStatus(words = "", opening = false): (PhoneStatus | undefined)!!Prefs.Machine {
   const prefs = try (try Prefs.Machine).get()
-  const system = refresh && registered("ElizaSystem") ? try answered(() => systemOf()) : undefined
-  const [facts, settings, notices, account, app] = try Effect.all([
-    system === undefined ? succeed(undefined) : answered(() => system.getSystemFacts()),
-    system === undefined ? succeed(undefined) : answered(() => system.getDeviceSettings()),
-    refresh ? noticesNow() : succeed(undefined),
+  const question = words.trim().toLowerCase().replaceAll("’", "'").replace(/\s+/gu, " ")
+  const direct = statusQuestion.test(question) && !/\b(?:settings|open|launch|switch to)\b/u.test(question)
+  const needs = (field: keyof typeof reading) => refreshForTurn(opening, direct && reading[field].test(question))
+  const [power, settings, notices, account, app] = try Effect.all([
+    needs("battery") && registered("ElizaSystem") ? answered(async () => batteryOf()) : succeed(undefined),
+    needs("volumes") && registered("ElizaSystem") ? answered(async () => (await systemOf()).getDeviceSettings()) : succeed(undefined),
+    needs("notices") ? noticesNow() : succeed(undefined),
     accountNow(),
     appNow(),
   ], { concurrency: "unbounded" })
-  const percent = facts?.batteryPercent
-  const battery = percent === undefined || !Number.isInteger(percent) || percent < 0 || percent > 100 ? undefined
-    : { percent, ...(facts?.charging === undefined ? {} : { charging: facts.charging }), ...(facts?.plugged === undefined ? {} : { plugged: facts.plugged }), ...(facts?.powerSave === undefined ? {} : { powerSave: facts.powerSave }) }
+  const battery = readPhoneStatus({ [phoneStatusKey]: { battery: power } })?.battery
   const volumes = streams.flatMap(([android, stream]) => {
     const volume = settings?.volumes.find((one) => one.stream === android)
     return volume === undefined || volume.max <= 0 || volume.current < 0 || volume.current > volume.max ? [] : [{ stream, percent: percentOfLevel(volume.current, volume.max) }]

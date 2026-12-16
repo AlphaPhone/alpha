@@ -881,18 +881,19 @@ public final class AlphaHeadlessViewOpenHandler {
     public static boolean enrichTurnPayload(Context context, JSONObject payload, String clientId) {
         if (context == null || payload == null || !BuildConfig.ALPHA_CORE_HEADLESS) return false;
         Context appContext = context.getApplicationContext();
+        JSONObject existingMetadata = payload.optJSONObject("metadata");
+        boolean sensitive = isTurnSensitive(appContext, existingMetadata);
+        var location = AlphaHeadlessLocationProvider.request(appContext, sensitive);
         AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
         List<String> uiViews = computeAvailableUiViews(appContext, policy);
         String timeZoneId = currentTimeZoneId();
         String localDay = currentLocalDay(timeZoneId);
-        JSONObject existingMetadata = payload.optJSONObject("metadata");
-        boolean sensitive = isTurnSensitive(appContext, existingMetadata);
-        AlphaHeadlessLocationProvider.LocationFix locationFix =
-            sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
+
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
-        JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
         String turnText = payload.opt("text") instanceof String t ? t : null;
+        JSONObject phoneStatus = sensitive || (existingMetadata != null && existingMetadata.has("phoneStatus"))
+            ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext, turnText);
         JSONArray notesFolders = !sensitive
             && (existingMetadata == null || !existingMetadata.has("notesFolders"))
             && wantsNotesFolders(foregroundView, turnText)
@@ -904,7 +905,7 @@ public final class AlphaHeadlessViewOpenHandler {
             uiViews,
             timeZoneId,
             localDay,
-            locationFix,
+            location.getNow(null),
             sensitive,
             foregroundView,
             askBeforeActing,
@@ -1250,18 +1251,19 @@ public final class AlphaHeadlessViewOpenHandler {
             return new EnrichedTurnBody(body, null);
         }
         Context appContext = context.getApplicationContext();
+        JSONObject existingMetadata = extractTurnMetadata(body);
+        boolean sensitive = isTurnSensitive(appContext, existingMetadata);
+        var location = AlphaHeadlessLocationProvider.request(appContext, sensitive);
         AlphaSuitePolicy effectivePolicy = policy != null ? policy : AlphaSuitePolicyLoader.load(appContext);
         List<String> uiViews = computeAvailableUiViews(appContext, effectivePolicy);
         String timeZoneId = currentTimeZoneId();
         String localDay = currentLocalDay(timeZoneId);
-        JSONObject existingMetadata = extractTurnMetadata(body);
-        boolean sensitive = isTurnSensitive(appContext, existingMetadata);
-        AlphaHeadlessLocationProvider.LocationFix locationFix =
-            sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
+
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
-        JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
         String turnText = extractTurnText(body);
+        JSONObject phoneStatus = sensitive || (existingMetadata != null && existingMetadata.has("phoneStatus"))
+            ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext, turnText);
         JSONArray notesFolders = !sensitive
             && (existingMetadata == null || !existingMetadata.has("notesFolders"))
             && wantsNotesFolders(foregroundView, turnText)
@@ -1275,7 +1277,7 @@ public final class AlphaHeadlessViewOpenHandler {
             uiViews,
             timeZoneId,
             localDay,
-            locationFix,
+            location.getNow(null),
             sensitive,
             foregroundView,
             askBeforeActing,
