@@ -732,7 +732,6 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout sheetCard;
     private LinearLayout sheetFooterContainer;
     private boolean compactKeyboard;
-    private AlphaInferenceNotice inferenceNotice;
     private int sheetLayoutParamsUpdateCount;
     private boolean sheetRising;
     private FrameLayout sheetHeaderRow;
@@ -5030,8 +5029,6 @@ public final class AlphaFloatingOverlayController implements
         pillCancelIcon = null;
         sheetScrim = null;
         sheetCard = null;
-        if (inferenceNotice != null) inferenceNotice.close();
-        inferenceNotice = null;
         dismissEditActions();
         sheetFooterContainer = null;
         compactKeyboard = false;
@@ -5902,28 +5899,6 @@ public final class AlphaFloatingOverlayController implements
         headerLeft.addView(mark, new LinearLayout.LayoutParams(dp(34), dp(34)));
         sheetHeaderMarkBadge = mark;
 
-        LinearLayout status = new LinearLayout(hostContext);
-        status.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusLp.setMarginStart(dp(8));
-        headerLeft.addView(status, statusLp);
-
-        TextView disclosure = new TextView(hostContext);
-        disclosure.setId(R.id.alpha_overlay_inference_notice);
-        disclosure.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        disclosure.setTextColor(activePalette.secondary());
-        disclosure.setMaxLines(2);
-        disclosure.setEllipsize(TextUtils.TruncateAt.END);
-        disclosure.setMaxWidth(dp(96));
-        disclosure.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.addView(disclosure, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        inferenceNotice = new AlphaInferenceNotice(disclosure, mainHandler,
-            () -> CompletableFuture.supplyAsync(() -> AlphaAgentService.inferenceDisclosure(appContext)),
-            AlphaAgentService::observe);
-        if (mode == Mode.SHEET) inferenceNotice.open();
-
         TextView privacyBadge = new TextView(hostContext);
         privacyBadge.setId(R.id.alpha_overlay_privacy_badge);
         privacyBadge.setText("Private");
@@ -5938,12 +5913,11 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        status.addView(privacyBadge, privacyLp);
+        privacyLp.setMarginStart(dp(8));
+        headerLeft.addView(privacyBadge, privacyLp);
         header.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int limit = Math.max(0, (right - left) / 2 - dp(34 + 8 + 32 + 4));
             if (privacyBadge.getMaxWidth() != limit) privacyBadge.setMaxWidth(limit);
-            int width = Math.min(dp(112), limit);
-            if (disclosure.getMaxWidth() != width) disclosure.setMaxWidth(width);
         });
         sheetPrivacyBadge = privacyBadge;
 
@@ -10574,10 +10548,6 @@ public final class AlphaFloatingOverlayController implements
         if (next == Mode.SHEET && replyChoices != null) {
             bindReplyChoices(replyChoices.entry(), replyChoices.scope(), replyChoices.rows());
         }
-        if (inferenceNotice != null) {
-            if (next == Mode.SHEET) inferenceNotice.open();
-            else inferenceNotice.close();
-        }
         if (pillRingFrame != null) {
             pillRingFrame.animate().cancel();
             pillRingFrame.animate().setListener(null);
@@ -11476,7 +11446,6 @@ public final class AlphaFloatingOverlayController implements
         if (sheetFooterContainer != null) {
             sheetFooterContainer.setBackgroundColor(palette.sheetSurface());
         }
-        if (inferenceNotice != null) inferenceNotice.setColor(palette.secondary());
         if (sheetCard != null) {
             AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
             syncSheetFullContainerLayout(bounds);

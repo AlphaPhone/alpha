@@ -339,48 +339,47 @@ Each typed or spoken turn sent to a peer that takes optional turn-context
 fields reports `observation.chatHeight` (`hidden`, `bar`, `typing`, `sheet`
 or `full`) from the live shell detent and dock state at send time: `Full`
 reports `full`, `Sheet` reports `sheet`, `Typing` reports `typing`, and
-`Bar` reports `hidden` when Ask Alpha rests as a pill: the compact pill
-inside a non-Browser app, or the white pill, stowed by a swipe down or
-resting over the bar of `Phone`, `Messages` or `Contacts`; and `bar`
-otherwise. Following this document's rule that a sensitive screen
-sends no optional field, `chatHeight` is omitted when the screen is
-sensitive or when the peer does not take optional turn-context fields.
+`Bar` reports `hidden` when Ask Alpha rests as a compact or stowed pill
+or when the app's own bar replaces the dock in Phone, Messages or Contacts.
+A whole resting Ask Alpha bar reports `bar`. The phone omits `chatHeight`
+on sensitive screens and when the peer does not take optional turn-context
+fields.
 
 ```quint
 type ChatHeight = ChatHidden | ChatBar | ChatTyping | ChatSheet | ChatFull
 type TurnChatHeight = NoChatHeight | ReportedChatHeight({ height: ChatHeight })
 
-pure def chatHeightOf(detent: S::Detent, pill: bool): ChatHeight =
+pure def chatHeightOf(detent: S::Detent, hidden: bool): ChatHeight =
   if (detent == S::Full) ChatFull
   else if (detent == S::Sheet) ChatSheet
   else if (detent == S::Typing) ChatTyping
-  else if (pill) ChatHidden
+  else if (hidden) ChatHidden
   else ChatBar
 
 pure def sendsChatHeight(notSensitive: bool, peerTakes: bool): bool =
   notSensitive and peerTakes
 
-pure def chatHeightForTurn(source: Source, detent: S::Detent, pill: bool, notSensitive: bool, peerTakes: bool): TurnChatHeight =
-  if (sendsChatHeight(notSensitive, peerTakes)) ReportedChatHeight({ height: chatHeightOf(detent, pill) }) else NoChatHeight
+pure def chatHeightForTurn(source: Source, detent: S::Detent, hidden: bool, notSensitive: bool, peerTakes: bool): TurnChatHeight =
+  if (sendsChatHeight(notSensitive, peerTakes)) ReportedChatHeight({ height: chatHeightOf(detent, hidden) }) else NoChatHeight
 
-pure def lawOpenSheetOrFullAlwaysReportsOpenHeight(detent: S::Detent, pill: bool): bool =
-  (detent == S::Sheet implies chatHeightOf(detent, pill) == ChatSheet)
-    and (detent == S::Full implies chatHeightOf(detent, pill) == ChatFull)
+pure def lawOpenSheetOrFullAlwaysReportsOpenHeight(detent: S::Detent, hidden: bool): bool =
+  (detent == S::Sheet implies chatHeightOf(detent, hidden) == ChatSheet)
+    and (detent == S::Full implies chatHeightOf(detent, hidden) == ChatFull)
 
-pure def lawHiddenHeightOccursOnlyAtBarAsAPill(detent: S::Detent, pill: bool): bool =
-  (chatHeightOf(detent, pill) == ChatHidden) == (detent == S::Bar and pill)
+pure def lawHiddenHeightRequiresAHiddenRestingChat(detent: S::Detent, hidden: bool): bool =
+  (chatHeightOf(detent, hidden) == ChatHidden) == (detent == S::Bar and hidden)
 
-pure def lawSensitiveScreenSendsNoChatHeight(source: Source, detent: S::Detent, pill: bool, peerTakes: bool): bool =
+pure def lawSensitiveScreenSendsNoChatHeight(source: Source, detent: S::Detent, hidden: bool, peerTakes: bool): bool =
   not(sendsChatHeight(false, peerTakes))
-    and chatHeightForTurn(source, detent, pill, false, peerTakes) == NoChatHeight
+    and chatHeightForTurn(source, detent, hidden, false, peerTakes) == NoChatHeight
 
-pure def lawUnsupportedPeerSendsNoChatHeight(source: Source, detent: S::Detent, pill: bool, notSensitive: bool): bool =
+pure def lawUnsupportedPeerSendsNoChatHeight(source: Source, detent: S::Detent, hidden: bool, notSensitive: bool): bool =
   not(sendsChatHeight(notSensitive, false))
-    and chatHeightForTurn(source, detent, pill, notSensitive, false) == NoChatHeight
+    and chatHeightForTurn(source, detent, hidden, notSensitive, false) == NoChatHeight
 
-pure def lawSpokenAndTypedTurnsReportSameChatHeight(detent: S::Detent, pill: bool, notSensitive: bool, peerTakes: bool): bool =
-  chatHeightForTurn(Spoken, detent, pill, notSensitive, peerTakes)
-    == chatHeightForTurn(Typed, detent, pill, notSensitive, peerTakes)
+pure def lawSpokenAndTypedTurnsReportSameChatHeight(detent: S::Detent, hidden: bool, notSensitive: bool, peerTakes: bool): bool =
+  chatHeightForTurn(Spoken, detent, hidden, notSensitive, peerTakes)
+    == chatHeightForTurn(Typed, detent, hidden, notSensitive, peerTakes)
 ```
 
 ### A turn an agent refuses whole for a direct-request mode it does not know is sent once more without it
@@ -2353,24 +2352,28 @@ pure def lawAZoneIsAlwaysTold(ui: str, reported: str): bool = zoneOf(ui, reporte
 
 ## Story: Know when my words leave the phone
 
-> As the owner, I want to see when my assistant's answers come from a
-> hosted model, so that I know my prompts, the context I share and my
-> location go to that provider.
+> As the owner, I want to check where my prompts go in Account and
+> review a change of provider without a permanent label in chat.
 
-### A hosted provider is named wherever the owner can send, and on-device inference is never claimed for it
+### Account identifies the selected provider and chat keeps the composer free of provider captions
 
-The empty chat and composer show only the current destination's public
-label. They show “Alpha Cloud” for Cloud, the provider name for a known
-direct provider, and “Custom provider” for an unrecognized endpoint.
-A paired Mac is labeled “Paired Mac”. The label includes no key, model
-or endpoint details. On-device inference shows no label.
+The Language model row in Account opens the provider settings. Those
+settings, Runtime status and the confirmation for a change of provider
+explain where the owner's words go. The resting controls, empty conversation, draft,
+open sheet and voice controls have no provider caption. A consent request
+or a problem with a reply can still name the service involved.
 
 ```quint
 type Inference = OnDevice | Cloud | OwnKey
+type InferenceSurface = ProviderSettings | ChatSurface
 
-pure def disclosed(i: Inference): bool = i != OnDevice
+pure def disclosed(i: Inference, surface: InferenceSurface): bool =
+  surface == ProviderSettings and i != OnDevice
 
-pure def lawAHostedModelIsDisclosed(i: Inference): bool = (i == Cloud or i == OwnKey) implies disclosed(i)
+pure def lawAHostedModelIsDisclosedInSettings(i: Inference): bool =
+  (i == Cloud or i == OwnKey) implies disclosed(i, ProviderSettings)
 
-pure def lawOnDeviceIsNotDisclosed(i: Inference): bool = i == OnDevice implies not(disclosed(i))
+pure def lawChatHasNoProviderCaption(i: Inference): bool = not(disclosed(i, ChatSurface))
+
+pure def lawOnDeviceIsNotDisclosed(surface: InferenceSurface): bool = not(disclosed(OnDevice, surface))
 ```

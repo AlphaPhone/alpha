@@ -678,7 +678,7 @@ function renderAccountOverview(S) {
         leading: ui.icon("cpu"),
         trailing: ui.icon("chevronRight", "ico-sm"),
         act: "acct-tab",
-        attrs: { "data-tab": "ai" },
+        attrs: { "data-tab": "ai", "data-story": 'spec/app/assistant/context.md, "Story: Know when my words leave the phone"', "data-quint": "disclosed" },
       })],
     })}
 

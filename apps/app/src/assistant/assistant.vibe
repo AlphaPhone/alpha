@@ -529,7 +529,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   const overlayContext = currentSurface().mode === "overlay" ? (try OverlayScreen).snapshot() : undefined
   const chatHeight = wireChatHeight[Locator.chatHeightOf(
     shellState.assistant,
-    Dock.pill(shellState, dockState.stow),
+    Dock.chatHidden(shellState, dockState.stow),
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive

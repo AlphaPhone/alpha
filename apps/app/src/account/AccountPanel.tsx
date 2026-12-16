@@ -28,6 +28,7 @@ const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
 
 const sections: ReadonlyArray<AccountSection> = ["overview", "billing", "provider", "google"];
 
+// spec/app/assistant/context.md, "Story: Know when my words leave the phone"
 /** Where the agent's language model runs, as Account names it beside the sign-in. */
 const modelRunsOn: Record<AiMode, string> = { local: "This phone", cloud: "Alpha Cloud", "own-key": "Your key" };
 
@@ -212,6 +213,7 @@ export function AccountPanel({
             <Card className="overflow-hidden p-0">
               <ListRow
                 title="Language model"
+                data-story='spec/app/assistant/context.md, "Story: Know when my words leave the phone"' data-quint="disclosed"
                 detail={shelf.aiMode === "local" ? (onIOS ? (iosAiSummary?.shortLabel ?? iosOnDeviceEngine()) : (formatLocalModelName(shelf.localModel) || undefined)) : undefined}
                 leading={<Cpu />}
                 trailing={shelf.aiMode === "cloud" && known && !signedIn ? "Sign in needed" : modelRunsOn[shelf.aiMode]}

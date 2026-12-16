@@ -217,7 +217,7 @@ export const messages: AreaFlows = {
     {
       id: "list-failed",
       title: "Conversations that could not be read, then read again",
-      stories: [see],
+      stories: [see, 'spec/app/assistant/dock.md, "Story: Keep the app\'s screen while Ask Alpha rests"'],
       phone: (world) => {
         const newest = world.telephony.texts.filter((one) => one.thread === 1).sort((x, y) => y.date - x.date)[0];
         newest.body = `${newest.body} `.repeat(8);
@@ -225,6 +225,10 @@ export const messages: AreaFlows = {
       async run({ page, shot, onPhone }) {
         await launch(page, "Messages");
         await page.getByRole("note").filter({ hasText: "Couldn’t load conversations" }).waitFor();
+        if (!standalone(page, "Messages")) {
+          await page.getByRole("textbox", { name: "Search or ask", exact: true }).waitFor();
+          if (await page.getByRole("region", { name: "Ask Alpha", exact: true }).isVisible()) throw new Error("A second Ask Alpha dock is showing above the Messages bar");
+        }
         await shot("conversations could not be read, Retry offered");
         await onPhone((world) => {
           for (const one of world.telephony.texts) one.body = one.body.slice(0, 60).trim();

@@ -236,18 +236,14 @@ async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
   await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
 }
 
-it('Names the hosted destination in an empty chat and beside the next draft only for the current binding (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
+it('Keeps the draft and leaves the provider out of chat as the binding changes (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
   const { alpha } = opened;
-  const cloud = "Alpha Cloud";
-  const label = () => {
-    const id = document.querySelector("textarea[aria-label='Message Alpha']")?.getAttribute("aria-describedby");
-    return id ? document.getElementById(id)?.querySelector("[data-alpha-inference]")?.textContent : undefined;
-  };
+  const checkChat = () => expect(document.querySelector("section[aria-label='Ask Alpha']")?.textContent).not.toContain("Alpha Cloud");
   const expectCloud = async (active: boolean) => {
     await until(alpha, alpha.runtime, Binding, (state) => state.status === "Bound" && state.cloud === active);
-    await drawn(() => vi.waitFor(() => expect(label()).toBe(active ? cloud : undefined)));
+    checkChat();
   };
   const mode = (value: "local" | "cloud") => drawn(async () => {
     expect(await alpha.runtime.runPromise(AccountShelf.use((shelf) => shelf.setAiMode(value)))).toBe(true);
@@ -255,7 +251,7 @@ it('Names the hosted destination in an empty chat and beside the next draft only
   await expectCloud(true);
   await sendTurn(opened, "A private test question");
   write("An unsent follow-up");
-  expect(label()).toBe(cloud);
+  checkChat();
   await mode("local");
   await expectCloud(false);
   await mode("cloud");
@@ -264,7 +260,8 @@ it('Names the hosted destination in an empty chat and beside the next draft only
   world.signedIn = false;
   await seen(false);
   await seen(true);
-  await drawn(() => vi.waitFor(() => expect(label()).toBeUndefined()));
+  await until(alpha, alpha.runtime, Binding, (state) => state.signIn === 0 && !state.cloud);
+  expect(world.ask.said).toEqual(["A private test question"]);
 });
 
 /** Start a new chat, which becomes chat 2, then go back to chat 1, sending `inNew` in the new one and `backInFirst` in the first. */

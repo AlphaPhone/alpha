@@ -28,7 +28,7 @@ export async function mountDock({ view = "Browser", withToast = false, flush, sp
   const comms = commsViews.some((one) => one === view);
   const mounts = [
     ...only("home", "assistant", "notice", "view:Browser", "view:Calendar", "view:Notes", "view:Settings"),
-    ...(comms ? only("phone/stage", "view:Phone", "view:Messages", "view:Contacts") : []),
+    ...(comms || over.image ? only("phone/stage", "view:Phone", "view:Messages", "view:Contacts") : []),
   ];
   const world = { ...over, ...(speech?.onTalk ? { phone: true } : {}) };
   const alpha = boot(fakeWorld(world), mounts);

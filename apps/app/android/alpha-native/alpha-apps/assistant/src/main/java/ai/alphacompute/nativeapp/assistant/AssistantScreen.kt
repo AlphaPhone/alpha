@@ -228,7 +228,6 @@ internal fun AssistantScreen(
     val listState = rememberLazyListState()
     val activeTurns = uiState.visibleTurns
     val page = uiState.noticePage
-    val effectiveModelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
     var search by remember(uiState.editorVisit, uiState.activeThreadId, page) { mutableStateOf<AssistantSearch?>(null) }
     val drawnSearch = search
     val searchOpen = drawnSearch != null
@@ -482,7 +481,7 @@ internal fun AssistantScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = effectiveModelLabel,
+                        text = runtime.label,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -514,22 +513,17 @@ internal fun AssistantScreen(
                         }
                     },
                     title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val runtime = AssistantNavigationControl.OPEN_RUNTIME
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .semantics { contentDescription = runtime.label }
-                                    .clickable(role = Role.Button) { scope.launch { navigate(runtime) } }
-                                    .assistantControl(navigation, runtime),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                AlphaStarburstMark(size = 34.dp)
-                            }
-                            if (uiState.voiceInput?.mode != VoiceCaptureMode.MANUAL_INPUT_ONLY) {
-                                InferenceDisclosure(inferenceProvider)
-                            }
+                        val runtime = AssistantNavigationControl.OPEN_RUNTIME
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .semantics { contentDescription = runtime.label }
+                                .clickable(role = Role.Button) { scope.launch { navigate(runtime) } }
+                                .assistantControl(navigation, runtime),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            AlphaStarburstMark(size = 34.dp)
                         }
                     },
                     actions = {
@@ -755,7 +749,6 @@ internal fun AssistantScreen(
     if (voice != null && voiceSheetState != null && voice.mode == VoiceCaptureMode.MANUAL_INPUT_ONLY) {
         key(uiState.voiceVisit) {
             VoiceCaptureBottomSheet(
-                inferenceProvider = inferenceProvider,
                 transcript = voice.transcript,
                 voiceMode = voice.mode,
                 sheetState = voiceSheetState,
@@ -792,7 +785,7 @@ internal fun AssistantScreen(
     if (runtimeSheetState != null) {
         RuntimeInfoBottomSheet(
             connectionState = connectionState,
-            modelLabel = effectiveModelLabel,
+            modelLabel = inferenceProvider?.label ?: connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL },
             sheetState = runtimeSheetState,
             navigation = navigation,
             onDismiss = { scope.launch { navigate(AssistantNavigationControl.CLOSE_RUNTIME) } },
@@ -1286,21 +1279,6 @@ private fun receiptIcon(category: ToolReceiptCategory): ImageVector = when (cate
     ToolReceiptCategory.PHONE_USE -> Icons.Outlined.PhoneAndroid
     ToolReceiptCategory.CONTACTS -> Icons.Rounded.Call
     ToolReceiptCategory.NOTES -> Icons.Outlined.Description
-}
-
-// spec/app/assistant/context.md, "Story: Know when my words leave the phone"
-@Composable
-private fun InferenceDisclosure(provider: HostedInference?) {
-    if (provider != null) {
-        Text(
-            text = provider.label,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
 }
 
 @Composable
@@ -1864,7 +1842,6 @@ private fun OgVoiceWaveform(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceCaptureBottomSheet(
-    inferenceProvider: HostedInference?,
     transcript: String,
     voiceMode: VoiceCaptureMode,
     sheetState: SheetState,
@@ -1897,7 +1874,6 @@ private fun VoiceCaptureBottomSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            InferenceDisclosure(inferenceProvider)
             Box(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart,

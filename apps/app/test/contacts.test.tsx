@@ -645,5 +645,13 @@ describe("Talk on an Alpha image", () => {
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "openView", view: "Phone" }))));
     await until(alpha, alpha.runtime, Phone, (s) => s.front);
     await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && s.engineHeld && s.followed === placeOf("Messages"));
+    await press("Mute microphone");
+    await until(alpha, area, Voice.Machine, (s) => s.muted);
+    await press("Stop voice conversation");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+    await vi.waitFor(() => {
+      expect(button("Open Alpha")?.disabled).toBe(false);
+      expect(button("Stop voice conversation")).toBeUndefined();
+    });
   });
 });

@@ -887,7 +887,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
           className={cn(
             "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-covers-assistant]:invisible",
-            comms && "absolute inset-x-0 bottom-0 flex flex-col",
+            comms && "absolute inset-x-0 bottom-0 flex flex-col [&>[data-alpha-ghost]]:hidden",
             comms && state.assistant === "Bar" && "pointer-events-none",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
             !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",

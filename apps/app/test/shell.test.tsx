@@ -276,22 +276,29 @@ describe("the shell", () => {
     expect([home()?.classList.contains("contents"), document.querySelectorAll("h1").length]).toEqual([true, 1]);
   });
 
-  // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"
-  it("Let Phone's own bar stand in for Ask Alpha at rest, with Ask Alpha stowed over it as the white pill a tap shows as the compact pill", async () => {
+  // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"; spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"; spec/app/phone/comms.md, "Story: Address the person or Alpha from one bar"
+  it("Hands Ask Alpha to the app's own bar and restores that one bar after chat closes", async () => {
     const { alpha } = await open({ ...scene(), phone: true, image: true });
-    await until(alpha, alpha.runtime, Shell, (s) => s.image);
-    const shown = () => [document.querySelector("[data-alpha-input-bar]") !== null, document.querySelector("[data-alpha-comms-dock]") !== null,
-      document.querySelector("[data-alpha-assistant-host] [aria-label='Show Ask Alpha']") !== null, document.querySelector("[data-alpha-assistant-host] [data-alpha-compact-dock]") !== null];
-
-    expect(shown()).toEqual([true, false, false, false]);
-    await alpha.runtime.runPromise(Shell.use((s) => s.send({ type: "openView", view: "Phone" })));
-    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Phone");
-    await vi.waitFor(() => expect(shown()).toEqual([false, true, true, false]));
-
-    await later(alpha, 450);
-    await press("Show Ask Alpha");
-    await vi.waitFor(() => expect(shown()).toEqual([false, true, false, true]));
-    expect((await alpha.runtime.runPromise(Shell.use((s) => s.get()))).assistant).toBe("Bar");
+    await until(alpha, alpha.runtime, Shell, (s) => s.image && s.contacts);
+    const onlyAppBar = () => {
+      expect(button("Open Alpha")?.disabled).toBe(false);
+      expect(document.querySelector("section[aria-label='Ask Alpha']")).toBeNull();
+    };
+    await vi.waitFor(() => expect(button("Open conversation")).toBeDefined());
+    for (const view of ["Phone", "Messages", "Contacts"] as const) {
+      await drawn(() => alpha.runtime.runPromise(Shell.use((s) => s.send({ type: "openView", view }))));
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === view);
+      await vi.waitFor(onlyAppBar);
+      await press("Open Alpha");
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+      await vi.waitFor(() => {
+        expect(button("Open Alpha")).toBeUndefined();
+        expect(button("Minimize chat")).toBeDefined();
+      });
+      await press("Minimize chat");
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+      await vi.waitFor(onlyAppBar);
+    }
   });
 
   // spec/app/shell/keyboard.md, "Story: Type without the page turning sideways"; spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"

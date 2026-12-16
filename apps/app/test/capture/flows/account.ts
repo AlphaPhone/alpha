@@ -556,7 +556,7 @@ async function unsentCode(page: Page) {
 const unreachable: readonly Unshown[] = [
   {
     story: 'spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"',
-    why: "Account runs bindingMachine (src/account/account.vibe). An unanswered check produces BindUnknown (src/account/resident.vibe, bindCloudAi), but src/assistant/InferenceNotice.tsx selects only Bound and src/account/AccountPanel.tsx displays no unconfirmed binding.",
+    why: "An unanswered binding check produces BindUnknown in src/account/resident.vibe. The account panel in src/account/AccountPanel.tsx shows the selected language model without a separate binding status.",
   },
 ];
 
