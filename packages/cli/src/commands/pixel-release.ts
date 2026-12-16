@@ -7,6 +7,7 @@ import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readli
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { Effect } from "effect";
 import type * as ElizaOs from "@elizaos/os";
 import { defineCommand } from "../runner.ts";
 import { stageVerifiedPolicyRecord } from "./pixel-bundle.ts";
@@ -840,7 +841,7 @@ async function abfsSourceKey(guest: Guest): Promise<string> {
   const patchIndexFile = path.join(guest.app, "aosp/branding/pixel-image-patches.json");
   const patchIndexBytes = await readFile(patchIndexFile);
   hash.update(patchIndexBytes);
-  const selected = JSON.parse(patchIndexBytes.toString("utf8"));
+  const selected: unknown = JSON.parse(patchIndexBytes.toString("utf8"));
   if (!Array.isArray(selected)) throw new Error("Invalid pixel-image-patches.json");
   for (const rel of selected) {
     const patchRel = stringFrom(rel, /^[a-zA-Z0-9._/-]+$/, "Pixel image patch path");
@@ -932,6 +933,14 @@ async function restoreAbfsTreeManifest(mountRoot: string, manifest: AbfsTreeMani
   }
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return Effect.runPromise(Effect.sleep(`${ms} millis`));
+}
+
+function logAbfs(message: string) {
+  process.stderr.write(`[abfs] ${message}\n`);
+}
+
 async function waitForCacheman(child: ChildProcess, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -940,7 +949,7 @@ async function waitForCacheman(child: ChildProcess, timeoutMs = 60_000) {
       captureAbfs(["cacheman", "ping"]);
       return;
     } catch {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await sleepMs(500);
     }
   }
   throw new Error("Timed out waiting for local-only ABFS cacheman to become ready");
@@ -952,10 +961,10 @@ async function stopCacheman(child: ChildProcess | undefined) {
     child.once("exit", () => resolve());
   });
   child.kill("SIGINT");
-  await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 30_000))]);
+  await Promise.race([exited, sleepMs(30_000)]);
   if (child.exitCode === null) {
     child.kill("SIGKILL");
-    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 5_000))]);
+    await Promise.race([exited, sleepMs(5_000)]);
   }
 }
 
@@ -964,12 +973,11 @@ function unmountCasfsQuietly(mountRoot: string) {
     runAbfs(["unmount", "-k", mountRoot]);
     return;
   } catch {
-    // Fall back to direct kernel unmount if the daemon already exited.
-  }
-  try {
-    runCommand("umount", ["-l", mountRoot], "/");
-  } catch {
-    // Ignore if already unmounted.
+    try {
+      runCommand("umount", ["-l", mountRoot], "/");
+    } catch {
+      return;
+    }
   }
 }
 
@@ -1003,13 +1011,13 @@ async function withAbfsWorkspace<T>(
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       if (existsSync(path.join(abfsMountRoot, ".ctrl/tap")) && existsSync(path.join(abfsMountRoot, ".abfs.socket"))) return;
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await sleepMs(250);
     }
     throw new Error("CASFS mount did not expose .ctrl/tap and .abfs.socket");
   };
 
   try {
-    console.error("[abfs] Enabling local-only CASFS + ninjago build acceleration on persistent cache disk");
+    logAbfs("Enabling local-only CASFS + ninjago build acceleration on persistent cache disk");
     runCommand("modprobe", ["casfs"], "/");
     let fsType = "";
     try {
@@ -1018,7 +1026,7 @@ async function withAbfsWorkspace<T>(
       fsType = "";
     }
     if (!fsType) {
-      console.error(`[abfs] Initializing ext4 filesystem on ${abfsCacheDevice}`);
+      logAbfs(`Initializing ext4 filesystem on ${abfsCacheDevice}`);
       runCommand("mkfs.ext4", ["-q", "-m", "1", "-L", "alpha-abfs-cache", abfsCacheDevice], "/");
     }
     await mkdir(abfsCacheRoot, { recursive: true, mode: 0o755 });
@@ -1042,18 +1050,18 @@ async function withAbfsWorkspace<T>(
     let restored = false;
     if (existsSync(manifestPath)) {
       try {
-        console.error(`[abfs] Restoring warm CASFS source tree (${sourceKey.slice(0, 12)})`);
+        logAbfs(`Restoring warm CASFS source tree (${sourceKey.slice(0, 12)})`);
         const manifest = parseAbfsTreeManifest(await readJson(manifestPath, "cached ABFS tree manifest"), sourceKey);
         await restoreAbfsTreeManifest(abfsMountRoot, manifest);
         restored = true;
       } catch (err) {
-        console.error(`[abfs] Warm CASFS tree restore failed, re-importing clean source: ${err instanceof Error ? err.message : String(err)}`);
+        logAbfs(`Warm CASFS tree restore failed, re-importing clean source: ${err instanceof Error ? err.message : String(err)}`);
         await rm(manifestPath, { force: true });
         await mountCasfsFresh();
       }
     }
     if (!restored) {
-      console.error(`[abfs] Cold CASFS import of pristine ${aospRoot} (${sourceKey.slice(0, 12)})`);
+      logAbfs(`Cold CASFS import of pristine ${aospRoot} (${sourceKey.slice(0, 12)})`);
       runAbfs(["importer", aospRoot, abfsMountRoot], "/");
       const manifest = await captureAbfsTreeManifest(abfsMountRoot, sourceKey);
       const tmpManifest = `${manifestPath}.${process.pid}.tmp`;
@@ -1083,7 +1091,7 @@ async function withAbfsWorkspace<T>(
         try {
           runCommand("umount", [abfsCacheRoot], "/");
         } catch (err) {
-          console.error(`[abfs] Failed to cleanly unmount ${abfsCacheRoot}: ${err instanceof Error ? err.message : String(err)}`);
+          logAbfs(`Failed to cleanly unmount ${abfsCacheRoot}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }
