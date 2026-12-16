@@ -953,7 +953,9 @@ export type AbfsOutManifest = {
 const abfsBinary = path.join(abfsBinDir, "abfs");
 const abfsHashPattern = /^[0-9a-f]{40}$/;
 export const ABFS_OUT_MIN_FREE_BYTES = 150 * 1024 * 1024 * 1024;
-const abfsSkippedTopLevel = new Set([".ctrl", ".abfs.socket", ".abfs.mount-details", ".ninjago.conf", "out"]);
+/** Socket filename created by `abfs casfs-mount` (`shared/entities/fs.go:ABFSSocketFileName`). */
+export const ABFS_SOCKET_FILENAME = ".abfs.sock";
+export const ABFS_SKIPPED_TOP_LEVEL: ReadonlySet<string> = new Set([".ctrl", ABFS_SOCKET_FILENAME, ".abfs.mount-details", ".ninjago.conf", "out"]);
 const abfsSkippedVendor = new Set(["alphaphone", "abfs"]);
 const abfsOutSaveScrubPaths = [
   ".lock",
@@ -1261,7 +1263,7 @@ async function captureAbfsTreeManifest(mountRoot: string, sourceKey: string): Pr
       }
     }
   };
-  await collect("", abfsSkippedTopLevel);
+  await collect("", ABFS_SKIPPED_TOP_LEVEL);
   return { schema: "alpha-pixel-abfs-tree/v1", sourceKey, entries };
 }
 
@@ -1353,6 +1355,11 @@ function unmountCasfsQuietly(mountRoot: string) {
   }
 }
 
+/** Returns true once `abfs casfs-mount` exposes both the CASFS tap control tree and its `.abfs.sock` control socket. */
+export function isAbfsCasfsMountReady(mountRoot: string): boolean {
+  return existsSync(path.join(mountRoot, ".ctrl/tap")) && existsSync(path.join(mountRoot, ABFS_SOCKET_FILENAME));
+}
+
 async function withAbfsWorkspace<T>(
   guest: Guest,
   options: { readonly nativeUi: boolean },
@@ -1389,10 +1396,10 @@ async function withAbfsWorkspace<T>(
     casfsMounted = true;
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      if (existsSync(path.join(abfsMountRoot, ".ctrl/tap")) && existsSync(path.join(abfsMountRoot, ".abfs.socket"))) return;
+      if (isAbfsCasfsMountReady(abfsMountRoot)) return;
       await sleepMs(250);
     }
-    throw new Error("CASFS mount did not expose .ctrl/tap and .abfs.socket");
+    throw new Error(`CASFS mount did not expose .ctrl/tap and ${ABFS_SOCKET_FILENAME}`);
   };
 
   try {

@@ -6,8 +6,11 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   ABFS_OUT_MIN_FREE_BYTES,
+  ABFS_SKIPPED_TOP_LEVEL,
+  ABFS_SOCKET_FILENAME,
   PIXEL_BUILD_DIST_DIR,
   abfsOutCacheKey,
+  isAbfsCasfsMountReady,
   parseAbfsOutManifest,
   pixelBuildProcessEnvironment,
   restoreAbfsOutCache,
@@ -349,5 +352,24 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
     )).rejects.toThrow("post-sign verification refused");
     expect(siblingAborted).toBe(true);
     expect(siblingSettled).toBe(true);
+  });
+
+  it("checks the real .abfs.sock CASFS daemon socket and excludes it from source tree snapshots", async () => {
+    expect(ABFS_SOCKET_FILENAME).toBe(".abfs.sock");
+    expect(ABFS_SKIPPED_TOP_LEVEL.has(ABFS_SOCKET_FILENAME)).toBe(true);
+    expect(ABFS_SKIPPED_TOP_LEVEL.has(".ctrl")).toBe(true);
+    expect(ABFS_SKIPPED_TOP_LEVEL.has(".abfs.mount-details")).toBe(true);
+    expect(ABFS_SKIPPED_TOP_LEVEL.has(".ninjago.conf")).toBe(true);
+    expect(ABFS_SKIPPED_TOP_LEVEL.has("out")).toBe(true);
+
+    await withTempDir(async (mountRoot) => {
+      expect(isAbfsCasfsMountReady(mountRoot)).toBe(false);
+      await mkdir(path.join(mountRoot, ".ctrl/tap"), { recursive: true });
+      expect(isAbfsCasfsMountReady(mountRoot)).toBe(false);
+      await writeFile(path.join(mountRoot, ".abfs.socket"), "");
+      expect(isAbfsCasfsMountReady(mountRoot)).toBe(false);
+      await writeFile(path.join(mountRoot, ABFS_SOCKET_FILENAME), "");
+      expect(isAbfsCasfsMountReady(mountRoot)).toBe(true);
+    });
   });
 });
