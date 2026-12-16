@@ -3,7 +3,11 @@ package ai.alphacompute.os.settings.device
 import ai.alphacompute.nativeapp.common.ipc.ResidentSession
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import android.telephony.TelephonyManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -328,6 +332,7 @@ class DevicePrivacyControllerTest {
         var lastAutoReboot: AutoRebootInterval? = null
 
         override fun readSnapshot(): DevicePrivacySnapshot = snapshot
+        override fun readBattery() = BatteryReading(74, true)
 
         override fun setPeakRefreshRate(hz: Float): Boolean {
             if (!snapshot.canWriteSystemSettings) return false
@@ -443,7 +448,7 @@ class DevicePrivacyControllerTest {
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     @Test
-    fun smoothDisplayRespectsThePanelAndDoesNotPromptOnUnsupportedHardware() {
+    fun smoothDisplayRespectsThePanelAndDoesNotPromptOnUnsupportedHardware() = runTest {
         val adapter = FakeDevicePrivacyAdapter(DevicePrivacySnapshot(maxRefreshRateHz = 60f, peakRefreshRateHz = 120f))
         val controller = DevicePrivacyController(adapter)
         controller.refresh()
@@ -469,7 +474,7 @@ class DevicePrivacyControllerTest {
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     @Test
-    fun smoothDisplayRequiresReadbackEvenWhenTheWriteWasAccepted() {
+    fun smoothDisplayRequiresReadbackEvenWhenTheWriteWasAccepted() = runTest {
         val fake = FakeDevicePrivacyAdapter(DevicePrivacySnapshot(canWriteSystemSettings = true, maxRefreshRateHz = 120f))
         val controller = DevicePrivacyController(object : DevicePrivacyAdapter by fake {
             override fun setPeakRefreshRate(hz: Float) = true
@@ -488,7 +493,7 @@ class DevicePrivacyControllerTest {
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     @Test
-    fun displayControlsWriteRealSettingsWhenPermittedAndOpenPermissionGateWhenDenied() {
+    fun displayControlsWriteRealSettingsWhenPermittedAndOpenPermissionGateWhenDenied() = runTest {
         val adapter = FakeDevicePrivacyAdapter(
             DevicePrivacySnapshot(
                 canWriteSystemSettings = false,
@@ -525,17 +530,34 @@ class DevicePrivacyControllerTest {
     }
 
     @Test
-    fun hardwareControlsStayHonestWhenSystemManagedAndToggleCleanlyWhenEnforced() {
+    fun hardwareControlsStayHonestWhenSystemManagedAndToggleCleanlyWhenEnforced() = runTest {
         val adapter = FakeDevicePrivacyAdapter(
             DevicePrivacySnapshot(
                 usbProtectionCapability = HardwareControlCapability.SYSTEM_MANAGED,
                 batteryLimitCapability = HardwareControlCapability.SYSTEM_MANAGED,
-                batteryLevelPercent = 74,
-                isCharging = true,
             ),
         )
-        val controller = DevicePrivacyController(adapter)
-        controller.refresh()
+        val reading = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val controller = DevicePrivacyController(object : DevicePrivacyAdapter by adapter {
+            override fun readBattery(): BatteryReading {
+                reading.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS))
+                return adapter.readBattery()
+            }
+        })
+        val battery = launch(start = CoroutineStart.UNDISPATCHED) { controller.refreshBattery() }
+        try {
+            reading.await()
+            controller.refresh()
+            assertTrue(controller.state.value.loaded)
+            assertEquals(-1, controller.state.value.batteryLevelPercent)
+        } finally {
+            release.countDown()
+        }
+        battery.join()
+        assertEquals(74, controller.state.value.batteryLevelPercent)
+        assertTrue(controller.state.value.isCharging)
 
         assertFalse(controller.setLockedUsbProtection(true))
         assertEquals(1, adapter.openedUsbCount)
@@ -557,11 +579,13 @@ class DevicePrivacyControllerTest {
 
         assertTrue(controller.setBatteryLimit80(true))
         assertTrue(controller.state.value.batteryLimitEnabled)
+        assertEquals(74, controller.state.value.batteryLevelPercent)
+        assertTrue(controller.state.value.isCharging)
     }
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     @Test
-    fun autoRebootTracksLockedInactivityAndRequiresEnforcementToMarkDue() {
+    fun autoRebootTracksLockedInactivityAndRequiresEnforcementToMarkDue() = runTest {
         var nowMs = 1_000_000L
         val adapter = FakeDevicePrivacyAdapter(
             DevicePrivacySnapshot(
@@ -596,7 +620,7 @@ class DevicePrivacyControllerTest {
 
     // spec/app/settings/preferences.md, "Story: Check which device settings took effect"
     @Test
-    fun unconfirmedRebootPreferenceKeepsThePreviousSelectionAndReportsTheFailure() {
+    fun unconfirmedRebootPreferenceKeepsThePreviousSelectionAndReportsTheFailure() = runTest {
         val fake = FakeDevicePrivacyAdapter(DevicePrivacySnapshot(autoRebootInterval = AutoRebootInterval.HOURS_12))
         val controller = DevicePrivacyController(object : DevicePrivacyAdapter by fake {
             override fun setAutoRebootInterval(interval: AutoRebootInterval) = true
@@ -611,7 +635,7 @@ class DevicePrivacyControllerTest {
     }
 
     @Test
-    fun cellular2gControlFailsClosedWhenSystemManagedAndTogglesWhenEnforced() {
+    fun cellular2gControlFailsClosedWhenSystemManagedAndTogglesWhenEnforced() = runTest {
         val adapter = FakeDevicePrivacyAdapter(
             DevicePrivacySnapshot(
                 hasTelephonyHardware = true,
@@ -697,7 +721,7 @@ class DevicePrivacyControllerTest {
     }
 
     @Test
-    fun cellularSecurityAndSimSettingsDeepLinksDispatchCleanly() {
+    fun cellularSecurityAndSimSettingsDeepLinksDispatchCleanly() = runTest {
         val adapter = FakeDevicePrivacyAdapter(
             DevicePrivacySnapshot(
                 hasTelephonyHardware = true,

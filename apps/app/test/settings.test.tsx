@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { Effect } from "effect";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as Activity from "../gen/app__settings__activity.effect.vibe";
 import * as Android from "../gen/app__settings__android.effect.vibe";
 import * as Carrier from "../gen/app__settings__carrier.effect.vibe";
@@ -517,8 +517,12 @@ describe("Settings", () => {
   it("See what the phone says (spec/app/settings/facts.md, \"Story: See what the phone says\")", async () => {
     const initial = { ...scene(), phone: true };
     initial.maps.precision = "approximate";
+    const permission = Promise.withResolvers<void>();
+    onTestFinished(() => permission.resolve());
+    initial.maps.permissionRead = () => permission.promise;
     const { alpha, machines, world } = await settingsOpen(initial);
     await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loaded");
+    permission.resolve();
     const shown = await machines.runPromise(Facts.Machine.use((facts) => facts.get()));
     // spec/app/settings/facts.md, "Only the newest asking's answer is taken, and it replaces everything shown": what the phone did not report is unavailable, never guessed.
     expect([Facts.word(shown, "Wifi"), Facts.word(shown, "Bluetooth"), Facts.word(shown, "Versions"), Facts.word(shown, "AndroidVersion"), Facts.accessWord(shown, "LocationAccess"), Facts.accessWord(shown, "CameraAccess"), Facts.accessWord(shown, "MicrophoneAccess")])
@@ -533,9 +537,12 @@ describe("Settings", () => {
     await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Failed" && s.reported.length === 0);
     answer();
     // spec/app/settings/facts.md, "Leaving Settings retires the read in flight and forgets what was shown, so the next opening waits for a fresh answer"
-    await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
-    await until(alpha, machines, Facts.Machine, (s) => s.reported.length === 0 && s.read.read.status !== "Loading");
+    const leaveSettings = async () => {
+      await hardware("home");
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+      await until(alpha, machines, Facts.Machine, (s) => s.reported.length === 0 && s.read.read.status !== "Loading");
+    };
+    await leaveSettings();
     await press("Settings");
     await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loaded" && s.reported.length > 0);
     // spec/app/settings/facts.md, "Opening Settings and Refresh read the phone; Alpha coming back to the front reads it again if Settings is showing"
@@ -543,6 +550,14 @@ describe("Settings", () => {
     await seen(false);
     await seen(true);
     await until(alpha, machines, Facts.Machine, (s) => Facts.word(s, "Bluetooth") === "Reported");
+    const report = Promise.withResolvers<void>();
+    onTestFinished(() => report.resolve());
+    world.settings.reportGate = report.promise;
+    await seen(false);
+    await seen(true);
+    await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loading");
+    await leaveSettings();
+    report.resolve();
   });
 
   it.each([3, 2])("Review retained agent records before restarting (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async (archived) => {

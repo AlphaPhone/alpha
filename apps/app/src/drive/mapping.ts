@@ -689,6 +689,70 @@ export function toSlideComments(comments: readonly ClientComment[]): DriveSlideC
   }));
 }
 
+const maxCsvRows = 200;
+const maxCsvCols = 50;
+const maxCsvCellChars = 2_000;
+
+/** Parse RFC-4180 CSV text into bounded display cells for read-only Sheets export fallback. @throws {never} */
+export function parseCsvToDisplayCells(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  const appendChar = (ch: string) => {
+    if (row.length < maxCsvCols && cell.length < maxCsvCellChars) cell += ch;
+  };
+  const pushCell = () => {
+    if (row.length < maxCsvCols) row.push(cell);
+    cell = "";
+  };
+  for (let i = 0; i < csv.length; i += 1) {
+    const ch = csv[i];
+    if (inQuotes) {
+      if (ch === "\"") {
+        if (csv[i + 1] === "\"") {
+          appendChar("\"");
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        appendChar(ch);
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inQuotes = true;
+    } else if (ch === ",") {
+      pushCell();
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && csv[i + 1] === "\n") i += 1;
+      pushCell();
+      rows.push(row);
+      row = [];
+      if (rows.length >= maxCsvRows) break;
+    } else {
+      appendChar(ch);
+    }
+  }
+  if (rows.length < maxCsvRows && (cell !== "" || row.length > 0)) {
+    pushCell();
+    rows.push(row);
+  }
+  const rowCount = Math.max(8, rows.length);
+  const colCount = Math.min(maxCsvCols, Math.max(5, ...rows.map((r) => r.length)));
+  const displayCells: string[][] = [];
+  for (let r = 0; r < rowCount; r += 1) {
+    const src = rows[r] ?? [];
+    const nextRow: string[] = [];
+    for (let c = 0; c < colCount; c += 1) {
+      nextRow.push(src[c] ?? "");
+    }
+    displayCells.push(nextRow);
+  }
+  return displayCells;
+}
+
 /** Build `DriveSheetData[]` from `DriveSheetSpreadsheet` and its bounded value ranges. @throws {never} */
 export function toUiSheets(
   spreadsheet: DriveSheetSpreadsheet,

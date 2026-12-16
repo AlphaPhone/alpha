@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mapState = vi.hoisted(() => ({
   markers: [] as { element: HTMLElement; removed: boolean }[],
+  easeTo: [] as unknown[],
   fitBounds: [] as unknown[],
   maps: [] as { style: unknown; center?: unknown; zoom?: unknown; bearing?: unknown; pitch?: unknown }[],
   paint: [] as { layer: string; prop: string; value: unknown }[],
@@ -56,7 +57,7 @@ vi.mock("maplibre-gl", () => {
     getLayer(id: string) { return this.layers.has(id) ? { id } : undefined; }
     setPaintProperty(layer: string, prop: string, value: unknown) { mapState.paint.push({ layer, prop, value }); }
     getSource() { return { setData() {} }; }
-    easeTo() {}
+    easeTo(options?: unknown) { mapState.easeTo.push(options); }
     fitBounds(_bounds: unknown, options?: unknown) { mapState.fitBounds.push(options); }
     getCenter() {
       const point = { lng: mapState.center.lng, lat: mapState.center.lat, wrap() { return point; } };
@@ -476,7 +477,7 @@ describe("UI component contracts", () => {
     const menu = container.querySelector<HTMLElement>("[role=menu]");
     expect(menu).not.toBeNull();
     const readAloud = [...(menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])]
-      .find((item) => item.textContent === "Read aloud");
+      .find((item) => item.getAttribute("aria-label") === "Read aloud");
     expect(readAloud).toBeDefined();
 
     act(() => {
@@ -648,6 +649,45 @@ describe("UI component contracts", () => {
     expect(mapState.maps.length).toBe(beforeRaster + 1);
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("land");
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("route-line");
+  });
+
+  // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
+  it("mounts directly at a known centre camera without an opening world jump and reacts to colorScheme style mutations", async () => {
+    const bright = "https://tiles.openfreemap.org/styles/bright";
+    const dark = "https://tiles.openfreemap.org/styles/dark";
+    document.documentElement.classList.remove("dark", "light");
+    document.documentElement.style.colorScheme = "";
+    const easeBefore = mapState.easeTo.length;
+    render(
+      <MapView
+        label="Map"
+        surface={3}
+        style={{ kind: "vector", url: bright, darkUrl: dark }}
+        opening={{ at: { lat: 45, lng: -98 }, zoom: 2 }}
+        pins={[]}
+        camera={{ kind: "centre", key: "here:1", at: { lat: 37.908, lng: -121.601 }, zoom: 14 }}
+        compass={() => false}
+        onReady={noop}
+        onTrouble={noop}
+        onPin={noop}
+        onPress={noop}
+        onPressMove={noop}
+        onPressEnd={noop}
+        onSettled={noop}
+      />,
+    );
+    expect(mapState.maps.at(-1)).toMatchObject({ style: bright, center: [-121.601, 37.908], zoom: 14 });
+    expect(mapState.easeTo.length).toBe(easeBefore);
+
+    await act(async () => {
+      document.documentElement.style.colorScheme = "dark";
+      await Promise.resolve();
+    });
+    expect(mapState.maps.at(-1)?.style).toBe(dark);
+    await act(async () => {
+      document.documentElement.style.colorScheme = "";
+      await Promise.resolve();
+    });
   });
 
   // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
@@ -1064,7 +1104,7 @@ describe("UI component contracts", () => {
   });
 
   // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
-  it("renders unified bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
+  it("renders compact Chat actions popover for Ask Alpha and unified AttachMediaSheet for Messages and Slack", () => {
     const onAttach = vi.fn();
     const onSearch = vi.fn();
     const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
@@ -1072,12 +1112,13 @@ describe("UI component contracts", () => {
     act(() => {
       askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).not.toBeNull();
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).not.toBeNull();
     const askItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
     act(() => { askItems[0].click(); });
     expect(onAttach).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+    expect(document.querySelector('[role="menu"][aria-label="Chat actions"]')).toBeNull();
 
     const onCamera = vi.fn();
     const onFiles = vi.fn();

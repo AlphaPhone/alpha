@@ -19,12 +19,12 @@ import { holdHomeRole, services } from "./fakes/scene.ts";
 const owner = elizaOwner("navigation");
 
 it.each([
-  { prompt: "Open maps", name: "Maps", view: "maps" },
-  { prompt: "Open notes", name: "Notes", view: "notes" },
-  { prompt: "Open files", name: "Files", view: "files" },
+  { prompt: "Could you open maps?", name: "Maps", view: "maps" },
+  { prompt: "Could you open notes?", name: "Notes", view: "notes" },
+  { prompt: "Could you open files?", name: "Files", view: "files" },
   { prompt: "Open my inbox", name: "Inbox", view: "inbox" },
-  { prompt: "Open Telegram", name: "Telegram", view: "telegram" },
-  { prompt: "Open Slack", name: "Slack", view: "slack" },
+  { prompt: "Could you open Telegram?", name: "Telegram", view: "telegram" },
+  { prompt: "Could you open Slack?", name: "Slack", view: "slack" },
 ] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it")', async ({ prompt, name, view }) => {
   const mine = owner();
   const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", "notice", `view:${name}`));
@@ -60,7 +60,7 @@ async function openWithResident(name: "Browser" | "Inbox") {
   const ask = askProductivity(alpha, mine);
   const view = name.toLowerCase();
   const turns = (from: number) => exchanges.slice(from).filter(({ method, path }) => method === "POST" && path.endsWith("/messages/stream"));
-  await ask(name === "Browser" ? "Open the browser" : "Open Inbox", `Opening ${name}.`, { name: "VIEWS", input: { view } });
+  await ask(name === "Browser" ? "Could you open the browser?" : "Could you open Inbox?", `Opening ${name}.`, { name: "VIEWS", input: { view } });
   await onScreen(async () => {
     expect(turns(0).flatMap((turn) => turnOf(turn).actions.map(({ action }) => action))).toContain("VIEWS");
     const state = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));

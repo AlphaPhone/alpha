@@ -172,6 +172,8 @@ jobs:
         with:
           job: pixel-enrollment
           verification: 'false'
+          eliza: 'true'
+          skip-prepare: 'true'
       - uses: ./.github/actions/prepare-release-tools
       - name: Verify the qualified baseline and the live OS channel before building
         env:

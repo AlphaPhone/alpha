@@ -15,7 +15,7 @@ module held {
 
   export async function activeTransport() {
     const { System } = await import("@elizaos/os-bridges")
-    return (await System.getSystemFacts()).wifiActive
+    return (await System.getSystemFacts({ field: "wifiActive" })).wifiActive
   }
 }
 import { activeTransport, client } from held

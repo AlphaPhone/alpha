@@ -893,7 +893,7 @@ async function captureAbfsTreeManifest(mountRoot: string, sourceKey: string): Pr
   return { schema: "alpha-pixel-abfs-tree/v1", sourceKey, entries };
 }
 
-function parseAbfsTreeManifest(raw: JsonRecord, expectedKey: string): AbfsTreeManifest {
+export function parseAbfsTreeManifest(raw: JsonRecord, expectedKey: string): AbfsTreeManifest {
   if (raw.schema !== "alpha-pixel-abfs-tree/v1" || raw.sourceKey !== expectedKey || !Array.isArray(raw.entries)) {
     throw new Error("Invalid cached ABFS tree manifest");
   }
@@ -1126,7 +1126,7 @@ async function build(
       stagedDir: staged,
       suiteApksDir: nativeSuiteDir,
       purpose: guest.purpose,
-      aospRoot,
+      aospRoot: buildRoot,
       aapt: "aapt",
       apksigner: "apksigner",
     });
@@ -1153,7 +1153,8 @@ async function build(
       throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
     }
     const productOut = path.join(buildRoot, "out/target/product/stallion");
-    runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", effectiveApk, "--aosp-source", aospRoot,
+    const stagedInBuild = path.join(buildRoot, "vendor/alphaphone");
+    runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", stagedInBuild, "--apk", effectiveApk, "--aosp-source", buildRoot,
       "--out", productOut, "--aapt2", path.join(buildRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
     await verifyUpdaterEnrollment(targetFiles, work, guest, run);
     const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
@@ -1182,12 +1183,22 @@ async function build(
         throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
       }
     }
-    const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
+    const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await Promise.all([
+      upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
+      upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
+      upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),
+      symbols === undefined
+        ? Promise.resolve(undefined)
+        : Promise.all([
+          upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+          upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+        ]).then(([storedSymbols, storedPostinstallSource]) => ({
+          symbols: storedSymbols,
+          postinstallSource: storedPostinstallSource,
+        })),
+    ]);
     const body: BuildReceipt = {
-      ...(symbols === undefined ? {} : { recoveryEvidence: {
-        symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
-        postinstallSource: await upload(postinstallSource, run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
-      } }),
+      ...(recoveryEvidence === undefined ? {} : { recoveryEvidence }),
       schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
       buildAttempt: run.jobAttempt,
       ...qualificationBinding(guest),
@@ -1195,8 +1206,8 @@ async function build(
       ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256, suiteChecksums: nativeStage.suiteChecksums }),
       mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
       targetFiles: storedTargets, inputDefaultsTargetFilesSha256: storedTargets.sha256,
-      product: await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
-      enrollment: { qualificationSha256: guest.enrollment.qualificationSha256, receipt: await upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`) },
+      product: productArtifact,
+      enrollment: { qualificationSha256: guest.enrollment.qualificationSha256, receipt: enrollmentArtifact },
     };
     return receipt(path.join(workRoot, "build-receipt.json"), run.bucket, `${run.prefix}/build/receipt.json`, body);
   });
@@ -1427,13 +1438,18 @@ async function retainBridge({ source, target, stem }: { source: PreviousRelease;
   if (deltaTarget.sha256 !== target.targets.sha256 || base.sha256 !== source.targets.sha256 || deltaOta.type !== "incremental" ||
     deltaOta.sizeBytes !== (await stat(incremental)).size) throw new Error("SDK incremental OTA does not bind the reviewed source and canonical target");
   const prefix = `private/pixel-bridges/${source.targets.sha256}/${target.targets.sha256}/${attemptKey}`;
+  const [otaArtifact, recordArtifact, verificationArtifact] = await Promise.all([
+    upload(incremental, run.bucket, `${prefix}/incremental.zip`, digest),
+    upload(incrementalRecord, run.bucket, `${prefix}/incremental.json`),
+    upload(proof, run.bucket, `${prefix}/verification.json`),
+  ]);
   return {
     sourceVersion: source.version, sourceCommit: source.sourceCommit, sourceBundleSha256: source.publishedBundleSha256, sourceFingerprint: source.fingerprint,
     sourceTargets: source.targets, sourceRecord: source.record, sourceOta: source.ota,
     targetCommit: target.commit, targetFingerprint: target.fingerprint, targetFiles: target.targets, targetRecord: target.record, targetOta: target.ota,
-    ota: await upload(incremental, run.bucket, `${prefix}/incremental.zip`, digest),
-    record: await upload(incrementalRecord, run.bucket, `${prefix}/incremental.json`),
-    verification: await upload(proof, run.bucket, `${prefix}/verification.json`),
+    ota: otaArtifact,
+    record: recordArtifact,
+    verification: verificationArtifact,
   };
 }
 
@@ -1563,10 +1579,26 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     });
     await writeFile(qualificationManifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   }
-  const targetArtifact = await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256);
-  const recordArtifact = await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256);
-  const otaArtifact = await upload(ota, run.bucket,
-    guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256);
+  const [
+    targetArtifact,
+    recordArtifact,
+    otaArtifact,
+    updaterApkArtifact,
+    imageArtifact,
+    avbArtifact,
+    manifestArtifact,
+  ] = await Promise.all([
+    upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256),
+    upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256),
+    upload(ota, run.bucket,
+      guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256),
+    upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`),
+    upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256),
+    upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
+    qualificationManifestFile === undefined
+      ? Promise.resolve(undefined)
+      : upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`),
+  ]);
   const body = {
     schema: "alpha-pixel-signing/v1", commit: run.commit, controllerCommit, sdkCommit: built.sdkCommit,
     ...(signer && { signerCommit: signer.toolCommit, signerSdkCommit: guest.sdkCommit,
@@ -1579,15 +1611,13 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
       suiteChecksumsSha256: createHash("sha256").update(built.suiteChecksums).digest("hex"),
     } : {}),
     enrollment: built.enrollment,
-    systemUpdater: { ...updater, entry, targetFilesSha256, apk: await upload(updaterApk, run.bucket, `${run.prefix}/sign/system-updater.apk`) },
+    systemUpdater: { ...updater, entry, targetFilesSha256, apk: updaterApkArtifact },
     targetFiles: targetArtifact,
-    image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256),
-    avb: await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
+    image: imageArtifact,
+    avb: avbArtifact,
     record: recordArtifact,
     ota: otaArtifact,
-    ...(qualificationManifestFile === undefined ? {} : {
-      manifest: await upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`),
-    }),
+    ...(manifestArtifact === undefined ? {} : { manifest: manifestArtifact }),
   };
   return receipt(path.join(workRoot, "sign-receipt.json"), run.bucket, `${run.prefix}/sign/receipt.json`, body);
 }

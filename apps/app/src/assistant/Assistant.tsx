@@ -361,7 +361,7 @@ function keyboardScope(runtime: AssistantProps["runtime"]): string | undefined {
     const route = yield* ShellMachine.use((machine) => machine.get());
     const draft = yield* ComposerMachine.use((machine) => machine.get());
     const { context } = yield* ConversationMachine.use((machine) => machine.get());
-    const subject = isCommsView(route.trail.at(-1)) ? (yield* CommsMachine.use((machine) => machine.get())).key : undefined;
+    const subject = route.image && isCommsView(route.trail.at(-1)) ? (yield* CommsMachine.use((machine) => machine.get())).key : undefined;
     return JSON.stringify([route.trail, route.assistant, subject, context.revision, draft.binding.owner, draft.binding.conversation, draft.read.ticket]);
   }));
   return held._tag === "Success" ? held.value : undefined;
@@ -425,7 +425,7 @@ const searchable = (finding: ReturnType<typeof useSearch>["state"]) => finding =
 function dockForView(shell: Parameters<typeof dockForm>[0] | undefined, stow: Parameters<typeof dockForm>[1], inLayer: boolean) {
   const currentView = shell === undefined ? undefined : drawnView(currentSurface(), shell);
   const form = inLayer || !shell ? undefined : dockForm({ ...shell, trail: currentView === undefined ? [] : [currentView] }, stow);
-  return { currentView, onComms: isCommsView(currentView), compact: form === "CompactPill", stowed: form === "StowedPill", hidden: form === "HiddenDock" };
+  return { currentView, onComms: shell?.image === true && isCommsView(currentView), compact: form === "CompactPill", stowed: form === "StowedPill", hidden: form === "HiddenDock" };
 }
 /** Active voice controls sit above the communications bar, leaving its input reachable. */
 const voiceOverCommsBar = "mb-[calc(max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))_+_clamp(4rem,18vw,4.625rem)_+_0.5rem)]";
