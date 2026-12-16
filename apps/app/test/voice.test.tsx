@@ -3833,7 +3833,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await awaitFilesPageCard(world, alpha, area, "Make a Review folder, text Maya I am running late, and find me a page about Alpha.");
     expect(decline()).toHaveLength(1);
     expect(document.body.textContent).toContain("Open this page?");
-    for (const title of ["Create a folder", "Review this text on your phone", "Open an editable text draft"]) expect(document.body.textContent).not.toContain(title);
+    for (const title of ["Create a folder", "Send text", "Draft a text"]) expect(document.body.textContent).not.toContain(title);
     expect([review.decisions, review.claims]).toEqual([[], []]);
   });
 

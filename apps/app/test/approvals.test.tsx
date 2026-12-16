@@ -134,7 +134,7 @@ describe("approvals", () => {
     }, expires, { holdLease: true, presentNow: true }));
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 30).review.showing && leaseOf(s, 30).status === "Held");
 
-    await pressOnTop("Allow read");
+    await pressOnTop("Allow");
     await until(alpha, alpha.runtime, Approvals, (s) => leaseOf(s, 30).status === "Answered");
     const snap = await alpha.runtime.runPromise(Effect.flatMap(ApprovalDesk, (d) => Effect.sync(() => d.snapshot())));
     expect(snap.answers.get(30)).toBe("You have 2 meetings today.");
@@ -160,7 +160,7 @@ describe("approvals", () => {
       id: 43, proposalId: "read-43", title: "Read meeting notes", detail: "Check the notes", operation: "Look", available: true,
     }, world.now + 60_000, { holdLease: true, presentNow: true }));
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 43).review.showing);
-    await pressOnTop("Allow read");
+    await pressOnTop("Allow");
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 43).told && leaseOf(s, 43).status === "Completing");
 
     const stuckExec = deferredExecution();

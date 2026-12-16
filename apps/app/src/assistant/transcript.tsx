@@ -280,7 +280,7 @@ const writingLive = (reply: Parameters<typeof replyLive>[0] | undefined) => repl
 /** The board's words the transcript draws: never what is typed, so a keystroke leaves it alone. */
 const shownSeen = (seen: Seen) => ({
   empty: seen.typed === "", waitingToSend: seen.waitingToSend, pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, steps: seen.steps, failure: seen.failure,
-  media: seen.media, mediaNotes: seen.mediaNotes, recordingSummary: seen.recordingSummary, emailDrafts: seen.emailDrafts,
+  media: seen.media, mediaNotes: seen.mediaNotes, pendingReads: seen.pendingReads, recordingSummary: seen.recordingSummary, emailDrafts: seen.emailDrafts,
 });
 
 // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
@@ -430,8 +430,9 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const openingText = waiting ?? (board.sendWhenMade > 0 ? board.snapshot().typed : board.outgoing);
   const opening = preparing && shell.state !== undefined && !talking.context.sensitive && openingText !== "" && replyWords === ""
     ? openingReceipt(openingText, screenViewIds(shell.state.image, shell.state.contacts)) : undefined;
-  const label = seen.label || opening;
-  const told = turnOf(talking, label ?? "", replyWords !== "", writingNow) ?? (opening === undefined ? undefined : "sending");
+  const pendingRead = talking.context.sensitive ? undefined : seen.pendingReads.find((item) => item.conversation === shown.chosen);
+  const label = seen.label || opening || pendingRead?.label;
+  const told = turnOf(talking, label ?? "", replyWords !== "", writingNow) ?? (opening !== undefined ? "sending" : pendingRead !== undefined ? "replying" : undefined);
   const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
   // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"; spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
@@ -473,7 +474,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
     const emailCards = emailOffers.filter((item) => emailAnchors.get(item.id) === row.id).map(emailRow);
     const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
-    return [...(offer ? [row] : []), ...anchoredMedia, ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
+    return [...(offer ? [row] : []), ...anchoredMedia, ...chips.filter((note) => note.text.trim() !== "").map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
   const unplacedMediaCards = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === undefined).map(mediaRow);
   const unplacedEmailDrafts = emailOffers.filter((item) => draftDrawnAtFoot(item.status === "pending", emailAnchors.get(item.id) !== undefined)).map(emailRow);
@@ -482,7 +483,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     && lines.some((line) => !line.mine && line.id === offer.message)
     ? [{ id: `recording summary ${offer.message}`, author: "alpha" as const, text: "",
       children: <RecordingSummaryReview runtime={runtime} offer={offer} /> }] : [];
-  const mediaNote = notes.filter((note, at) => note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note))).map(receipt);
+  const mediaNote = notes.filter((note, at) => note.text.trim() !== "" && (note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note)))).map(receipt);
   const failure = seen.failure;
   // spec/app/account/plan.md, "Story: Manage my plan when Cloud refuses for billing"
   const liveFix = failure?.fix ?? "NoFix";

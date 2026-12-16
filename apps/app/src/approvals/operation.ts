@@ -100,7 +100,7 @@ export function describeProposal(detail: ProposalDetail): ProposalCardSummary {
   const actionLabel = detail.operation === "Show" || detail.operation === "OpenPage"
     ? "Open"
     : detail.operation === "Glance" || detail.operation === "Look"
-      ? "Allow read"
+      ? "Allow"
       : detail.operation === "Make"
         ? "Create"
         : "Approve";
