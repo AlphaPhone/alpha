@@ -3,7 +3,7 @@
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
-import { createBrowserUnifiedVoice, PcmFrameAssembler, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
+import { PcmFrameAssembler, VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE } from "../src/platform/unifiedVoice.ts";
 import { browserVoiceBridge, classifyVoiceFault, phoneVoiceBridge, type VoiceEvent, VoiceBridge } from "../src/platform/voice.vibe";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -442,6 +442,15 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
   });
 
   // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  function sendBinaryDownlink(socket: RelaySocket, utteranceId: string) {
+    const idBytes = new TextEncoder().encode(utteranceId);
+    const binaryDownlink = new Uint8Array(2 + idBytes.length + VOICE_FRAME_BYTES);
+    binaryDownlink[0] = 1;
+    binaryDownlink[1] = idBytes.length;
+    binaryDownlink.set(idBytes, 2);
+    socket.dispatchEvent(Object.assign(new Event("message"), { data: binaryDownlink.buffer }));
+  }
+
   it("triggers VoiceDetected barge-in on sustained speech over playback, cuts audio immediately, and ignores brief clicks", async () => {
     PageAudio.autoFinishPlayback = false;
     const page = await pageBridge();
@@ -453,12 +462,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     await pause(0);
     const utteranceId = socket.sentFrames.find((frame) => frame.t === "tts")?.id;
     expect(typeof utteranceId).toBe("string");
-    const idBytes = new TextEncoder().encode(typeof utteranceId === "string" ? utteranceId : "");
-    const binaryDownlink = new Uint8Array(2 + idBytes.length + VOICE_FRAME_BYTES);
-    binaryDownlink[0] = 1;
-    binaryDownlink[1] = idBytes.length;
-    binaryDownlink.set(idBytes, 2);
-    socket.dispatchEvent(Object.assign(new Event("message"), { data: binaryDownlink.buffer }));
+    sendBinaryDownlink(socket, typeof utteranceId === "string" ? utteranceId : "");
     expect(PageAudio.sources.length).toBe(1);
     expect(PageAudio.sources[0]?.stopped).toBe(false);
 
@@ -479,53 +483,55 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     await page.stop();
   });
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
-  it("a delayed cancel for a previous turn leaves the current HTTP fallback running", async () => {
-    const signals: AbortSignal[] = [];
-    fetchOverride = (_url, options) => {
-      if (options?.signal) signals.push(options.signal);
-      return Promise.resolve(new Response([
-        '{"t":"error","turnId":"retired","code":"insufficient_credits"}',
-        '{"t":"done","turnId":"fresh","text":"New answer"}',
-      ].join("\n"), { status: 200 }));
-    };
-    const client = createBrowserUnifiedVoice("https://voice.test");
-    try {
-      const reply = client.streamTurn({ turnId: "fresh", messages: [], tts: false, text: "Latest draft", onTextDelta: () => undefined });
-      client.cancelActiveTurn("retired");
-      expect(signals[0]?.aborted).toBe(false);
-      expect((await reply).text).toBe("New answer");
-    } finally {
-      await client.close();
-    }
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+  it("a stale complete frame for a retired utterance leaves the current page relay utterance running", async () => {
+    PageAudio.autoFinishPlayback = false;
+    const page = await pageBridge();
+    await page.openMic(1);
+    const socket = await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
+
+    const playing = page.playSentence(1, 2, "Fresh spoken answer.");
+    await pause(0);
+    const utteranceId = socket.sentFrames.find((frame) => frame.t === "tts")?.id ?? "";
+    expect(utteranceId).not.toBe("");
+
+    sendBinaryDownlink(socket, utteranceId);
+    await pause(0);
+    expect(PageAudio.sources[0]?.stopped).toBe(false);
+
+    socket.frame({ t: "complete", id: "retired-utterance" });
+    await pause(0);
+    expect(PageAudio.sources[0]?.stopped).toBe(false);
+
+    socket.frame({ t: "complete", id: utteranceId });
+    PageAudio.sources[0]?.onended?.();
+    await playing;
+    await page.stop();
   });
 
-  it("a cancelled HTTP stream cannot publish a transcript over the replacement draft", async () => {
-    let cancelled = false;
-    const pending = new ReadableStream<Uint8Array>({ cancel: () => { cancelled = true; } });
-    fetchOverride = (_url, options) => {
-      if (typeof options?.body !== "string") throw new Error("Expected a JSON voice request");
-      const body: unknown = JSON.parse(options.body);
-      if (!body || typeof body !== "object" || !("turnId" in body)) throw new Error("Missing voice turn");
-      expect(["retired", "fresh"]).toContain(body.turnId);
-      return Promise.resolve(new Response(body.turnId === "retired" ? pending : '{"t":"transcript","text":"New draft"}\n'));
-    };
-    const client = createBrowserUnifiedVoice("https://voice.test");
-    const transcripts: string[] = [];
-    const send = (turnId: string) => client.streamTurn({
-      turnId, messages: [], tts: false, text: "Ready",
-      onTranscript: (text) => transcripts.push(text), onTextDelta: () => undefined,
-    });
-    try {
-      const old = send("retired").catch((error: unknown) => error);
-      await pause(0);
-      await send("fresh");
-      expect(await old).toBeInstanceOf(Error);
-      expect(cancelled).toBe(true);
-      expect(transcripts).toEqual(["New draft"]);
-    } finally {
-      await client.close();
-    }
+  it("a retired speech relay socket cannot publish a transcript over the replacement session", async () => {
+    const page = await pageBridge();
+    await page.openMic(1);
+    const retired = await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
+
+    await page.openMic(2);
+    const fresh = await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
+    expect(fresh).not.toBe(retired);
+
+    retired.frame({ t: "stt", event: { type: "start-of-turn" } });
+    retired.frame({ t: "stt", event: { type: "end-of-turn", transcript: "Stale draft" } });
+    await pause(0);
+
+    fresh.frame({ t: "stt", event: { type: "start-of-turn" } });
+    fresh.frame({ t: "stt", event: { type: "end-of-turn", transcript: "New draft" } });
+    await page.flushTurn(2);
+    await pause(0);
+
+    expect(page.sent()).toEqual(["New draft"]);
+    await page.stop();
   });
 
   // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"

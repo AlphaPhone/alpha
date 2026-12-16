@@ -1198,24 +1198,27 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     if (known === undefined || (text.trim() === "" && files.length === 0 && !held.mail && !held.transcript) || (held.quote > 0 && quoted === undefined) || expectedFiles !== files.length) {
       return try endRefused(queue, ticket, false)
     }
-    if (controller.conversation?.id !== known.record.id) try ignore(tryPromise(() => controller.bind(known.record)))
     const review = try MediaReview
-    const enrolled = context.sensitive || choice !== undefined ? undefined : try review.session()
-    const messageTarget = enrolled === undefined ? undefined : try review.messageTarget()
-    // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
-    const mayAskFiles = enrolled !== undefined && request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
-    const requestedFiles = mayAskFiles && viewOf(context.showing) === "files" ? try review.filesContext() : undefined
-    const outsideOrigin = mayAskFiles && viewOf(context.showing) !== "files" ? try review.filesOrigin() : undefined
-    const voicemail = enrolled === undefined ? undefined : try review.voicemailTarget()
-    try ignore(reply.send({ type: "begin", turn: ticket }))
-    board.change({ steps: [] })
     const transcript = staged?.transcript
     const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
-    const effectiveTold = choice === undefined && (try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined))
+    // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
+    const mayAskFilesBase = !context.sensitive && choice === undefined && request === undefined && told && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
+    const [enrolled, requestedFilesRaw, outsideOriginRaw, optionalFieldsOk, observed] = try Effect.all([
+      context.sensitive || choice !== undefined ? succeed(undefined) : review.session(),
+      mayAskFilesBase && viewOf(context.showing) === "files" ? review.filesContext() : succeed(undefined),
+      mayAskFilesBase && viewOf(context.showing) !== "files" ? review.filesOrigin() : succeed(undefined),
+      choice === undefined ? ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined) : succeed(false),
+      files.length === 0 ? succeed(undefined) : attachmentAuthority(),
+      controller.conversation?.id !== known.record.id ? ignore(tryPromise(() => controller.bind(known.record))) : Effect.void,
+    ], { concurrency: "unbounded" })
+    const requestedFiles = enrolled !== undefined ? requestedFilesRaw : undefined
+    const outsideOrigin = enrolled !== undefined ? outsideOriginRaw : undefined
+    try ignore(reply.send({ type: "begin", turn: ticket }))
+    board.change({ steps: [] })
+    const effectiveTold = choice === undefined && optionalFieldsOk
     const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
     if (!mailReview.ok || (held.transcript && !effectiveTold)) return try endRefused(queue, ticket, true)
     const authority = staged?.authority
-    const observed = files.length === 0 ? undefined : try attachmentAuthority()
     if (files.length > 0 && (authority === undefined || observed === undefined || !Attachments.sameArchiveAuthority(authority, observed))) {
       board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." })
       return try endRefused(queue, ticket, true)
@@ -1364,6 +1367,10 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         return try endRefused(queue, ticket, true, Conversation.canRefuse(active, ticket))
       }
     }
+    const targetsFiber = enrolled === undefined
+      ? undefined
+      : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
+    if (targetsFiber !== undefined) try addFinalizer(() => Fiber.interrupt(targetsFiber))
     const first = try sent(asksDirect)
     const directFiles = asksDirect && !resendWithoutMode(first, asksDirect)
     const result = directFiles || !asksDirect ? first : try sent(false)
@@ -1390,6 +1397,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     if (request !== undefined && (heard || event.type !== "refuse")) try clearAcceptedRequest(board, request)
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
     if (result?.kind === "Replied" && finishing) {
+      const [messageTarget, voicemail] = targetsFiber === undefined
+        ? [undefined, undefined]
+        : try Fiber.join(targetsFiber)
       try settleReplied({
         newNote: plainWords !== undefined && !context.sensitive && attachedPage === undefined && openFile === undefined
           && pendingBeforeTurn.summaries.length === 0 && /^open notes and (?:press|tap|click) (?:the )?new note(?: button)?[.!]?$/iu.test(plainWords.trim()),

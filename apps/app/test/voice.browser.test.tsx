@@ -1,17 +1,17 @@
 // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+import type { CredentialId, EnvironmentName, SpeechSessionId, UtteranceId } from "@elizaos/os-bridges";
 import { Effect } from "effect";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { pageSpeechRelay } from "../src/platform/pageSpeech.ts";
 import {
   BARGE_IN_PREROLL_BYTES,
-  createBrowserUnifiedVoice,
   PcmRingBuffer,
   SpeechOnsetVad,
   StreamingPcmPlayer,
-  VOICE_BINARY_AUDIO_TAG,
   VOICE_FRAME_BYTES,
   VOICE_FRAME_SAMPLES,
   VOICE_SAMPLE_RATE,
@@ -143,24 +143,20 @@ it("Chromium TalkControls 360px touch targets, Send slot stability, Enter and Es
   expect(finalVoice.phase).toBe("Idle");
 });
 
-it("Chromium unified WS streams binary PCM16 into live AudioContext, adopts 0-RTT auto-commit, and cuts on barge-in", async () => {
-  class BrowserUnifiedSocket extends EventTarget {
+it("Chromium pageSpeechRelay streams binary PCM16 into live AudioContext, emits STT turns, and cuts on cancel", async () => {
+  class BrowserRelaySocket extends EventTarget {
     static readonly CONNECTING = 0;
     static readonly OPEN = 1;
-    static last: BrowserUnifiedSocket | undefined;
+    static last: BrowserRelaySocket | undefined;
     readonly sentJson: Array<Record<string, unknown>> = [];
-    readyState = BrowserUnifiedSocket.CONNECTING;
+    readyState = BrowserRelaySocket.CONNECTING;
     binaryType = "arraybuffer";
-    onopen: ((event: Event) => void) | null = null;
-    onmessage: ((event: MessageEvent) => void) | null = null;
-    onerror: ((event: Event) => void) | null = null;
-    onclose: ((event: Event) => void) | null = null;
     constructor(readonly url: string) {
       super();
-      BrowserUnifiedSocket.last = this;
+      BrowserRelaySocket.last = this;
       void Promise.resolve().then(() => {
-        this.readyState = BrowserUnifiedSocket.OPEN;
-        this.onopen?.(new Event("open"));
+        this.readyState = BrowserRelaySocket.OPEN;
+        this.dispatchEvent(new Event("open"));
       });
     }
     send(data: unknown) {
@@ -169,23 +165,21 @@ it("Chromium unified WS streams binary PCM16 into live AudioContext, adopts 0-RT
       this.sentJson.push(parsed);
       if (parsed.t === "hello") {
         void Promise.resolve().then(() => {
-          this.onmessage?.(Object.assign(new Event("message"), {
-            data: JSON.stringify({ t: "ready", sampleRate: VOICE_SAMPLE_RATE }),
-          }) as MessageEvent);
+          this.deliverJson({ t: "ready", version: 1, sampleRate: VOICE_SAMPLE_RATE, channels: 1 });
         });
       }
     }
     deliverJson(payload: Record<string, unknown>) {
-      this.onmessage?.(Object.assign(new Event("message"), { data: JSON.stringify(payload) }) as MessageEvent);
+      this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
     }
-    deliverAudio(turnId: string, pcm: Uint8Array<ArrayBuffer>) {
-      const idBytes = new TextEncoder().encode(turnId);
+    deliverAudio(utteranceId: string, pcm: Uint8Array<ArrayBuffer>) {
+      const idBytes = new TextEncoder().encode(utteranceId);
       const frame = new Uint8Array(2 + idBytes.length + pcm.byteLength);
-      frame[0] = VOICE_BINARY_AUDIO_TAG;
+      frame[0] = 1;
       frame[1] = idBytes.length;
       frame.set(idBytes, 2);
       frame.set(pcm, 2 + idBytes.length);
-      this.onmessage?.(Object.assign(new Event("message"), { data: frame.buffer }) as MessageEvent);
+      this.dispatchEvent(new MessageEvent("message", { data: frame.buffer }));
     }
     close() {
       this.readyState = 3;
@@ -193,51 +187,65 @@ it("Chromium unified WS streams binary PCM16 into live AudioContext, adopts 0-RT
   }
 
   const originalWs = globalThis.WebSocket;
-  const ready = Promise.withResolvers<void>();
-  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: BrowserUnifiedSocket });
-  const unified = createBrowserUnifiedVoice("/cloud", { onReady: () => ready.resolve() });
-  const vad = new SpeechOnsetVad({ requiredFrames: 4 });
+  const originalFetch = globalThis.fetch;
+  const originalMediaDevices = navigator.mediaDevices;
+  const micContext = new AudioContext();
+  const micStream = micContext.createMediaStreamDestination().stream;
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: BrowserRelaySocket });
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    value: (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/voice/speech/consent")) return Promise.resolve(Response.json({ consentNonce: "nonce-1" }));
+      if (url.endsWith("/api/v1/voice/speech/session")) {
+        return Promise.resolve(Response.json({ version: 1, sessionId: "srv-1", token: "tok-1" }));
+      }
+      if (url.includes("/revoke")) return Promise.resolve(Response.json({ ok: true }));
+      return originalFetch(input);
+    },
+  });
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: () => Promise.resolve(micStream) },
+  });
+
+  const relay = pageSpeechRelay("/cloud");
+  const sessionId = "sess-1" as SpeechSessionId;
+  const environment = "production" as EnvironmentName;
+  const credentialId = "page" as CredentialId;
+  const utteranceId = "utt-1" as UtteranceId;
+  const events: string[] = [];
+  const sub = await relay.addListener("cloudSpeechEvent", (event) => {
+    const label = event.type === "speech-end" && typeof event.text === "string" ? `speech-end:${event.text}` : String(event.type);
+    events.push(label);
+  });
   try {
-    unified.player.unlock();
-    unified.connectSocket();
-    await ready.promise;
-    const ws = BrowserUnifiedSocket.last;
+    relay.unlockAudio();
+    await relay.startCloudSpeech({ sessionId, environment, credentialId, muted: false });
+    const ws = BrowserRelaySocket.last;
     expect(ws).toBeDefined();
+    expect(ws?.url).toContain("/api/v1/voice/speech/ws");
 
-    expect(unified.sendContext({ turnId: "auto-1", messages: [{ role: "system", content: "Be brief." }], tts: true })).toBe(true);
-    expect(ws?.sentJson.some((frame) => frame.t === "context" && frame.turnId === "auto-1")).toBe(true);
+    ws?.deliverJson({ t: "stt", event: { type: "start-of-turn" } });
+    ws?.deliverJson({ t: "stt", event: { type: "transcript-update", transcript: "What is the weather" } });
+    ws?.deliverJson({ t: "stt", event: { type: "end-of-turn", transcript: "What is the weather?" } });
+    expect(events).toEqual(["speech-start", "transcript", "speech-end:What is the weather?"]);
 
-    const commitsBefore = ws?.sentJson.filter((frame) => frame.t === "commit").length ?? 0;
-    ws?.deliverJson({ t: "stt_final", text: "What is the weather?", endOfTurn: true, turnId: "auto-1", autoCommitted: true });
-    ws?.deliverJson({ t: "llm_delta", turnId: "auto-1", delta: "Sunny and clear." });
-    ws?.deliverAudio("auto-1", pcm16Frame(0.2, 320, 4800));
+    await relay.speakCloudSpeech({ sessionId, utteranceId, text: "Sunny and clear." });
+    ws?.deliverAudio("utt-1", pcm16Frame(0.2, 320, 4800));
+    expect(events).toContain("audio-start");
 
-    const timeline: string[] = [];
-    const adopted = unified.streamTurn({
-      turnId: "auto-1",
-      text: "What is the weather?",
-      messages: [{ role: "system", content: "Be brief." }],
-      tts: true,
-      onTextDelta: (delta) => timeline.push(`delta:${delta}`),
-      onAudioStart: () => timeline.push("audioStart"),
-      onAudioEnd: () => timeline.push("audioEnd"),
-    });
-    expect(ws?.sentJson.filter((frame) => frame.t === "commit").length ?? 0).toBe(commitsBefore);
-    expect(unified.player.playing).toBe(true);
-    expect(timeline.indexOf("delta:Sunny and clear.")).toBeLessThan(timeline.indexOf("audioStart"));
-
-    const voice = pcm16Frame(0.45, 440);
-    let barged = false;
-    for (let i = 0; i < 4; i += 1) {
-      if (vad.observePcm16(voice, unified.player.playing)) barged = true;
-    }
-    expect(barged).toBe(true);
-    unified.cancelActiveTurn("auto-1");
-    expect(unified.player.playing).toBe(false);
-    expect(ws?.sentJson.some((frame) => frame.t === "cancel" && frame.turnId === "auto-1")).toBe(true);
-    await expect(adopted).rejects.toThrow(/cancelled/i);
+    await relay.cancelCloudSpeech({ sessionId, utteranceId });
+    expect(ws?.sentJson.some((frame) => frame.t === "cancel" && frame.id === "utt-1")).toBe(true);
+    relay.stopAllPlayback();
+    await relay.stopCloudSpeech({ sessionId });
+    expect(ws?.readyState).toBe(3);
   } finally {
-    await unified.close();
+    await sub.remove();
+    await relay.stopCloudSpeech({ sessionId });
+    await micContext.close().catch(() => undefined);
     Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: originalWs });
+    Object.defineProperty(globalThis, "fetch", { configurable: true, value: originalFetch });
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: originalMediaDevices });
   }
 });

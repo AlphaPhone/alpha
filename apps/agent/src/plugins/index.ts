@@ -43,6 +43,61 @@ interface FastRetrieverOwnerScope {
 }
 
 const GROUP_CHANNEL_TYPES = new Set(["GROUP", "WORLD", "VOICE_GROUP"]);
+const IGNORED_RECENT_ACTIONS = new Set(["REPLY", "IGNORE", "NONE"]);
+const MAX_RECENT_ACTION_ROOMS = 128;
+const MAX_RECENT_ACTIONS_PER_ROOM = 3;
+
+const recentRoomActionsByRuntime = new WeakMap<object, Map<string, readonly string[]>>();
+const wrappedRecentActionHandlers = new WeakSet<object>();
+const trackedActionCountByRuntime = new WeakMap<object, number>();
+
+function recordRecentRoomAction(runtime: object, roomId: string, actionName: string): void {
+  let rooms = recentRoomActionsByRuntime.get(runtime);
+  if (rooms === undefined) {
+    rooms = new Map<string, readonly string[]>();
+    recentRoomActionsByRuntime.set(runtime, rooms);
+  }
+  const previous = rooms.get(roomId) ?? [];
+  const next = [...previous.filter((name) => name !== actionName), actionName].slice(-MAX_RECENT_ACTIONS_PER_ROOM);
+  rooms.delete(roomId);
+  rooms.set(roomId, next);
+  if (rooms.size > MAX_RECENT_ACTION_ROOMS) {
+    const oldest = rooms.keys().next().value;
+    if (oldest !== undefined) rooms.delete(oldest);
+  }
+}
+
+function readRecentRoomActions(runtime: object, roomId: unknown): readonly string[] | undefined {
+  if (typeof roomId !== "string") return undefined;
+  const trimmed = roomId.trim();
+  if (trimmed === "") return undefined;
+  return recentRoomActionsByRuntime.get(runtime)?.get(trimmed);
+}
+
+function ensureRecentActionTracking(runtime: IAgentRuntime): void {
+  const registered = runtime.actions ?? [];
+  if (trackedActionCountByRuntime.get(runtime) === registered.length) return;
+  for (const action of registered) {
+    if (IGNORED_RECENT_ACTIONS.has(action.name)) continue;
+    if (wrappedRecentActionHandlers.has(action)) continue;
+    if (typeof action.handler !== "function") continue;
+    const desc = Object.getOwnPropertyDescriptor(action, "handler");
+    if (desc !== undefined && desc.writable === false && desc.set === undefined) continue;
+    const original = action.handler;
+    const actionName = action.name;
+    wrappedRecentActionHandlers.add(action);
+    action.handler = async (agent, message, state, options, callback, responses) => {
+      const result = await original(agent, message, state, options, callback, responses);
+      const failed = typeof result === "object" && result !== null && (result as { readonly success?: unknown }).success === false;
+      if (!failed) {
+        const roomId = typeof message?.roomId === "string" ? message.roomId.trim() : "";
+        if (roomId !== "") recordRecentRoomAction(agent, roomId, actionName);
+      }
+      return result;
+    };
+  }
+  trackedActionCountByRuntime.set(runtime, registered.length);
+}
 
 /** Compute the closed set of device operations admitted by a live device turn's negotiated capabilities. */
 function allowedDeviceOpsForTurn(turn: DeviceTurn | undefined): ReadonlySet<string> {
@@ -128,6 +183,7 @@ function buildFastRetrieverTurnNote(
 ): string | undefined {
   const registered = runtime.actions ?? [];
   if (registered.length === 0) return undefined;
+  ensureRecentActionTracking(runtime);
   const content = asRecord(message.content);
   if (typeof content.channelType === "string" && GROUP_CHANNEL_TYPES.has(content.channelType)) return undefined;
   const turn = deviceTurnFor(runtime, message);
@@ -164,6 +220,7 @@ function buildFastRetrieverTurnNote(
   const allowedDeviceOps = allowedActionNames.has("PROPOSE_DEVICE_ACTION")
     ? allowedDeviceOpsForTurn(turn)
     : new Set<string>();
+  const recentExecutedActions = sensitive ? undefined : readRecentRoomActions(runtime, message.roomId);
   return buildRetrievedToolsTurnNote({
     runtime,
     message,
@@ -171,6 +228,7 @@ function buildFastRetrieverTurnNote(
     screenState,
     allowedActionNames,
     allowedDeviceOps,
+    ...(recentExecutedActions === undefined ? {} : { recentExecutedActions }),
   });
 }
 
@@ -268,6 +326,7 @@ export function createAlphaAppsPlugin(options: {
       guardSettingsViews(runtime);
       guardPhoneDialFallback(runtime);
       guardCalendarAvailabilitySurface(runtime);
+      ensureRecentActionTracking(runtime);
       void localPii.attachRuntime(runtime);
       registerLocalLlmModels(runtime, localLlm);
       registerAlphaDecisionModels(runtime, {

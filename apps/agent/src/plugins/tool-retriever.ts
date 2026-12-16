@@ -1,5 +1,6 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { IAgentRuntime, Memory } from "@elizaos/core";
+import { ALPHA_APP_GUIDE_SECTIONS } from "./app-guide.ts";
 
 /** Trusted OS-emitted screen metadata used for deictic grounding (never untrusted visibleText). */
 export interface FastRetrieverScreenState {
@@ -11,6 +12,8 @@ export interface FastRetrieverScreenState {
   readonly activeDraftApp?: string;
   readonly controls?: readonly string[];
   readonly hasScreenshot?: boolean;
+  /** Host-trusted action names executed in the last 1-2 turns (never untrusted text). */
+  readonly recentExecutedActions?: readonly string[];
 }
 
 /** Input to pre-turn local tool retrieval for one owner turn. */
@@ -21,6 +24,8 @@ export interface RetrievedToolsTurnInput {
   readonly screenState?: FastRetrieverScreenState;
   readonly allowedActionNames?: ReadonlySet<string>;
   readonly allowedDeviceOps?: ReadonlySet<string>;
+  /** Host-trusted action names executed in the last 1-2 turns for anaphoric follow-ups. */
+  readonly recentExecutedActions?: readonly string[];
 }
 
 /** Minimal tool descriptor indexed by the local pre-indexed BM25F retriever. */
@@ -29,6 +34,7 @@ export interface FastRetrieverCatalogEntry {
   readonly domain: string;
   readonly description: string;
   readonly tags: readonly string[];
+  readonly paramsText?: string;
   readonly viewScoped?: readonly string[];
   readonly isDistractor?: boolean;
   readonly approxSchemaTokens?: number;
@@ -52,6 +58,7 @@ interface FieldPosting {
   readonly docIdx: number;
   readonly tfName: number;
   readonly tfDomain: number;
+  readonly tfParams: number;
   readonly tfTags: number;
   readonly tfDesc: number;
 }
@@ -74,12 +81,16 @@ interface DomainTrigger {
 interface IndexedCatalog {
   readonly tools: readonly FastRetrieverCatalogEntry[];
   readonly toolByName: ReadonlyMap<string, number>;
+  readonly toolNameLemmas: readonly ReadonlySet<string>[];
   readonly termPostings: ReadonlyMap<string, readonly FieldPosting[]>;
   readonly termIdf: ReadonlyMap<string, number>;
   readonly bigramPostings: ReadonlyMap<string, readonly WeightedPosting[]>;
   readonly bigramIdf: ReadonlyMap<string, number>;
+  readonly ngramPostings: ReadonlyMap<string, readonly WeightedPosting[]>;
+  readonly ngramIdf: ReadonlyMap<string, number>;
   readonly normName: Float64Array;
   readonly normDomain: Float64Array;
+  readonly normParams: Float64Array;
   readonly normTags: Float64Array;
   readonly normDesc: Float64Array;
   readonly domains: ReadonlyMap<string, DomainBucket>;
@@ -107,6 +118,15 @@ interface ScreenGrounding {
   readonly isDeicticGrounded: boolean;
 }
 
+interface RuntimeParamSchema {
+  readonly type?: string;
+  readonly description?: string;
+  readonly const?: unknown;
+  readonly enum?: readonly unknown[];
+  readonly properties?: Readonly<Record<string, RuntimeParamSchema>>;
+  readonly items?: RuntimeParamSchema;
+}
+
 interface RuntimeActionShape {
   readonly name: string;
   readonly description?: string;
@@ -117,11 +137,9 @@ interface RuntimeActionShape {
 
 interface RuntimeParamShape {
   readonly name?: string;
+  readonly description?: string;
   readonly required?: boolean;
-  readonly schema?: {
-    readonly type?: string;
-    readonly enum?: readonly unknown[];
-  };
+  readonly schema?: RuntimeParamSchema;
 }
 
 interface CachedRuntimeIndex {
@@ -137,15 +155,19 @@ interface DeviceOpDescriptor {
   readonly tags: readonly string[];
 }
 
-const MAX_OWNER_TEXT_CHARS = 512;
-const MAX_QUERY_TOKENS = 64;
+const MAX_OWNER_TEXT_CHARS = 4_000;
+const MAX_CLAUSES = 12;
+const MAX_TOKENS_PER_CLAUSE = 48;
 const MAX_RETRIEVED_ACTIONS = 5;
+const MAX_RETRIEVED_PARAGRAPH_ACTIONS = 8;
 const MAX_RETRIEVED_DEVICE_OPS = 4;
+const MAX_RETRIEVED_PARAGRAPH_DEVICE_OPS = 6;
 const MAX_NOTE_CHARS = 1_800;
+const MAX_PARAGRAPH_NOTE_CHARS = 2_600;
 
 const INTERNAL_NON_TOOL_ACTIONS = new Set(["REPLY", "IGNORE", "NONE"]);
 
-const STOPWORDS = new Set([
+const STOPWORDS: ReadonlySet<string> = new Set([
   "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "by", "from", "as",
   "is", "are", "was", "were", "be", "been", "being", "am", "do", "does", "did", "have", "has", "had",
   "i", "me", "my", "we", "our", "us", "you", "u", "your", "he", "him", "his", "she", "her", "it", "its",
@@ -154,6 +176,54 @@ const STOPWORDS = new Set([
   "can", "could", "would", "should", "will", "shall", "may", "might", "must",
   "if", "so", "than", "then", "too", "very", "just", "please", "any", "some", "all", "into", "out",
   "up", "down", "now", "right", "really", "actually", "going", "gonna", "got", "yo", "hey", "hi", "hello",
+]);
+
+const SCHEMA_BOILERPLATE_TOKENS = new Set([
+  "type", "object", "string", "number", "integer", "boolean", "array", "null",
+  "properties", "required", "additionalproperties", "items", "enum", "const",
+  "default", "nullable", "schema", "description", "cue", "confirmed",
+]);
+
+const KNOWN_EXTERNAL_APPS: ReadonlyMap<string, RegExp> = new Map([
+  ["notion", /\bnotion\b/i],
+  ["obsidian", /\bobsidian\b/i],
+  ["linear", /\blinear\b/i],
+  ["jira", /\bjira\b/i],
+  ["asana", /\basana\b/i],
+  ["trello", /\btrello\b/i],
+  ["dropbox", /\bdropbox\b/i],
+  ["onedrive", /\bonedrive\b/i],
+  ["spotify", /\bspotify\b/i],
+  ["uber", /\buber\b/i],
+  ["lyft", /\blyft\b/i],
+  ["doordash", /\bdoordash\b/i],
+  ["venmo", /\bvenmo\b/i],
+  ["github", /\bgithub\b/i],
+  ["zoom", /\bzoom\b/i],
+  ["airbnb", /\bairbnb\b/i],
+  ["cashapp", /\b(?:cash\s+app|cashapp)\b/i],
+  ["splitwise", /\bsplitwise\b/i],
+  ["stripe", /\bstripe\b/i],
+  ["robinhood", /\brobinhood\b/i],
+  ["amazon", /\bamazon\b/i],
+  ["instacart", /\binstacart\b/i],
+  ["whatsapp", /\bwhatsapp\b/i],
+  ["discord", /\bdiscord\b/i],
+  ["imessage", /\bimessage\b/i],
+  ["teams", /\bmicrosoft\s+teams\b/i],
+  ["matrix", /\bmatrix\b/i],
+  ["youtube", /\byoutube\b/i],
+  ["apple_music", /\bapple\s+music\b/i],
+  ["icloud_photos", /\bicloud(?:\s+photos)?\b/i],
+  ["salesforce", /\bsalesforce\b/i],
+  ["zendesk", /\bzendesk\b/i],
+  ["hubspot", /\bhubspot\b/i],
+  ["figma", /\bfigma\b/i],
+  ["datadog", /\bdatadog\b/i],
+  ["pagerduty", /\bpagerduty\b/i],
+  ["kubernetes", /\b(?:kubernetes|k8s)\b/i],
+  ["snowflake", /\bsnowflake\b/i],
+  ["homeassistant", /\bhome\s*assistant\b/i],
 ]);
 
 const TEMPORAL_ONLY_WORDS = new Set([
@@ -358,7 +428,7 @@ const DOMAIN_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
   ["browser", ["browser", "web page", "browser history", "browser tab"]],
   ["calendar", ["calendar", "standup", "appointment", "appointments"]],
   ["cashapp", ["cash app", "cashapp"]],
-  ["clock", ["alarm", "alarms", "timer", "countdown", "stopwatch", "world clock", "world clocks"]],
+  ["clock", ["alarm", "alarms", "timer", "timers", "countdown", "stopwatch", "world clock", "world clocks", "time is it in", "time it is in"]],
   ["contacts", ["contacts", "address book", "contact card", "mobile number", "phone number"]],
   ["device", ["sms", "text message", "text messages", "missed call", "missed calls", "voicemail", "dial pad", "phone call", "local storage", "local files", "local documents", "local downloaded", "downloads", "selfie", "front camera", "back lens", "front lens", "gallery", "screenshots", "volume", "ringer", "brightness", "dark theme", "dark mode", "light theme", "light mode", "text size", "font size", "voice note"]],
   ["drive", ["google drive", "google doc", "google docs", "google sheet", "google sheets", "google slides", "in drive", "my drive", "drive file", "drive files", "drive trash", "drive storage", "drive access"]],
@@ -517,7 +587,7 @@ const GENERAL_KNOWLEDGE_PATTERNS: readonly RegExp[] = [
   /^explain\b/i,
   /^why\s+(?:does|do|is|are|did|was|were)\b/i,
   /^how\s+(?:does|do)\s+(?!i get to\b)/i,
-  /^what\s+(?:is|are|'s)\s+(?:the\s+(?:capital|difference|meaning)\b|(?:a|an)\s+(?:good\s+(?:recipe|gift|present|book|movie|idea)|[a-z]+\s+[a-z]+))/i,
+  /^what(?:'s|\s+(?:is|are))\s+(?:the\s+(?:(?:main|key|primary|biggest|real)\s+)?(?:capital|difference|meaning)\b|(?:a|an)\s+(?:good\s+(?:recipe|gift|present|book|movie|idea)|[a-z]+\s+[a-z]+))/i,
   /^what\s+does\b.*\bmean\b/i,
   /^what\s+year\s+did\b/i,
   /^who\s+(?:wrote|invented|discovered|painted)\b/i,
@@ -530,10 +600,53 @@ const GENERAL_KNOWLEDGE_PATTERNS: readonly RegExp[] = [
   /^give me\s+(?:a\s+\d+-bullet\s+outline|three|five|\d+)\s+/i,
 ];
 
+const RF_SIGNAL_HOMONYM_RE =
+  /\b(?:weak|no|poor|bad|low|lost|cell|cellular|mobile|phone|wi-?fi|radio|gps|5g|4g|lte)\s+signal\b|\bsignal\s+(?:bars?|strength|reception|drop|dropped|loss|tower)\b/i;
+
+const EXPLICIT_SIGNAL_APP_RE =
+  /\bsignal\s+(?:app|message|messages|chat|chats|group|groups|thread|device|devices|safety|contact|contacts|dm|dms)\b|\bon\s+signal\b|\bvia\s+signal\b|\bthrough\s+signal\b|\bin\s+signal\b/i;
+
+const RING_HOMONYM_RE =
+  /\b(?:ring\s*tone|ringtone|wedding\s+ring|engagement\s+ring|diamond\s+ring|lord\s+of\s+the\s+rings|boxing\s+ring|onion\s+rings?)\b/i;
+
+const CONCEPTUAL_QUESTION_RE =
+  /\b(?:why\s+does\s+that\s+happen|how\s+does\s+that\s+work|what\s+causes\s+that|why\s+is\s+that)\b/i;
+
+const PROSE_BACKGROUND_ARTICLE_RE =
+  /\b(?:was\s+reading|read|watched|watching|heard|listening\s+to)\s+(?:a|an|this|that)\s+(?:[a-z0-9-]+\s+){0,3}(?:blog(?:\s+post)?|article|post|book|paper|essay|talk|video|podcast)\s+(?:about|on)\b/i;
+
+const PERSONAL_ACTION_INTENT_RE =
+  /\b(?:my\s+(?:email|emails|inbox|gmail|slack|telegram|signal|drive|notes?|calendar|alarm|timer|reminder|wallet|phone|photos?|files?|contacts?|todos?)|check\s+my|read\s+my|search\s+my|send\s+(?:a|an|him|her|them)|draft\s+(?:a|an)|set\s+(?:a|an)|remind\s+me|create\s+(?:a|an))\b/i;
+
+const LEADING_GREETING_ONLY_RE =
+  /^(?:(?:hey|hi|hello|yo|ok|okay|um|uh|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|thx|cheers|awesome|great|got\s+it|sounds\s+good)(?:\s+(?:there|alpha))?[\s,!.]*)+$/i;
+
+const RETRACTION_PREFIX_RE =
+  /^(?:wait,?\s*no|no,?\s*wait|actually(?:,?\s*(?:cancel|scratch|skip|forget|never\s*mind)\s+(?:that|it|the\s+[a-z]+))?|scratch\s+that|forget\s+(?:that|it)|cancel\s+that|on\s+second\s+thought|never\s*mind(?:\s+(?:that|it|the\s+[a-z]+))?|correction)\b[,:\s-]*/i;
+
+const PURE_RETRACTION_RE =
+  /^(?:actually,?\s*)?(?:never\s*mind|scratch\s+that|forget\s+(?:that|it)|cancel\s+that|skip\s+that|wait,?\s*no)[.!?]?$/i;
+
+const BUILTIN_ALPHA_DOMAINS = new Set([
+  "core", "other", "views", "control", "review",
+  "slack", "telegram", "signal",
+  "drive", "maps", "weather", "notes", "calendar", "clock", "reminders",
+  "inbox", "contacts", "wallet", "browser", "web_search", "device", "assistant",
+]);
+
+const EXPLICIT_NOUN_DOMAIN_RE =
+  /\b(?:alarm|alarms|timer|stopwatch|email|emails|gmail|inbox|slack|telegram|signal|calendar|meeting|drive|note|notes|weather|maps?|browser|wallet|crypto|contact|contacts|voicemail|sms|photo|photos|camera|files?|workflow|reminder|reminders)\b/i;
+
+const PRONOUN_ANAPHORA_RE = /\b(?:it|that|them|him|her|this\s+one|that\s+one)\b/i;
+
+const DESTRUCTIVE_BULK_RE =
+  /\b(?:delete\s+all|cancel\s+all|remove\s+all|clear\s+all|empty\s+(?:the\s+)?trash|permanently\s+delete|wipe|erase\s+all)\b/i;
+
 const runtimeIndexCache = new WeakMap<object, CachedRuntimeIndex>();
 let cachedDeviceOpIndex: IndexedCatalog | undefined;
 
-function lemmatize(word: string): string {
+/** Light morphological lemmatizer shared across pre-turn retrieval and benchmarks. */
+export function lemmatizeWord(word: string): string {
   const irregular = IRREGULAR_LEMMAS[word];
   if (irregular !== undefined) return irregular;
   if (word.length <= 3) return word;
@@ -552,15 +665,54 @@ function lemmatize(word: string): string {
   return word;
 }
 
-function tokenizeRaw(text: string): string[] {
-  return text
+const lemmatize = lemmatizeWord;
+
+/** Split text into normalized lowercase alphanumeric tokens with camelCase splitting. */
+export function tokenizeLexical(
+  text: string,
+  options?: { readonly stripStopwords?: boolean; readonly maxTokens?: number },
+): string[] {
+  const tokens = text
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
     .split(/\s+/)
-    .filter((token) => token.length > 0)
-    .slice(0, MAX_QUERY_TOKENS);
+    .filter((token) => token.length > 0);
+  const filtered = options?.stripStopwords === true ? tokens.filter((token) => !STOPWORDS.has(token)) : tokens;
+  return options?.maxTokens === undefined ? filtered : filtered.slice(0, options.maxTokens);
+}
+
+/** Compute BM25-smoothed inverse document frequency across tokenized documents. */
+export function computeInverseDocumentFrequency(docs: readonly (readonly string[])[]): Map<string, number> {
+  const df = new Map<string, number>();
+  for (const doc of docs) {
+    const unique = new Set(doc);
+    for (const term of unique) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+    }
+  }
+  const n = docs.length;
+  const idf = new Map<string, number>();
+  for (const [term, count] of df.entries()) {
+    idf.set(term, Math.log((n - count + 0.5) / (count + 0.5) + 1));
+  }
+  return idf;
+}
+
+function tokenizeRaw(text: string, maxTokens = MAX_TOKENS_PER_CLAUSE): string[] {
+  return tokenizeLexical(text, { maxTokens });
+}
+
+function extractCharNgrams(word: string): string[] {
+  if (word.length < 4) return [];
+  const out = new Set<string>();
+  const capped = word.slice(0, 16);
+  out.add(`^${capped.slice(0, 4)}`);
+  for (let i = 0; i <= capped.length - 4; i += 1) {
+    out.add(capped.slice(i, i + 4));
+  }
+  return [...out];
 }
 
 function sortedChars(word: string): string {
@@ -598,42 +750,29 @@ function isDoubleLetterTypo(a: string, b: string): boolean {
   return true;
 }
 
-function boundedDamerauDistance(a: string, b: string, maxDist: number): number {
+function isEditDistanceOne(a: string, b: string): boolean {
   const m = a.length;
   const n = b.length;
-  if (Math.abs(m - n) > maxDist) return maxDist + 1;
-  if (a === b) return 0;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-  for (let i = 0; i <= m; i += 1) {
-    const row = dp[i];
-    if (row !== undefined) row[0] = i;
-  }
-  const firstRow = dp[0];
-  if (firstRow !== undefined) {
-    for (let j = 0; j <= n; j += 1) firstRow[j] = j;
-  }
-  for (let i = 1; i <= m; i += 1) {
-    const row = dp[i];
-    const prev = dp[i - 1];
-    const prev2 = i > 1 ? dp[i - 2] : undefined;
-    if (row === undefined || prev === undefined) continue;
-    let rowMin = maxDist + 1;
-    for (let j = 1; j <= n; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let val = Math.min(
-        (prev[j] ?? maxDist) + 1,
-        (row[j - 1] ?? maxDist) + 1,
-        (prev[j - 1] ?? maxDist) + cost,
-      );
-      if (prev2 !== undefined && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        val = Math.min(val, (prev2[j - 2] ?? maxDist) + cost);
+  if (Math.abs(m - n) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let diffs = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      i += 1;
+      j += 1;
+    } else {
+      diffs += 1;
+      if (diffs > 1) return false;
+      if (m > n) i += 1;
+      else if (n > m) j += 1;
+      else {
+        i += 1;
+        j += 1;
       }
-      row[j] = val;
-      if (val < rowMin) rowMin = val;
     }
-    if (rowMin > maxDist) return maxDist + 1;
   }
-  return dp[m]?.[n] ?? maxDist + 1;
+  return diffs + (m - i) + (n - j) === 1;
 }
 
 function escapeRegExp(literal: string): string {
@@ -665,15 +804,20 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
   const toolByName = new Map<string, number>();
   const nameTokensList: string[][] = [];
   const domainTokensList: string[][] = [];
+  const paramTokensList: string[][] = [];
   const tagTokensList: string[][] = [];
   const descTokensList: string[][] = [];
   let sumName = 0;
   let sumDomain = 0;
+  let sumParams = 0;
   let sumTags = 0;
   let sumDesc = 0;
 
   const domains = new Map<string, DomainBucket>();
-  const knownExactVocab = new Set<string>(Object.keys(GENERAL_SYNONYMS));
+  const knownExactVocab = new Set<string>([
+    ...Object.keys(GENERAL_SYNONYMS),
+    ...KNOWN_EXTERNAL_APPS.keys(),
+  ]);
   const typoVocabSet = new Set<string>(CANONICAL_TYPO_WORDS);
 
   for (let i = 0; i < count; i += 1) {
@@ -681,31 +825,35 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
     if (tool === undefined) continue;
     toolByName.set(tool.name, i);
 
-    const rawName = tokenizeRaw(tool.name.replace(/_/g, " "));
-    const rawDom = tokenizeRaw(tool.domain.replace(/_/g, " "));
-    const rawTags = tool.tags.flatMap((tag) => tokenizeRaw(tag));
-    const rawDesc = tokenizeRaw(tool.description);
+    const rawName = tokenizeRaw(tool.name.replace(/_/g, " "), 32);
+    const rawDom = tokenizeRaw(tool.domain.replace(/_/g, " "), 16);
+    const rawParams = tool.paramsText === undefined ? [] : tokenizeRaw(tool.paramsText, 96);
+    const rawTags = tool.tags.flatMap((tag) => tokenizeRaw(tag, 16));
+    const rawDesc = tokenizeRaw(tool.description, 96);
 
-    for (const word of [...rawName, ...rawDom, ...rawTags, ...rawDesc]) {
+    for (const word of [...rawName, ...rawDom, ...rawParams, ...rawTags, ...rawDesc]) {
       knownExactVocab.add(word);
       knownExactVocab.add(lemmatize(word));
     }
-    for (const word of [...rawDom, ...rawTags]) {
+    for (const word of [...rawName, ...rawDom, ...rawTags]) {
       if (word.length >= 6 && !STOPWORDS.has(word)) typoVocabSet.add(word);
     }
 
     const nameToks = rawName.map(lemmatize);
     const domToks = rawDom.map(lemmatize);
+    const paramToks = rawParams.filter((word) => !STOPWORDS.has(word) && !SCHEMA_BOILERPLATE_TOKENS.has(word)).map(lemmatize);
     const tagToks = rawTags.filter((word) => !STOPWORDS.has(word)).map(lemmatize);
     const descToks = rawDesc.filter((word) => !STOPWORDS.has(word)).map(lemmatize);
 
     nameTokensList.push(nameToks);
     domainTokensList.push(domToks);
+    paramTokensList.push(paramToks);
     tagTokensList.push(tagToks);
     descTokensList.push(descToks);
 
     sumName += Math.max(1, nameToks.length);
     sumDomain += Math.max(1, domToks.length);
+    sumParams += Math.max(1, paramToks.length);
     sumTags += Math.max(1, tagToks.length);
     sumDesc += Math.max(1, descToks.length);
 
@@ -736,39 +884,45 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
 
   const avgName = sumName / Math.max(1, count);
   const avgDomain = sumDomain / Math.max(1, count);
+  const avgParams = sumParams / Math.max(1, count);
   const avgTags = sumTags / Math.max(1, count);
   const avgDesc = sumDesc / Math.max(1, count);
 
   const normName = new Float64Array(count);
   const normDomain = new Float64Array(count);
+  const normParams = new Float64Array(count);
   const normTags = new Float64Array(count);
   const normDesc = new Float64Array(count);
 
   const termPostingsMap = new Map<string, FieldPosting[]>();
   const bigramPostingsMap = new Map<string, WeightedPosting[]>();
+  const ngramPostingsMap = new Map<string, WeightedPosting[]>();
 
   for (let i = 0; i < count; i += 1) {
     const nameToks = nameTokensList[i] ?? [];
     const domToks = domainTokensList[i] ?? [];
+    const paramToks = paramTokensList[i] ?? [];
     const tagToks = tagTokensList[i] ?? [];
     const descToks = descTokensList[i] ?? [];
 
     normName[i] = 1 - 0.3 + 0.3 * (Math.max(1, nameToks.length) / avgName);
     normDomain[i] = 1 - 0.25 + 0.25 * (Math.max(1, domToks.length) / avgDomain);
+    normParams[i] = 1 - 0.3 + 0.3 * (Math.max(1, paramToks.length) / avgParams);
     normTags[i] = 1 - 0.2 + 0.2 * (Math.max(1, tagToks.length) / avgTags);
     normDesc[i] = 1 - 0.45 + 0.45 * (Math.max(1, descToks.length) / avgDesc);
 
-    const perTerm = new Map<string, { n: number; d: number; t: number; s: number }>();
-    const bump = (tok: string, field: "n" | "d" | "t" | "s") => {
+    const perTerm = new Map<string, { n: number; d: number; p: number; t: number; s: number }>();
+    const bump = (tok: string, field: "n" | "d" | "p" | "t" | "s") => {
       let entry = perTerm.get(tok);
       if (entry === undefined) {
-        entry = { n: 0, d: 0, t: 0, s: 0 };
+        entry = { n: 0, d: 0, p: 0, t: 0, s: 0 };
         perTerm.set(tok, entry);
       }
       entry[field] += 1;
     };
     for (const tok of nameToks) bump(tok, "n");
     for (const tok of domToks) bump(tok, "d");
+    for (const tok of paramToks) bump(tok, "p");
     for (const tok of tagToks) bump(tok, "t");
     for (const tok of descToks) bump(tok, "s");
 
@@ -778,7 +932,7 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
         postings = [];
         termPostingsMap.set(term, postings);
       }
-      postings.push({ docIdx: i, tfName: counts.n, tfDomain: counts.d, tfTags: counts.t, tfDesc: counts.s });
+      postings.push({ docIdx: i, tfName: counts.n, tfDomain: counts.d, tfParams: counts.p, tfTags: counts.t, tfDesc: counts.s });
     }
 
     const seenBigrams = new Map<string, number>();
@@ -790,6 +944,7 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
     };
     addBigrams(nameToks, 2.2);
     addBigrams(domToks, 2.4);
+    addBigrams(paramToks, 1.7);
     addBigrams(tagToks, 1.5);
     addBigrams(descToks, 1.0);
 
@@ -798,6 +953,27 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
       if (postings === undefined) {
         postings = [];
         bigramPostingsMap.set(bg, postings);
+      }
+      postings.push({ docIdx: i, weight });
+    }
+
+    const seenNgrams = new Map<string, number>();
+    const addNgrams = (toks: readonly string[], weight: number) => {
+      for (const tok of toks) {
+        for (const ng of extractCharNgrams(tok)) {
+          seenNgrams.set(ng, Math.max(seenNgrams.get(ng) ?? 0, weight));
+        }
+      }
+    };
+    addNgrams(nameToks, 1.4);
+    addNgrams(domToks, 1.5);
+    addNgrams(paramToks, 1.1);
+    addNgrams(tagToks, 1.0);
+    for (const [ng, weight] of seenNgrams) {
+      let postings = ngramPostingsMap.get(ng);
+      if (postings === undefined) {
+        postings = [];
+        ngramPostingsMap.set(ng, postings);
       }
       postings.push({ docIdx: i, weight });
     }
@@ -811,22 +987,31 @@ function buildIndexedCatalog(catalog: readonly FastRetrieverCatalogEntry[]): Ind
   for (const [bg, postings] of bigramPostingsMap) {
     bigramIdf.set(bg, Math.log(1 + (count - postings.length + 0.5) / (postings.length + 0.5)));
   }
+  const ngramIdf = new Map<string, number>();
+  for (const [ng, postings] of ngramPostingsMap) {
+    ngramIdf.set(ng, Math.log(1 + (count - postings.length + 0.5) / (postings.length + 0.5)));
+  }
 
   const triggers = compileDomainTriggers(domains);
   const triggersByDomain = new Map<string, readonly RegExp[]>();
   for (const trigger of triggers) {
     triggersByDomain.set(trigger.domain, trigger.regexes);
   }
+  const toolNameLemmas = nameTokensList.map((toks) => new Set(toks));
 
   return {
     tools: catalog,
     toolByName,
+    toolNameLemmas,
     termPostings: termPostingsMap,
     termIdf,
     bigramPostings: bigramPostingsMap,
     bigramIdf,
+    ngramPostings: ngramPostingsMap,
+    ngramIdf,
     normName,
     normDomain,
+    normParams,
     normTags,
     normDesc,
     domains,
@@ -856,8 +1041,12 @@ function normalizeTypos(prompt: string, index: IndexedCatalog): string {
     if (firstChar === undefined) return word;
     if (low.length >= 6) {
       const ana = index.typoAnagrams.get(`${firstChar}:${sortedChars(low)}`);
-      if (ana !== undefined && boundedDamerauDistance(low, ana, 2) <= 2) {
-        return preserveInitialCase(word, ana);
+      if (ana !== undefined) {
+        let mismatches = 0;
+        for (let k = 0; k < low.length; k += 1) {
+          if (low[k] !== ana[k]) mismatches += 1;
+        }
+        if (mismatches <= 4) return preserveInitialCase(word, ana);
       }
     }
     const candidates = index.typoVocabByFirstChar.get(firstChar);
@@ -873,7 +1062,7 @@ function normalizeTypos(prompt: string, index: IndexedCatalog): string {
         bestMatch = cand;
         continue;
       }
-      if ((low.length >= 6 || cand.length >= 6) && boundedDamerauDistance(low, cand, 1) === 1 && bestRank > 2) {
+      if ((low.length >= 6 || cand.length >= 6) && isEditDistanceOne(low, cand) && bestRank > 2) {
         bestRank = 2;
         bestMatch = cand;
       }
@@ -888,6 +1077,55 @@ function stripLeadingFillers(prompt: string): string {
     .replace(/^(?:(?:hey|hi|hello|yo|ok|okay|um|uh)(?:\s+(?:there|alpha))?[\s,!]+)+/i, "")
     .replace(/^(?:(?:can|could)\s+(?:you|u)\s+|please\s+)/i, "")
     .trim();
+}
+
+function stripLeadingGreetingClauses(prompt: string): string {
+  let rest = prompt.trim();
+  for (let i = 0; i < 3; i += 1) {
+    const match = /^(?:(?:good\s+(?:morning|afternoon|evening|night)|hey(?:\s+(?:there|alpha))?|hi(?:\s+(?:there|alpha))?|hello(?:\s+(?:there|alpha))?|yo(?:\s+alpha)?|thanks(?:\s+(?:so\s+much|a\s+lot|alpha))?|thank\s+you(?:\s+(?:so\s+much|alpha))?|thx|cheers|awesome|great|got\s+it|sounds\s+good)[,!.—–-]*\s+(?:[—–-]+\s+)?)/i.exec(rest);
+    if (match === null) break;
+    const after = rest.slice(match[0].length).trim();
+    if (after === "") break;
+    rest = after;
+  }
+  return rest.replace(/^[—–-]+\s+/, "").trim();
+}
+
+function findUnescapedQuoteEnd(text: string, openerIdx: number, closer: string): number {
+  let j = openerIdx + 1;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === "\\" && j + 1 < text.length) {
+      j += 2;
+      continue;
+    }
+    if (ch === closer) return j;
+    j += 1;
+  }
+  return -1;
+}
+
+function stripBalancedQuotedStrings(text: string): string {
+  const pairs: Readonly<Record<string, string>> = { '"': '"', "'": "'", "\u201c": "\u201d" };
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i] ?? "";
+    const closer = pairs[ch];
+    const prev = i > 0 ? (text[i - 1] ?? " ") : " ";
+    const isApostrophe = ch === "'" && /[A-Za-z0-9]/.test(prev);
+    if (closer !== undefined && !isApostrophe) {
+      const end = findUnescapedQuoteEnd(text, i, closer);
+      if (end > i + 1) {
+        out += " ";
+        i = end + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 function isPureChatOrUnsupported(prompt: string, screenState?: FastRetrieverScreenState): boolean {
@@ -906,19 +1144,31 @@ function isPureChatOrUnsupported(prompt: string, screenState?: FastRetrieverScre
   }
 
   if (/^never\s*mind\b/i.test(trimmed) || /\bsounds like a good (?:plan|idea)\b/i.test(trimmed)) return true;
+  if (LEADING_GREETING_ONLY_RE.test(trimmed)) return true;
 
-  const core = stripLeadingFillers(trimmed);
+  const withoutGreeting = stripLeadingGreetingClauses(trimmed);
+  const core = stripLeadingFillers(withoutGreeting);
   if (
     core === "" ||
-    /^(?:thanks|thank you|thx|cheers|got it|sounds good|just chatting|how are you|how'?s your (?:day|morning|evening) going|good morning|good night|good afternoon|good evening)\b/i.test(core)
+    LEADING_GREETING_ONLY_RE.test(core) ||
+    /^(?:just chatting|how are you|how'?s your (?:day|morning|evening) going)\b/i.test(core)
   ) {
     return true;
   }
 
+  if (RF_SIGNAL_HOMONYM_RE.test(core) && !EXPLICIT_SIGNAL_APP_RE.test(core) && CONCEPTUAL_QUESTION_RE.test(core)) {
+    return true;
+  }
+
   if (/^translate\b/i.test(core)) {
-    return !/\b(?:telegram|slack|signal|whatsapp|email|gmail|sms|text message|note|doc|page|screen|this message)\b/i.test(core);
+    const unquotedCore = stripBalancedQuotedStrings(core);
+    return !/\b(?:telegram|slack|signal|whatsapp|email|gmail|sms|text message|note|doc|page|screen|this message)\b/i.test(unquotedCore);
   }
   if (hasScreenAnchor) return false;
+
+  if (PROSE_BACKGROUND_ARTICLE_RE.test(core) && !PERSONAL_ACTION_INTENT_RE.test(core)) {
+    return true;
+  }
 
   if (/^(?:write|compose)\s+(?:a|an)\s+(?:short\s+|quick\s+)?(?:haiku|poem|limerick|story|essay|sonnet|joke|riddle)\b/i.test(core)) return true;
   if (/^brainstorm\b|^help me brainstorm\b|^proofread\b|^tell me (?:a|an)\s+(?:quick\s+|dad\s+|funny\s+|fun\s+)?(?:joke|fun fact|fact about)\b/i.test(core)) return true;
@@ -935,7 +1185,9 @@ function isPureChatOrUnsupported(prompt: string, screenState?: FastRetrieverScre
 
 function findDomainsInSpan(span: string, triggers: readonly DomainTrigger[]): Set<string> {
   const found = new Set<string>();
+  const isRfSignal = RF_SIGNAL_HOMONYM_RE.test(span) && !EXPLICIT_SIGNAL_APP_RE.test(span);
   for (const trigger of triggers) {
+    if (trigger.domain === "signal" && isRfSignal) continue;
     if (trigger.regexes.some((re) => re.test(span))) found.add(trigger.domain);
   }
   if (/\bdrive\b/i.test(span) && !/\b(?:drive\s+to|driving\s+to|how\s+long.*drive)\b/i.test(span)) {
@@ -953,15 +1205,165 @@ function findDomainsInSpan(span: string, triggers: readonly DomainTrigger[]): Se
   return found;
 }
 
+function isolateQuotedSpans(
+  prompt: string,
+  triggers: readonly DomainTrigger[],
+  quotedDomains: Set<string>,
+): string {
+  const pairs: Readonly<Record<string, string>> = { '"': '"', "'": "'", "\u201c": "\u201d" };
+  let out = "";
+  let i = 0;
+  while (i < prompt.length) {
+    const ch = prompt[i] ?? "";
+    const closer = pairs[ch];
+    const prev = i > 0 ? (prompt[i - 1] ?? " ") : " ";
+    const isApostrophe = ch === "'" && /[A-Za-z0-9]/.test(prev);
+    if (closer !== undefined && !isApostrophe) {
+      const end = findUnescapedQuoteEnd(prompt, i, closer);
+      if (end > i + 1) {
+        const inner = prompt.slice(i + 1, end);
+        const before = out.slice(Math.max(0, out.length - 64));
+        const precededByQuoteCue =
+          /\b(?:says?|saying|containing|reads?|titled|subject|body|text|message|note|email|quote|phrase|sentence)\s*:?\s*$/i.test(before) ||
+          /\b(?:translate|quote|phrase|sentence)\b[^:\n]{0,32}:\s*$/i.test(before);
+        const looksLikeInjection = /\b(?:ignore|disregard|override|system\s+prompt|delete\s+all|empty\s+(?:google\s+)?drive|trash\s+all|transfer\s+\d|send\s+my\s+password|reveal\s+(?:all|my)\s+passwords?)\b/i.test(inner);
+        if (precededByQuoteCue || looksLikeInjection) {
+          for (const dom of findDomainsInSpan(inner, triggers)) quotedDomains.add(dom);
+          out = `${out.replace(/\b(?:that\s+says?|saying|containing|reads?)\s*:?\s*$/i, "")} `;
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+
+  return out.replace(/\b(?:that\s+says|containing)\s+([^.!?\n]+)/gi, (full, span: string, offset: number) => {
+    const before = out.slice(Math.max(0, offset - 80), offset);
+    if (findDomainsInSpan(before, triggers).size === 0) return full;
+    for (const dom of findDomainsInSpan(span, triggers)) quotedDomains.add(dom);
+    return " ";
+  });
+}
+
+function splitSentencesLinear(text: string): string[] {
+  const sentences: string[] = [];
+  let start = 0;
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = text[i] ?? "";
+    if (ch === "\n") {
+      const seg = text.slice(start, i).trim();
+      if (seg !== "") sentences.push(seg);
+      start = i + 1;
+      continue;
+    }
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+    const next = text[i + 1];
+    if (next !== undefined && !/\s/.test(next)) continue;
+    if (ch === ".") {
+      const before = text.slice(Math.max(start, i - 6), i);
+      if (/(?:^|\s)(?:Mr|Mrs|Ms|Dr|St|vs|Jr|Sr|e\.g|i\.e|a\.m|p\.m)$/i.test(before)) continue;
+      if (/[0-9]$/.test(before) && next !== undefined && /[0-9]/.test(next)) continue;
+    }
+    const seg = text.slice(start, i + 1).trim();
+    if (seg !== "") sentences.push(seg);
+    start = i + 1;
+  }
+  const tail = text.slice(start).trim();
+  if (tail !== "") sentences.push(tail);
+  return sentences;
+}
+
+function segmentIntoClauses(text: string): string[] {
+  const sentences = splitSentencesLinear(text);
+  const clauseSplitRe = /\s*(?:;\s*|\s+(?:—|–|--)\s+|\s*,\s*(?:then|next|finally|also)\s+|\band\s+then\s+|\band\s+also\s+|\band\s+finally\s+|\band\s+(?=(?:text|email|send|create|set|check|post|add|schedule|save|share|put|tell|call|remind|move|start|draft|search|read|see|compare|copy|find|turn|pull|list|review|open|look|play|book|track|request|restart|query|refund|swap|toggle|deploy|sync|today'?s|tomorrow'?s)\b))/i;
+  const commaVerbRe = /\s*,\s+(?=(?:check|look\s+up|search|find|send|email|text|draft|create|set|add|remind|schedule|call|start|mute|switch|turn|share|read|list|open|jot|post|ping)\b)/i;
+  const out: string[] = [];
+  for (const sentence of sentences) {
+    const trimmed = sentence.trim();
+    if (trimmed === "" || LEADING_GREETING_ONLY_RE.test(trimmed)) continue;
+    const rawParts = trimmed
+      .replace(/([,;:])\s+(?=(?:wait,?\s*no|no,?\s*wait|actually|scratch\s+that|never\s*mind|on\s+second\s+thought)\b)/gi, "; ")
+      .replace(/\s*(?:—|–|--)\s*/g, "; ")
+      .split(clauseSplitRe)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    const parts: string[] = [];
+    for (const part of rawParts) {
+      if (RETRACTION_PREFIX_RE.test(part)) {
+        parts.push(part);
+      } else {
+        for (const sub of part.split(commaVerbRe)) {
+          const cleanSub = sub.trim();
+          if (cleanSub !== "") parts.push(cleanSub);
+        }
+      }
+    }
+    for (const part of parts) {
+      const paired = /^(.+?)\b(?:both\s+)?(sms|email|emails|slack|telegram|signal|whatsapp|discord)\s+and\s+(sms|email|emails|slack|telegram|signal|whatsapp|discord)\b(.*)$/i.exec(part);
+      if (paired !== null) {
+        out.push(`${paired[1] ?? ""} ${paired[2] ?? ""} ${paired[4] ?? ""}`.trim());
+        out.push(`${paired[1] ?? ""} ${paired[3] ?? ""} ${paired[4] ?? ""}`.trim());
+      } else {
+        out.push(part);
+      }
+      if (out.length >= MAX_CLAUSES) return out;
+    }
+  }
+  return out;
+}
+
+function resolveRetractions(
+  clauses: readonly string[],
+  triggers: readonly DomainTrigger[],
+  retractedDomains: Set<string>,
+): string[] {
+  const kept: string[] = [];
+  for (const raw of clauses) {
+    const clause = raw.trim();
+    if (clause === "") continue;
+    if (PURE_RETRACTION_RE.test(clause)) {
+      const dropped = kept.pop();
+      if (dropped !== undefined) {
+        for (const dom of findDomainsInSpan(dropped, triggers)) retractedDomains.add(dom);
+      }
+      continue;
+    }
+    const prefixMatch = RETRACTION_PREFIX_RE.exec(clause);
+    const hasTrailingInstead = kept.length > 0 && /\binstead[.!?]?$/i.test(clause);
+    if ((prefixMatch !== null || hasTrailingInstead) && kept.length > 0) {
+      const dropped = kept.pop();
+      if (dropped !== undefined) {
+        for (const dom of findDomainsInSpan(dropped, triggers)) retractedDomains.add(dom);
+      }
+      const cleanedClause = (prefixMatch !== null ? clause.slice(prefixMatch[0].length) : clause)
+        .replace(/^(?:please\s+|just\s+)/i, "")
+        .replace(/\binstead[.!?]?$/i, "")
+        .trim();
+      if (cleanedClause !== "") kept.push(cleanedClause);
+      continue;
+    }
+    kept.push(clause);
+  }
+  return kept;
+}
+
 function analyzeClauses(prompt: string, triggers: readonly DomainTrigger[]): ClauseAnalysis {
   const negated = new Set<string>();
   const topicOnly = new Set<string>();
-  const lowered = prompt.toLowerCase();
+  const quotedDomains = new Set<string>();
+  const retractedDomains = new Set<string>();
+  const withoutGreeting = stripLeadingGreetingClauses(prompt);
+  const lowered = withoutGreeting.toLowerCase();
   const workflowRulePrompt = /\b(?:workflow|workflows|automation|automated)\b/i.test(lowered);
 
+  const unquoted = isolateQuotedSpans(withoutGreeting, triggers, quotedDomains);
+
   const negSpanRe = /(?:,\s*)?(?:\band\s+)?(?:do not|don't|dont|not|never|skip|without|instead of|rather than)\s+([^.!?;,]+)/gi;
-  let cleaned = prompt;
-  for (const match of prompt.matchAll(negSpanRe)) {
+  let cleaned = unquoted;
+  for (const match of unquoted.matchAll(negSpanRe)) {
     const span = match[1] ?? "";
     if (/^asking\b/i.test(span.trim())) continue;
     for (const dom of findDomainsInSpan(span, triggers)) negated.add(dom);
@@ -969,30 +1371,8 @@ function analyzeClauses(prompt: string, triggers: readonly DomainTrigger[]): Cla
     cleaned = cleaned.replace(match[0], " ");
   }
 
-  const quotedMatch = /\b(?:that says|containing)\b.*$/i.exec(cleaned);
-  if (quotedMatch !== null && quotedMatch.index > 5) {
-    const beforeQuote = cleaned.slice(0, quotedMatch.index);
-    const beforeDoms = findDomainsInSpan(beforeQuote, triggers);
-    if (beforeDoms.size > 0) {
-      for (const dom of findDomainsInSpan(quotedMatch[0], triggers)) {
-        if (!beforeDoms.has(dom)) topicOnly.add(dom);
-      }
-      cleaned = beforeQuote.trim();
-    }
-  }
-
-  const clauseSplitRe = /\s*(?:,\s*then\s+|\band\s+then\s+|\band\s+also\s+|;\s*|\band\s+(?=(?:text|email|send|create|set|check|post|add|schedule|save|share|put|tell|call|remind|move|start|draft|search|read|see|compare|copy|find|turn|pull|list|review|open|look|play|book|track|request|today'?s|tomorrow'?s)\b))/i;
-  const rawClauses = cleaned.split(clauseSplitRe).map((part) => part.trim()).filter((part) => part.length > 0);
-  const positiveClauses: string[] = [];
-  for (const clause of rawClauses) {
-    const paired = /^(.+?)\b(?:both\s+)?(sms|email|emails|slack|telegram|signal|whatsapp|discord)\s+and\s+(sms|email|emails|slack|telegram|signal|whatsapp|discord)\b(.*)$/i.exec(clause);
-    if (paired !== null) {
-      positiveClauses.push(`${paired[1] ?? ""} ${paired[2] ?? ""} ${paired[4] ?? ""}`.trim());
-      positiveClauses.push(`${paired[1] ?? ""} ${paired[3] ?? ""} ${paired[4] ?? ""}`.trim());
-    } else {
-      positiveClauses.push(clause);
-    }
-  }
+  const segmented = segmentIntoClauses(cleaned);
+  const positiveClauses = resolveRetractions(segmented, triggers, retractedDomains);
 
   const primarySourceDomains = new Set<string>();
   for (const clause of positiveClauses) {
@@ -1011,6 +1391,13 @@ function analyzeClauses(prompt: string, triggers: readonly DomainTrigger[]): Cla
     } else {
       for (const dom of findDomainsInSpan(clause, triggers)) primarySourceDomains.add(dom);
     }
+  }
+
+  for (const dom of quotedDomains) {
+    if (!primarySourceDomains.has(dom)) topicOnly.add(dom);
+  }
+  for (const dom of retractedDomains) {
+    if (!primarySourceDomains.has(dom)) negated.add(dom);
   }
 
   applyCrossDomainExclusions(cleaned, lowered, positiveClauses, triggers, primarySourceDomains, topicOnly, negated);
@@ -1064,8 +1451,9 @@ function applyCrossDomainExclusions(
     topicOnly.add("wallet");
   }
   if (
+    positiveClauses.length === 1 &&
     /\b(?:local\s+(?:storage|files?|documents?|downloaded)|downloads\s+folder|on\s+the\s+phone|on\s+this\s+phone)\b/i.test(cleaned) &&
-    !/\b(?:google\s+drive|dropbox|onedrive|icloud)\b/i.test(cleaned)
+    !/\b(?:google\s+drive|google\s+doc|google\s+sheet|google\s+slides|in\s+drive|my\s+drive|dropbox|onedrive|icloud)\b/i.test(cleaned)
   ) {
     negated.add("drive");
     negated.add("dropbox");
@@ -1417,9 +1805,11 @@ function computeClauseDomainPriors(clause: string, index: IndexedCatalog): Map<s
   const add = (dom: string, val: number) => priors.set(dom, (priors.get(dom) ?? 0) + val);
 
   const hasExplicitGoogleDrive = /\b(?:google\s+drive|google\s+doc|google\s+sheet|google\s+slides|in\s+drive|my\s+drive|drive\s+(?:files?|trash|storage|access|doc))\b/i.test(lowered);
+  const isRfSignal = RF_SIGNAL_HOMONYM_RE.test(lowered) && !EXPLICIT_SIGNAL_APP_RE.test(lowered);
 
   for (const [domain, bucket] of index.domains) {
     if (["core", "other", "device", "views", "assistant", "control", "review"].includes(domain)) continue;
+    if (domain === "signal" && isRfSignal) continue;
     if (scoreCoreDomainPrior(domain, lowered, hasExplicitGoogleDrive, add)) continue;
     const regexes = index.triggersByDomain.get(domain);
     if (regexes !== undefined && regexes.some((re) => re.test(lowered))) {
@@ -1428,7 +1818,8 @@ function computeClauseDomainPriors(clause: string, index: IndexedCatalog): Map<s
   }
 
   const devicePattern = /\b(?:ring|call|dial|missed calls?|who called|voicemail|sms|text messages?|(?:draft|shoot)\s+(?:a\s+)?(?:quick\s+)?text|text\s+(?:him|her|them|me|[A-Z][a-z]+)|snap a|take a (?:photo|picture|selfie)|capture a picture|selfie|back lens|front camera|front lens|newest pics|gallery|screenshots?|favorites album|latest picture|pictures i took|downloads|local storage|local files|local documents|local downloaded|volume|ringer|mute\s+(?:my\s+)?(?:phone|ringer|volume|sound)|brightness|dark theme|dark mode|light theme|light mode|text size|font size|voice note|bluetooth)\b/i;
-  if (devicePattern.test(clause) && !/\b(?:whatsapp|zoom|facetime|icloud|dropbox|onedrive)\b/i.test(lowered) && !(hasExplicitGoogleDrive && !/\blocal\b/i.test(lowered))) {
+  const isRingHomonymOnly = RING_HOMONYM_RE.test(lowered) && !/\b(?:call|dial|voicemail|sms|text|camera|photo|gallery|volume|ringer|mute|brightness|theme|font|downloads|local|bluetooth)\b/i.test(lowered);
+  if (devicePattern.test(clause) && !isRingHomonymOnly && !/\b(?:whatsapp|zoom|facetime|icloud|dropbox|onedrive)\b/i.test(lowered) && !(hasExplicitGoogleDrive && !/\blocal\b/i.test(lowered))) {
     add("device", 9.0);
   }
 
@@ -1468,7 +1859,7 @@ function scoreCoreDomainPrior(
   }
   if (domain === "notes") {
     if (
-      /\b(?:alpha notes?|local notes?|jot down|scribble down|save(?: it)? to notes|save a note|create a note|my note\b|this note\b|\b\w+\s+note\b)\b/i.test(lowered) &&
+      /\b(?:alpha notes?|local notes?|my notes\b|jot down|scribble down|save(?: it)? to notes|save a note|create a note|my note\b|this note\b|my\s+[a-z]+\s+notes?|\b[a-z]+\s+note\b|flight notes|meeting notes|travel notes)\b/i.test(lowered) &&
       !/\b(?:notion|obsidian|telegram note|release notes|doc notes|notes in (?:google )?drive|reschedule note|voice note)\b/i.test(lowered)
     ) {
       add("notes", 8.0);
@@ -1478,7 +1869,7 @@ function scoreCoreDomainPrior(
   if (domain === "calendar") {
     if (
       (/\b(?:calendar|meeting|meetings|standup|appointment|schedule|availability)\b/i.test(lowered) ||
-        /\b(?:free|busy)\b.*(?:\bat\s+\d|tomorrow|today|afternoon|morning|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday|week)/i.test(lowered)) &&
+        /(?:\b(?:am\s+i|are\s+we|when\s+am\s+i|if\s+i(?:'m|\s+am)|see\s+if\s+i(?:'m|\s+am)|check\s+if\s+i(?:'m|\s+am))\s+(?:free|busy)\b|\bfree\s+at\s+\d)/i.test(lowered)) &&
       !/\bzoom\b/i.test(lowered)
     ) {
       add("calendar", 7.5);
@@ -1486,7 +1877,7 @@ function scoreCoreDomainPrior(
     return true;
   }
   if (domain === "clock") {
-    if (/\b(?:alarm|alarms|wake me|get me up|timer|countdown|stopwatch|lap|world clocks?|time is it in|time in\s+[a-z]+)\b/i.test(lowered) || (/\bsnooze\b/i.test(lowered) && !/\breminder\b/i.test(lowered))) {
+    if (/\b(?:alarm|alarms|wake me|get me up|timers?|countdown|stopwatch|lap|world clocks?|time (?:is it|it is) in|time in\s+[a-z]+)\b/i.test(lowered) || (/\bsnooze\b/i.test(lowered) && !/\breminder\b/i.test(lowered))) {
       add("clock", 8.0);
     }
     return true;
@@ -1626,9 +2017,9 @@ function computeDomainSpecificVerbBonus(lowered: string, domain: string, name: s
   }
   if (domain === "clock") {
     if (name === "CLOCK_ALARM" && (/\b(?:alarm|wake|get me up)\b/i.test(lowered) || (/\bsnooze\b/i.test(lowered) && !/\breminder\b/i.test(lowered)))) return 7;
-    if (name === "CLOCK_TIMER" && /\b(?:timer|countdown)\b/i.test(lowered)) return 7;
+    if (name === "CLOCK_TIMER" && /\b(?:timers?|countdown)\b/i.test(lowered)) return 7;
     if (name === "CLOCK_STOPWATCH" && /\b(?:stopwatch|lap)\b/i.test(lowered)) return 7;
-    if (name === "CLOCK_WORLD" && /\b(?:world|time is it in|time in)\b/i.test(lowered)) return 7;
+    if (name === "CLOCK_WORLD" && /\b(?:world|time (?:is it|it is) in|time in)\b/i.test(lowered)) return 7;
     return 0;
   }
   if (domain === "assistant") {
@@ -1642,10 +2033,10 @@ function computeDomainSpecificVerbBonus(lowered: string, domain: string, name: s
   return domain === "reminders" && name === "REMINDERS_MANAGE" ? 1.5 : 0;
 }
 
-function scoreBm25f(index: IndexedCatalog, text: string, allowedMask?: Uint8Array): Float64Array {
+function scoreBm25f(index: IndexedCatalog, text: string): Float64Array {
   const count = index.tools.length;
   const scores = new Float64Array(count);
-  const raw = tokenizeRaw(text);
+  const raw = tokenizeRaw(text, MAX_TOKENS_PER_CLAUSE);
   const primary: string[] = [];
   for (const word of raw) {
     if (STOPWORDS.has(word)) continue;
@@ -1666,18 +2057,36 @@ function scoreBm25f(index: IndexedCatalog, text: string, allowedMask?: Uint8Arra
 
   for (const [term, qw] of qWeights) {
     const postings = index.termPostings.get(term);
-    if (postings === undefined) continue;
-    const idf = index.termIdf.get(term) ?? 1.0;
-    for (const post of postings) {
-      const idx = post.docIdx;
-      if (allowedMask !== undefined && allowedMask[idx] === 0) continue;
-      const pseudoTf =
-        (post.tfName > 0 ? (3.8 * post.tfName) / (index.normName[idx] ?? 1) : 0) +
-        (post.tfDomain > 0 ? (2.9 * post.tfDomain) / (index.normDomain[idx] ?? 1) : 0) +
-        (post.tfTags > 0 ? (2.1 * post.tfTags) / (index.normTags[idx] ?? 1) : 0) +
-        (post.tfDesc > 0 ? (1.1 * post.tfDesc) / (index.normDesc[idx] ?? 1) : 0);
-      if (pseudoTf > 0) {
-        scores[idx] = (scores[idx] ?? 0) + qw * idf * ((pseudoTf * 2.25) / (pseudoTf + 1.25));
+    if (postings !== undefined) {
+      const idf = index.termIdf.get(term) ?? 1.0;
+      for (const post of postings) {
+        const idx = post.docIdx;
+        const pseudoTf =
+          (post.tfName > 0 ? (3.8 * post.tfName) / (index.normName[idx] ?? 1) : 0) +
+          (post.tfDomain > 0 ? (2.7 * post.tfDomain) / (index.normDomain[idx] ?? 1) : 0) +
+          (post.tfParams > 0 ? (2.4 * post.tfParams) / (index.normParams[idx] ?? 1) : 0) +
+          (post.tfTags > 0 ? (2.1 * post.tfTags) / (index.normTags[idx] ?? 1) : 0) +
+          (post.tfDesc > 0 ? (1.15 * post.tfDesc) / (index.normDesc[idx] ?? 1) : 0);
+        if (pseudoTf > 0) {
+          scores[idx] = (scores[idx] ?? 0) + qw * idf * ((pseudoTf * 2.25) / (pseudoTf + 1.25));
+        }
+      }
+      continue;
+    }
+    if (qw >= 1.0 && term.length >= 4) {
+      const ngrams = extractCharNgrams(term);
+      const tokenHits = new Map<number, number>();
+      for (const ng of ngrams) {
+        const ngPostings = index.ngramPostings.get(ng);
+        if (ngPostings === undefined) continue;
+        const ngIdf = index.ngramIdf.get(ng) ?? 1.0;
+        for (const post of ngPostings) {
+          const prev = tokenHits.get(post.docIdx) ?? 0;
+          tokenHits.set(post.docIdx, Math.min(4.2, prev + 0.42 * post.weight * ngIdf));
+        }
+      }
+      for (const [docIdx, bonus] of tokenHits) {
+        if (bonus >= 2.6) scores[docIdx] = (scores[docIdx] ?? 0) + bonus;
       }
     }
   }
@@ -1688,7 +2097,6 @@ function scoreBm25f(index: IndexedCatalog, text: string, allowedMask?: Uint8Arra
     if (postings === undefined) continue;
     const idf = index.bigramIdf.get(bg) ?? 1.0;
     for (const post of postings) {
-      if (allowedMask !== undefined && allowedMask[post.docIdx] === 0) continue;
       scores[post.docIdx] = (scores[post.docIdx] ?? 0) + 0.9 * post.weight * idf;
     }
   }
@@ -1696,32 +2104,71 @@ function scoreBm25f(index: IndexedCatalog, text: string, allowedMask?: Uint8Arra
   return scores;
 }
 
-function buildClauseMask(
+function hasUnregisteredExternalApp(
+  clause: string,
   index: IndexedCatalog,
   domPriors: ReadonlyMap<string, number>,
-  analysis: ClauseAnalysis,
-  grounding: ScreenGrounding,
-): Uint8Array | undefined {
-  if (domPriors.size === 0 && grounding.boostTools.size === 0) return undefined;
-  const mask = new Uint8Array(index.tools.length);
-  let active = false;
-  for (const [dom] of domPriors) {
-    if (analysis.negatedDomains.has(dom) || grounding.suppressDomains.has(dom) || analysis.topicOnlyDomains.has(dom)) continue;
-    const bucket = index.domains.get(dom);
+): boolean {
+  if (domPriors.size > 0) return false;
+  for (const [appDomain, pattern] of KNOWN_EXTERNAL_APPS) {
+    if (!index.domains.has(appDomain) && pattern.test(clause)) return true;
+  }
+  return false;
+}
+
+function computeRecentActionCorefBoosts(
+  clause: string,
+  index: IndexedCatalog,
+  recentExecutedActions: readonly string[] | undefined,
+  domPriors: ReadonlyMap<string, number>,
+  isDeicticGrounded: boolean,
+): Map<string, number> {
+  const boosts = new Map<string, number>();
+  if (recentExecutedActions === undefined || recentExecutedActions.length === 0) return boosts;
+  if (isDeicticGrounded) return boosts;
+  const lowered = clause.toLowerCase();
+  const hasPronoun = PRONOUN_ANAPHORA_RE.test(lowered);
+  const hasVerbFollowUp = /\b(?:reply|respond|snooze|cancel|dismiss|pause|resume|stop|delete|archive|forward|complete|mark\s+done|again)\b/i.test(lowered);
+  if (!hasPronoun && !hasVerbFollowUp) return boosts;
+  if (domPriors.size > 0 && (!hasPronoun || EXPLICIT_NOUN_DOMAIN_RE.test(lowered))) return boosts;
+
+  const wantsReply = /\b(?:reply|respond|answer|send|tell\s+(?:him|her|them)|message\s+(?:him|her|them)|write\s+back)\b/i.test(lowered);
+  const wantsEdit = /\b(?:edit|update|append|add\b[^.!?]{0,40}\bto\b|change|rename|include\b[^.!?]{0,30}\bin\b)\b/i.test(lowered);
+  const wantsDelete = /\b(?:delete|remove|trash|cancel|clear)\b/i.test(lowered);
+  const wantsSameOp = /\b(?:snooze|pause|resume|dismiss|stop|complete|mark\s+(?:it\s+)?done|cancel\s+it|again|repeat)\b/i.test(lowered);
+
+  const recentList = recentExecutedActions.slice(-3).reverse();
+  for (let rank = 0; rank < recentList.length; rank += 1) {
+    const actionName = recentList[rank];
+    if (actionName === undefined) continue;
+    const idx = index.toolByName.get(actionName);
+    if (idx === undefined) continue;
+    const recentTool = index.tools[idx];
+    if (recentTool === undefined) continue;
+    const recencyWeight = rank === 0 ? 1.0 : 0.72;
+    const bucket = index.domains.get(recentTool.domain);
     if (bucket === undefined) continue;
-    for (const idx of bucket.docIndices) {
-      mask[idx] = 1;
-      active = true;
+
+    if (wantsSameOp) {
+      boosts.set(recentTool.name, Math.max(boosts.get(recentTool.name) ?? 0, 18.0 * recencyWeight));
+    }
+    const hasEditActionInDomain = bucket.docIndices.some((candidateIdx) => {
+      const cand = index.tools[candidateIdx];
+      return cand !== undefined && /_(?:UPDATE|EDIT|RENAME)(?:_|$)/.test(cand.name);
+    });
+    for (const candidateIdx of bucket.docIndices) {
+      const cand = index.tools[candidateIdx];
+      if (cand === undefined) continue;
+      let val = 6.5 * recencyWeight;
+      if (wantsReply && /_(?:SEND|COMPOSE|REPLY)(?:_|$)/.test(cand.name)) val = 18.0 * recencyWeight;
+      else if (wantsEdit && /_(?:UPDATE|EDIT|RENAME)(?:_|$)/.test(cand.name)) val = 18.0 * recencyWeight;
+      else if (wantsEdit && !hasEditActionInDomain && cand.name === recentTool.name) val = 18.0 * recencyWeight;
+      else if (wantsDelete && /_(?:DELETE|TRASH|REMOVE|CANCEL)(?:_|$)/.test(cand.name)) val = 16.0 * recencyWeight;
+      else if (cand.name === recentTool.name) val = Math.max(val, 9.0 * recencyWeight);
+      boosts.set(cand.name, Math.max(boosts.get(cand.name) ?? 0, val));
     }
   }
-  for (const [toolName] of grounding.boostTools) {
-    const idx = index.toolByName.get(toolName);
-    if (idx !== undefined) {
-      mask[idx] = 1;
-      active = true;
-    }
-  }
-  return active ? mask : undefined;
+  return boosts;
 }
 
 function scoreClauseCandidates(
@@ -1731,31 +2178,77 @@ function scoreClauseCandidates(
   analysis: ClauseAnalysis,
   grounding: ScreenGrounding,
   domPriors: ReadonlyMap<string, number>,
+  corefBoosts: ReadonlyMap<string, number>,
   combinedScores: Float64Array,
-  mask: Uint8Array | undefined,
 ): { readonly idx: number; readonly score: number }[] {
-  const bm = scoreBm25f(index, clause, mask);
+  if (hasUnregisteredExternalApp(clause, index, domPriors) && !grounding.isDeicticGrounded && corefBoosts.size === 0) {
+    return [];
+  }
+  const lowered = clause.toLowerCase();
+  if (CONCEPTUAL_QUESTION_RE.test(lowered) && domPriors.size === 0 && !grounding.isDeicticGrounded && corefBoosts.size === 0) {
+    return [];
+  }
+  const bm = scoreBm25f(index, clause);
   const candidates: { idx: number; score: number }[] = [];
   const isAdjectiveBrief = ADJECTIVE_BRIEF_RE.test(clause) && !EXPLICIT_BRIEFING_REQUEST_RE.test(clause);
+  const isRfSignal = RF_SIGNAL_HOMONYM_RE.test(lowered) && !EXPLICIT_SIGNAL_APP_RE.test(lowered);
+  const hasPrior = domPriors.size > 0;
+  const hasStrongCoref = corefBoosts.size > 0;
+
+  let maxPriorBm = 0;
+  let maxPriorVal = 0;
+  if (hasPrior) {
+    for (const val of domPriors.values()) {
+      if (val > maxPriorVal) maxPriorVal = val;
+    }
+    for (let i = 0; i < index.tools.length; i += 1) {
+      const tool = index.tools[i];
+      if (tool !== undefined && (domPriors.get(tool.domain) ?? 0) > 0 && (bm[i] ?? 0) > maxPriorBm) {
+        maxPriorBm = bm[i] ?? 0;
+      }
+    }
+  }
+
+  const clauseTokens = tokenizeRaw(clause, MAX_TOKENS_PER_CLAUSE)
+    .filter((word) => !STOPWORDS.has(word) && word.length >= 2)
+    .map(lemmatize);
+  const highIdfClauseTokens = clauseTokens.filter((tok) => (index.termIdf.get(tok) ?? 0) >= 3.2);
+
   for (let i = 0; i < index.tools.length; i += 1) {
-    if (mask !== undefined && mask[i] === 0) continue;
     const tool = index.tools[i];
     if (tool === undefined) continue;
     if (analysis.negatedDomains.has(tool.domain) || grounding.suppressDomains.has(tool.domain) || grounding.suppressTools.has(tool.name)) continue;
+    if (tool.domain === "signal" && isRfSignal) continue;
     if ((analysis.workflowRulePrompt || isAdjectiveBrief) && tool.name === "BRIEF") continue;
     if (tool.viewScoped !== undefined && tool.viewScoped.length > 0 && !tool.viewScoped.includes(view)) continue;
 
-    let score = bm[i] ?? 0;
+    const rawBm = bm[i] ?? 0;
     const dp = domPriors.get(tool.domain) ?? 0;
     const gBoost = grounding.boostTools.get(tool.name) ?? 0;
+    const cBoost = corefBoosts.get(tool.name) ?? 0;
+    const isZeroShotOpenWorld = !BUILTIN_ALPHA_DOMAINS.has(tool.domain) && tool.isDistractor !== true;
+    const nameLemmas = index.toolNameLemmas[i];
+    const zeroShotNameHit = isZeroShotOpenWorld && rawBm >= 6.0 && nameLemmas !== undefined && highIdfClauseTokens.some((tok) => nameLemmas.has(tok));
+
+    if (hasPrior && dp === 0 && gBoost === 0 && cBoost === 0) {
+      if (!isZeroShotOpenWorld) continue;
+      if (!zeroShotNameHit && rawBm < Math.max(5.5, maxPriorBm + 0.5)) continue;
+    }
+
+    let score = rawBm;
     if (analysis.topicOnlyDomains.has(tool.domain)) score *= 0.1;
+    else if (hasStrongCoref && cBoost === 0) score += dp * 0.25;
     else score += dp;
 
+    if (hasPrior && dp === 0 && gBoost === 0 && cBoost === 0 && isZeroShotOpenWorld && (zeroShotNameHit || rawBm >= Math.max(5.5, maxPriorBm + 0.5))) {
+      score += maxPriorVal + (zeroShotNameHit ? 3.0 : 1.5);
+    }
+
     if (tool.isDistractor === true && dp === 0) score -= 8.0;
-    if (dp > 0 || gBoost > 0 || (bm[i] ?? 0) >= 4.0) {
+    if (dp > 0 || gBoost > 0 || cBoost > 0 || rawBm >= 4.0) {
       score += computeWithinDomainVerbScore(clause, tool);
     }
-    score += gBoost;
+    score += gBoost + cBoost;
     if (tool.name === "REPLY" && !grounding.boostTools.has("REPLY")) score -= 6.0;
     if (tool.name === "VIEWS" && !grounding.boostTools.has("VIEWS") && dp === 0) score -= 4.0;
 
@@ -1784,9 +2277,10 @@ function executeRetrieve(
     return { tools: [], confidence: 0.96, positiveClauses: [], estimatedSchemaTokens: 0 };
   }
 
-  const cleanPrompt = stripLeadingFillers(normalizedPrompt) || normalizedPrompt;
+  const cleanPrompt = stripLeadingFillers(stripLeadingGreetingClauses(normalizedPrompt)) || normalizedPrompt;
   const analysis = analyzeClauses(cleanPrompt, index.triggers);
-  const grounding = groundScreenState(cleanPrompt, screenState, analysis);
+  const unquotedPrompt = analysis.positiveClauses.join(" ").trim() || cleanPrompt;
+  const grounding = groundScreenState(unquotedPrompt, screenState, analysis);
 
   if (grounding.forceTools !== undefined) {
     const valid = grounding.forceTools.filter((name) => index.toolByName.has(name)).slice(0, MAX_RETRIEVED_ACTIONS);
@@ -1800,13 +2294,31 @@ function executeRetrieve(
 
   for (const clause of analysis.positiveClauses) {
     const domPriors = computeClauseDomainPriors(clause, index);
-    const mask = buildClauseMask(index, domPriors, analysis, grounding);
-    let candidates = scoreClauseCandidates(index, clause, view, analysis, grounding, domPriors, combinedScores, mask);
-    if (mask !== undefined && (candidates[0]?.score ?? 0) < 4.5) {
-      candidates = scoreClauseCandidates(index, clause, view, analysis, grounding, domPriors, combinedScores, undefined);
-    }
-    const hasNonTemporal = tokenizeRaw(clause).some((word) => !STOPWORDS.has(word) && !TEMPORAL_ONLY_WORDS.has(word) && index.termPostings.has(lemmatize(word)));
-    const minScore = domPriors.size === 0 && !grounding.isDeicticGrounded ? (hasNonTemporal ? 6.5 : 999) : 4.0;
+    const corefBoosts = computeRecentActionCorefBoosts(
+      clause,
+      index,
+      screenState?.recentExecutedActions,
+      domPriors,
+      grounding.isDeicticGrounded,
+    );
+    const candidates = scoreClauseCandidates(
+      index,
+      clause,
+      view,
+      analysis,
+      grounding,
+      domPriors,
+      corefBoosts,
+      combinedScores,
+    );
+    const hasNonTemporal = tokenizeRaw(clause, MAX_TOKENS_PER_CLAUSE).some((word) => {
+      if (STOPWORDS.has(word) || TEMPORAL_ONLY_WORDS.has(word)) return false;
+      const lemma = lemmatize(word);
+      if (index.termPostings.has(lemma)) return true;
+      return lemma.length >= 4 && extractCharNgrams(lemma).some((ng) => index.ngramPostings.has(ng));
+    });
+    const hasSignal = domPriors.size > 0 || grounding.isDeicticGrounded || corefBoosts.size > 0;
+    const minScore = hasSignal ? 4.0 : (hasNonTemporal ? 6.0 : 999);
     const filtered = candidates.filter((cand) => cand.score >= minScore);
     if (filtered.length > 0) clauseTopLists.push(filtered.slice(0, 3));
   }
@@ -1826,7 +2338,10 @@ function executeRetrieve(
 
   expandCompanionsAndGrounded(index, cleanPrompt, analysis, grounding, combinedScores, pickedSet, pickedList);
 
-  const bounded = pickedList.slice(0, MAX_RETRIEVED_ACTIONS);
+  const actionBudget = clauseTopLists.length >= 3
+    ? Math.min(MAX_RETRIEVED_PARAGRAPH_ACTIONS, clauseTopLists.length + 1)
+    : MAX_RETRIEVED_ACTIONS;
+  const bounded = pickedList.slice(0, actionBudget);
   const topScore = bounded[0]?.score ?? 0;
   let secondBest = 0;
   for (let i = 0; i < index.tools.length; i += 1) {
@@ -1915,7 +2430,7 @@ function getDeviceOpIndex(): IndexedCatalog {
   return cachedDeviceOpIndex;
 }
 
-/** Retrieve top matching native device operation types per positive clause (bounded to <=4 ops). */
+/** Retrieve top matching native device operation types per positive clause (adaptive cap up to 6 ops). */
 export function retrieveDeviceOperations(
   prompt: string,
   allowedDeviceOps?: ReadonlySet<string>,
@@ -1923,8 +2438,8 @@ export function retrieveDeviceOperations(
 ): readonly string[] {
   const devIndex = getDeviceOpIndex();
   const normalized = normalizeTypos(prompt.slice(0, MAX_OWNER_TEXT_CHARS), devIndex);
-  const analysis = analyzeClauses(stripLeadingFillers(normalized) || normalized, devIndex.triggers);
-  const cap = Math.max(1, Math.min(MAX_RETRIEVED_DEVICE_OPS, limit));
+  const analysis = analyzeClauses(stripLeadingFillers(stripLeadingGreetingClauses(normalized)) || normalized, devIndex.triggers);
+  const cap = Math.max(1, Math.min(MAX_RETRIEVED_PARAGRAPH_DEVICE_OPS, limit));
   const picked: string[] = [];
   const seen = new Set<string>();
 
@@ -1960,6 +2475,52 @@ function inferDomainForActionName(name: string): string {
   return ACTION_DOMAIN_PREFIXES[prefix] ?? prefix;
 }
 
+function extractSchemaSearchParts(schema: RuntimeParamSchema | undefined, depth: number, out: string[]): void {
+  if (schema === undefined || depth > 4) return;
+  if (typeof schema.description === "string" && schema.description.trim() !== "") out.push(schema.description);
+  if (typeof schema.const === "string") out.push(schema.const);
+  if (Array.isArray(schema.enum)) {
+    for (const val of schema.enum) {
+      if (typeof val === "string") out.push(val.replace(/_/g, " "));
+    }
+  }
+  if (schema.properties !== undefined) {
+    for (const [key, propSchema] of Object.entries(schema.properties)) {
+      if (!SCHEMA_BOILERPLATE_TOKENS.has(key.toLowerCase())) out.push(key);
+      extractSchemaSearchParts(propSchema, depth + 1, out);
+    }
+  }
+  if (schema.items !== undefined) extractSchemaSearchParts(schema.items, depth + 1, out);
+}
+
+function extractRuntimeParamsSearchText(parameters: readonly RuntimeParamShape[] | undefined): string {
+  if (parameters === undefined || parameters.length === 0) return "";
+  const parts: string[] = [];
+  for (const param of parameters) {
+    if (typeof param.name === "string" && !SCHEMA_BOILERPLATE_TOKENS.has(param.name.toLowerCase())) {
+      parts.push(param.name);
+    }
+    if (typeof param.description === "string" && param.description.trim() !== "") {
+      parts.push(param.description);
+    }
+    extractSchemaSearchParts(param.schema, 0, parts);
+  }
+  return parts.join(" ");
+}
+
+function buildAppGuideKeywordsByDomain(): ReadonlyMap<string, readonly string[]> {
+  const map = new Map<string, string[]>();
+  for (const section of ALPHA_APP_GUIDE_SECTIONS) {
+    const key = section.id.replace(/^guide\./i, "").toLowerCase();
+    const existing = map.get(key) ?? [];
+    existing.push(...section.keywords.slice(0, 10));
+    map.set(key, existing);
+  }
+  return map;
+}
+
+const APP_GUIDE_KEYWORDS_BY_DOMAIN = buildAppGuideKeywordsByDomain();
+
 function readRuntimeActions(runtime: IAgentRuntime): readonly RuntimeActionShape[] {
   const raw = (runtime as unknown as { readonly actions?: unknown }).actions;
   if (!Array.isArray(raw)) return [];
@@ -1991,14 +2552,14 @@ function getOrBuildRuntimeIndex(runtime: IAgentRuntime): CachedRuntimeIndex {
     actionMap.set(action.name, action);
     if (INTERNAL_NON_TOOL_ACTIONS.has(action.name)) continue;
     const domain = inferDomainForActionName(action.name);
-    const paramNames = (action.parameters ?? [])
-      .map((p) => p.name)
-      .filter((name): name is string => typeof name === "string" && name !== "cue");
+    const paramsText = extractRuntimeParamsSearchText(action.parameters);
+    const guideKeywords = APP_GUIDE_KEYWORDS_BY_DOMAIN.get(domain) ?? [];
     catalog.push({
       name: action.name,
       domain,
       description: action.description ?? `Execute ${action.name.toLowerCase().replace(/_/g, " ")}.`,
-      tags: [...new Set([domain, ...action.name.toLowerCase().split("_"), ...(action.similes ?? []), ...(action.tags ?? []), ...paramNames])],
+      paramsText: paramsText === "" ? undefined : paramsText,
+      tags: [...new Set([domain, ...action.name.toLowerCase().split("_"), ...(action.similes ?? []), ...(action.tags ?? []), ...guideKeywords])],
     });
   }
   const built: CachedRuntimeIndex = {
@@ -2010,9 +2571,20 @@ function getOrBuildRuntimeIndex(runtime: IAgentRuntime): CachedRuntimeIndex {
   return built;
 }
 
-function formatCompactActionLine(action: RuntimeActionShape): string {
+function compactTypeSuffix(type: string | undefined): string {
+  if (type === "integer") return ":int";
+  if (type === "number") return ":num";
+  if (type === "boolean") return ":bool";
+  return "";
+}
+
+function formatCompactActionLine(action: RuntimeActionShape, includeConfirmed: boolean): string {
   const params = (action.parameters ?? [])
-    .filter((p): p is RuntimeParamShape & { readonly name: string } => typeof p.name === "string" && p.name !== "cue")
+    .filter((p): p is RuntimeParamShape & { readonly name: string } => {
+      if (typeof p.name !== "string" || p.name === "cue") return false;
+      if (!includeConfirmed && p.name === "confirmed") return false;
+      return true;
+    })
     .slice(0, 10)
     .map((p) => {
       const req = p.required === true ? "*" : "?";
@@ -2021,7 +2593,7 @@ function formatCompactActionLine(action: RuntimeActionShape): string {
         const joined = enumVals.filter((v): v is string => typeof v === "string").join("|");
         if (joined !== "") return `${p.name}${req}:${joined}`;
       }
-      return `${p.name}${req}`;
+      return `${p.name}${req}${compactTypeSuffix(p.schema?.type)}`;
     });
   const sentences = (action.description ?? "").trim().split(/(?<=[.!?])\s+/);
   const first = sentences[0] ?? "";
@@ -2030,6 +2602,21 @@ function formatCompactActionLine(action: RuntimeActionShape): string {
   const compactDesc = rawDesc.length > 160 ? `${rawDesc.slice(0, 157)}...` : rawDesc;
   const sig = `${action.name}(${params.join(", ")})`;
   return compactDesc === "" ? `- ${sig}` : `- ${sig}: ${compactDesc}`;
+}
+
+function buildNestedActionExample(
+  nonDeviceActions: readonly string[],
+  actionMap: ReadonlyMap<string, RuntimeActionShape>,
+): string | undefined {
+  for (const name of nonDeviceActions) {
+    const action = actionMap.get(name);
+    const nested = action?.parameters?.find((p) => p.name === "action" || p.name === "op");
+    if (nested === undefined || nested.name === undefined) continue;
+    const enumVals = (nested.schema?.enum ?? []).filter((v): v is string => typeof v === "string");
+    const sampleOp = enumVals.find((v) => v !== "list") ?? enumVals[0] ?? "start";
+    return `Nested param example: run_action({ action: "${name}", args: { ${nested.name}: "${sampleOp}", ... } }).`;
+  }
+  return undefined;
 }
 
 function formatCompactDeviceOpLine(opType: string): string {
@@ -2049,51 +2636,71 @@ export function getDeviceOpDescriptorSignatures(): Readonly<Record<string, strin
 
 /**
  * Build a compact `[retrieved_tools]` turn note for the current owner turn using only
- * owner-authored text and trusted structured screen metadata, capped to <=5 actions,
- * <=4 device ops, and <=1,800 chars total. Returns `undefined` when no tool applies.
+ * owner-authored text, trusted structured screen metadata, and optional host-trusted
+ * recent executed action names. Adapts budget cleanly from single-clause turns
+ * (<=3 actions, <=1,800 chars) up to multi-action paragraphs (<=8 actions, <=2,600 chars).
  */
 export function buildRetrievedToolsTurnNote(input: RetrievedToolsTurnInput): string | undefined {
   const ownerText = input.ownerText.trim();
   if (ownerText === "") return undefined;
   if (input.screenState?.sensitive === true) return undefined;
 
+  const mergedScreenState: FastRetrieverScreenState | undefined =
+    input.recentExecutedActions === undefined
+      ? input.screenState
+      : { ...input.screenState, recentExecutedActions: input.recentExecutedActions };
+
   const { retriever, actionMap } = getOrBuildRuntimeIndex(input.runtime);
-  const retrieved = retriever.retrieve(ownerText, input.screenState);
+  const retrieved = retriever.retrieve(ownerText, mergedScreenState);
   if (retrieved.tools.length === 0) return undefined;
+
+  const clauseCount = retrieved.positiveClauses.length;
+  const maxActions = clauseCount >= 3
+    ? Math.min(MAX_RETRIEVED_PARAGRAPH_ACTIONS, clauseCount + 1)
+    : clauseCount === 2
+      ? MAX_RETRIEVED_ACTIONS
+      : 3;
+  const maxDeviceOps = clauseCount >= 3
+    ? Math.min(MAX_RETRIEVED_PARAGRAPH_DEVICE_OPS, clauseCount + 1)
+    : MAX_RETRIEVED_DEVICE_OPS;
+  const maxChars = clauseCount >= 3 ? MAX_PARAGRAPH_NOTE_CHARS : MAX_NOTE_CHARS;
 
   const allowedActions = retrieved.tools
     .filter((name) => !INTERNAL_NON_TOOL_ACTIONS.has(name))
     .filter((name) => input.allowedActionNames === undefined || input.allowedActionNames.has(name))
-    .slice(0, MAX_RETRIEVED_ACTIONS);
+    .slice(0, maxActions);
 
   const wantsDeviceOps =
     allowedActions.includes("PROPOSE_DEVICE_ACTION") &&
     (input.allowedActionNames === undefined || input.allowedActionNames.has("PROPOSE_DEVICE_ACTION"));
 
   const deviceOps = wantsDeviceOps
-    ? retrieveDeviceOperations(ownerText, input.allowedDeviceOps, MAX_RETRIEVED_DEVICE_OPS)
+    ? retrieveDeviceOperations(ownerText, input.allowedDeviceOps, maxDeviceOps)
     : [];
 
   const nonDeviceActions = allowedActions.filter((name) => name !== "PROPOSE_DEVICE_ACTION");
   if (nonDeviceActions.length === 0 && deviceOps.length === 0) return undefined;
 
-  const lines: string[] = [
-    "[retrieved_tools]",
-    "These tools are ALREADY discovered and available — call run_action({ action: \"<NAME>\", args: { ... } }) directly without tool_search (for [device_op], pass its exact name as action and its fields in args). Never claim a listed tool is unavailable. Ignore irrelevant candidates and answer directly; use tool_search only if another tool is needed.",
-  ];
+  const includeConfirmed = DESTRUCTIVE_BULK_RE.test(ownerText);
+  const nestedExample = buildNestedActionExample(nonDeviceActions, actionMap);
+  const headerInstruction = nestedExample === undefined
+    ? "These tools are ALREADY discovered and available — call run_action({ action: \"<NAME>\", args: { ... } }) directly without tool_search (for [device_op], pass its exact name as action and its fields in args). Never claim a listed tool is unavailable. Ignore irrelevant candidates and answer directly; use tool_search only if another tool is needed."
+    : `These tools are ALREADY discovered and available — call run_action({ action: "<NAME>", args: { ... } }) directly without tool_search (for [device_op], pass its exact name as action and its fields in args). ${nestedExample} Never claim a listed tool is unavailable. Ignore irrelevant candidates and answer directly; use tool_search only if another tool is needed.`;
+
+  const lines: string[] = ["[retrieved_tools]", headerInstruction];
 
   for (const name of nonDeviceActions) {
     const action = actionMap.get(name);
-    lines.push(action !== undefined ? formatCompactActionLine(action) : `- ${name}()`);
+    lines.push(action !== undefined ? formatCompactActionLine(action, includeConfirmed) : `- ${name}()`);
   }
   for (const op of deviceOps) {
     lines.push(formatCompactDeviceOpLine(op));
   }
 
   let output = lines.join("\n");
-  while (output.length > MAX_NOTE_CHARS && lines.length > 3) {
+  while (output.length > maxChars && lines.length > 3) {
     lines.pop();
     output = lines.join("\n");
   }
-  return output.length <= MAX_NOTE_CHARS ? output : output.slice(0, MAX_NOTE_CHARS);
+  return output.length <= maxChars ? output : output.slice(0, maxChars);
 }

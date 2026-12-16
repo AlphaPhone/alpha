@@ -615,4 +615,76 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
       await ownerShellSession!.end();
     }
   });
+
+  it("tracks T1-safe per-room recentExecutedActions for anaphoric follow-ups with strict room isolation", async () => {
+    const agentId = stringToUuid("coref-agent");
+    const ownerId = stringToUuid("coref-owner");
+    const roomA = stringToUuid("coref-room-a");
+    const roomB = stringToUuid("coref-room-b");
+    const { plugin } = createAlphaAppsPlugin({ timeZone: "America/Los_Angeles" });
+    const clockWorld = requireAction(plugin.actions, "CLOCK_WORLD");
+    const weatherAction = requireAction(plugin.actions, "WEATHER_LOOKUP");
+    const noteBuilder = turnNotes.get(clockWorld);
+    expect(noteBuilder).toBeDefined();
+
+    const notesCreate: AgentAction = {
+      name: "NOTES_CREATE",
+      description: "Create a new local Note with title and body.",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({ success: true, text: "Created note Packing List." }),
+    };
+    const notesUpdate: AgentAction = {
+      name: "NOTES_UPDATE",
+      description: "Update or append content to a local Note.",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({ success: true, text: "Updated note." }),
+    };
+    const failingAction: AgentAction = {
+      name: "CALENDAR",
+      description: "Read or update calendar meetings.",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({ success: false, text: "refused" }),
+    };
+    const runtime = {
+      agentId,
+      character: { name: "Alpha" },
+      actions: [clockWorld, weatherAction, notesCreate, notesUpdate, failingAction],
+      getService: () => null,
+    } as unknown as AgentRuntime;
+
+    const turn1RoomA = {
+      id: stringToUuid("coref-turn-1"),
+      entityId: ownerId,
+      agentId,
+      roomId: roomA,
+      content: { source: "device", text: "Create a note called Packing List" },
+    } as unknown as Memory;
+    const note1 = noteBuilder?.(runtime, turn1RoomA);
+    expect(note1).toContain("NOTES_CREATE");
+
+    await notesCreate.handler(runtime, turn1RoomA, {} as never, {});
+    await failingAction.handler(runtime, turn1RoomA, {} as never, {});
+
+    const followUpRoomA = {
+      id: stringToUuid("coref-turn-2a"),
+      entityId: ownerId,
+      agentId,
+      roomId: roomA,
+      content: { source: "device", text: "Actually add umbrella to that too." },
+    } as unknown as Memory;
+    const note2A = noteBuilder?.(runtime, followUpRoomA);
+    expect(note2A).toContain("NOTES_UPDATE");
+    expect(note2A).not.toContain("WEATHER_LOOKUP");
+    expect(note2A).not.toContain("CALENDAR");
+
+    const isolatedRoomB = {
+      id: stringToUuid("coref-turn-2b"),
+      entityId: ownerId,
+      agentId,
+      roomId: roomB,
+      content: { source: "device", text: "Actually add umbrella to that too." },
+    } as unknown as Memory;
+    const note2B = noteBuilder?.(runtime, isolatedRoomB);
+    expect(note2B ?? "").not.toContain("NOTES_UPDATE");
+  });
 });
