@@ -1,7 +1,7 @@
 export * from "./lib/cn.ts";
 export { type DateFormat, dateFormat } from "./lib/format.ts";
 export { aboveDock, dockClearance } from "./lib/styles.ts";
-export { CalendarGlyph } from "./lib/icons.ts";
+export { CalendarGlyph, DriveGlyph } from "./lib/icons.ts";
 export { type PageMark, pageMark } from "./lib/pageMark.ts";
 export { LayerCompanionContext, PortalContainerProvider, usePortalContainer, useDialogOnTop, LayerObserverProvider, type LayerKind, type LayerEntry, type LayerObserver, type PortalContainerProviderProps, type LayerObserverProviderProps } from "./lib/layers.tsx";
 export * from "./components/Alert.tsx";
