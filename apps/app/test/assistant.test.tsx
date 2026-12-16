@@ -3206,7 +3206,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       { timeout: 5000 },
     ).toEqual({ sensitive: false, selected: true, section: "Display" });
 
-    await sheet(alpha);
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (s) => s.get()))).assistant).toBe("Sheet");
     world.ask.nextReplyChunks = ["You said: Show my previous chats"];
     world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "chats", false)];
     await sendTurn({ alpha, runtime, close }, "Show my previous chats");

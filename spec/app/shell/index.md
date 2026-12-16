@@ -364,33 +364,20 @@ pure def goHome(s: Shell): Shell =
   recordRoute({ before: s, after: { ...s, trail: List(), drawer: false, assistant: if (bare) Bar else s.assistant, textAsk: NoTextAsk } })
 ```
 
-### Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it
+### Agent navigation shows an admitted app or Home without minimizing Ask Alpha
 
 When the agent navigates during an open conversation or voice session, Ask
 Alpha stays at its current height so the conversation is not interrupted,
-as in v119: a destination opened beside or above a sheet is in sight.
-Where Ask Alpha would still hide the destination, it lowers to its rest in
-the same move, so the owner sees where the agent went: the full screen over
-any destination, or a sheet over the view already showing, Home included.
-An Android Ask Alpha visit keeps its full screen. An app the agent brings
-forward for an action (a drafted message, an approved page, a reviewed
-keypad, Files for a reply's review) comes forward under Ask Alpha at its
-current height, so the card the owner is reading stays. A saved note the
-agent opens is a page inside Notes: a sheet over Notes stays, with the
-note in sight above it, while the full screen lowers to the bar, since it
-would hide the note.
+as in v119: switching views never minimizes a sheet or full-screen chat to
+the bar. An Android Ask Alpha visit keeps its full screen. An app the agent
+brings forward for an action (a drafted message, an approved page, a reviewed
+keypad, Files for a reply's review) or a saved note inside Notes comes forward
+under Ask Alpha at its current height, so the conversation stays in the same
+spot cleanly.
 
 An explicit request from the owner can show the Phone or Messages access
 screen in the Android launcher. Opening anything inside either app still
 requires access to the app.
-
-This departs from v119, and the owner sees it. v119 kept Ask Alpha's
-height on every agent navigation. Here the full screen lowers to the bar
-whenever the agent shows Home, an app or a saved note, and a sheet lowers
-when the view the agent was asked for is already showing, Home included.
-So "go home" with the full screen up, or with a sheet over Home, now shows
-Home where v119 changed nothing on screen, and a note the agent opens
-under the full screen shows where v119 kept it hidden.
 
 ```quint
 pure def canAgentOpenView(s: Shell, view: View): bool = available(s, view) and not(showing(s, view))
@@ -411,47 +398,32 @@ pure val panelValues = Set(Bar, Sheet, Full)
 pure val routeValues = Set(0, 1, 2, 3, 6)
 pure val eval_witness_canAgentOpenFilesFrom = (("raise", Sheet), ("agentOpenFilesFrom", List(), Sheet, 1, false))
 
-pure def hides(s: Shell, arrived: bool): bool =
-  s.textAsk == NoTextAsk and (s.assistant == Full or (s.assistant == Sheet and arrived))
-
-pure def shownOver(s: Shell, arrived: bool): Detent = if (hides(s, arrived)) Bar else s.assistant
-
-pure def canAgentShowView(s: Shell, view: View): bool = rootAvailable(s, view) and (not(showing(s, view)) or hides(s, true))
+pure def canAgentShowView(s: Shell, view: View): bool = rootAvailable(s, view) and not(showing(s, view))
 
 pure def agentShowView(s: Shell, view: View): Shell =
-  val arrived = showing(s, view)
   val grown = s.trail.append(view)
-  val trail = if (arrived) s.trail else if (grown.length() > maxTrail) grown.tail() else grown
-  recordRoute({ before: s, after: { ...s, trail: trail, drawer: false, assistant: shownOver(s, arrived) } })
+  val trail = if (grown.length() > maxTrail) grown.tail() else grown
+  recordRoute({ before: s, after: { ...s, trail: trail, drawer: false } })
 
-pure def canAgentShowInside(s: Shell, view: View): bool = available(s, view) and (not(showing(s, view)) or hides(s, false))
+pure def canAgentShowInside(s: Shell, view: View): bool = available(s, view) and not(showing(s, view))
 
 pure def agentShowInside(s: Shell, view: View): Shell =
   val grown = s.trail.append(view)
-  val trail = if (showing(s, view)) s.trail else if (grown.length() > maxTrail) grown.tail() else grown
-  recordRoute({ before: s, after: { ...s, trail: trail, drawer: false, assistant: shownOver(s, false) } })
+  val trail = if (grown.length() > maxTrail) grown.tail() else grown
+  recordRoute({ before: s, after: { ...s, trail: trail, drawer: false } })
 
 pure def homeShowing(s: Shell): bool = s.trail.length() == 0 and not(s.drawer)
 
-pure def canAgentGoHome(s: Shell): bool = not(homeShowing(s)) or hides(s, true)
+pure def canAgentGoHome(s: Shell): bool = not(homeShowing(s))
 
 pure def agentGoHome(s: Shell): Shell =
-  recordRoute({ before: s, after: { ...s, trail: List(), drawer: false, assistant: shownOver(s, homeShowing(s)) } })
+  recordRoute({ before: s, after: { ...s, trail: List(), drawer: false } })
 
 pure def stepAgentNavigationKeepsAssistant(before: Shell, via: str, after: Shell): bool =
-  (via == "agentOpenView" or via == "agentOpenFilesFrom" or via == "agentOpenSpoken") implies (after.assistant == before.assistant)
-
-pure def stepAgentNavigationLeavesItsViewInSight(before: Shell, via: str, after: Shell): bool =
-  (via == "agentShowView" or via == "agentGoHome" or via == "agentShowSpoken" or via == "agentHomeSpoken")
-    implies ((after.assistant == before.assistant or after.assistant == Bar)
-      and (after.assistant == Full implies after.textAsk != NoTextAsk)
-      and ((after.trail == before.trail and after.drawer == before.drawer) implies after.assistant == Bar))
-
-pure def stepAPageInsideAViewKeepsASheet(before: Shell, via: str, after: Shell): bool =
-  (via == "agentShowInside" or via == "agentShowInsideSpoken")
-    implies ((before.assistant == Sheet implies after.assistant == Sheet)
-      and (after.assistant == Full implies after.textAsk != NoTextAsk)
-      and (after.assistant == before.assistant or after.assistant == Bar))
+  (via == "agentOpenView" or via == "agentOpenFilesFrom" or via == "agentOpenSpoken"
+    or via == "agentShowView" or via == "agentShowInside" or via == "agentGoHome"
+    or via == "agentShowSpoken" or via == "agentShowInsideSpoken" or via == "agentHomeSpoken")
+    implies (after.assistant == before.assistant)
 
 pure def sometimesAgentNavigatesKeepingSheet(s: Shell): bool = s.assistant == Sheet and s.trail.length() > 0
 ```
@@ -461,8 +433,7 @@ pure def sometimesAgentNavigatesKeepingSheet(s: Shell): bool = s.assistant == Sh
 When the page the agent asked for opens in Browser, at once or after the
 owner's Open, Ask Alpha lowers to its bar so the page fills the screen, as
 on Sunday's v119 demo phone. Only a page opening lowers it to the bar this
-way; any other agent navigation keeps Ask Alpha where it is unless it would
-hide the view asked for (above).
+way; any other agent navigation keeps Ask Alpha at its current height.
 
 ```quint
 pure def canAgentShowPage(s: Shell): bool = s.textAsk == NoTextAsk and showing(s, Browser) and s.assistant != Bar

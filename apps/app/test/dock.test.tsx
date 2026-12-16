@@ -457,7 +457,7 @@ describe("Ask Alpha dock and shell navigation", () => {
     await restsOverCalendar(runtime);
   });
 
-  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
   it("agent navigation moves between admitted apps and Home while keeping Ask Alpha raised (spec/app/shell/index.md, \"Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it\")", async () => {
     const { runtime } = await mountDock({ view: "Home", withToast: true, flush: underAct });
     await act(async () => {

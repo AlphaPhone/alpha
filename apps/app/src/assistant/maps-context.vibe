@@ -66,10 +66,26 @@ export function parseMapsDirections(input: unknown): MapsShown | undefined {
 export function mapsDirectionsIn(results: ReadonlyArray<{ readonly action: string; readonly data: unknown }>): MapsShown | undefined {
   const last = results.findLast((result) => result.action === "MAPS_NAVIGATION_START" || result.action === "MAPS_SELECT")
   const data = last?.data
-  if (typeof data !== "object" || data === null || "status" in data) return undefined
-  if (last?.action === "MAPS_SELECT") return "place" in data ? parseMapsDirections({ kind: "select", place: data.place }) : undefined
-  if (!("state" in data) || data.state !== "handoff" || !("destination" in data) || !("travelMode" in data)) return undefined
-  return parseMapsDirections({ kind: "start", request: { destination: data.destination, travelMode: data.travelMode } })
+  if (typeof data === "object" && data !== null && !("status" in data)) {
+    if (last?.action === "MAPS_SELECT") return "place" in data ? parseMapsDirections({ kind: "select", place: data.place }) : undefined
+    if ("state" in data && data.state === "handoff" && "destination" in data && "travelMode" in data) {
+      return parseMapsDirections({ kind: "start", request: { destination: data.destination, travelMode: data.travelMode } })
+    }
+  }
+  const openedMaps = results.some((result) => {
+    if (result.action !== "VIEWS" || typeof result.data !== "object" || result.data === null || !("values" in result.data)) return false
+    const values = result.data.values
+    if (typeof values !== "object" || values === null || !("navigationBinding" in values)) return false
+    const binding = values.navigationBinding
+    return typeof binding === "object" && binding !== null && "viewId" in binding && typeof binding.viewId === "string"
+      && binding.viewId.toLowerCase() === "maps"
+  })
+  if (!openedMaps) return undefined
+  const searched = results.findLast((result) => result.action === "MAPS_PLACE")
+  const searchData = searched?.data
+  if (typeof searchData !== "object" || searchData === null || !("places" in searchData) || !Array.isArray(searchData.places)) return undefined
+  const first = searchData.places[0]
+  return first === undefined ? undefined : parseMapsDirections({ kind: "select", place: first })
 }
 
 /** Send the selected route or place to standalone Maps and require its explicit receipt. */
