@@ -2635,6 +2635,7 @@ module voiceWire {
     const releaseSlot = acquireWsTurnSlotOrNotify(ctx, auth.keyHash, turnId)
     if (!releaseSlot) return
     const controller = new AbortController()
+    const usageId = generateTurnId()
     const ttsContextId = generateTurnId()
     const startedAt = ctx.now()
     const active: ActiveWsTurn = { turnId, ttsContextId, controller, releaseSlot }
@@ -2642,6 +2643,7 @@ module voiceWire {
     const turnIdBytes = encoder.encode(turnId)
     let audioChunks = 0
     let ttsFirstAudioMs = -1
+    let dispatchedTts = false
     const tts = createCartesiaTtsSession(
       ctx.config,
       ttsContextId,
@@ -2660,6 +2662,7 @@ module voiceWire {
     const onAbort = () => tts.cancel()
     controller.signal.addEventListener("abort", onAbort, { once: true })
     try {
+      dispatchedTts = true
       await tts.sendClause(text, true)
       if (!controller.signal.aborted && !ctx.closed) await tts.finish()
       if (!controller.signal.aborted && !ctx.closed) {
@@ -2676,6 +2679,26 @@ module voiceWire {
     } catch (error) {
       reportWsTurnFailure(ctx, controller, turnId, error)
     } finally {
+      if (dispatchedTts || audioChunks > 0) {
+        scheduleUsage(
+          ctx.runtime,
+          auth.keyHash,
+          ctx.bound,
+          ctx.execution,
+          {
+            principal,
+            usageId,
+            turnId,
+            sttBytes: 0,
+            ttsChars: text.length,
+            llmChars: 0,
+            llmPromptChars: 0,
+            costMicros: estimateTurnCostMicros(ctx.config, principal, 0, ctx.inputSampleRate, text.length, 0, 0),
+            totalMs: Math.max(0, ctx.now() - startedAt),
+          },
+          () => markWsPrincipalDepleted(ctx, auth.keyHash),
+        )
+      }
       controller.signal.removeEventListener("abort", onAbort)
       tts.close()
       if (ctx.activeTurn === active) ctx.activeTurn = undefined

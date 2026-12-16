@@ -1674,6 +1674,9 @@ module node {
     try {
       const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
       const { pairs, createSocketPair } = makePairCollector()
+      const usageRecords: Array<{ readonly turnId: string; readonly sttBytes: number; readonly ttsChars: number; readonly llmChars: number; readonly costMicros: number }> = []
+      let depleteSpeak = false
+      let verifyFunded = true
       const worker = alphaCloudWorker(profileText, {
         ...transport,
         connectWebSocket: async (url, headers, signal) => {
@@ -1685,7 +1688,22 @@ module node {
           }
           return transport.connectWebSocket(url, headers, signal)
         },
-        verifyToken: async () => ({ userId: "usr-cue", organizationId: "org-1", funded: true, remainingMicros: 50_000 }),
+        verifyToken: async () => ({ userId: "usr-cue", organizationId: "org-1", funded: verifyFunded, remainingMicros: verifyFunded ? 50_000 : 0 }),
+        reportUsage: async (record) => {
+          usageRecords.push({
+            turnId: record.turnId,
+            sttBytes: record.sttBytes,
+            ttsChars: record.ttsChars,
+            llmChars: record.llmChars,
+            costMicros: record.costMicros,
+          })
+          if (depleteSpeak && record.turnId === "cue-deplete") {
+            depleteSpeak = false
+            verifyFunded = false
+            return { depleted: true }
+          }
+          return { depleted: false }
+        },
         createSocketPair,
       })
 
@@ -1699,6 +1717,12 @@ module node {
       assert.isTrue(Number(cueDone?.audioChunks ?? 0) >= 1)
       assert.isTrue(collected.binaryFrames.some((f) => f.turnId === "cue-home-1"))
       assert.strictEqual(cerebras.requests.length, 0)
+      await collected.waitFor(() => usageRecords.some((r) => r.turnId === "cue-home-1"))
+      const cueUsage = usageRecords.find((r) => r.turnId === "cue-home-1")
+      assert.strictEqual(cueUsage?.ttsChars, "Opening Home.".length)
+      assert.strictEqual(cueUsage?.sttBytes, 0)
+      assert.strictEqual(cueUsage?.llmChars, 0)
+      assert.isTrue(Number(cueUsage?.costMicros ?? 0) > 0)
 
       client.send(JSON.stringify({ t: "context", turnId: "short-auto-1", messages: [{ role: "system", content: "Brief." }] }))
       await sttReady
@@ -1718,6 +1742,14 @@ module node {
       await Effect.runPromise(Effect.sleep("40 millis"))
       assert.strictEqual(collected.jsonFrames.filter((f) => f.t === "stt_final" && f.text === "One more thing.").length, 1)
       assert.strictEqual(cerebras.requests.length, 1)
+
+      depleteSpeak = true
+      client.send(JSON.stringify({ t: "speak", turnId: "cue-deplete", text: "Opening Notes." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "cue-deplete"))
+      await collected.waitFor(() => usageRecords.some((r) => r.turnId === "cue-deplete"))
+      await Effect.runPromise(Effect.sleep("20 millis"))
+      client.send(JSON.stringify({ t: "speak", turnId: "cue-blocked", text: "Should block." }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "error" && f.turnId === "cue-blocked" && f.code === "insufficient_credits"))
       client.close(1000, "done")
     } finally {
       await cerebras.close()
