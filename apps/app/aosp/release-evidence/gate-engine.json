@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "gate": "engine",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+  "sdk": {
+    "commit": "82dbba513dda9bb16cab56b67f44da9ba0805560",
+    "runId": 49611185974,
+    "jobId": 152780770488,
+    "jobName": "test (os 1/2)",
+    "conclusion": "success",
+    "testSuite": "test/system-updater.test.vibe (6 tests)",
+    "startedAt": "2026-12-15T18:08:51Z",
+    "completedAt": "2026-12-15T18:18:24Z",
+    "logSha256": "c4e542e2d9a8769f20e4e1b6f88c5c23c06451417e7f98a21b98f7542eb373f5"
+  },
+  "recoveryEngine": {
+    "correctedRecovery": {
+      "file": "aosp/release-evidence/corrected-recovery-49672936838.json",
+      "sha256": "1e17f235a67450c38a90bdd90e098f41e4af284cf12e53477363341dfd0fd47f"
+    },
+    "elfSha256": "db5ea5ac7fc9225cf7d36aff95585451615e47d40e4a3487ea055d8e8593936b",
+    "textSha256": "8ca370bf0cb8462e84a21769b7da4aeb5e527b575bf87622b282b71418420ac3",
+    "gnuBuildId": "88b2a822dfccde38d05a9a2eedb9776d",
+    "mappingDiagnostic": true,
+    "sideloadMain": true
+  },
+  "systemUpdater": {
+    "package": "ai.eliza.systemupdater",
+    "component": "ai.eliza.systemupdater/.UpdateActivity",
+    "scheduledJobComponent": "ai.eliza.systemupdater/.SystemUpdateJob",
+    "scheduledJobId": 20851,
+    "fromVersionCode": 37,
+    "activeVersionCode": 219542054,
+    "apkSha256": "c862cc01a6e058e8ce3fa234d67c68ad1b27e6ee3f7be9934cee6adbc314c69c",
+    "platformCertificateSha256": "e76e132cb233d302b93e4fb9b561f114215ea884235dfba8ed675878047e3998",
+    "observedFeed": "https://alpha-input-lab-4f8fca.endpoints.alpha-aosp-lab-20261024.cloud.goog/alpha-os-update.json",
+    "signerReceipt": {
+      "file": "aosp/release-evidence/qual-signer-49672936838.json",
+      "sha256": "77639e35240f41341e6bb4676203cc092bec4f95a9de3740365df9cb60800259"
+    },
+    "enrollmentReceipt": {
+      "file": "aosp/release-evidence/qual-enrollment-49672936838.json",
+      "sha256": "1f787dc577b96f9d23bbb5984b5b0a1f2bc459f3df0b769325b88a8f66bd59c5"
+    },
+    "enabledAt": 1797390237067,
+    "bootIdSha256": "ff38a6523a3c411f00add149b61a5b6643d59c6f8ee1a4d76e1258816df26fe5",
+    "periodicScheduled": true
+  },
+  "observedExecution": {
+    "sourceFingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+    "sourceRecord": {
+      "file": "aosp/release-evidence/release-v1508.json",
+      "sha256": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+    },
+    "appliedFingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+    "appliedRecord": {
+      "file": "aosp/release-evidence/qual-release-49672936838.json",
+      "sha256": "e905369ae02a3f54b308f5e3fc2849225c1174a33ed77c711a858615e0d6c4fe"
+    },
+    "appliedOtaSha256": "b2b27509b233320bffab1f84df7bba079705ab96e722b44582230b180f982849",
+    "currentSlot": "_b",
+    "appliedSlot": "_a",
+    "engineState": "UPDATED_NEED_REBOOT",
+    "automaticRebootHeld": true,
+    "unmappedSnapshotsOnRecovery": 42,
+    "cleanEngineExitCode": 0,
+    "returnedSlot": "_b",
+    "returnedBootIdSha256": "33123f4ea481100d725ff217387fedb574fa9ffaa3120fad6d72b0e2a76ee4f8",
+    "privateEvidenceDigests": {
+      "updaterBeforeSha256": "82a281af68d60b7ffc97a2d805b43af33e399a412f8bc1b77eedf420f06ec9eb",
+      "updaterEnabledSha256": "e47a6130d7e4ca6e034c0e0a0dfdecf5c678be718199e3e4618e59aaffc8a819",
+      "updaterJobsSha256": "a9c70a67486ed31784b547d0e542933d417574094a2c57327bf887ffce9f5308",
+      "updateEngineLogSha256": "827375bc0b0491a5f73d35081113107de2c66fd483ae9ae17c4a583b4303c442",
+      "rejectionLogSha256": "a941331a5095b06972c8375934ecaac13dd59eff70e217d5de1409c2038867a1"
+    }
+  }
+}
