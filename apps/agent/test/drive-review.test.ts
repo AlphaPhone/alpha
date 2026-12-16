@@ -28,9 +28,10 @@ class FakeDriveCloudLink extends Service implements CloudLinkService {
           configured: true,
           connected: true,
           reason: "connected",
-          identity: { email: "owner@example.test", name: "Owner" },
+          identity: { id: "acct-readonly-1", email: "owner@example.test", name: "Owner" },
           grantedCapabilities: ["google.basic_identity", DRIVE_READ_CAPABILITY],
           connectionId: "conn-readonly-1",
+          linkedAt: "2026-12-01T00:00:00.000Z",
         }],
       });
     }

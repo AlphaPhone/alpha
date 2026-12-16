@@ -7,6 +7,7 @@ import { Option, Schema } from "effect";
 import { localTimeLeft } from "../../gen/agent.ts";
 import { currentHomeInstructions, homeEditTarget, launcherPanels } from "./app-guide.ts";
 import {
+  HOST_CONTACT_GUIDANCE,
   HOST_CONTACT_KINDS,
   HOST_CUE_END,
   HOST_CUE_PREFIX,
@@ -444,7 +445,8 @@ async function screenTarget(
   }
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
-  if (schema.type !== "object" || asRecord(properties.cue).type !== "string") return undefined;
+  const hasCue = properties.cue !== undefined;
+  if (schema.type !== "object" || (hasCue && asRecord(properties.cue).type !== "string")) return undefined;
   if (deferredRunAction && (asRecord(properties.action).type !== "string" || asRecord(properties.args).type !== "object")) return undefined;
   if (opening) {
     if (!turn.completedActionNavigation || turn.ownerText !== request || turn.message.content.text !== request
@@ -520,8 +522,9 @@ async function screenTarget(
     const compose = chooseScreenControl(screen.controls, "Compose", false);
     if (screen.view !== "inbox" || screen.layer !== undefined || screen.truncated || compose.kind !== "one"
       || compose.control.role !== "button" || compose.control.disabled || compose.control.label !== "Compose"
-      || to.type !== "array" || asRecord(to.items).type !== "string" || !Array.isArray(schema.required)
-      || schema.required.some((key) => key !== "cue") || turn.message.content.text !== turn.ownerText) return undefined;
+      || to.type !== "array" || asRecord(to.items).type !== "string"
+      || (schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.some((key) => key !== "cue")))
+      || turn.message.content.text !== turn.ownerText) return undefined;
     const swaps = getTrajectoryContext()?.secretSwapSession;
     if (entry?.value) {
       if (request.replace(recipient, () => entry.value) !== turn.ownerText) return undefined;
@@ -666,12 +669,22 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
   const { tool } = target;
   const schema = asRecord(tool.parameters);
   const properties = asRecord(schema.properties);
-  const narrowed: Record<string, unknown> = { ...properties, cue: { ...asRecord(properties.cue), enum: [""] } };
+  const hasCue = properties.cue !== undefined;
+  const narrowed: Record<string, unknown> = hasCue
+    ? { ...properties, cue: { ...asRecord(properties.cue), enum: [""] } }
+    : { ...properties };
   let instruction: string;
   if (target.name === "INBOX_COMPOSE_EMAIL") {
     const to = { type: "array", minItems: 1, maxItems: 1, items: { type: "string", enum: [target.recipient] } };
-    params.tools = [{ ...tool, parameters: { type: "object", additionalProperties: false, required: ["cue", "to"], properties: { cue: narrowed.cue, to } } }];
-    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + "Call INBOX_COMPOSE_EMAIL with the exact single recipient in to and an empty cue. Open a local draft only." }];
+    params.tools = [{ ...tool, parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: hasCue ? ["cue", "to"] : ["to"],
+      properties: hasCue ? { cue: narrowed.cue, to } : { to },
+    } }];
+    params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + (hasCue
+      ? "Call INBOX_COMPOSE_EMAIL with the exact single recipient in to and an empty cue. Open a local draft only."
+      : "Call INBOX_COMPOSE_EMAIL with the exact single recipient in to. Open a local draft only.") }];
     params.toolChoice = "required";
     return;
   }
@@ -707,7 +720,7 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
       },
     };
     instruction = "Call run_action exactly once. Copy these arguments as data. Return only the tool call.\n"
-      + JSON.stringify({ cue: "", action: PROPOSE_DEVICE_ACTION, args: { operation: command } });
+      + JSON.stringify({ ...(hasCue ? { cue: "" } : {}), action: PROPOSE_DEVICE_ACTION, args: { operation: command } });
   } else {
     const command = target.operation;
     const operation = asRecord(properties.operation);
@@ -723,15 +736,16 @@ export async function planScreenTurn(runtime: IAgentRuntime, params: Record<stri
       ...(command.type === "screen_fill" ? { value: { ...asRecord(fields.value), enum: [command.value] } } : {}),
     } }] };
     instruction = "Call PROPOSE_DEVICE_ACTION exactly once. Copy these arguments as data. Return only the tool call.\n"
-      + JSON.stringify({ cue: "", operation: command });
+      + JSON.stringify({ ...(hasCue ? { cue: "" } : {}), operation: command });
   }
+  const cueNote = hasCue ? " Set cue to an empty string." : "";
   if ("operation" in target) {
     params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + instruction }];
   } else if (target.name === "VIEWS") {
-    const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
+    const note = "Only a tool call can perform this request. " + instruction + cueNote + " Do not write a reply before the result.";
     params.messages = [{ role: "user", content: request + HOST_NOTE_SEPARATOR + note }];
   } else {
-    const note = "Only a tool call can perform this request. " + instruction + " Set cue to an empty string. Do not write a reply before the result.";
+    const note = "Only a tool call can perform this request. " + instruction + cueNote + " Do not write a reply before the result.";
     params.messages = [...messages.slice(0, -1), { ...latest, content: String(latest.content) + "\n" + note }];
   }
   params.tools = [{ ...tool, parameters: { ...schema, properties: narrowed } }];
@@ -1320,10 +1334,12 @@ function screenToolExchange(messages: LocalModelParams["messages"]) {
   const last = messages?.at(-1);
   const cue = last?.role === "user" && typeof last.content === "string" && last.content.startsWith(HOST_CUE_PREFIX)
     ? last.content : "";
-  const contactsAt = cue.lastIndexOf(HOST_CONTACT_KINDS);
+  const guidanceAt = cue.lastIndexOf(HOST_CONTACT_GUIDANCE);
+  const contactsAt = guidanceAt >= 0 ? guidanceAt : cue.lastIndexOf(HOST_CONTACT_KINDS);
+  const markerLength = guidanceAt >= 0 ? HOST_CONTACT_GUIDANCE.length : HOST_CONTACT_KINDS.length;
   const bareCue = contactsAt < 0 ? cue : cue.slice(0, contactsAt);
   const afterCue = bareCue.endsWith(HOST_CUE_END);
-  const contactKinds = afterCue && contactsAt >= 0 ? cue.slice(contactsAt + HOST_CONTACT_KINDS.length) : undefined;
+  const contactKinds = afterCue && contactsAt >= 0 ? cue.slice(contactsAt + markerLength) : undefined;
   const tool = afterCue ? messages?.at(-2) : last;
   const answer = messages?.at(afterCue ? -3 : -2);
   if (tool?.role !== "tool" || (tool.name !== PROPOSE_DEVICE_ACTION && tool.name !== RUN_ACTION_NAME)
@@ -1399,24 +1415,25 @@ export async function exactScreenTool(
     ? { text: "[answer] " + target.instructions, finishReason: "stop", toolCalls: [] }
     : { text: "[answer] That control isn’t available to Ask Alpha on this screen.", finishReason: "stop", toolCalls: [] };
   const id = `${EXACT_SCREEN_CALL}${randomUUID().replaceAll("-", "")}`;
+  const cueArg = asRecord(asRecord(target.tool.parameters).properties).cue !== undefined ? { cue: "" } : {};
   if (target.name === "INBOX_COMPOSE_EMAIL") {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
-    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", to: [target.recipient] } }] };
+    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { ...cueArg, to: [target.recipient] } }] };
   }
   if (target.name === "VIEWS") {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
-    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", view: target.view } }] };
+    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { ...cueArg, view: target.view } }] };
   }
   if ("review" in target) {
     if (!plannerProfileOf(runtime).coreTools?.includes(target.name)) return undefined;
-    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { cue: "", operation: target.review } }] };
+    return { text: "", finishReason: "tool_calls", toolCalls: [{ id, name: target.name, arguments: { ...cueArg, operation: target.review } }] };
   }
   const { turn, operation, deferred } = target;
   calls.set(turn, { id, operation });
   return {
     text: "", finishReason: "tool_calls",
     toolCalls: [deferred === true
-      ? { id, name: RUN_ACTION_NAME, arguments: { cue: "", action: PROPOSE_DEVICE_ACTION, args: { operation } } }
-      : { id, name: PROPOSE_DEVICE_ACTION, arguments: { cue: "", operation } }],
+      ? { id, name: RUN_ACTION_NAME, arguments: { ...cueArg, action: PROPOSE_DEVICE_ACTION, args: { operation } } }
+      : { id, name: PROPOSE_DEVICE_ACTION, arguments: { ...cueArg, operation } }],
   };
 }

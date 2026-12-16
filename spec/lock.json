@@ -360,7 +360,7 @@
         "120485e69de2"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "528ae60ea0fd",
+        "7b9dadfbe45f",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -24215,7 +24215,7 @@
         "c8a48e5b8c62"
       ],
       "Story: Hold a spoken conversation / On-device Talk audio stays in the current owner's native capture and resident recognizer": [
-        "c622e5738384",
+        "3edf045ced6e",
         "33fa78124380",
         "e18e91d946fa"
       ],
@@ -24263,7 +24263,7 @@
         "b5d08ec64983"
       ],
       "Story: Hold a spoken conversation / When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": [
-        "ef807b8de7da",
+        "886fa7075633",
         "b69873a1fa97",
         "dd1a1700250c"
       ],
@@ -24283,7 +24283,7 @@
         "eca9f7e098c6"
       ],
       "Story: Hold a spoken conversation / Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": [
-        "c6c5acfab953",
+        "d09a54e57164",
         "4a4b1b05d4c9",
         "b5d08ec64983"
       ],
@@ -24327,7 +24327,7 @@
         "b5d08ec64983"
       ],
       "Story: Hold a spoken conversation / Talk keeps what it sends in the selected Ask Alpha conversation": [
-        "f1cff6d5808a",
+        "3053b4047bee",
         "36129c722b9b",
         "b5d08ec64983"
       ],
@@ -24360,7 +24360,7 @@
         "b5d08ec64983"
       ],
       "Story: Mute, interrupt and stop / Only admitted speech interrupts Alpha's thinking or spoken reply": [
-        "e4953c8e9290",
+        "977367002ec6",
         "e7fda1ed1b79",
         "1a38596523c1"
       ],

@@ -683,6 +683,8 @@ export interface AlphaPlannerProfile {
   readonly directDeviceOps?: readonly string[];
   readonly appGuideSections?: readonly AlphaAppGuideSection[];
   readonly liveContextScopes?: readonly AlphaLiveContextScope[];
+  readonly useHostCues?: boolean;
+  readonly streamCleanRepliesImmediately?: boolean;
 }
 
 interface AgentHostHybridApi {
@@ -720,6 +722,8 @@ export function registerAlphaHybridConfig(
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,
     appGuideSections: ALPHA_APP_GUIDE_SECTIONS,
     liveContextScopes: options.liveContextScopes,
+    useHostCues: true,
+    streamCleanRepliesImmediately: true,
   });
   void (runtime as unknown as HybridRuntimeLike).initPromise?.then(() => {
     configure(runtime, { coreTools: selectAlphaCoreTools(runtime) });

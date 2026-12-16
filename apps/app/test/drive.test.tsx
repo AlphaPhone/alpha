@@ -49,18 +49,20 @@ const fullDriveAccount = (email = "owner@alpha.test", connectionId = "grant-driv
   configured: true,
   connected: true,
   reason: "connected",
-  identity: { email, name: email.split("@")[0] },
+  identity: { id: `google-${email}`, email, name: email.split("@")[0] },
   grantedCapabilities: ["google.basic_identity", "google.drive.read", "google.drive.write"],
   connectionId,
+  linkedAt: "2026-12-01T00:00:00.000Z",
 });
 
 const readOnlyDriveAccount = (email = "reader@alpha.test", connectionId = "grant-drive-ro"): FakeDriveAccount => ({
   configured: true,
   connected: true,
   reason: "connected",
-  identity: { email, name: "Reader" },
+  identity: { id: `google-${email}`, email, name: "Reader" },
   grantedCapabilities: ["google.basic_identity", "google.drive.read"],
   connectionId,
+  linkedAt: "2026-12-01T00:00:00.000Z",
 });
 
 const afterDraw = (check: () => void | Promise<void>) => vi.waitFor(async () => {

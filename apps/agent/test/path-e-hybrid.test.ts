@@ -1,7 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 // spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
 import { capabilitiesHeader } from "@elizaos/agent";
-import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
+import { deviceOwner, deviceTurnPort, registerDeviceProposalFamily, turnNotes } from "@elizaos/agent-host";
 import { stringToUuid, withActionGatePolicy, type AgentRuntime, type Memory, type UUID } from "@elizaos/core";
 import { Effect } from "effect";
 import { readFileSync } from "node:fs";
@@ -242,6 +242,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
       readonly directDeviceOps?: readonly string[];
       readonly appGuideSections?: readonly unknown[];
       readonly liveContextScopes?: readonly { readonly name: string; readonly minRole?: string; readonly ownerExclusive?: boolean }[];
+      readonly useHostCues?: boolean;
+      readonly streamCleanRepliesImmediately?: boolean;
     } | undefined;
     const fakeRuntime = {
       setSetting: (key: string, value: string) => {
@@ -262,6 +264,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(capturedProfile?.coreTools).toEqual([...ALPHA_FAST_CORE_TOOLS]);
     expect(capturedProfile?.directDeviceOps).toEqual(ALPHA_DIRECT_DEVICE_OPS);
     expect(capturedProfile?.appGuideSections).toHaveLength(23);
+    expect(capturedProfile?.useHostCues).toBe(true);
+    expect(capturedProfile?.streamCleanRepliesImmediately).toBe(true);
     expect("deferredProviders" in (capturedProfile ?? {})).toBe(false);
 
     const gated = createAlphaAppsPlugin({ timeZone: "America/Los_Angeles", enableMemoryGraph: false });
@@ -518,6 +522,26 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
       actions: [clockWorld, proposeAction, shellAction],
       getService: () => null,
     } as unknown as AgentRuntime;
+    Effect.runSync(registerDeviceProposalFamily(runtime, {
+      name: "telephony",
+      types: ["sms_compose", "sms_send"],
+      guidance: () => ["Send or compose SMS."],
+      forms: [
+        {
+          types: ["sms_compose"],
+          offered: (device) => device.capabilities.includes("sms.compose.v1"),
+          schema: { type: "object", properties: { type: { type: "string", enum: ["sms_compose"] } }, required: ["type"] },
+        },
+        {
+          types: ["sms_send"],
+          offered: (device) => device.capabilities.includes("sms.send.v1"),
+          schema: { type: "object", properties: { type: { type: "string", enum: ["sms_send"] } }, required: ["type"] },
+        },
+      ],
+      ground: () => ({ tag: "Refused", reason: "fixture" } as never),
+      proposedText: () => undefined,
+      settledText: () => undefined,
+    }));
 
     const unboundSms = {
       id: stringToUuid("t2-unbound-sms"),
