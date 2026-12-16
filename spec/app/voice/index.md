@@ -850,8 +850,8 @@ review nor proposes the same pending text again unchanged, that spoken text
 review leaves; otherwise it stays shown with its Send and Decline while Talk
 listens.
 
-Whether a spoken turn asks for a text is the model's to read: Talk matches
-nothing in the owner's words to route a turn, and a text review works from
+Whether a spoken turn asks for a text is the model's to read. Talk never
+infers a text action from a phrase. A text review works from
 any non-sensitive screen (using Messages' chosen SIM on Messages or the
 phone's default texting SIM away from Messages) and names the recipient the
 agent proposed, for the owner to check before Send: by the contact's name
@@ -1007,6 +1007,13 @@ owner. Its phone-handled answer is spoken and appears with the utterance
 on the latest page of the selected conversation on this phone. A command
 that changes the voice ends Talk, and its answer is read once Talk has
 stopped, while that conversation still shows.
+
+A final spoken command to open one available built-in app uses that same
+place and owner. Talk gives the acknowledgment time to play, keeps it as
+the answer and opens the app through the current turn's route claim. It
+checks the source screen, conversation and pending reviews again after
+speech. A changed screen or stopped turn cancels the move. An interim
+transcript alone cannot take this shortcut. Success needs no second line.
 
 ```quint
 pure def alwaysSentTurnsBelongToASession(v: Voice): bool =
