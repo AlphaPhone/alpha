@@ -13,7 +13,7 @@ import { compareOsBuild, installedManifestUrl, launcherReport, osReportForDevice
 import { generateLocalTlsCerts, installedApkIdentity, installedApkVariant, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed, patternFlags, patternOf } from "../src/commands/qa/evaluate.ts";
 import { pixelObjectPrefix, pixelOtaAttemptKey } from "../src/commands/pixel-stable.ts";
-import { pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { parseAbfsTreeManifest, pixelBuildEnvironment, pixelBuildMakeCommand, publishedFieldPairs, verifiedUpdaterPackage, verifyCompiledUpdater, verifyImageUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import { stableOsHosts, stableOsManifest, type PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
@@ -339,6 +339,55 @@ esac
   test('Pixel build builds the APEX host inspection tools required by launcher-check (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
     const command = pixelBuildMakeCommand();
     expect(command).toBe("source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m target-files-package apexd_host deapexer debugfs fsck.erofs dist");
+  });
+
+  test('Pixel build environment enables ABFS ninjago metadata only when ABFS is active (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
+    expect(pixelBuildEnvironment({ buildNumber: "alpha.42.1", buildDateUtc: "1797000000", distDir: "/tmp/dist", abfs: false })).toEqual({
+      BUILD_NUMBER: "alpha.42.1",
+      BUILD_DATETIME: "1797000000",
+      DIST_DIR: "/tmp/dist",
+    });
+    expect(pixelBuildEnvironment({ buildNumber: "alpha.42.1", buildDateUtc: "1797000000", distDir: "/tmp/dist", abfs: true })).toEqual({
+      BUILD_NUMBER: "alpha.42.1",
+      BUILD_DATETIME: "1797000000",
+      DIST_DIR: "/tmp/dist",
+      SOONG_NINJA: "ninjago",
+      BUILD_HOSTNAME: "abfs-builder",
+      BUILD_USERNAME: "abfs-builder",
+      SKIP_ABFS_COERCE: "1",
+    });
+  });
+
+  test('Pixel ABFS tree manifest validates cached entries and rejects unsafe paths (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
+    const key = "a".repeat(64);
+    const sha1 = "0123456789abcdef0123456789abcdef01234567";
+    const parsed = parseAbfsTreeManifest({
+      schema: "alpha-pixel-abfs-tree/v1",
+      sourceKey: key,
+      entries: [
+        { path: "frameworks", kind: "dir", hash: sha1 },
+        { path: "vendor/google_devices", kind: "dir", hash: sha1 },
+        { path: "Android.bp", kind: "file", hash: sha1, mode: 0o644 },
+        { path: "Makefile", kind: "file", hash: sha1, mode: 9999 },
+        { path: "bootstrap.bash", kind: "symlink", target: "build/soong/bootstrap.bash" },
+      ],
+    }, key);
+    expect(parsed.entries).toEqual([
+      { path: "frameworks", kind: "dir", hash: sha1 },
+      { path: "vendor/google_devices", kind: "dir", hash: sha1 },
+      { path: "Android.bp", kind: "file", hash: sha1, mode: 0o644 },
+      { path: "Makefile", kind: "file", hash: sha1, mode: 0o644 },
+      { path: "bootstrap.bash", kind: "symlink", target: "build/soong/bootstrap.bash" },
+    ]);
+    for (const badPath of ["../escape", "/abs", "a/b", "vendor/a/b", "vendor/..", "foo\0bar"]) {
+      expect(() => parseAbfsTreeManifest({
+        schema: "alpha-pixel-abfs-tree/v1",
+        sourceKey: key,
+        entries: [{ path: badPath, kind: "dir", hash: sha1 }],
+      }, key)).toThrow();
+    }
+    expect(() => parseAbfsTreeManifest({ schema: "alpha-pixel-abfs-tree/v1", sourceKey: "b".repeat(64), entries: [] }, key)).toThrow("Invalid cached ABFS tree manifest");
+    expect(() => parseAbfsTreeManifest({ schema: "alpha-pixel-abfs-tree/v1", sourceKey: key, entries: [{ path: "frameworks", kind: "dir", hash: "not-a-sha1" }] }, key)).toThrow();
   });
 
   test('Pixel signing rejects public delivery and build receipts for a different attempt, purpose, plan or bucket (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
