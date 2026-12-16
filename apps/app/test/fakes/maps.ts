@@ -56,6 +56,8 @@ export interface MapsScene {
   /** Whether Android currently grants Alpha location permission. */
   allowed: "granted" | "denied" | "prompt";
   permissionRead?: () => Promise<void>;
+  watchAnswer?: () => Promise<void>;
+  clearAnswer?: Promise<void>;
   /** When set, Android's location prompt stays open until it settles. */
   answer?: Promise<void>;
   /** How precisely Android lets Alpha locate the phone, once location is allowed. */
@@ -320,19 +322,20 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
         if (!found || scene.allowed !== "granted") throw rejection("TIMEOUT");
         return { coords: { ...found, timestamp: now() }, cached: false };
       },
-      watchPosition: () => {
+      watchPosition: async () => {
+        if (scene.watchAnswer) await scene.watchAnswer();
         if (scene.allowed !== "granted") return Promise.reject(rejection("PERMISSION_DENIED"));
         const watchId = `w${++next}`;
         scene.watches.add(watchId);
         scene.listeners.add(told);
         const here = scene.here;
         if (here) void Promise.resolve().then(() => { if (scene.watches.has(watchId)) told({ coords: { ...here, timestamp: now() }, cached: false }); });
-        return Promise.resolve({ watchId });
+        return { watchId };
       },
-      clearWatch: ({ watchId }) => {
+      clearWatch: async ({ watchId }) => {
+        if (scene.clearAnswer) await scene.clearAnswer;
         scene.watches.delete(watchId);
         if (scene.watches.size === 0) scene.listeners.delete(told);
-        return Promise.resolve();
       },
       removeAllListeners: () => {
         scene.watches.clear();

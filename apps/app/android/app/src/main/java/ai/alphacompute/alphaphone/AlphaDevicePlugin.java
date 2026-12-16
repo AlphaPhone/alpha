@@ -1,10 +1,10 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.ipc.BackgroundReading;
 import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemSettingsPages;
 import ai.eliza.plugins.system.SystemShade;
 import android.Manifest;
-import android.app.NotificationManager;
 import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
@@ -19,6 +19,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /** Device facts, allowlisted settings, explicit bounded text handoffs and verified app self-updates. */
 @CapacitorPlugin(name = "AlphaDevice", permissions = {
@@ -133,33 +135,41 @@ public final class AlphaDevicePlugin extends Plugin {
   if(accessibility!=null)timeout=accessibility.getRecommendedTimeoutMillis(base,android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT|android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS);
   JSObject out=new JSObject();out.put("timeoutMs",timeout);call.resolve(out);
  }
+ private static final BackgroundReading<JSObject> SETTINGS = new BackgroundReading<>("host-settings");
+ private static final BackgroundReading<JSObject> UPDATES = new BackgroundReading<>("update-info");
+
  @PluginMethod public void snapshot(PluginCall call) {
-  JSObject out=new JSObject();
-  // System switch, transport and power facts come from the shared reader (ElizaSystem.getSystemFacts):
-  // a key Android did not answer is absent, never off.
-  for(java.util.Map.Entry<String,Object> fact:SystemFacts.read(getContext()).entrySet())out.put(fact.getKey(),fact.getValue());
-  out.put("model",Build.MODEL);out.put("manufacturer",Build.MANUFACTURER);
-  out.put("androidRelease",Build.VERSION.RELEASE);out.put("securityPatch",Build.VERSION.SECURITY_PATCH);
-  out.put("build",Build.DISPLAY);out.put("appVersion",BuildConfig.VERSION_NAME);
-  out.put("readAt",System.currentTimeMillis());
-  out.put("textScalePercent",textScalePercent(getContext()));out.put("effectiveTextZoom",effectiveTextZoom(getContext(),textScalePercent(getContext())));
-  NotificationManager notifications=(NotificationManager)getContext().getSystemService(Context.NOTIFICATION_SERVICE);
-  out.put("notificationsEnabled",notifications!=null&&notifications.areNotificationsEnabled());
-  putSettingsGrants(getContext(),out);
-  out.put("passwordProvider",PasswordProviderSupport.status(getContext()));
-  appFacts(getContext(),out);call.resolve(out);
+  readFacts(getContext(), "snapshot", call::resolve, call::reject);
  }
+
  @PluginMethod public void settingsFacts(PluginCall call) {
+  readFacts(getContext(), "settingsFacts", call::resolve, call::reject);
+ }
+
+ static void readFacts(Context context, String method, Consumer<? super JSObject> resolve, BiConsumer<String, String> reject) {
+  Context app = context.getApplicationContext();
+  var pending = switch (method) {
+   case "settingsFacts" -> SETTINGS.request(() -> settingsSnapshot(app));
+   case "snapshot" -> UPDATES.request(() -> updateSnapshot(app));
+   default -> throw new IllegalArgumentException("Unsupported device report");
+  };
+  pending.thenAccept(report -> {
+   if (report == null) reject.accept("Device information is unavailable", "UNAVAILABLE");
+   else resolve.accept(report);
+  });
+ }
+
+ private static JSObject settingsSnapshot(Context context) {
   JSObject out=new JSObject();
   out.put("androidRelease",Build.VERSION.RELEASE);
-  out.put("systemUpdaterAvailable", systemUpdaterAvailable(getContext()));
-  out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(getContext()));
+  out.put("systemUpdaterAvailable", systemUpdaterAvailable(context));
+  out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(context));
   try {
-   int boot=Settings.Global.getInt(getContext().getContentResolver(),Settings.Global.BOOT_COUNT,-1);
+   int boot=Settings.Global.getInt(context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
    if(boot>=0)out.put("bootCount",boot);
   } catch(RuntimeException unavailable) { out.remove("bootCount"); }
-  putSettingsGrants(getContext(),out);
-  call.resolve(out);
+  putSettingsGrants(context,out);
+  return out;
  }
 
  static final String ACTION_SYSTEM_UPDATE_SETTINGS = "android.settings.SYSTEM_UPDATE_SETTINGS";
@@ -225,7 +235,7 @@ public final class AlphaDevicePlugin extends Plugin {
   accessPermissionStatus(call);
  }
 
- static void putSettingsGrants(Context context,JSObject out) {
+ private static void putSettingsGrants(Context context,JSObject out) {
   JSObject grants=new JSObject();
   boolean fine=context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;
   boolean coarse=context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
@@ -237,13 +247,14 @@ public final class AlphaDevicePlugin extends Plugin {
   out.put("permissions",grants);
  }
  /** Alpha's own build facts, omitted when Android cannot answer. */
- static void appFacts(Context context,JSObject out){
+ private static JSObject updateSnapshot(Context context){
+  JSObject out=new JSObject();
   java.util.Map<String,Object> facts=new java.util.LinkedHashMap<>();
   SystemFacts.fact(facts,"appVersionCode",()->BuildConfig.VERSION_CODE);
-  SystemFacts.fact(facts,"appUpdatedAt",()->{long at=context.getPackageManager().getPackageInfo(context.getPackageName(),0).lastUpdateTime;return at>0?at:null;});
   SystemFacts.fact(facts,"appSigner",()->appSigner(context));
   SystemFacts.fact(facts,"appAutomaticUpdates",()->automaticUpdateStatus(context));
   for(java.util.Map.Entry<String,Object> fact:facts.entrySet())out.put(fact.getKey(),fact.getValue());
+  return out;
  }
  /** As HOME, an outside screen gets its own task, as stock launchers do, so HOME does not clear it. Never for a result start. */
  public static Intent handOff(Intent intent){return intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);}

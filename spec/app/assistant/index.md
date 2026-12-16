@@ -1029,6 +1029,9 @@ as opening that app from Home, without waiting for a model. The command and
 its acknowledgment stay together in this conversation on this phone.
 A typed command finishes under its own composer ticket before the move.
 Only the latest request can move the unchanged, nonsensitive screen.
+The local Android launcher also handles “Open Messages” and “Open Phone”
+when it can show only the access screen. Ask Alpha stays available there.
+The access screen gives the agent no new views or phone data.
 
 This shortcut needs a current owner, an observed screen and no pending
 review, quote, attachment or card prompt. Installed app labels, a tab,

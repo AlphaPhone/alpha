@@ -328,7 +328,6 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
       const held = heldRef.current;
       if (!held) return;
       const first = !held.drag.moved;
-      if (first && voice) return;
       const opening = first && held.drag.open && motionsRef.current.length > 0 ? sectionRef.current : null;
       if (opening) {
         const transform = getComputedStyle(opening).transform;
@@ -359,7 +358,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
     },
     onRelease: ({ direction, flick, quick, travel, y }: AssistantRelease) => {
       const held = heldRef.current;
-      if (held && !held.drag.moved && !voice && moveDrag(held.drag, y - held.y)) void send({ type: "drag" });
+      if (held && !held.drag.moved && moveDrag(held.drag, y - held.y)) void send({ type: "drag" });
       if (!held || !held.drag.moved || stays(held.start, held.form === "pill", Math.round(travel), quick)) return drop();
       const d = held.drag;
       const full = d.full;

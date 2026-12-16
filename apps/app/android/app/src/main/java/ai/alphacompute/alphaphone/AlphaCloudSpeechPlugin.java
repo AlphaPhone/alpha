@@ -273,12 +273,10 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
 
  @PluginMethod public void setUnifiedVoiceMuted(PluginCall call) {
   AlphaUnifiedVoiceBridge bridge = unifiedBridge;
-  if (bridge != null) {
-   boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
-   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
-   bridge.setMuted(call.getString("sessionId"), muted, discardAudio);
-  }
-  call.resolve();
+  boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+  boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
+  boolean buffered = bridge != null && bridge.setMuted(call.getString("sessionId"), muted, discardAudio);
+  call.resolve(new JSObject().put("hasBufferedAudio", buffered));
  }
 
  @PluginMethod public void setUnifiedVoiceOutputMuted(PluginCall call) {

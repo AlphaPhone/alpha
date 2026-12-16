@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readPhoneStatus } from "@elizaos/agent";
 import { systemNoticeText } from "@elizaos/core";
 import { Effect } from "effect";
 import { act } from "react";
@@ -27,6 +28,7 @@ import { savedKey, written } from "../src/home/saved.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
 import { answerChoice } from "../src/assistant/assistant.vibe";
+import { appCommand, openingReceipt, screenViewIds } from "../src/assistant/views.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
@@ -40,7 +42,7 @@ import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
-import { scene } from "./fakes/scene.ts";
+import { installSmsDefault, scene } from "./fakes/scene.ts";
 import { bindDirect } from "./review-support.tsx";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -162,6 +164,16 @@ function messageActionLabels(text: string): string[] {
   return labels;
 }
 
+/** Check that owner messages omit the removed overflow menu, fork action, and Read aloud. */
+function expectOwnerActionsWithoutFork(prompts: readonly string[]) {
+  for (const ownerText of prompts) {
+    const actions = messageActionLabels(ownerText);
+    expect(actions).not.toContain("More message actions");
+    expect(actions).not.toContain("New chat from here");
+    expect(actions).not.toContain("Read aloud");
+  }
+}
+
 /** The saved conversations Agent activity lists, by title. */
 const restorable = () => [...document.querySelectorAll("button[aria-label^='Restore conversation: ']")].map((found) => found.getAttribute("aria-label")?.slice("Restore conversation: ".length));
 
@@ -262,9 +274,10 @@ it('opens the built-in Messages, then Phone, and keeps Ask Alpha usable while th
 
 it('switches between Notes and Clock while resident replies are stalled (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
   const world = { ...scene(), phone: true };
+  installSmsDefault(world);
   const { alpha, runtime, close } = await openAssistant(world, true, true, [...mounts, ...only("view:Notes", "view:Clock")]);
   world.ask.stalled = true;
-  for (const [prompt, view] of [["Open Notes", "Notes"], ["Open Clock", "Clock"], ["Switch to Notes.", "Notes"]] as const) {
+  for (const [prompt, view] of [["Open Notes", "Notes"], ["Open Clock", "Clock"], ["Open Messages", "Messages"], ["Open Phone", "Phone"], ["Switch to Notes.", "Notes"]] as const) {
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
     write(prompt);
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
@@ -273,11 +286,11 @@ it('switches between Notes and Clock while resident replies are stalled (spec/ap
     await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === view);
     await drawn(() => vi.waitFor(() => expect(lines().slice(-2)).toEqual([prompt, "Sure."])));
   }
-  expect([world.ask.said, world.notes.views]).toEqual([[], []]);
+  expect([world.ask.said, world.notes.views, world.launcher.opened]).toEqual([[], [], []]);
   world.ask.stalled = false;
   await sendTurn({ alpha, runtime, close }, "Open Clock and set a timer");
-  await sendTurn({ alpha, runtime, close }, "Open Messages");
-  expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages"]);
+  await sendTurn({ alpha, runtime, close }, "Open Messages and read the latest text");
+  expect(world.ask.said).toEqual(["Open Clock and set a timer", "Open Messages and read the latest text"]);
 });
 
 it('Keeps the draft and leaves the provider out of chat as the binding changes (spec/app/assistant/context.md, "Story: Know when my words leave the phone")', async () => {
@@ -1016,7 +1029,7 @@ it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assista
   expect(menu()).toBeDefined();
 });
 
-it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
+it('Read aloud stays on every reply across chats without New chat from here or overflow menu (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area")', async () => {
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
 
@@ -1025,23 +1038,20 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
       await vi.waitFor(() => {
         const actions = messageActionLabels(replyText);
         expect(actions).toContain("Read aloud");
-        expect(actions).toContain("New chat from here");
+        expect(actions).not.toContain("More message actions");
+        expect(actions).not.toContain("New chat from here");
       });
     }
   };
 
   for (const prompt of firstChatPrompts) await sendTurn(opened, prompt);
 
-  for (const ownerText of firstChatPrompts) {
-    const actions = messageActionLabels(ownerText);
-    expect(actions).toContain("New chat from here");
-    expect(actions).not.toContain("Read aloud");
-  }
+  expectOwnerActionsWithoutFork(firstChatPrompts);
   await expectReplyActions(["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]);
 
   await acrossChats(opened, ["Fresh chat first", "Fresh chat second"], async () => {
     await expectReplyActions(["You said: Fresh chat first", "You said: Fresh chat second"]);
-    expect(messageActionLabels("Fresh chat first")).toContain("New chat from here");
+    expect(messageActionLabels("Fresh chat first")).not.toContain("New chat from here");
   }, "Fourth prompt back in chat one");
 
   await expectReplyActions([
@@ -1052,6 +1062,22 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
   ]);
 
   expect(await readAloudInTurn(opened, world, readAcrossChats)).toEqual(spokenAcrossChats);
+
+  const playing = Promise.withResolvers<void>();
+  world.voice.playbackHold = () => playing.promise;
+  try {
+    onMessage("You said: First prompt", "Read aloud");
+    await until(opened.alpha, opened.runtime, Speaker, (s) => s.stage === "Playing" && s.text === "Message");
+    expect(button("Talk")).toBeDefined();
+    await press("Talk");
+    await until(opened.alpha, opened.runtime, Speaker, (s) => s.stage === "Silent" && !s.retiring && s.outcome === "Stopped");
+    await until(opened.alpha, opened.runtime, Voice, (s) => s.phase === "Listening" && s.mic === "On");
+    await press("Stop voice conversation");
+    await until(opened.alpha, opened.runtime, Voice, (s) => s.phase === "Idle");
+  } finally {
+    world.voice.playbackHold = undefined;
+    playing.resolve();
+  }
 });
 
 // spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
@@ -1169,8 +1195,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     // spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing"
     // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read": a fork shows as loading until its page answers.
+    expect(messageActionLabels("Hello")).not.toContain("More message actions");
+    expect(messageActionLabels("Hello")).not.toContain("New chat from here");
     world.ask.holdPages = true;
-    onMessage("Hello", "More message actions", "New chat from here");
+    await runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.send({ type: "fork", message: 1, replying: false, holding: false })));
     await until(alpha, runtime, Chats, (s) => s.origin === 1 && s.page.status === "Loading");
     expect(loadingRows()).not.toBeNull();
     world.ask.holdPages = false;
@@ -1283,11 +1311,17 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => s.enabled);
+      const permission = Promise.withResolvers<void>();
+      onTestFinished(() => permission.resolve());
+      world.maps.permissionRead = () => permission.promise;
       write("Refresh");
       await press("Send");
       await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 7 && s.turn.reply === "Complete");
-      // spec/app/assistant/context.md, "A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location": turned on again, the locator holds nothing, and the turn waits for the read it started and carries its fix.
-      expect(locationIn(world.ask.metadata?.at(-1))?.latitude).toBe(43.73);
+      // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read": after enabling again, send even while Android has yet to answer.
+      expect(locationIn(world.ask.metadata?.at(-1))).toBeUndefined();
+      delete world.maps.permissionRead;
+      permission.resolve();
+      await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
       world.maps.here = undefined;
       await later(alpha, 1_800_001);
       write("Too old");
@@ -2283,7 +2317,8 @@ describe("Ask Alpha edge flows", () => {
 it("Maps knows where I am on the first request after the warm-up (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
   const world = { ...scene(), phone: true };
   world.ask.metadata = [];
-  const { alpha, runtime } = await openAssistantWithPreferences(world);
+  const opened = await openAssistantWithPreferences(world);
+  const { alpha, runtime } = opened;
   await until(alpha, runtime, Conversation, (s) => s.observing);
   await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
   write("What city am I in?");
@@ -2291,6 +2326,49 @@ it("Maps knows where I am on the first request after the warm-up (spec/app/assis
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
   expect(world.ask.said).toEqual(["What city am I in?"]);
   expect(world.ask.metadata.map(locationIn)).toMatchObject([{ latitude: 43.73, longitude: 7.42, accuracyMeters: 8 }]);
+
+  // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read": a cached fix alone cannot authorize a new turn.
+  const permission = Promise.withResolvers<void>();
+  onTestFinished(() => permission.resolve());
+  world.maps.permissionRead = () => permission.promise;
+  world.maps.allowed = "denied";
+  await sendTurn(opened, "Where am I now?");
+  expect(world.ask.metadata.map(locationIn)).toEqual([expect.objectContaining({ latitude: 43.73 }), undefined]);
+  permission.resolve();
+  await until(alpha, runtime, Locator, (s) => s.permission.grant === "Denied" && s.gpsAt < 0);
+  expect(world.ask.said).toEqual(["What city am I in?", "Where am I now?"]);
+});
+
+it('Sends only the reading I ask for while unrelated sensors are stalled (spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status")', async () => {
+  const world = { ...scene(), phone: true };
+  world.ask.metadata = [];
+  const opened = await openAssistantWithPreferences(world);
+  const permission = Promise.withResolvers<void>();
+  const battery = Promise.withResolvers<void>();
+  onTestFinished(() => {
+    permission.resolve();
+    battery.resolve();
+  });
+  world.maps.permissionRead = () => permission.promise;
+  world.settings.gate = battery.promise;
+  await sendTurn(opened, "Tell Sam my battery is low");
+  await sendTurn(opened, "What is my media volume?");
+  const [message, volume] = world.ask.metadata.map(readPhoneStatus);
+  expect([message?.battery, message?.volumes, message?.notices, volume?.battery, volume?.notices]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  expect(volume?.volumes).toContainEqual(expect.objectContaining({ stream: "media" }));
+  battery.resolve();
+  await sendTurn(opened, "How much battery do I have left?");
+  const answer = readPhoneStatus(world.ask.metadata.at(-1));
+  expect([answer?.battery, answer?.volumes, answer?.notices]).toEqual([{ percent: 80, charging: true }, undefined, undefined]);
+  expect(world.ask.metadata.map(locationIn)).toEqual([undefined, undefined, undefined]);
+  for (const question of ["What's the volume of a cube?", "How much do they charge?", "Read my notes about battery life", "Tell me how to mute notifications"]) {
+    await sendTurn(opened, question);
+    const incidental = readPhoneStatus(world.ask.metadata.at(-1));
+    expect([incidental?.battery, incidental?.volumes, incidental?.notices], question).toEqual([undefined, undefined, undefined]);
+  }
+  await sendTurn(opened, "Check my battery and media volume.");
+  const both = readPhoneStatus(world.ask.metadata.at(-1));
+  expect([both?.battery?.percent, both?.volumes?.map((entry) => entry.stream), both?.notices]).toEqual([80, ["media", "ring", "alarm"], undefined]);
 });
 
 it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
@@ -2299,15 +2377,16 @@ it("A Maps request keeps going when the phone's position has not arrived yet (sp
   world.platform.network.failing = true;
   world.maps.network = { latitude: 43.7311, longitude: 7.4222, accuracy: 900 };
   const network = Promise.withResolvers<void>();
+  onTestFinished(() => network.resolve());
   world.maps.networkAnswer = network.promise;
   world.ask.metadata = [];
-  // spec/app/assistant/context.md, "A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location"; spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": with the network answer still pending the first turn goes without a position after its wait, and the next turn carries the answer.
+  // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read"; spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": the first turn goes without a position, and the next turn carries the answer.
   const { alpha, runtime } = await openAssistant(world);
   write("Find coffee shops near me");
   await press("Send");
-  await later(alpha, 1_500);
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
-  expect(world.ask.metadata.map((one) => (one as { observation?: { location?: unknown } }).observation?.location)).toEqual([undefined]);
+  await until(alpha, runtime, Locator, (s) => s.network.status === "Loading");
+  expect(world.ask.metadata.map(locationIn)).toEqual([undefined]);
 
   network.resolve();
   await until(alpha, runtime, Locator, (s) => s.networkAt >= 0 && s.gpsAt < 0 && s.network.status === "Loaded");
@@ -2326,7 +2405,8 @@ it('Carries AlphaNetworkLocation indoors on a near-me turn when GPS is absent (s
   world.platform.network.lng = -121.889;
   world.platform.network.accuracy = 45;
   world.ask.metadata = [];
-  const { alpha, runtime } = await openAssistant(world);
+  const { alpha, runtime } = await openAssistantWithPreferences(world);
+  await until(alpha, runtime, Locator, (s) => s.networkAt >= 0);
   write("Find coffee shops near me");
   await press("Send");
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
@@ -2811,19 +2891,15 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"
-  it("offers Read aloud consistently on first, middle, and latest assistant messages across chats while keeping fork on non-iOS", async () => {
+  it("offers Read aloud consistently on first, middle, and latest assistant messages across chats without More message actions", async () => {
     const world = { ...scene(), phone: true };
     const opened = await openAssistant(world);
     for (const prompt of firstChatPrompts) await sendTurn(opened, prompt);
 
-    for (const ownerText of firstChatPrompts) {
-      const actions = messageActionLabels(ownerText);
-      expect(actions).toContain("More message actions");
-      expect(actions).not.toContain("Read aloud");
-    }
+    expectOwnerActionsWithoutFork(firstChatPrompts);
     for (const replyText of ["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]) {
       await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
-      expect(messageActionLabels(replyText)).toContain("More message actions");
+      expect(messageActionLabels(replyText)).not.toContain("More message actions");
     }
 
     await acrossChats(opened, ["Fresh chat first", "Fresh chat second"], async () => {
@@ -3363,5 +3439,130 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await press("Try again");
     await drawn(() => vi.waitFor(() => expect(composerText()).toBe("Check offline summary")));
     expect(world.ask.said.length).toBe(sentBeforeEdit);
+  });
+
+  // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
+  it("recognizes view-opening phrases with trailing view/screen/page/tab nouns and navigation verbs without matching compound requests", () => {
+    const shown = screenViewIds(true, true);
+    expect([
+      openingReceipt("show the clock view", shown),
+      openingReceipt("show me the clock", shown),
+      openingReceipt("go to settings", shown),
+      openingReceipt("bring up drive", shown),
+      openingReceipt("switch to home view", shown),
+      openingReceipt("take me to calendar screen", shown),
+      openingReceipt("pull up world clock view", shown),
+      openingReceipt("open the alarms tab", shown),
+      openingReceipt("show google drive page", shown),
+    ]).toEqual(["Sure.", "Sure.", "Sure.", "Sure.", "Sure.", "Sure.", "Sure.", "Sure.", "Sure."]);
+    expect([
+      openingReceipt("show the clock view and set an alarm", shown),
+      openingReceipt("show the clock view quietly", shown),
+      openingReceipt("what is the capital of France?", shown),
+    ]).toEqual([undefined, undefined, undefined]);
+    expect([
+      appCommand("show the clock view", shown),
+      appCommand("show me notes", shown),
+      appCommand("go home", shown),
+      appCommand("show the clock view and set an alarm", shown),
+    ]).toEqual([{ kind: "app", root: "Clock", receipt: "Sure." }, undefined, undefined, undefined]);
+  });
+
+  // spec/app/assistant/index.md, "Story: Ask Alpha something"
+  it("avoids duplicate ownsSeat status checks during warm turns", async () => {
+    const world = { ...scene(), phone: true };
+    world.ask.metadata = [];
+    const { alpha, runtime } = await openAssistant(world);
+    const agent = await alpha.runtime.runPromise(Agent);
+    write("What is 2 + 2?");
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Chats, (s) => s.chosen > 0 && s.page.status === "Loaded");
+    await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
+
+    write("What is 3 + 3?");
+    await until(alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
+    const statusSpy = vi.spyOn(agent.life, "status");
+    try {
+      await press("Send");
+      await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+      expect(world.ask.said).toEqual(["What is 2 + 2?", "What is 3 + 3?"]);
+      expect(statusSpy.mock.calls.length).toBeLessThanOrEqual(8);
+    } finally {
+      statusSpy.mockRestore();
+    }
+  });
+
+  // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
+  it("streams plain general text turns through unified cloud fast path progressively, opens exact view commands locally, and falls back to resident agent with carried context", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.unifiedCloud = true;
+    world.ask.metadata = [];
+    const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("view:Clock")]);
+
+    write("What is the capital of France?");
+    await press("Send");
+    await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(1)));
+    const firstTurn = world.voice.unifiedTextTurns[0];
+    if (firstTurn === undefined) throw new Error("expected unified text turn");
+    expect([firstTurn.text, world.ask.said]).toEqual(["What is the capital of France?", []]);
+
+    await drawn(() => {
+      world.voice.emitUnified?.({ type: "llmDelta", sessionId: firstTurn.sessionId, turnId: firstTurn.turnId, delta: "Paris " });
+    });
+    await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Paris")));
+    await drawn(() => {
+      world.voice.emitUnified?.({ type: "llmDelta", sessionId: firstTurn.sessionId, turnId: firstTurn.turnId, delta: "is the capital of France." });
+    });
+    await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Paris is the capital of France.")));
+    await drawn(() => {
+      world.voice.emitUnified?.({ type: "turnDone", sessionId: firstTurn.sessionId, turnId: firstTurn.turnId, text: "Paris is the capital of France." });
+    });
+
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Settled");
+    expect([lines(), world.ask.said]).toEqual([["What is the capital of France?", "Paris is the capital of France."], []]);
+
+    world.ask.stalled = true;
+    write("Show the clock view");
+    await press("Send");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Clock"));
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+    expect([world.voice.unifiedTextTurns.length, world.ask.said]).toEqual([1, []]);
+
+    world.ask.stalled = false;
+    await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+    write("Show me the clock");
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 3 && s.turn.reply === "Complete");
+    expect(world.voice.unifiedTextTurns).toHaveLength(1);
+    expect(world.ask.said).toEqual(["Show me the clock"]);
+    expect((world.ask.metadata.at(-1) as { recentVoiceTurns?: unknown } | undefined)?.recentVoiceTurns).toEqual([
+      { role: "user", content: "What is the capital of France?" },
+      { role: "assistant", content: "Paris is the capital of France." },
+    ]);
+  });
+
+  // spec/app/assistant/index.md, "Story: Stop a reply"
+  it("cancels an in-flight unified text turn on Stop and keeps settled streamed text", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.unifiedCloud = true;
+    const { alpha, runtime } = await openAssistant(world);
+
+    write("Explain quantum mechanics");
+    await press("Send");
+    await drawn(() => vi.waitFor(() => expect(world.voice.unifiedTextTurns).toHaveLength(1)));
+    const active = world.voice.unifiedTextTurns[0];
+    if (active === undefined) throw new Error("expected active unified text turn");
+
+    await drawn(() => {
+      world.voice.emitUnified?.({ type: "llmDelta", sessionId: active.sessionId, turnId: active.turnId, delta: "Quantum mechanics describes " });
+    });
+    await drawn(() => vi.waitFor(() => expect(writingReply()).toBe("Quantum mechanics describes")));
+
+    await press("Stop reply");
+    await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Interrupted" && s.stopped);
+    expect(world.voice.unifiedTextCancels).toContain(active.turnId);
+    expect(writingReply()).toBe("Quantum mechanics describes");
   });
 });

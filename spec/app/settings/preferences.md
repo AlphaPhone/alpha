@@ -728,6 +728,10 @@ pure def stepTheKeptAppearanceIsTheOwners(before: Preferences, via: str, after: 
 
 ### Smooth display requests a rate supported by the panel and checks what Android reports
 
+Opening or leaving Settings never waits for a device reading. A pending
+battery reading cannot hold back the other device settings or their
+readbacks. Leaving cancels publication of that visit's pending readings.
+
 The switch is available when the maximum rounds to at least 90 Hz.
 Without permission to modify system settings, it opens the permission
 page without writing. Turning it on requests the panel maximum. Turning

@@ -32,6 +32,8 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
@@ -53,6 +55,43 @@ public final class AlphaHeadlessBridgeTest {
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
         app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read"
+    @Test
+    public void locationDoesNotQueueBehindAStalledProviderOrCrossTurns() throws Exception {
+        long now = System.currentTimeMillis();
+        var fix = new AlphaHeadlessLocationProvider.LocationFix(37.7749, -122.4194, 12.4f, now, "gps", true);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var fine = new AtomicBoolean(true);
+        var pending = new StubLocationEnv(true, true, false, now, List.of(fix)) {
+            @Override public boolean hasFineLocationPermission() { return fine.get(); }
+            @Override public List<AlphaHeadlessLocationProvider.LocationFix> readKnownFixes() {
+                started.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Turn stalled on location");
+                } catch (InterruptedException stop) {
+                    throw new AssertionError(stop);
+                }
+                return super.readKnownFixes();
+            }
+        };
+        var ready = new StubLocationEnv(true, true, false, now, List.of(fix));
+        var first = AlphaHeadlessLocationProvider.request(pending);
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertFalse(first.isDone());
+            assertNull(first.getNow(null));
+            var next = AlphaHeadlessLocationProvider.request(ready);
+            assertTrue(next.isDone());
+            assertNull(next.getNow(fix));
+            fine.set(false);
+        } finally {
+            release.countDown();
+        }
+        assertNull(first.get(5, TimeUnit.SECONDS));
+        assertEquals(fix, AlphaHeadlessLocationProvider.request(ready).get(5, TimeUnit.SECONDS));
     }
 
     @Test
@@ -1133,7 +1172,7 @@ public final class AlphaHeadlessBridgeTest {
         return CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(200, body));
     }
 
-    private static final class StubLocationEnv implements AlphaHeadlessLocationProvider.Environment {
+    private static class StubLocationEnv implements AlphaHeadlessLocationProvider.Environment {
         private final boolean fine;
         private final boolean coarse;
         private final boolean locked;

@@ -258,7 +258,7 @@ export const HistorySheets = memo(function HistorySheets({ runtime, board, retur
       onReturnFocus={returnSearchFocus}
       onOpenChange={(open) => { if (!open && search.can({ type: "closeSearch" })) void search.send({ type: "closeSearch" }); }}
       search={{
-        hits: seen.hits.slice(0, finding.shown).map((hit, at) => ({ id: String(at + 1), chat: seen.titles.get(hit.conversation) ?? "Ask Alpha", snippet: hit.text })),
+        hits: seen.hits.slice(0, finding.hits.status === "Loading" && finding.shown === 0 ? seen.hits.length : finding.shown).map((hit, at) => ({ id: String(at + 1), chat: seen.titles.get(hit.conversation) ?? "Ask Alpha", snippet: hit.text })),
         status: finding.hits.status === "Idle" ? "idle" : finding.hits.status === "Loading" ? "loading" : finding.hits.status === "Failed" ? "failed" : "loaded",
         blocked: free.replying || free.holding,
         onWordsChange: (words) => {

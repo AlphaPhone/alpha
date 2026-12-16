@@ -1,4 +1,4 @@
-// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/assistant/dock.md, "While voice owns Ask Alpha nothing drags it, a drag under way is let go, and it is dragged again once voice ends"
+// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/assistant/dock.md, "While voice owns Ask Alpha, the sheet can still be dragged and a stowed pill stays stowed once voice ends"
 import { Effect, type Layer } from "effect";
 import { memo, useCallback, useMemo, useRef } from "react";
 import { Machine as Dock } from "../../gen/app__assistant__dock.effect.vibe";
@@ -74,9 +74,10 @@ function LiveAssistant({ runtime, alpha }: Shown<Layer.Success<typeof screens> |
     return { available: runtime.runSync(bridge.available()), canRead: runtime.runSync(bridge.canRead()) };
   }, [runtime]);
   const audioFree = speaker !== undefined && speaker.stage === "Silent" && !speaker.retiring;
+  const readingMessageAudio = speaker !== undefined && speaker.text === "Message" && !speaker.latched;
   const noCall = telecom !== "OrdinaryCall" && telecom !== "MaybeEmergencyCall";
   const talk = { type: "startTalking", now: untimed } as const;
-  const canTalk = available && noCall && audioFree && voice.can(talk);
+  const canTalk = available && noCall && (audioFree || readingMessageAudio) && voice.can(talk);
   const canDictate = available && noCall && audioFree && writable && voice.can({ type: "openRecorder", target: "ComposerField" });
   const recorder = voice.state?.recorder;
   const dictating = recorder !== undefined && recorder.stage !== "Closed" && recorder.field === "ComposerField";

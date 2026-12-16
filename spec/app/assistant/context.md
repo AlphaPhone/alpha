@@ -16,29 +16,30 @@ permission itself.
 ## Story: Let my agent know where I am when I allow it
 
 > As the owner, I want my ordinary chats to carry my last known location
-> while Location for Alpha is on, indoors too, the first one after Alpha
-> starts included, so that "near me" and "how long to get home" just work,
-> with my message waiting at most a moment for a position and never when I
-> turned it off or Android refuses it, and I want it gone the moment I turn
-> it off.
+> while Location for Alpha is on, indoors too, so that "near me" works
+> whenever the phone knows where I am. My messages and app switches must
+> go ahead immediately even when the phone has yet to answer. I want the
+> position gone the moment I turn it off.
 
 ### The locator holds whether the owner allows it, the time last told, the last GPS fix and the last network answer, each read once under its ticket, and when each may be read again
 
-A turn sends what the locator holds, after waiting for a read only as the
-rule on waiting below allows. Times are Alpha's, in milliseconds; a fix or an answer that is none is at -1.
+The locator checks Android's permission without prompting. Only the newest
+check can authorize a turn. Times are Alpha's, in milliseconds. A missing
+fix or answer is at -1.
 Location for Alpha is on until the owner turns it off.
 
 ```quint
 import read as R from "../../kit/read"
+import permission as P from "../../kit/permission"
 import shell as S from "../shell"
 
 type Locator = {
-  enabled: bool, granted: bool, clock: int,
+  enabled: bool, permission: P::Permission, access: R::Read, clock: int,
   gps: R::Read, gpsAt: int, gpsNext: int, network: R::Read, networkAt: int, networkNext: int,
 }
 
 pure val initial: Locator = {
-  enabled: true, granted: false, clock: 0,
+  enabled: true, permission: P::unasked, access: R::unread, clock: 0,
   gps: R::unread, gpsAt: -1, gpsNext: 0, network: R::unread, networkAt: -1, networkNext: 0,
 }
 
@@ -49,7 +50,7 @@ pure val networkReuseMs = 900000
 pure val networkUnchangedMs = 3600000
 pure val networkRetryMs = 120000
 
-pure def allowed(l: Locator): bool = l.enabled and l.granted
+pure def allowed(l: Locator): bool = l.enabled and P::allows(l.permission)
 
 pure def gpsCurrent(l: Locator, now: int): bool = l.gpsAt >= 0 and now - l.gpsAt <= sendableMs
 
@@ -60,12 +61,12 @@ pure def located(l: Locator, now: int): bool = gpsCurrent(l, now) or networkCurr
 
 ### What the locator needs done outside comes back as an answer naming its ticket
 
-A GPS read, and a lookup of the visible Wi-Fi access points and cell
+A permission check, a GPS read and a lookup of the visible Wi-Fi access points and cell
 towers. Only their identities and signal leave the phone, never network
 names.
 
 ```quint
-type Effect = ReadFix({ ticket: int }) | LookUp({ ticket: int })
+type Effect = CheckPermission({ ticket: int, warm: bool }) | ReadFix({ ticket: int }) | LookUp({ ticket: int })
 type Moved = { state: Locator, out: List[Effect] }
 ```
 
@@ -76,25 +77,34 @@ pure val nowValues = Set(0, 100000, 400000, 2000000, 4000000)
 pure val takenValues = Set(-1, 0, 100000, 350000)
 pure val ticketValues = Set(1, 2, 3)
 pure val lValues = Set(initial)
-  .union(Set({ ...initial, granted: true, clock: 2000000, gpsAt: 0 }))
-  .union(Set({ ...initial, granted: true, clock: 100000, gpsAt: 100000, gpsNext: 400000 }))
-  .union(Set({ ...initial, granted: true, clock: 4000000, networkAt: 350000 }))
+  .union(Set({ ...initial, permission: P::observe(P::unasked, P::Granted), access: R::answer(R::ask(R::unread), true), clock: 2000000, gpsAt: 0 }))
+  .union(Set({ ...initial, permission: P::observe(P::unasked, P::Granted), access: R::answer(R::ask(R::unread), true), clock: 100000, gpsAt: 100000, gpsNext: 400000 }))
+  .union(Set({ ...initial, permission: P::observe(P::unasked, P::Granted), access: R::answer(R::ask(R::unread), true), clock: 4000000, networkAt: 350000 }))
 ```
 
 ### Turning Location for Alpha off, or Android taking the permission away, forgets every fix and answer, and leaves what was being read behind
 
 ```quint
-pure def forgetting(on: bool, granted: bool, l: Locator): Locator =
-  { ...l, enabled: on, granted: granted,
-    gps: R::drop(l.gps), gpsAt: -1, gpsNext: 0, network: R::drop(l.network), networkAt: -1, networkNext: 0 }
+pure def forgetting(l: Locator): Locator =
+  { ...l, gps: R::drop(l.gps), gpsAt: -1, gpsNext: 0, network: R::drop(l.network), networkAt: -1, networkNext: 0 }
 
 pure def canToggle(l: Locator, on: bool): bool = on != l.enabled
 
-pure def toggle(l: Locator, on: bool): Locator = if (on) { ...l, enabled: true } else forgetting(false, l.granted, l)
+pure def toggle(l: Locator, on: bool): Locator =
+  if (on) { ...l, enabled: true }
+  else forgetting({ ...l, enabled: false, permission: P::unasked, access: R::drop(l.access) })
 
-pure def canPermit(l: Locator, granted: bool): bool = granted != l.granted
+pure def canCheckPermission(l: Locator, warm: bool): bool = l.enabled
 
-pure def permit(l: Locator, granted: bool): Locator = if (granted) { ...l, granted: true } else forgetting(l.enabled, false, l)
+pure def checkPermission(l: Locator, warm: bool): Moved =
+  val access = R::ask(l.access)
+  { state: { ...l, access: access }, out: List(CheckPermission({ ticket: access.ticket, warm: warm })) }
+
+pure def canPermit(l: Locator, ticket: int, grant: P::Grant): bool = l.enabled and R::canAnswer(l.access, ticket)
+
+pure def permit(l: Locator, ticket: int, grant: P::Grant): Locator =
+  val seen = { ...l, permission: P::observe(l.permission, grant), access: R::answer(l.access, true) }
+  if (not(allowed(seen)) or (l.permission.grant == P::Granted and grant == P::Limited)) forgetting(seen) else seen
 ```
 
 ### Rough location is enough: a GPS read happens at most every five minutes, and an empty or failed one waits two minutes
@@ -124,9 +134,8 @@ launch, on return to the foreground, after a sign-in and when Ask Alpha is
 raised from its bar, only while the agent can answer, and shows nothing of
 it"), once the phone has read whether the owner allows it. That warm-up, a
 Maps action or a locate card looks up, warm, after its GPS read left no
-current fix. Except for a direct app-opening request, a chat turn that can
-share location and holds no position starts one lookup beside its GPS read
-and waits for them as the next rule says. An answer is reused
+current fix. A chat turn that has no position at all starts one lookup
+beside its GPS read in the background. An answer is reused
 for fifteen minutes; after that the same visible networks keep it,
 confirmed without a request, for up to an hour from when it was resolved; a
 failed lookup is not tried again for two minutes. An answer Maps looked up
@@ -154,57 +163,63 @@ pure def canConfirm(l: Locator, now: int): bool =
 pure def confirm(l: Locator, now: int): Locator = { ...l, clock: now, networkNext: now + networkReuseMs }
 ```
 
-### A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location
+### A turn uses an authorized position already in hand or goes without it, even during a permission check or a read
 
-So the first "near me" after Alpha starts carries where the phone is. A
-turn waits only while the owner allows the location, the locator holds no
-current fix or answer, and a GPS read or a network lookup is still under
-way; it goes as soon as one answers with a position, both have answered,
-or `waitMs` has passed, with what the locator holds then. A turn that holds
-a position, that cannot share it, or that only asks to open an app never waits.
+Typed and spoken turns start the permission check alongside the other
+context. If permission is still unknown, the position is stale or no fix
+has arrived, the turn goes without location. The first turn after launch
+follows the same rule. A late fix can help a later turn and never resends
+a message or changes which app is open.
 
 ```quint
-pure val waitMs = 1500
+type TurnPosition = WithoutPosition | HeldGps | HeldNetwork
 
-pure def waitsForPosition(l: Locator, now: int): bool =
-  allowed(l) and not(located(l, now)) and (l.gps.status == R::Loading or l.network.status == R::Loading)
+pure def positionForTurn(l: Locator, now: int): TurnPosition =
+  if (not(allowed(l)) or l.access.status != R::Loaded) WithoutPosition
+  else if (gpsCurrent(l, now)) HeldGps
+  else if (networkCurrent(l, now)) HeldNetwork
+  else WithoutPosition
 
 pure def lawNothingIsWaitedForWithoutLeave(l: Locator, now: int): bool =
-  not(allowed(l)) implies not(waitsForPosition(l, now))
+  (not(allowed(l)) or l.access.status != R::Loaded) implies positionForTurn(l, now) == WithoutPosition
 
 pure def lawAHeldPositionIsNeverWaitedFor(l: Locator, now: int): bool =
-  located(l, now) implies not(waitsForPosition(l, now))
+  (allowed(l) and l.access.status == R::Loaded and located(l, now)) implies positionForTurn(l, now) != WithoutPosition
 
-pure def sometimesATurnWaitsForAPosition(l: Locator): bool = waitsForPosition(l, l.clock)
+pure def sometimesATurnGoesAheadDuringARead(l: Locator): bool =
+  allowed(l) and l.access.status == R::Loaded and (l.gps.status == R::Loading or l.network.status == R::Loading)
+    and positionForTurn(l, l.clock) == WithoutPosition
 ```
 
 ### Opening an app does not wait for a new position or Android status
 
-For a direct app-opening request with no review waiting, the phone sends
-what it already holds. It still checks permission before using a position.
-It skips fresh GPS, network location, battery, volume and notification
-reads. It keeps the screen and its capabilities, the current account,
-appearance, version and update. Matching the app for this purpose gives
-no permission to open it. Typed and spoken turns follow the same rule.
-Ordinary requests, such as "find coffee near me", keep their chance to
-get a first fix.
+Opening an app never waits for a sensor or device status, even with a
+review pending. The screen, its capabilities and facts already held in
+memory can go with the request. Matching the app gives no permission to
+open it. Switching apps skips folder lookups even when leaving Notes.
+Ordinary messages also go ahead immediately. Only a question
+that needs a particular reading may wait briefly for that reading, such
+as “How much battery do I have left?” A battery question does not wait
+for volume, notifications or location. A mention in a note, the screen
+or a question about another subject never requests a reading. Typed and
+spoken turns follow the same rule. A late answer never changes an earlier turn.
 
 ```quint
-pure def refreshForTurn(opening: bool, reviewWaits: bool): bool =
-  not(opening) or reviewWaits
+pure def refreshForTurn(opening: bool, requested: bool): bool =
+  not(opening) and requested
 
-pure def lawAnAppOpeningCanUseOnlyHeldContext(reviewWaits: bool): bool =
-  refreshForTurn(true, reviewWaits) == reviewWaits
+pure def lawAnAppOpeningCanUseOnlyHeldContext(requested: bool): bool =
+  not(refreshForTurn(true, requested))
 
-pure def lawOtherRequestsKeepFreshContext(reviewWaits: bool): bool =
-  refreshForTurn(false, reviewWaits)
+pure def lawOnlyRequestedReadingsCanDelayATurn(requested: bool): bool =
+  refreshForTurn(false, requested) == requested
 ```
 
 ### A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands
 
 ```quint
 pure def sendsLocation(l: Locator, now: int, observed: bool, declares: bool): bool =
-  allowed(l) and observed and declares and located(l, now)
+  observed and declares and positionForTurn(l, now) != WithoutPosition
 
 pure def lawASensitiveScreenNeverSendsLocation(l: Locator, now: int, declares: bool): bool =
   not(sendsLocation(l, now, false, declares))
@@ -243,7 +258,8 @@ pure def lawAFreshFixNeedsNoLookup(l: Locator, now: int): bool =
 
 ```quint
 pure def stepTimeAndTicketsNeverGoBack(before: Locator, via: str, after: Locator): bool =
-  after.clock >= before.clock and after.gps.ticket >= before.gps.ticket and after.network.ticket >= before.network.ticket
+  after.clock >= before.clock and after.access.ticket >= before.access.ticket
+    and after.gps.ticket >= before.gps.ticket and after.network.ticket >= before.network.ticket
 ```
 
 ### A location can be sent from a fix or from the network, and turning the setting off forgets it
@@ -291,9 +307,9 @@ pure def lawAPeerThatDoesNotTakeTheScreenGetsNoDay(observed: bool, onCalendar: b
 ### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size, the account signed in, Alpha's version and update, and the notifications Alpha collects
 
 So Ask Alpha answers "How much battery do I have left?" or "What account am
-I signed in with?" from what the phone read, and never from a guess. A
-direct app opening uses only held status as described above. Otherwise, as
-a turn is sent, the phone reads its battery level, whether it is charging and
+I signed in with?" from what the phone read, and never from a guess. The
+phone sends facts it already holds and reads only what the owner asks
+about. These include its battery level, whether it is charging and
 whether it is plugged in (a phone holding a full charge, or one that paused
 charging to spare the battery, is plugged in without charging), its media,
 ring and alarm volumes as percentages of each stream, the appearance and
@@ -304,7 +320,7 @@ found ([Updates](../update/index.md), "Each turn tells the agent the
 installed build and what the last check found: an update that installs
 here, nothing newer, a newer build signed with another key, a check that
 failed, or an install under way"), so "What version am I on?" and "How do I
-install it?" are answered from what Alpha holds. It also says whether the
+install it?" are answered from what Alpha holds. On request it says whether the
 phone collects other apps' notifications for Alpha, as the policy chosen in
 Settings ([Collection](../notices/collection.md), "Story: Manage collection
 in Settings") stands: off, paused, on without Android's notification access,

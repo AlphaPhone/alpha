@@ -12,6 +12,7 @@ import {
   extractCloudRefusalDetails,
   managedDriveClient,
 } from "@elizaos/plugin-drive-client"
+import { CloudRefused } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { type Account, boundedSignal } from "./cloud.vibe"
 import { shareSystemText } from "./device.vibe"
@@ -280,6 +281,22 @@ const mediaRangeChunkBytes = 2 * 1024 * 1024
 const maxDirectMediaBlobBytes = 25 * 1024 * 1024
 const maxBufferedStreamBytes = 64 * 1024 * 1024
 
+function cloudFetchFailure(cause: unknown): DriveFailure {
+  const inner = cause instanceof TypeError && "cause" in cause ? (cause as { readonly cause?: unknown }).cause : cause
+  if (inner instanceof CloudRefused && inner.failure !== "network" && inner.failure !== "cancelled") {
+    const status = inner.failure === "body-too-large" || inner.failure === "reply-too-large" ? 413
+      : inner.failure === "not-listed" ? 501
+      : 400
+    return new DriveProtocolFailed({
+      code: "http",
+      status,
+      errorCode: inner.failure,
+      reason: inner.failure,
+    })
+  }
+  return new DriveUnreachable({ cause })
+}
+
 /** Build `@elizaos/plugin-drive-client`'s `ManagedDriveClient` over Alpha's `Cloud` service. */
 export function cloudDriveClient(cloud: Account): ManagedDriveClient {
   const transport: ManagedDriveTransport = {
@@ -307,11 +324,11 @@ export function cloudDriveClient(cloud: Account): ManagedDriveClient {
             deadline.release()
           }
         },
-        catch: (cause) => new DriveUnreachable({ cause }),
+        catch: cloudFetchFailure,
       })
       const text = try Effect.tryPromise({
         try: () => response.text(),
-        catch: (cause) => new DriveUnreachable({ cause }),
+        catch: cloudFetchFailure,
       })
       const parsed = parseJsonSafe(text)
       if (!response.ok) {

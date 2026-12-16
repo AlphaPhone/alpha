@@ -88,6 +88,25 @@ describe("a reply's words without the agent's turn tag (spec/app/assistant/reply
       for (let at = 1; at <= text.length; at++) expect(text.startsWith(replyBlocks(text.slice(0, at), true).words)).toBe(true);
     }
   });
+
+  it("strips <think> blocks and bare </think> tags in prose, holds back unclosed <think> while streaming, and preserves code", () => {
+    expect(replyBlocks("<think>internal plan</think>\n\nYou're welcome.").words).toBe("You're welcome.");
+    expect(replyBlocks("<THINK>step 1\nstep 2</THINK>\nHello there.").words).toBe("Hello there.");
+    expect(replyBlocks("Hi <think>hidden</think> there.").words).toBe("Hi there.");
+    expect(replyBlocks("</think>\n\nYou're welcome.").words).toBe("You're welcome.");
+    expect(replyBlocks("Sure. </think> Done.").words).toBe("Sure. Done.");
+    expect(replyBlocks("Hello <think>still thinking", true).words).toBe("Hello");
+    expect(replyBlocks("Hello <thi", true).words).toBe("Hello");
+    expect(replyBlocks("Hello </thi", true).words).toBe("Hello");
+    expect(replyBlocks("Hello <think> world", false).words).toBe("Hello world");
+    expect(withoutTurnTags("<think>plan</think>\nHi")).toBe("Hi");
+    expect(wordsOf({ mine: false, text: "</think>\nYou're welcome." }, true)).toBe("You're welcome.");
+    const fenced = "```\n<think>code</think>\n</think>\n```";
+    const inline = "Write `<think>x</think>` or `</think>` literally.";
+    expect(replyBlocks(fenced).words).toBe(fenced);
+    expect(replyBlocks(inline).words).toBe(inline);
+    expect(wordsOf({ mine: true, text: "<think>mine</think>" })).toBe("<think>mine</think>");
+  });
 });
 
 describe("a Maps card's search handed to Maps", () => {

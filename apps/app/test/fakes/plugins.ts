@@ -53,7 +53,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     AlphaCarrierSetup: alphaCarrierSetup(world.settings, world.image, () => ({ sms: world.image, dialer: world.image && world.telephony.dialer })),
     AlphaMapsTransport: alphaMapsTransport(world.maps),
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
-    AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
+    AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings, world.maps), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
       ...windows(world.launcher, emit),
       imageProvisioning: () => Promise.resolve({ admitted: world.image }),
       takeBillingReturn: () => takeBillingReturn(world.checkout),

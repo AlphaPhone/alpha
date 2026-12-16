@@ -218,7 +218,7 @@ it("Keep a message and its list on a wide phone canvas", async () => {
   await mail.getByRole("button", { name: "Open conversation" }).click();
   const actions = mail.getByRole("button", { name: "Chat actions" });
   await actions.click();
-  const chat = page.getByRole("dialog", { name: "Ask Alpha", exact: true });
+  const chat = page.getByRole("menu", { name: "Chat actions", exact: true });
   await expect.element(chat.getByRole("menuitem", { name: "Attach media" })).toBeVisible();
   expect(document.querySelector('[data-alpha-home-layer][inert] [role="img"][aria-label="Clock"]')).toBeInTheDocument();
   expect(countClockSheets({ document })).toBe(0);
