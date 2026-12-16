@@ -76,7 +76,7 @@ case "$1" in
         exit 1
       fi
     else
-      ip=10.209.0.3; flavor=n2-highmem-32; ttl=6h
+      ip=10.209.0.3; flavor=n2-highmem-64; ttl=6h
     fi
     gcloud compute instances create "$machine" "${place[@]}" --quiet --machine-type="$flavor" --min-cpu-platform="Intel Ice Lake" \
       --image="$name" --image-project="$project" --boot-disk-size=1500GB --boot-disk-type=pd-ssd "${extra_disks[@]}" \

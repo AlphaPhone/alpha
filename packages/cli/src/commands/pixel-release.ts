@@ -418,7 +418,6 @@ export type ImageUpdaterProfile = {
 type UpdaterEnrollment = ImageUpdaterProfile & {
   readonly qualificationSha256: string;
   readonly productMakefileSha256: string;
-  readonly historicalObjects?: readonly StoredArtifact[];
 };
 
 type GuestIdentity = {
@@ -509,14 +508,16 @@ async function readGuest(root: string, run: Run, checkout: string, independentSi
   const historical = admitted.historical === undefined ? undefined : objectFrom(admitted.historical, "reviewed historical qualification");
   const inputs = historical?.objects;
   if (historical && (!Array.isArray(inputs) || inputs.length === 0 || inputs.length > 24)) throw new Error("Invalid private qualification evidence inventory");
-  const historicalObjects = Array.isArray(inputs) ? inputs.map((value: unknown) => {
-    const row = objectFrom(value, "private historical qualification object");
-    const object = stringFrom(row.object, /^(?:pixel-builds\/48471311755\/1\/sign\/fastboot-image\.zip|pixel-(?:builds|qualification)\/[1-9]\d*\/[1-9]\d*(?:\/[1-9]\d*)?\/(?:build\/(?:receipt|enrollment)\.json|sign\/(?:receipt\.json|release-record\.json|ota\.zip))|signed\/os-ota\/[a-f0-9]{64}\/[a-f0-9]{32}\/ota\.zip|private\/pixel-bridges\/[a-f0-9]{64}\/[a-f0-9]{64}\/[a-f0-9]{32}\/(?:incremental\.zip|incremental\.json|verification\.json))$/, "qualification object path");
-    return artifact(row, object.startsWith("pixel-qualification/") ? qualificationBucket : releaseBucket, object);
-  }) : undefined;
+  if (Array.isArray(inputs)) {
+    for (const value of inputs) {
+      const row = objectFrom(value, "private historical qualification object");
+      const object = stringFrom(row.object, /^(?:pixel-builds\/48471311755\/1\/sign\/fastboot-image\.zip|pixel-(?:builds|qualification)\/[1-9]\d*\/[1-9]\d*(?:\/[1-9]\d*)?\/(?:build\/(?:receipt|enrollment)\.json|sign\/(?:receipt\.json|release-record\.json|ota\.zip))|signed\/os-ota\/[a-f0-9]{64}\/[a-f0-9]{32}\/ota\.zip|private\/pixel-bridges\/[a-f0-9]{64}\/[a-f0-9]{64}\/[a-f0-9]{32}\/(?:incremental\.zip|incremental\.json|verification\.json))$/, "qualification object path");
+      artifact(row, object.startsWith("pixel-qualification/") ? qualificationBucket : releaseBucket, object);
+    }
+  }
   const manifestUrl = purpose === "qualification" ? qualificationManifestUrl(admitted.manifestUrl) : releaseManifestUrl;
   return { ...base, purpose, enrollment: {
-    ...(historicalObjects && { historicalObjects }), qualificationSha256: stringFrom(admitted.qualificationSha256, sha256, "enrollment approval SHA-256"),
+    qualificationSha256: stringFrom(admitted.qualificationSha256, sha256, "enrollment approval SHA-256"),
     productMakefileSha256: stringFrom(admitted.productMakefileSha256, sha256, "enrollment makefile SHA-256"),
     manifestUrl, hosts: purpose === "release" ? stableOsHosts : [new URL(manifestUrl).hostname], product: productName, device: deviceName,
     certificateSha256: stringFrom(admitted.certificateSha256, sha256, "enrolled OS certificate"),
@@ -1497,13 +1498,8 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   if (built.sdkCommit !== (signer?.productSdk ?? guest.sdkCommit) || built.sourceLockSha256 !== guest.sourceLockSha256) {
     throw new Error("Build receipt source differs from the prepared signing guest");
   }
-  if (built.enrollment.qualificationSha256 !== guest.enrollment.qualificationSha256) {
+  if ((guest.purpose === "qualification" || signer === undefined) && built.enrollment.qualificationSha256 !== guest.enrollment.qualificationSha256) {
     throw new Error("Build receipt enrollment differs from the approved main commit");
-  }
-  for (const [i, stored] of (guest.enrollment.historicalObjects ?? []).entries()) {
-    const copy = path.join(work, `historical-evidence-${i}`);
-    await download(stored, copy);
-    await rm(copy);
   }
   const targetFiles = path.join(work, "target-files.zip");
   const productFile = path.join(work, "physical-product.json");
