@@ -3616,6 +3616,30 @@ effect function runBrowserSpeakTurn(
   )
 }
 
+function handleBrowserBargeIn(args: {
+  readonly clearSendMute: () => void
+  readonly getSpeech: () => CloudVoiceSession | undefined
+  readonly getActiveTurn: () => BrowserActiveTurn | undefined
+  readonly clearActiveTurn: () => void
+  readonly getUnified: () => BrowserUnifiedVoice | undefined
+  readonly currentSession: () => number
+  readonly publish: (event: VoiceEvent) => void
+}): void {
+  args.clearSendMute()
+  const speech = args.getSpeech()
+  if (speech !== undefined) resetCloudUtteranceOnBargeIn(speech)
+  const activeTurn = args.getActiveTurn()
+  if (activeTurn !== undefined) {
+    activeTurn.abort.abort()
+    args.getUnified()?.cancelActiveTurn(activeTurn.turnId)
+    args.clearActiveTurn()
+  } else {
+    args.getUnified()?.cancelActiveTurn()
+  }
+  const session = args.currentSession()
+  if (session !== 0) args.publish({ kind: "bargeIn", session, heard: "VoiceDetected" })
+}
+
 // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
 /**
  * A page that is no phone: Talk over the Cloud speech relay and unified streaming voice endpoint of the page's own
@@ -3663,18 +3687,15 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     preferUnifiedTransport: () => unified !== undefined && !unified.isUnavailable(),
     onInputLost: () => { unified?.retireSession() },
     onUplinkFrame: (frame) => unified?.pushUplinkFrame(frame) ?? false,
-    onBargeIn: () => {
-      sendMute.clear()
-      if (cloudSpeech !== undefined) resetCloudUtteranceOnBargeIn(cloudSpeech)
-      if (activeUnifiedTurn !== undefined) {
-        activeUnifiedTurn.abort.abort()
-        unified?.cancelActiveTurn(activeUnifiedTurn.turnId)
-        activeUnifiedTurn = undefined
-      } else {
-        unified?.cancelActiveTurn()
-      }
-      if (activeSession !== 0) publish({ kind: "bargeIn", session: activeSession, heard: "VoiceDetected" })
-    },
+    onBargeIn: () => handleBrowserBargeIn({
+      clearSendMute: () => sendMute.clear(),
+      getSpeech: () => cloudSpeech,
+      getActiveTurn: () => activeUnifiedTurn,
+      clearActiveTurn: () => { activeUnifiedTurn = undefined },
+      getUnified: () => unified,
+      currentSession: () => activeSession,
+      publish,
+    }),
   })
 
   const browserMic = cloudMicController({

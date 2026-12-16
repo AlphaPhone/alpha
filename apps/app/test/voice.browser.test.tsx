@@ -242,7 +242,7 @@ it("Chromium unified WS streams binary PCM16 into live AudioContext, adopts 0-RT
 });
 
 // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
-it("Chromium SpeechOnsetVad enforces playback-onset AEC warmup, rejects steady playback echo without ratcheting ambient noise floor, and resets cleanly across turns", () => {
+it("Chromium SpeechOnsetVad enforces AEC warmup, rejects steady echo, and resets across turns", () => {
   const vad = new SpeechOnsetVad({ requiredFrames: 4 });
   const onsetLeakage = pcm16Frame(0.12, 320);
   for (let i = 0; i < AEC_WARMUP_FRAMES; i += 1) {
