@@ -50,7 +50,7 @@ public final class AlphaHeadlessPhoneStatus {
     private static final int MAX_CONTACT_LENGTH = 320;
     private static final int MAX_USER_REPLY_BYTES = 256 * 1024;
     private static final long REQUESTED_READING_MS = 600L;
-    private static final BackgroundReading<JSONObject> BATTERY = new BackgroundReading<>("battery");
+    private static final BackgroundReading<BatteryFacts> BATTERY = new BackgroundReading<>("battery");
     private static final BackgroundReading<JSONArray> VOLUMES = new BackgroundReading<>("volumes");
     private static final BackgroundReading<JSONObject> ACCOUNT = new BackgroundReading<>("account");
     private static final BackgroundReading<String> APPEARANCE = new BackgroundReading<>("appearance");
@@ -122,8 +122,18 @@ public final class AlphaHeadlessPhoneStatus {
 
     private AlphaHeadlessPhoneStatus() {}
 
+    /** The local battery API can report charging or plug state even when capacity is unknown. */
+    public record BatteryFacts(Integer percent, Boolean charging, Boolean plugged, Boolean powerSave) {}
+
     static CompletableFuture<JSONObject> battery(Context context) {
-        return BATTERY.request(() -> readBatteryJson(context));
+        return BATTERY.request(() -> readBattery(context)).thenApply(power -> {
+            if (power == null) return null;
+            try {
+                return buildBatteryJson(power.percent(), power.charging(), power.plugged(), power.powerSave());
+            } catch (JSONException unavailable) {
+                return null;
+            }
+        });
     }
 
     private static void awaitRequested(CompletableFuture<?> pending) {
@@ -137,8 +147,8 @@ public final class AlphaHeadlessPhoneStatus {
     }
 
     /** A direct battery query from a loopback request worker uses the same deadline as a spoken question. */
-    public static JSONObject requestedBattery(Context context) {
-        var answer = battery(context);
+    public static BatteryFacts requestedBattery(Context context) {
+        var answer = BATTERY.request(() -> readBattery(context));
         awaitRequested(answer);
         return answer.isCompletedExceptionally() ? null : answer.getNow(null);
     }
@@ -227,7 +237,7 @@ public final class AlphaHeadlessPhoneStatus {
         };
     }
 
-    private static JSONObject readBatteryJson(Context appContext) {
+    private static BatteryFacts readBattery(Context appContext) {
         Integer percent = null;
         Boolean charging = null;
         Boolean plugged = null;
@@ -241,7 +251,7 @@ public final class AlphaHeadlessPhoneStatus {
                 int plugFlags = sticky.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
                 if (plugFlags >= 0) plugged = plugFlags != 0;
                 int status = sticky.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-                if (status >= 0) charging = status == BatteryManager.BATTERY_STATUS_CHARGING;
+                if (status >= 0) charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
             }
         } catch (RuntimeException ignored) {
         }
@@ -263,11 +273,7 @@ public final class AlphaHeadlessPhoneStatus {
             if (pm != null) powerSave = pm.isPowerSaveMode();
         } catch (RuntimeException ignored) {
         }
-        try {
-            return buildBatteryJson(percent, charging, plugged, powerSave);
-        } catch (JSONException ignored) {
-            return null;
-        }
+        return new BatteryFacts(percent, charging, plugged, powerSave);
     }
 
     private static JSONArray readVolumesJson(Context appContext) {

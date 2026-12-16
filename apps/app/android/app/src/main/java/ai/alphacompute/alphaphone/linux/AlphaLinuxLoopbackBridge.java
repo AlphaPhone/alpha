@@ -741,13 +741,13 @@ public final class AlphaLinuxLoopbackBridge {
             }
 
             @Override public HttpResponse battery() throws JSONException {
-                JSONObject power = AlphaHeadlessPhoneStatus.requestedBattery(appContext);
+                var power = AlphaHeadlessPhoneStatus.requestedBattery(appContext);
                 JSONObject out = new JSONObject().put("ok", true);
                 if (power != null) {
-                    out.putOpt("batteryPercent", power.opt("percent"));
-                    out.putOpt("charging", power.opt("charging"));
-                    out.putOpt("plugged", power.opt("plugged"));
-                    out.putOpt("powerSave", power.opt("powerSave"));
+                    out.putOpt("batteryPercent", power.percent());
+                    out.putOpt("charging", power.charging());
+                    out.putOpt("plugged", power.plugged());
+                    out.putOpt("powerSave", power.powerSave());
                 }
                 out.put("available", out.has("batteryPercent") || out.has("charging") || out.has("plugged"));
                 return HttpResponse.ok(out);
