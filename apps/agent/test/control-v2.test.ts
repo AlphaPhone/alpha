@@ -685,6 +685,21 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       text: "bad\0value",
     })).toBeUndefined();
     expect(parseControlOp({
+      type: "browser_scroll",
+      snapshotId: 1,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-1",
+      domSnapshotId: "snap-1",
+      direction: "down",
+    })).toEqual({
+      type: "browser_scroll",
+      snapshotId: 1,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-1",
+      domSnapshotId: "snap-1",
+      direction: "down",
+    });
+    expect(parseControlOp({
       type: "browser_guide",
       snapshotId: 1,
       expectedPackage: NATIVE_BROWSER_PACKAGE,

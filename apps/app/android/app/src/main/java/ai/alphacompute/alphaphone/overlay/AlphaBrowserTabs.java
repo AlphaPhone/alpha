@@ -270,6 +270,13 @@ final class AlphaBrowserTabs {
         }
     }
 
+    private static String optNonNullString(JSONObject obj, String key, String fallback) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback;
+        Object raw = obj.opt(key);
+        if (raw == null || raw == JSONObject.NULL) return fallback;
+        return raw.toString();
+    }
+
     static PageControlResult parseControlCallback(boolean ok, String result, String error) {
         JSONObject parsed = null;
         if (result != null && !result.isBlank() && result.length() <= MAX_CONTROL_RESULT_CHARS) {
@@ -281,7 +288,7 @@ final class AlphaBrowserTabs {
         }
         String handoff = extractHandoff(parsed, error);
         if (handoff != null) {
-            String message = parsed != null ? parsed.optString("message", null) : null;
+            String message = optNonNullString(parsed, "message", null);
             return new PageControlResult(false, parsed, handoff, handoff, message);
         }
         if (ok) {
@@ -290,15 +297,15 @@ final class AlphaBrowserTabs {
             }
             JSONObject nestedError = parsed.optJSONObject("error");
             if (nestedError != null) {
-                String kind = nestedError.optString("kind", "UNAVAILABLE").trim();
-                String msg = nestedError.optString("message", null);
+                String kind = optNonNullString(nestedError, "kind", "UNAVAILABLE").trim();
+                String msg = optNonNullString(nestedError, "message", null);
                 String nestedHandoff = HANDOFF_CODES.contains(kind) ? kind : null;
                 return new PageControlResult(false, parsed, nestedHandoff, kind.isEmpty() ? "UNAVAILABLE" : kind, msg);
             }
             return new PageControlResult(true, parsed, null, null, null);
         }
         String code = error == null || error.isBlank() ? "UNAVAILABLE" : error.trim();
-        String msg = parsed != null ? parsed.optString("message", null) : null;
+        String msg = optNonNullString(parsed, "message", null);
         return new PageControlResult(false, parsed, null, code, msg);
     }
 
@@ -307,11 +314,11 @@ final class AlphaBrowserTabs {
             return error.trim();
         }
         if (parsed == null) return null;
-        String top = parsed.optString("handoff", "").trim();
+        String top = optNonNullString(parsed, "handoff", "").trim();
         if (HANDOFF_CODES.contains(top)) return top;
         JSONObject inner = parsed.optJSONObject("result");
         if (inner != null) {
-            String nested = inner.optString("handoff", "").trim();
+            String nested = optNonNullString(inner, "handoff", "").trim();
             if (HANDOFF_CODES.contains(nested)) return nested;
         }
         return null;

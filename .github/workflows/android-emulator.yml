@@ -212,5 +212,6 @@ jobs:
         with:
           packages: platform-tools platforms;android-36 build-tools;36.0.0 emulator system-images;android-35;default;x86_64
           log-accepted-android-sdk-licenses: false
+      - uses: ./.github/actions/native-messages
       - name: Check all 17 local websites on a temporary phone
         run: bash scripts/ci/website-twins.sh

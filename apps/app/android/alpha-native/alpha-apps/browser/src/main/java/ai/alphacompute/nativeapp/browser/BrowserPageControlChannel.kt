@@ -16,7 +16,7 @@ import org.json.JSONObject
 /** Result of evaluating a browser page control command or policy check. */
 sealed interface PageControlOutcome {
     data class Success(val resultJson: String) : PageControlOutcome
-    data class Failure(val errorCode: String) : PageControlOutcome
+    data class Failure(val errorCode: String, val detailJson: String? = null) : PageControlOutcome
 }
 
 internal data class ObservedPageControl(
@@ -28,6 +28,10 @@ internal data class ObservedPageControl(
     val label: String,
     val href: String,
     val sensitive: Boolean,
+    val sensitiveKind: String = "",
+    val scrollable: Boolean = false,
+    val scrollDocument: Boolean = false,
+    val consequence: String = "",
 )
 
 /**
@@ -83,6 +87,42 @@ internal object BrowserPageControlPolicy {
         RegexOption.IGNORE_CASE,
     )
 
+    internal fun optNonNullString(obj: JSONObject, key: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return ""
+        val raw = obj.opt(key) ?: return ""
+        if (raw === JSONObject.NULL) return ""
+        return raw.toString().trim()
+    }
+
+    internal fun isSensitiveValue(raw: Any?): Boolean = when (raw) {
+        null, JSONObject.NULL -> false
+        is Boolean -> raw
+        is String -> {
+            val trimmed = raw.trim().lowercase(Locale.ROOT)
+            trimmed.isNotEmpty() && trimmed != "false" && trimmed != "null"
+        }
+        else -> false
+    }
+
+    internal fun handoffDetailJson(
+        handoff: String,
+        category: String? = null,
+        label: String? = null,
+        origin: String? = null,
+    ): String = JSONObject().apply {
+        put("handoff", handoff)
+        if (!category.isNullOrBlank()) put("category", category)
+        if (!label.isNullOrBlank()) put("label", label.trim().take(120))
+        if (!origin.isNullOrBlank() && origin.startsWith("https://")) put("origin", origin)
+    }.toString()
+
+    fun urlHandoffDetailJson(handoff: String, url: String?): String? {
+        if (handoff == "POLICY_BLOCKED") return null
+        val origin = BrowserWebOrigin.of(url)?.takeIf { it.startsWith("https://") }
+        val category = if (handoff == HANDOFF_COMMIT_APPROVAL) "payment" else null
+        return handoffDetailJson(handoff = handoff, category = category, origin = origin)
+    }
+
     fun classifyUrlHandoff(url: String?): String? {
         val clean = BrowserUrlEngine.sanitizeWebUrl(url) ?: return "POLICY_BLOCKED"
         val origin = BrowserWebOrigin.of(clean) ?: return "POLICY_BLOCKED"
@@ -104,26 +144,41 @@ internal object BrowserPageControlPolicy {
         val elements = snapshotResult.optJSONArray("elements") ?: return out
         for (index in 0 until elements.length()) {
             val item = elements.optJSONObject(index) ?: continue
-            val rawId = item.opt("id") ?: item.opt("nodeId") ?: continue
-            val id = rawId.toString().trim()
+            val id = optNonNullString(item, "id").ifEmpty { optNonNullString(item, "nodeId") }
             if (id.isEmpty()) continue
+            val type = optNonNullString(item, "type").lowercase(Locale.ROOT)
+            val rawSensitive = if (item.isNull("sensitive")) null else item.opt("sensitive")
+            val sensitive = isSensitiveValue(rawSensitive) || type == "password"
+            val sensitiveKind = (rawSensitive as? String)?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() && it != "true" && it != "false" && it != "null" }
+                .orEmpty()
             val label = listOf(
-                item.optString("label"),
-                item.optString("text"),
-                item.optString("ariaLabel"),
-                item.optString("name"),
-                item.optString("placeholder"),
-                item.optString("title"),
-            ).filter { it.isNotBlank() }.joinToString(" ")
+                optNonNullString(item, "label"),
+                optNonNullString(item, "text"),
+                optNonNullString(item, "ariaLabel"),
+                optNonNullString(item, "fieldName"),
+                optNonNullString(item, "name"),
+                optNonNullString(item, "placeholder"),
+                optNonNullString(item, "title"),
+            ).filter { it.isNotBlank() }.distinct().joinToString(" ")
+            val selector = optNonNullString(item, "targetSelector")
+                .ifEmpty { optNonNullString(item, "selector") }
+            val scrollObj = item.optJSONObject("scroll")
+            val scrollable = scrollObj != null || item.optBoolean("scrollOnly", false)
+            val scrollDocument = scrollObj?.optBoolean("document", false) == true
             out[id] = ObservedPageControl(
                 nodeId = id,
-                selector = item.optString("selector").trim(),
-                tag = item.optString("tag").lowercase(Locale.ROOT),
-                type = item.optString("type").lowercase(Locale.ROOT),
-                role = item.optString("role").lowercase(Locale.ROOT),
+                selector = selector,
+                tag = optNonNullString(item, "tag").lowercase(Locale.ROOT),
+                type = type,
+                role = optNonNullString(item, "role").lowercase(Locale.ROOT),
                 label = label,
-                href = item.optString("href").trim(),
-                sensitive = item.optBoolean("sensitive", false),
+                href = optNonNullString(item, "href"),
+                sensitive = sensitive,
+                sensitiveKind = sensitiveKind,
+                scrollable = scrollable,
+                scrollDocument = scrollDocument,
+                consequence = optNonNullString(item, "consequence").lowercase(Locale.ROOT),
             )
         }
         return out
@@ -133,8 +188,8 @@ internal object BrowserPageControlPolicy {
         val blockers = snapshotResult.optJSONArray("blockers") ?: return null
         for (index in 0 until blockers.length()) {
             val blocker = blockers.optJSONObject(index) ?: continue
-            val kind = blocker.optString("kind").lowercase(Locale.ROOT)
-            val covers = blocker.optString("covers").lowercase(Locale.ROOT)
+            val kind = optNonNullString(blocker, "kind").lowercase(Locale.ROOT)
+            val covers = optNonNullString(blocker, "covers").lowercase(Locale.ROOT)
             if (kind == "captcha") return HANDOFF_CAPTCHA
             if (covers == "viewport" || blocker.optBoolean("overlay", false)) {
                 when (kind) {
@@ -154,7 +209,7 @@ internal object BrowserPageControlPolicy {
             val expectedDocumentId: String?,
         ) : PreparedCommand
 
-        data class Rejected(val errorCode: String) : PreparedCommand
+        data class Rejected(val errorCode: String, val detailJson: String? = null) : PreparedCommand
     }
 
     fun prepareCommand(
@@ -172,20 +227,20 @@ internal object BrowserPageControlPolicy {
         }
         val parsed = runCatching { JSONObject(rawCommandJson) }.getOrNull()
             ?: return PreparedCommand.Rejected("INVALID_REQUEST")
-        val subaction = parsed.optString("subaction").trim()
+        val subaction = optNonNullString(parsed, "subaction")
         if (subaction !in ALLOWED_SUBACTIONS) {
             return PreparedCommand.Rejected("UNSUPPORTED")
         }
 
         val urlHandoff = classifyUrlHandoff(currentUrl)
         if (urlHandoff != null) {
-            return PreparedCommand.Rejected(urlHandoff)
+            return PreparedCommand.Rejected(urlHandoff, urlHandoffDetailJson(urlHandoff, currentUrl))
         }
         val origin = BrowserWebOrigin.of(currentUrl) ?: return PreparedCommand.Rejected("POLICY_BLOCKED")
 
-        val requestedDocument = parsed.optString("documentId").trim().takeIf { it.isNotEmpty() }
-        val requestedSnapshot = parsed.optString("snapshotId").trim().takeIf { it.isNotEmpty() }
-        val nodeId = parsed.opt("nodeId")?.takeUnless { it === JSONObject.NULL }?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val requestedDocument = optNonNullString(parsed, "documentId").takeIf { it.isNotEmpty() }
+        val requestedSnapshot = optNonNullString(parsed, "snapshotId").takeIf { it.isNotEmpty() }
+        val requestedNodeId = optNonNullString(parsed, "nodeId").takeIf { it.isNotEmpty() }
 
         val sanitized = JSONObject()
         sanitized.put("subaction", subaction)
@@ -203,9 +258,9 @@ internal object BrowserPageControlPolicy {
             "guide" -> {
                 val guidance = parsed.optJSONObject("guidance")
                     ?: return PreparedCommand.Rejected("INVALID_REQUEST")
-                val kind = guidance.optString("kind").trim()
+                val kind = optNonNullString(guidance, "kind")
                 if (kind !in GUIDE_KINDS || guidance.has("answers") || guidance.has("answerKey") ||
-                    guidance.optString("tone") == "offer"
+                    optNonNullString(guidance, "tone") == "offer"
                 ) {
                     return PreparedCommand.Rejected("INVALID_REQUEST")
                 }
@@ -226,19 +281,26 @@ internal object BrowserPageControlPolicy {
         }
         sanitized.put("snapshotId", activeSnap)
 
-        val observed = nodeId?.let { observedControls[it] }
-        if (subaction in setOf("click", "fill", "select", "follow") && nodeId == null) {
+        val resolvedNodeId = if (subaction == "scroll" && requestedNodeId == null) {
+            resolveDefaultScrollNodeId(observedControls)
+                ?: return PreparedCommand.Rejected("INVALID_REQUEST")
+        } else {
+            requestedNodeId
+        }
+        if (resolvedNodeId == null) {
             return PreparedCommand.Rejected("INVALID_REQUEST")
         }
-        if (nodeId != null) {
-            val numericId = nodeId.toLongOrNull()
-            if (numericId != null) sanitized.put("nodeId", numericId) else sanitized.put("nodeId", nodeId)
-        }
+        // page-command.mjs keys state.nodes by String(nodes.size); always keep nodeId as a JSON string.
+        sanitized.put("nodeId", resolvedNodeId)
 
+        val observed = observedControls[resolvedNodeId]
         if (observed != null) {
             val controlHandoff = classifyControlHandoff(subaction, observed, origin)
             if (controlHandoff != null) {
-                return PreparedCommand.Rejected(controlHandoff)
+                return PreparedCommand.Rejected(
+                    controlHandoff,
+                    controlHandoffDetailJson(controlHandoff, observed, origin),
+                )
             }
         }
 
@@ -255,7 +317,7 @@ internal object BrowserPageControlPolicy {
                 sanitized.put("text", text)
             }
             "scroll" -> {
-                val direction = parsed.optString("direction").trim()
+                val direction = optNonNullString(parsed, "direction")
                 if (direction !in SCROLL_DIRECTIONS) {
                     return PreparedCommand.Rejected("INVALID_REQUEST")
                 }
@@ -267,8 +329,8 @@ internal object BrowserPageControlPolicy {
             val selector = observed?.selector.orEmpty()
             put("selector", selector)
             put("action", subaction)
-            if (selector.isEmpty() && nodeId != null) {
-                put("nodeId", nodeId)
+            if (selector.isEmpty()) {
+                put("nodeId", resolvedNodeId)
                 put("snapshotId", activeSnap)
             }
         }
@@ -291,17 +353,46 @@ internal object BrowserPageControlPolicy {
         return PreparedCommand.Ready(subaction, sanitized, activeDoc)
     }
 
+    internal fun resolveDefaultScrollNodeId(observedControls: Map<String, ObservedPageControl>): String? =
+        observedControls.values.firstOrNull { it.scrollDocument }?.nodeId
+            ?: observedControls.values.firstOrNull { it.scrollable }?.nodeId
+
+    internal fun isPaymentControl(control: ObservedPageControl): Boolean {
+        if (control.sensitiveKind == "payment-card" || control.sensitiveKind == "bank-account") return true
+        val lower = control.label.lowercase(Locale.ROOT)
+        return PAYMENT_PATTERN.containsMatchIn(lower) ||
+            Regex("""\b(?:pay|buy|purchase|checkout|check\s*out|place\s+(?:my\s+|your\s+|the\s+)?order|order\s+now)\b""").containsMatchIn(lower)
+    }
+
+    internal fun controlHandoffDetailJson(
+        handoff: String,
+        control: ObservedPageControl,
+        pageOrigin: String,
+    ): String {
+        val safeLabel = if (control.sensitive) null else control.label.takeIf { it.isNotBlank() }
+        val category = when (handoff) {
+            HANDOFF_COMMIT_APPROVAL -> if (isPaymentControl(control)) "payment" else "commit"
+            else -> null
+        }
+        val origin = if (handoff == HANDOFF_UNTRUSTED_ORIGIN) {
+            BrowserWebOrigin.of(control.href)?.takeIf { it.startsWith("https://") } ?: pageOrigin
+        } else {
+            pageOrigin
+        }
+        return handoffDetailJson(handoff = handoff, category = category, label = safeLabel, origin = origin)
+    }
+
     internal fun classifyControlHandoff(
         subaction: String,
         control: ObservedPageControl,
         pageOrigin: String,
     ): String? {
         if (control.type == "file") return HANDOFF_FILE_UPLOAD
-        if (control.type == "password") return HANDOFF_PRIVATE_SIGN_IN
-        if (MFA_PATTERN.containsMatchIn(control.label)) return HANDOFF_MFA
+        if (control.type == "password" || control.sensitiveKind == "password") return HANDOFF_PRIVATE_SIGN_IN
+        if (control.sensitiveKind == "one-time-code" || MFA_PATTERN.containsMatchIn(control.label)) return HANDOFF_MFA
         if (control.sensitive) {
             return when {
-                PAYMENT_PATTERN.containsMatchIn(control.label) -> HANDOFF_COMMIT_APPROVAL
+                isPaymentControl(control) -> HANDOFF_COMMIT_APPROVAL
                 MFA_PATTERN.containsMatchIn(control.label) -> HANDOFF_MFA
                 else -> HANDOFF_PRIVATE_SIGN_IN
             }
@@ -309,7 +400,7 @@ internal object BrowserPageControlPolicy {
         if (PAYMENT_PATTERN.containsMatchIn(control.label) && subaction in setOf("click", "fill", "select")) {
             return HANDOFF_COMMIT_APPROVAL
         }
-        if (subaction == "click" && COMMIT_CONTROL_PATTERN.containsMatchIn(control.label)) {
+        if (subaction == "click" && (control.consequence == "commit" || COMMIT_CONTROL_PATTERN.containsMatchIn(control.label))) {
             return HANDOFF_COMMIT_APPROVAL
         }
         if (subaction == "follow" && control.href.isNotEmpty()) {
@@ -450,17 +541,36 @@ internal class BrowserPageControlChannel(
                     result.remove("previousWatchHandoff")
                     if (error != null) {
                         val mappedCode = BrowserPageControlPolicy.mapEngineErrorCode(
-                            error.optString("kind"),
-                            error.optString("message"),
+                            BrowserPageControlPolicy.optNonNullString(error, "kind"),
+                            BrowserPageControlPolicy.optNonNullString(error, "message"),
                         )
                         if (mappedCode != "UNCERTAIN_OUTCOME") {
                             request.watchToken?.let(effects::cancel)
                         }
-                        request.callback(PageControlOutcome.Failure(mappedCode))
+                        val detailJson = if (mappedCode in setOf(
+                                BrowserPageControlPolicy.HANDOFF_PRIVATE_SIGN_IN,
+                                BrowserPageControlPolicy.HANDOFF_MFA,
+                                BrowserPageControlPolicy.HANDOFF_CAPTCHA,
+                                BrowserPageControlPolicy.HANDOFF_FILE_UPLOAD,
+                                BrowserPageControlPolicy.HANDOFF_COMMIT_APPROVAL,
+                                BrowserPageControlPolicy.HANDOFF_UNTRUSTED_ORIGIN,
+                            )
+                        ) {
+                            val errMsg = BrowserPageControlPolicy.optNonNullString(error, "message").lowercase(Locale.ROOT)
+                            val category = if (mappedCode == BrowserPageControlPolicy.HANDOFF_COMMIT_APPROVAL &&
+                                ("pay" in errMsg || "checkout" in errMsg || "purchase" in errMsg || "order" in errMsg)
+                            ) "payment" else null
+                            BrowserPageControlPolicy.handoffDetailJson(
+                                handoff = mappedCode,
+                                category = category,
+                                origin = BrowserWebOrigin.of(webView.url),
+                            )
+                        } else null
+                        request.callback(PageControlOutcome.Failure(mappedCode, detailJson))
                     } else {
                         if (request.observation) {
                             request.watchScope?.let { scope -> reportWatch(result, scope, handoff) }
-                            snapshotId = result.optString("snapshotId").takeIf { it.isNotBlank() }
+                            snapshotId = BrowserPageControlPolicy.optNonNullString(result, "snapshotId").takeIf { it.isNotBlank() }
                             observedControls = BrowserPageControlPolicy.extractObservedControls(result)
                             val blockerHandoff = BrowserPageControlPolicy.detectSnapshotBlockerHandoff(result)
                             if (blockerHandoff != null) {
@@ -520,7 +630,7 @@ internal class BrowserPageControlChannel(
         )
         when (prepared) {
             is BrowserPageControlPolicy.PreparedCommand.Rejected -> {
-                callback(PageControlOutcome.Failure(prepared.errorCode))
+                callback(PageControlOutcome.Failure(prepared.errorCode, prepared.detailJson))
                 return
             }
             is BrowserPageControlPolicy.PreparedCommand.Ready -> {

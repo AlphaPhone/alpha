@@ -136,6 +136,18 @@ public final class AlphaBrowserTabsControlPageTest {
             Assert.assertFalse(handoff.ok());
             Assert.assertEquals("NeedsCommitApproval", handoff.handoff());
             Assert.assertEquals("NeedsCommitApproval", handoff.errorCode());
+
+            // Verify payment detail JSON and explicit JSON null message are parsed without literal "null" coercion.
+            AlphaBrowserTabs.PageControlResult paymentDetail = AlphaBrowserTabs.parseControlCallback(
+                false,
+                "{\"handoff\":\"NeedsCommitApproval\",\"category\":\"payment\",\"label\":\"Place order\",\"message\":null}",
+                "NeedsCommitApproval"
+            );
+            Assert.assertFalse(paymentDetail.ok());
+            Assert.assertEquals("NeedsCommitApproval", paymentDetail.handoff());
+            Assert.assertNotNull(paymentDetail.data());
+            Assert.assertEquals("payment", paymentDetail.data().optString("category"));
+            Assert.assertNull("Explicit JSON null message must stay null, not \"null\"", paymentDetail.message());
         } finally {
             bg.shutdownNow();
         }

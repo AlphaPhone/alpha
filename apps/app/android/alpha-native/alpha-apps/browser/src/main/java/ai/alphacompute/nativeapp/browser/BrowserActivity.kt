@@ -56,6 +56,7 @@ import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -251,6 +252,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 if (pendingFileTabId == tabId) cancelPendingFileChooser()
                 store.onWebRendererGone(tabId)
             },
+            onHttpError = store::onWebHttpError,
             onNotice = store::showNotice,
             onExternalIntent = ::handleExternalIntent,
             captureDirectory = { downloads.captureDirectory() },
@@ -323,6 +325,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         downloads.forgetPrivate(closedId)
                         if (fullscreenTabId == closedId) exitFullscreen(tellPage = true)
                         if (activeSiteDialogTabId == closedId) dismissSiteDialog()
+                        if (pendingFileTabId == closedId) cancelPendingFileChooser()
                         store.closeTab(closedId)
                     },
                     onNewTab = { store.openNewTab(it) },
@@ -550,7 +553,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             if (reply == null || ticket == null || ticket.length != 36) return
             host.lifecycleScope.launch {
                 val owner = host.transport.ownerSession.value
-                fun current(): Boolean {
+                fun authorizedSession(): Boolean {
                     val state = host.store.uiState.value
                     val active = state.activeTab ?: return false
                     return owner != null && owner === host.transport.ownerSession.value &&
@@ -562,7 +565,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                         !state.isEditingOmnibox && !state.findState.active &&
                         reply.asBinder().isBinderAlive && AlphaCrossAppIntents.isUnlocked(host) &&
                         deadlineMs - SystemClock.elapsedRealtime() in 1L..5_000L &&
-                        active.id == tabId && !active.isPrivate && active.shareable && active.isSecure &&
+                        active.id == tabId && host.pageSharing.isApprovedFor(owner)
+                }
+                fun current(): Boolean {
+                    val active = host.store.uiState.value.activeTab ?: return false
+                    return authorizedSession() && !active.isPrivate && active.shareable && active.isSecure &&
                         host.pageSharing.permits(active)
                 }
                 if (ownerScope.isNullOrBlank() || tabId.isNullOrBlank() || revision == null || commandJson.isNullOrBlank()) {
@@ -570,30 +577,24 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     return@launch
                 }
                 val active = host.store.uiState.value.activeTab
-                if (active != null && active.id == tabId && active.isPrivate) {
-                    runCatching { reply.onResult(ticket, false, null, BrowserPageControlPolicy.HANDOFF_PRIVATE_SIGN_IN) }
-                    return@launch
-                }
-                if (active != null && active.id == tabId && active.shareable) {
-                    val urlHandoff = BrowserPageControlPolicy.classifyUrlHandoff(active.url)
-                    if (urlHandoff != null) {
-                        runCatching { reply.onResult(ticket, false, null, urlHandoff) }
-                        return@launch
-                    }
-                }
-                if (!current()) {
-                    runCatching { reply.onResult(ticket, false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED) }
-                    return@launch
-                }
-                if (revision.isNotEmpty() && active != null && active.pageTextRevision.toString() != revision) {
-                    runCatching { reply.onResult(ticket, false, null, "STALE_REF") }
+                val gateFailure = evaluateControlPageGate(
+                    authorizedSession = authorizedSession(),
+                    isPrivate = active?.isPrivate == true,
+                    shareable = active?.shareable == true,
+                    url = active?.url,
+                    permitsPage = active != null && current(),
+                    expectedRevision = revision,
+                    actualRevision = active?.pageTextRevision?.toString().orEmpty(),
+                )
+                if (gateFailure != null) {
+                    runCatching { reply.onResult(ticket, false, gateFailure.detailJson, gateFailure.errorCode) }
                     return@launch
                 }
                 host.webViewPool.controlPage(tabId, commandJson, ::current) { outcome ->
                     runCatching {
                         when (outcome) {
                             is PageControlOutcome.Success -> reply.onResult(ticket, true, outcome.resultJson, null)
-                            is PageControlOutcome.Failure -> reply.onResult(ticket, false, null, outcome.errorCode)
+                            is PageControlOutcome.Failure -> reply.onResult(ticket, false, outcome.detailJson, outcome.errorCode)
                         }
                     }
                 }
@@ -699,6 +700,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         topVisit.pause()
         exitFullscreen(tellPage = true)
         dismissSiteDialog()
+        val pendingPermission = pendingRuntimePermissionCallback
+        pendingRuntimePermissionCallback = null
+        pendingPermission?.invoke(emptyMap())
         cancelPendingFileChooser()
         purgeCameraCacheDir(privateCameraDirectory())
         if (::downloads.isInitialized) downloads.destroy()
@@ -967,10 +971,10 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            val types = params.acceptTypes
-                .filterNotNull()
-                .filter { it.matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*\\-]+")) }
-            if (types.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+            val types = resolveFileChooserMimeTypes(params.acceptTypes) { ext ->
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            }
+            if (types != null && types.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, types)
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)
         }
         runCatching {
@@ -1256,8 +1260,18 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         val active = store.uiState.value.activeTab
         val promptable = isActivityResumed && !isFinishing && !isDestroyed && active != null && active.id == tabId
         val expectedGen = active?.navigationGeneration ?: -1L
-        fun current(): Boolean = isActivityResumed && !isFinishing && !isDestroyed &&
-            store.uiState.value.activeTab?.let { it.id == tabId && it.navigationGeneration == expectedGen } == true
+        fun tabStillCurrent(): Boolean {
+            val currentTab = store.uiState.value.activeTab
+            return isRuntimePermissionTargetCurrent(
+                isFinishing = isFinishing,
+                isDestroyed = isDestroyed,
+                activeTabId = currentTab?.id,
+                activeNavigationGeneration = currentTab?.navigationGeneration,
+                expectedTabId = tabId,
+                expectedGeneration = expectedGen,
+            )
+        }
+        fun current(): Boolean = isActivityResumed && tabStillCurrent()
 
         val plan = BrowserSitePrompt.plan(
             origin,
@@ -1278,7 +1292,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             }
         }
         val checkRuntime: (Set<String>) -> Unit = check@{ decided ->
-            if (decided.isEmpty() || !current()) {
+            if (decided.isEmpty() || !tabStillCurrent()) {
                 deliver(emptySet())
                 return@check
             }
@@ -1295,7 +1309,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 return@check
             }
             pendingRuntimePermissionCallback = {
-                if (!current()) {
+                // ActivityResultLauncher delivers results before onResume(), so check tabStillCurrent() rather than isActivityResumed.
+                if (!tabStillCurrent()) {
                     deliver(emptySet())
                 } else {
                     val finalGranted = decided.filterTo(LinkedHashSet()) { isAndroidKindGranted(it) }
@@ -1734,6 +1749,93 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         const val NATIVE_FILES_PACKAGE = "ai.alphacompute.native.files"
         const val EXTRA_SETTINGS_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val ROUTE_PASSWORDS = "passwords"
+        private val MIME_TYPE_REGEX = Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*\\-]+")
+
+        /**
+         * Authorize `PageSource.controlPage` BEFORE inspecting tab privacy or URL classification.
+         * Returns null when execution may proceed into the isolated control channel.
+         */
+        internal fun evaluateControlPageGate(
+            authorizedSession: Boolean,
+            isPrivate: Boolean,
+            shareable: Boolean,
+            url: String?,
+            permitsPage: Boolean,
+            expectedRevision: String,
+            actualRevision: String,
+        ): PageControlOutcome.Failure? {
+            if (!authorizedSession) {
+                return PageControlOutcome.Failure(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            }
+            if (isPrivate) {
+                return PageControlOutcome.Failure(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            }
+            if (shareable) {
+                val urlHandoff = BrowserPageControlPolicy.classifyUrlHandoff(url)
+                if (urlHandoff != null) {
+                    return PageControlOutcome.Failure(
+                        urlHandoff,
+                        BrowserPageControlPolicy.urlHandoffDetailJson(urlHandoff, url),
+                    )
+                }
+            }
+            if (!permitsPage) {
+                return PageControlOutcome.Failure(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+            }
+            if (expectedRevision.isNotEmpty() && actualRevision != expectedRevision) {
+                return PageControlOutcome.Failure("STALE_REF")
+            }
+            return null
+        }
+
+        /**
+         * Map WebView `FileChooserParams.acceptTypes` (MIME types and `.ext` extensions) to Android
+         * `EXTRA_MIME_TYPES`. Returns `null` (keep wildcard MIME) if any entry is unmapped or
+         * wildcard so accepted file types such as `.pdf` are never dropped.
+         */
+        internal fun resolveFileChooserMimeTypes(
+            acceptTypes: Array<String?>?,
+            extensionToMime: (String) -> String?,
+        ): Array<String>? {
+            if (acceptTypes == null || acceptTypes.isEmpty()) return null
+            val resolved = LinkedHashSet<String>()
+            for (rawEntry in acceptTypes) {
+                val entry = rawEntry ?: continue
+                for (token in entry.split(',')) {
+                    val trimmed = token.trim()
+                    if (trimmed.isEmpty()) continue
+                    if (trimmed == "*/*") return null
+                    if (MIME_TYPE_REGEX.matches(trimmed)) {
+                        resolved += trimmed
+                    } else if (trimmed.startsWith(".") && trimmed.length > 1) {
+                        val ext = trimmed.substring(1).lowercase(java.util.Locale.ROOT)
+                        val mapped = extensionToMime(ext)?.trim()
+                        if (mapped.isNullOrEmpty() || !MIME_TYPE_REGEX.matches(mapped)) {
+                            return null
+                        }
+                        resolved += mapped
+                    } else {
+                        return null
+                    }
+                }
+            }
+            return if (resolved.isEmpty()) null else resolved.toTypedArray()
+        }
+
+        /**
+         * Lifecycle check for runtime permission results delivered via ActivityResultLauncher
+         * (which runs during onActivityResult before onResume sets isActivityResumed = true).
+         */
+        internal fun isRuntimePermissionTargetCurrent(
+            isFinishing: Boolean,
+            isDestroyed: Boolean,
+            activeTabId: String?,
+            activeNavigationGeneration: Long?,
+            expectedTabId: String,
+            expectedGeneration: Long,
+        ): Boolean = !isFinishing && !isDestroyed &&
+            activeTabId == expectedTabId &&
+            activeNavigationGeneration == expectedGeneration
     }
 
     private fun handleIncomingIntent(intent: Intent?, existingWindow: Boolean = false) {

@@ -229,4 +229,223 @@ public final class AlphaBrowserDomControlTest {
         Assert.assertFalse(AlphaUiControlExecutor.isBlockedByTakeoverPause(
             "browser_snapshot", VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER));
     }
+
+    @Test
+    public void normalizeRealPageCommandMjsSnapshotRedactsStringSensitiveAvoidsNullStringsAndDerivesAffordances() throws Exception {
+        JSONObject raw = new JSONObject()
+            .put("documentId", "doc-real")
+            .put("frameScope", "main")
+            .put("result", new JSONObject()
+                .put("snapshotId", "snap-real-1")
+                .put("url", "https://store.example.com/checkout")
+                .put("title", "Checkout")
+                .put("text", "Total $29.00")
+                .put("elements", new JSONArray()
+                    .put(new JSONObject()
+                        .put("id", "0")
+                        .put("tag", "a")
+                        .put("role", JSONObject.NULL)
+                        .put("type", JSONObject.NULL)
+                        .put("label", "View item")
+                        .put("href", "https://store.example.com/item/42")
+                        .put("sensitive", JSONObject.NULL))
+                    .put(new JSONObject()
+                        .put("id", "1")
+                        .put("tag", "input")
+                        .put("role", JSONObject.NULL)
+                        .put("type", "search")
+                        .put("label", JSONObject.NULL)
+                        .put("fieldName", "q")
+                        .put("sensitive", JSONObject.NULL))
+                    .put(new JSONObject()
+                        .put("id", "2")
+                        .put("tag", "select")
+                        .put("role", JSONObject.NULL)
+                        .put("label", "Quantity")
+                        .put("options", new JSONArray().put(new JSONObject().put("label", "1")))
+                        .put("sensitive", JSONObject.NULL))
+                    .put(new JSONObject()
+                        .put("id", "3")
+                        .put("tag", "button")
+                        .put("role", JSONObject.NULL)
+                        .put("type", "submit")
+                        .put("label", "Place order")
+                        .put("consequence", "commit")
+                        .put("submits", true)
+                        .put("sensitive", JSONObject.NULL))
+                    .put(new JSONObject()
+                        .put("id", "4")
+                        .put("tag", "input")
+                        .put("role", JSONObject.NULL)
+                        .put("type", "password")
+                        .put("label", "Account password")
+                        .put("sensitive", "password"))
+                    .put(new JSONObject()
+                        .put("id", "5")
+                        .put("tag", "input")
+                        .put("role", JSONObject.NULL)
+                        .put("type", "text")
+                        .put("label", "Card number")
+                        .put("sensitive", "payment-card"))
+                    .put(new JSONObject()
+                        .put("id", "6")
+                        .put("tag", "input")
+                        .put("role", JSONObject.NULL)
+                        .put("type", "text")
+                        .put("label", "SMS code")
+                        .put("sensitive", "one-time-code"))));
+
+        JSONObject normalized = AlphaUiControlExecutor.normalizeBrowserDomSnapshot(raw);
+        Assert.assertNotNull(normalized);
+        JSONArray elements = normalized.getJSONArray("elements");
+        Assert.assertEquals(7, elements.length());
+
+        // Element 0: anchor link with JSON null role/type -> role falls back to "a" (NEVER "null"), clickable=true
+        JSONObject link = elements.getJSONObject(0);
+        Assert.assertEquals("a", link.getString("role"));
+        Assert.assertEquals("View item", link.getString("label"));
+        Assert.assertTrue(link.optBoolean("clickable"));
+        Assert.assertFalse(link.optBoolean("sensitive"));
+
+        // Element 1: search input with null label -> falls back to fieldName "q", editable=true
+        JSONObject search = elements.getJSONObject(1);
+        Assert.assertEquals("input", search.getString("role"));
+        Assert.assertEquals("q", search.getString("label"));
+        Assert.assertTrue(search.optBoolean("editable"));
+
+        // Element 2: select -> selectable=true
+        JSONObject select = elements.getJSONObject(2);
+        Assert.assertEquals("select", select.getString("role"));
+        Assert.assertTrue(select.optBoolean("selectable"));
+
+        // Element 3: commit submit button -> clickable=true, commitControl=true
+        JSONObject submit = elements.getJSONObject(3);
+        Assert.assertEquals("button", submit.getString("role"));
+        Assert.assertTrue(submit.optBoolean("clickable"));
+        Assert.assertTrue(submit.optBoolean("commitControl"));
+
+        // Elements 4, 5, 6: string sensitive values ("password", "payment-card", "one-time-code") -> sensitive=true, redacted
+        for (int idx : new int[] { 4, 5, 6 }) {
+            JSONObject sensitiveEl = elements.getJSONObject(idx);
+            Assert.assertTrue("Element " + idx + " must be marked sensitive", sensitiveEl.optBoolean("sensitive"));
+            Assert.assertEquals("[REDACTED]", sensitiveEl.getString("label"));
+        }
+    }
+
+    @Test
+    public void browserSnapshotRunsOnceWithoutStalingSnapshotIdAndCategoryPaymentMapsToTakeoverPayment() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger snapshotCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        List<JSONObject> observedPayloads = new ArrayList<>();
+        AlphaUiControlExecutor.BrowserDomBridge domBridge = new AlphaUiControlExecutor.BrowserDomBridge() {
+            @Override public boolean isAvailable() { return true; }
+
+            @Override public ControlReply controlPage(JSONObject command) {
+                int call = snapshotCalls.incrementAndGet();
+                try {
+                    JSONObject wire = new JSONObject()
+                        .put("documentId", "doc-single")
+                        .put("frameScope", "main")
+                        .put("result", new JSONObject()
+                            .put("snapshotId", "snap-" + call)
+                            .put("url", "https://news.example.com/")
+                            .put("title", "News")
+                            .put("elements", new JSONArray()));
+                    return new ControlReply(true, wire, null, null, null);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }
+        };
+
+        java.util.concurrent.atomic.AtomicBoolean servedPending = new java.util.concurrent.atomic.AtomicBoolean(false);
+        AlphaUiControlExecutor[] holder = new AlphaUiControlExecutor[1];
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                try {
+                    if ("/api/alpha-control/next".equals(path)) {
+                        if (servedPending.compareAndSet(false, true)) {
+                            String pendingJson = new JSONObject()
+                                .put("op", new JSONObject()
+                                    .put("opId", 11)
+                                    .put("boundSnapId", 1)
+                                    .put("expectedPackage", AlphaControlPolicy.NATIVE_BROWSER_PACKAGE)
+                                    .put("op", new JSONObject().put("type", "browser_snapshot").put("structuredRegions", true)))
+                                .toString();
+                            return CompletableFuture.completedFuture(
+                                new AlphaUiControlExecutor.TransportResponse(200, pendingJson.getBytes(StandardCharsets.UTF_8)));
+                        }
+                        return CompletableFuture.completedFuture(
+                            new AlphaUiControlExecutor.TransportResponse(200, "{\"op\":null}".getBytes(StandardCharsets.UTF_8)));
+                    }
+                    if ("/api/alpha-control/observe".equals(path)) {
+                        observedPayloads.add(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                        int snapId = observedPayloads.size();
+                        return CompletableFuture.completedFuture(
+                            new AlphaUiControlExecutor.TransportResponse(200, ("{\"snapshotId\":" + snapId + "}").getBytes(StandardCharsets.UTF_8)));
+                    }
+                    return CompletableFuture.completedFuture(
+                        new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            },
+            null,
+            (includeNonInteractive, maxNodes, readback, access) -> {
+                AlphaAccessibilityService.CapturedObservation obs = new AlphaAccessibilityService.CapturedObservation(
+                    2,
+                    AlphaControlPolicy.NATIVE_BROWSER_PACKAGE,
+                    "ai.alphacompute.nativeapp.browser.BrowserActivity",
+                    null,
+                    AlphaControlPolicy.ScreenProtection.ScreenClear,
+                    1,
+                    10,
+                    List.of()
+                );
+                return holder[0].postObservation(
+                    null, obs, null, AlphaUiControlExecutor.ObservationBody.SCREEN, null, () -> true, readback
+                );
+            },
+            () -> true,
+            0L,
+            null,
+            null,
+            null,
+            domBridge
+        );
+        holder[0] = executor;
+
+        // Initial target observation establishes snapshotId=1 without calling domBridge.
+        AlphaAccessibilityService.CapturedObservation initialObs = new AlphaAccessibilityService.CapturedObservation(
+            1,
+            AlphaControlPolicy.NATIVE_BROWSER_PACKAGE,
+            "ai.alphacompute.nativeapp.browser.BrowserActivity",
+            null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear,
+            1,
+            10,
+            List.of()
+        );
+        Assert.assertEquals(1, executor.postObservation(
+            null, initialObs, null, AlphaUiControlExecutor.ObservationBody.TARGET, null, () -> true, null));
+        Assert.assertEquals(0, snapshotCalls.get());
+
+        // pollOnce executes browser_snapshot and publishes readback observation using the SAME snapshot (1 bridge call total).
+        executor.pollOnce();
+        Assert.assertEquals("browser_snapshot must invoke controlPage exactly once", 1, snapshotCalls.get());
+        Assert.assertEquals(2, observedPayloads.size());
+        JSONObject readbackPayload = observedPayloads.get(1);
+        Assert.assertEquals(11, readbackPayload.optInt("readbackOpId"));
+        Assert.assertEquals("snap-1", readbackPayload.getJSONObject("browserDom").getString("snapshotId"));
+        Assert.assertEquals("snap-1", readbackPayload.getJSONObject("result").getString("snapshotId"));
+
+        // Category="payment" alone (even with redacted/absent label) maps NeedsCommitApproval -> TakeoverPayment.
+        Assert.assertEquals(
+            "TakeoverPayment",
+            AlphaUiControlExecutor.takeoverReasonForBrowserHandoff(
+                "NeedsCommitApproval",
+                new JSONObject().put("handoff", "NeedsCommitApproval").put("category", "payment")
+            )
+        );
+    }
 }

@@ -55,6 +55,7 @@ data class BrowserTab(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isSecure: Boolean = false,
+    val httpStatus: Int = 0,
     val errorMessage: String? = null,
     val lastCommand: BrowserNavCommand? = null,
     val updatedEpochMs: Long = 0L,
@@ -89,6 +90,7 @@ data class BrowserTab(
             ownerScope = if (isPrivate) null else ownerScope,
             committed = false,
             isSecure = false,
+            httpStatus = 0,
             isLoading = command.action != BrowserNavAction.Stop,
             progress = if (command.action == BrowserNavAction.Stop) 0 else 10,
             errorMessage = null,
@@ -635,6 +637,7 @@ class BrowserStore(
             id = "tab-${java.util.UUID.randomUUID()}",
             title = if (opener.isPrivate) "Private Tab" else "New Tab",
             isPrivate = opener.isPrivate,
+            isDesktopMode = opener.isDesktopMode,
             isLoading = true,
             progress = 10,
             updatedEpochMs = stamp,
@@ -658,6 +661,21 @@ class BrowserStore(
 
     fun onWebRendererGone(tabId: String) {
         onWebNavigationError(tabId, "Browser renderer stopped. Reload or open a new tab.", null)
+    }
+
+    fun onWebHttpError(tabId: String, statusCode: Int, load: BrowserLoad? = null) {
+        if (statusCode < 400) return
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId && (load == null || load.matches(tab))) {
+                        tab.copy(httpStatus = statusCode)
+                    } else {
+                        tab
+                    }
+                },
+            )
+        }
     }
 
     fun showNotice(message: String) {

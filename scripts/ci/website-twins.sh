@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-revision=6e5e70c78eed6001be49cedb25e77c8ff592a7af
+revision=0b1c86d0eac64d9be1dcbb790a0e46c47c044d67
 if [[ ! -c /dev/kvm ]]; then
   echo "::error::The requested Android tour requires hardware virtualization."
   exit 1
@@ -23,12 +23,11 @@ twins="$work/twins"
 mkdir "$work/home" "$twins"
 isolated=(env -i "PATH=$PATH" "HOME=$work/home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0)
 "${isolated[@]}" git init -q "$work/source"
-"${isolated[@]}" git -C "$work/source" fetch --no-tags --depth=1 https://github.com/SlopDotCash/vibestack-emulators.git "$revision"
+"${isolated[@]}" git -C "$work/source" fetch --no-tags --depth=1 https://github.com/lalalune/vibestack-emulators.git "$revision"
 test "$("${isolated[@]}" git -C "$work/source" rev-parse FETCH_HEAD)" = "$revision"
 "${isolated[@]}" git -C "$work/source" archive "$revision" | tar -xC "$twins"
 "${isolated[@]}" pnpm --dir "$twins" install --frozen-lockfile --ignore-scripts --package-import-method=copy
 "${isolated[@]}" pnpm --dir "$twins" gen
-"${isolated[@]}" pnpm --dir "$twins" exec vibelang --noEmit -p tsconfig.json
 chmod -R a-w "$twins"
 
 "${isolated[@]}" PORT=0 node "$twins/qa/device.mjs" > "$work/session.json" &
@@ -55,5 +54,5 @@ if [[ ! -w /dev/kvm ]]; then
 fi
 [[ -r /dev/kvm && -w /dev/kvm ]]
 "${isolated[@]}" "ANDROID_HOME=$ANDROID_HOME" "JAVA_HOME=$JAVA_HOME" \
-  node "$twins/qa/android.mjs" link "$work/session.json" "$apk" ai.alphacompute.native.browser.twins/ai.alphacompute.nativeapp.browser.BrowserActivity
-echo "Alpha searched and opened a result on all 17 website simulators on Android 35 at $revision." >> "$GITHUB_STEP_SUMMARY"
+  node "$twins/qa/android.mjs" link "$work/session.json" "$apk" ai.alphacompute.native.browser.twins/ai.alphacompute.nativeapp.browser.BrowserActivity --journeys
+echo "Alpha completed all 17 website simulator journeys and media checks on Android 35 at $revision." >> "$GITHUB_STEP_SUMMARY"

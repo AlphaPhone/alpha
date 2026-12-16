@@ -816,7 +816,11 @@ class BrowserWebViewPool(
                 }
 
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    if (view == null || callback == null) return
+                    if (view == null) {
+                        callback?.onCustomViewHidden()
+                        return
+                    }
+                    if (callback == null) return
                     if (entries[tab.id]?.webView == null) {
                         callback.onCustomViewHidden()
                         return

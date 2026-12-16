@@ -228,40 +228,41 @@ class BrowserProductionCapabilitiesTest {
                 nowMs = 5_000L,
             )
 
-        // COMMIT_CONTROL ("Place order", "Pay now", "Submit") -> NeedsCommitApproval
+        // COMMIT_CONTROL ("Place order", "Pay now", "Submit") -> NeedsCommitApproval with payment metadata
         val payButton = ObservedPageControl("1", "#pay", "button", "submit", "button", "Place order", "", false)
-        assertEquals(
-            BrowserPageControlPolicy.PreparedCommand.Rejected(BrowserPageControlPolicy.HANDOFF_COMMIT_APPROVAL),
-            prepareClick(payButton),
-        )
+        val payRejected = prepareClick(payButton) as BrowserPageControlPolicy.PreparedCommand.Rejected
+        assertEquals(BrowserPageControlPolicy.HANDOFF_COMMIT_APPROVAL, payRejected.errorCode)
+        assertNotNull(payRejected.detailJson)
+        val payDetail = JSONObject(payRejected.detailJson!!)
+        assertEquals(BrowserPageControlPolicy.HANDOFF_COMMIT_APPROVAL, payDetail.getString("handoff"))
+        assertEquals("payment", payDetail.getString("category"))
+        assertEquals("Place order", payDetail.getString("label"))
 
-        // Password field -> NeedsPrivateSignIn
+        // Password field -> NeedsPrivateSignIn (never leaks sensitive label in detailJson)
         val passInput = ObservedPageControl("2", "#pwd", "input", "password", "textbox", "Password", "", true)
-        assertEquals(
-            BrowserPageControlPolicy.PreparedCommand.Rejected(BrowserPageControlPolicy.HANDOFF_PRIVATE_SIGN_IN),
-            prepareClick(passInput, subaction = "fill", text = "hunter2"),
-        )
+        val passRejected = prepareClick(passInput, subaction = "fill", text = "hunter2") as BrowserPageControlPolicy.PreparedCommand.Rejected
+        assertEquals(BrowserPageControlPolicy.HANDOFF_PRIVATE_SIGN_IN, passRejected.errorCode)
+        assertFalse(JSONObject(passRejected.detailJson!!).has("label"))
 
         // OTP / 2FA input -> NeedsMFA
         val otpInput = ObservedPageControl("3", "#otp", "input", "text", "textbox", "Enter 2FA verification code", "", false)
         assertEquals(
-            BrowserPageControlPolicy.PreparedCommand.Rejected(BrowserPageControlPolicy.HANDOFF_MFA),
-            prepareClick(otpInput, subaction = "fill", text = "123456"),
+            BrowserPageControlPolicy.HANDOFF_MFA,
+            (prepareClick(otpInput, subaction = "fill", text = "123456") as BrowserPageControlPolicy.PreparedCommand.Rejected).errorCode,
         )
 
         // File upload input -> NeedsFileUpload
         val fileInput = ObservedPageControl("4", "#resume", "input", "file", "", "Upload resume", "", false)
         assertEquals(
-            BrowserPageControlPolicy.PreparedCommand.Rejected(BrowserPageControlPolicy.HANDOFF_FILE_UPLOAD),
-            prepareClick(fileInput),
+            BrowserPageControlPolicy.HANDOFF_FILE_UPLOAD,
+            (prepareClick(fileInput) as BrowserPageControlPolicy.PreparedCommand.Rejected).errorCode,
         )
 
-        // Cross-origin follow -> NeedsUntrustedOriginApproval
+        // Cross-origin follow -> NeedsUntrustedOriginApproval with target origin metadata
         val externalLink = ObservedPageControl("5", "a.ext", "a", "", "link", "Partner", "https://other.example.net/offer", false)
-        assertEquals(
-            BrowserPageControlPolicy.PreparedCommand.Rejected(BrowserPageControlPolicy.HANDOFF_UNTRUSTED_ORIGIN),
-            prepareClick(externalLink, subaction = "follow"),
-        )
+        val crossOriginRejected = prepareClick(externalLink, subaction = "follow") as BrowserPageControlPolicy.PreparedCommand.Rejected
+        assertEquals(BrowserPageControlPolicy.HANDOFF_UNTRUSTED_ORIGIN, crossOriginRejected.errorCode)
+        assertEquals("https://other.example.net", JSONObject(crossOriginRejected.detailJson!!).getString("origin"))
 
         // Login URL -> NeedsPrivateSignIn; Checkout URL -> NeedsCommitApproval
         assertEquals(
@@ -319,5 +320,286 @@ class BrowserProductionCapabilitiesTest {
         assertNull(watch.read("scope-1", BrowserEffectWatch.Handoff.NONE))
         watch.observe("https://shop.example.com/api/order", "POST", false, 1_500L)
         assertNotNull(watch.read("scope-1", BrowserEffectWatch.Handoff.NONE))
+    }
+
+    @Test
+    fun pageControlMatchesRealPageCommandMjsWireShapeStringNodeIdsSensitiveStringsAndScrollWithoutNodeId() {
+        val snapshot = JSONObject()
+            .put(
+                "elements",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("id", "0")
+                            .put("tag", "html")
+                            .put("role", JSONObject.NULL)
+                            .put("type", JSONObject.NULL)
+                            .put("label", "Page")
+                            .put("placeholder", JSONObject.NULL)
+                            .put("title", JSONObject.NULL)
+                            .put("fieldName", JSONObject.NULL)
+                            .put("href", JSONObject.NULL)
+                            .put("sensitive", JSONObject.NULL)
+                            .put("scrollOnly", true)
+                            .put("scroll", JSONObject().put("document", true).put("maxY", 1200))
+                            .put("targetSelector", "html"),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("id", "7")
+                            .put("tag", "button")
+                            .put("role", JSONObject.NULL)
+                            .put("type", "button")
+                            .put("label", "Filter results")
+                            .put("placeholder", JSONObject.NULL)
+                            .put("title", JSONObject.NULL)
+                            .put("fieldName", JSONObject.NULL)
+                            .put("href", JSONObject.NULL)
+                            .put("sensitive", JSONObject.NULL)
+                            .put("consequence", "stage")
+                            .put("targetSelector", "button.filter-btn"),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("id", "8")
+                            .put("tag", "input")
+                            .put("role", JSONObject.NULL)
+                            .put("type", "text")
+                            .put("label", "Card")
+                            .put("fieldName", "cc_num")
+                            .put("sensitive", "payment-card")
+                            .put("targetSelector", "input[name='cc_num']"),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("id", "9")
+                            .put("tag", "input")
+                            .put("role", JSONObject.NULL)
+                            .put("type", "text")
+                            .put("label", "Secret")
+                            .put("sensitive", "password")
+                            .put("targetSelector", "input#secret"),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("id", "10")
+                            .put("tag", "input")
+                            .put("role", JSONObject.NULL)
+                            .put("type", "text")
+                            .put("label", "Code")
+                            .put("sensitive", "one-time-code")
+                            .put("targetSelector", "input#code"),
+                    ),
+            )
+
+        val controls = BrowserPageControlPolicy.extractObservedControls(snapshot)
+        assertEquals(5, controls.size)
+        val filterBtn = requireNotNull(controls["7"])
+        assertEquals("button.filter-btn", filterBtn.selector)
+        assertEquals("Filter results", filterBtn.label)
+        assertEquals("", filterBtn.role)
+        assertEquals("", filterBtn.href)
+        assertFalse(filterBtn.label.contains("null"))
+        assertFalse(filterBtn.sensitive)
+
+        // String sensitive values from page-command.mjs MUST be detected as sensitive.
+        assertTrue(requireNotNull(controls["8"]).sensitive)
+        assertEquals("payment-card", controls["8"]!!.sensitiveKind)
+        assertTrue(requireNotNull(controls["9"]).sensitive)
+        assertEquals("password", controls["9"]!!.sensitiveKind)
+        assertTrue(requireNotNull(controls["10"]).sensitive)
+        assertEquals("one-time-code", controls["10"]!!.sensitiveKind)
+
+        // Numeric nodeId MUST remain a JSON String (never Long) for JS Map.get(command.nodeId).
+        val preparedClick = BrowserPageControlPolicy.prepareCommand(
+            rawCommandJson = JSONObject()
+                .put("subaction", "click")
+                .put("documentId", "doc-1")
+                .put("snapshotId", "snap-1")
+                .put("nodeId", "7")
+                .toString(),
+            currentUrl = "https://shop.example.com/catalog",
+            tabId = "tab-1",
+            currentDocumentId = "doc-1",
+            currentSnapshotId = "snap-1",
+            observedControls = controls,
+            nowMs = 10_000L,
+        ) as BrowserPageControlPolicy.PreparedCommand.Ready
+        assertEquals("7", preparedClick.sanitizedCommand.opt("nodeId"))
+        assertTrue("nodeId must be a String, not Number", preparedClick.sanitizedCommand.opt("nodeId") is String)
+        val clickPolicy = preparedClick.sanitizedCommand.getJSONObject("taskPolicy")
+        assertEquals("button.filter-btn", clickPolicy.getString("expectedSelector"))
+        assertEquals("button.filter-btn", clickPolicy.getJSONArray("targets").getJSONObject(0).getString("selector"))
+
+        // Sensitive string types trigger exact HITL handoffs even when input type="text".
+        val cardRejected = BrowserPageControlPolicy.prepareCommand(
+            rawCommandJson = JSONObject()
+                .put("subaction", "fill")
+                .put("documentId", "doc-1")
+                .put("snapshotId", "snap-1")
+                .put("nodeId", "8")
+                .put("text", "4242")
+                .toString(),
+            currentUrl = "https://shop.example.com/catalog",
+            tabId = "tab-1",
+            currentDocumentId = "doc-1",
+            currentSnapshotId = "snap-1",
+            observedControls = controls,
+            nowMs = 10_000L,
+        ) as BrowserPageControlPolicy.PreparedCommand.Rejected
+        assertEquals(BrowserPageControlPolicy.HANDOFF_COMMIT_APPROVAL, cardRejected.errorCode)
+        assertEquals("payment", JSONObject(cardRejected.detailJson!!).getString("category"))
+        assertFalse(JSONObject(cardRejected.detailJson!!).has("label"))
+
+        val pwdRejected = BrowserPageControlPolicy.prepareCommand(
+            rawCommandJson = JSONObject()
+                .put("subaction", "fill")
+                .put("documentId", "doc-1")
+                .put("snapshotId", "snap-1")
+                .put("nodeId", "9")
+                .put("text", "pw")
+                .toString(),
+            currentUrl = "https://shop.example.com/catalog",
+            tabId = "tab-1",
+            currentDocumentId = "doc-1",
+            currentSnapshotId = "snap-1",
+            observedControls = controls,
+            nowMs = 10_000L,
+        ) as BrowserPageControlPolicy.PreparedCommand.Rejected
+        assertEquals(BrowserPageControlPolicy.HANDOFF_PRIVATE_SIGN_IN, pwdRejected.errorCode)
+
+        val otpRejected = BrowserPageControlPolicy.prepareCommand(
+            rawCommandJson = JSONObject()
+                .put("subaction", "fill")
+                .put("documentId", "doc-1")
+                .put("snapshotId", "snap-1")
+                .put("nodeId", "10")
+                .put("text", "123456")
+                .toString(),
+            currentUrl = "https://shop.example.com/catalog",
+            tabId = "tab-1",
+            currentDocumentId = "doc-1",
+            currentSnapshotId = "snap-1",
+            observedControls = controls,
+            nowMs = 10_000L,
+        ) as BrowserPageControlPolicy.PreparedCommand.Rejected
+        assertEquals(BrowserPageControlPolicy.HANDOFF_MFA, otpRejected.errorCode)
+
+        // Scroll without nodeId automatically resolves the document scrollable nodeId ("0" as String).
+        val preparedScroll = BrowserPageControlPolicy.prepareCommand(
+            rawCommandJson = JSONObject()
+                .put("subaction", "scroll")
+                .put("documentId", "doc-1")
+                .put("snapshotId", "snap-1")
+                .put("direction", "down")
+                .toString(),
+            currentUrl = "https://shop.example.com/catalog",
+            tabId = "tab-1",
+            currentDocumentId = "doc-1",
+            currentSnapshotId = "snap-1",
+            observedControls = controls,
+            nowMs = 10_000L,
+        ) as BrowserPageControlPolicy.PreparedCommand.Ready
+        assertEquals("0", preparedScroll.sanitizedCommand.opt("nodeId"))
+        assertTrue(preparedScroll.sanitizedCommand.opt("nodeId") is String)
+        assertEquals("html", preparedScroll.sanitizedCommand.getJSONObject("taskPolicy").getString("expectedSelector"))
+    }
+
+    @Test
+    fun controlPageGateEnforcesAuthBeforePrivacyAndRuntimePermissionFilePickerPopupHttpErrorHelpers() {
+        // Unauthorized session MUST return RouteRefused even on private tabs or sensitive checkout/login URLs.
+        val unauthPrivate = BrowserActivity.evaluateControlPageGate(
+            authorizedSession = false,
+            isPrivate = true,
+            shareable = false,
+            url = "https://accounts.google.com/signin",
+            permitsPage = false,
+            expectedRevision = "1",
+            actualRevision = "1",
+        )
+        assertEquals("RouteRefused", unauthPrivate?.errorCode)
+        assertNull(unauthPrivate?.detailJson)
+
+        val unauthCheckout = BrowserActivity.evaluateControlPageGate(
+            authorizedSession = false,
+            isPrivate = false,
+            shareable = true,
+            url = "https://checkout.stripe.com/c/pay/cs_test",
+            permitsPage = false,
+            expectedRevision = "1",
+            actualRevision = "1",
+        )
+        assertEquals("RouteRefused", unauthCheckout?.errorCode)
+
+        // Authorized session on private tab returns RouteRefused (never leaks private tab existence).
+        val authPrivate = BrowserActivity.evaluateControlPageGate(
+            authorizedSession = true,
+            isPrivate = true,
+            shareable = false,
+            url = "https://example.com/",
+            permitsPage = false,
+            expectedRevision = "1",
+            actualRevision = "1",
+        )
+        assertEquals("RouteRefused", authPrivate?.errorCode)
+
+        // Authorized session on checkout URL emits NeedsCommitApproval with category="payment".
+        val authCheckout = BrowserActivity.evaluateControlPageGate(
+            authorizedSession = true,
+            isPrivate = false,
+            shareable = true,
+            url = "https://checkout.stripe.com/c/pay/cs_test",
+            permitsPage = false,
+            expectedRevision = "1",
+            actualRevision = "1",
+        )
+        assertEquals(BrowserPageControlPolicy.HANDOFF_COMMIT_APPROVAL, authCheckout?.errorCode)
+        assertEquals("payment", JSONObject(authCheckout?.detailJson!!).getString("category"))
+
+        // Runtime permission result runs before onResume; helper must allow non-finishing/non-destroyed matching tab.
+        assertTrue(
+            BrowserActivity.isRuntimePermissionTargetCurrent(
+                isFinishing = false,
+                isDestroyed = false,
+                activeTabId = "tab-1",
+                activeNavigationGeneration = 3L,
+                expectedTabId = "tab-1",
+                expectedGeneration = 3L,
+            ),
+        )
+        assertFalse(
+            BrowserActivity.isRuntimePermissionTargetCurrent(
+                isFinishing = false,
+                isDestroyed = true,
+                activeTabId = "tab-1",
+                activeNavigationGeneration = 3L,
+                expectedTabId = "tab-1",
+                expectedGeneration = 3L,
+            ),
+        )
+
+        // Mixed acceptTypes like ".pdf,image/*" map extensions instead of dropping .pdf; unknown extension falls back to null (*/*).
+        val mapped = BrowserActivity.resolveFileChooserMimeTypes(arrayOf(".pdf", "image/*")) { ext ->
+            if (ext == "pdf") "application/pdf" else null
+        }
+        assertNotNull(mapped)
+        assertEquals(listOf("application/pdf", "image/*"), mapped!!.toList())
+        assertNull(
+            BrowserActivity.resolveFileChooserMimeTypes(arrayOf(".unknownext", "image/*")) { null },
+        )
+
+        // Popup inherits opener's desktop mode, and onWebHttpError records status code on the tab.
+        val store = createStore()
+        val openerId = requireNotNull(store.uiState.value.activeTabId)
+        val load = requireNotNull(store.onWebPageStarted(openerId, "https://example.org/page"))
+        assertTrue(store.onWebPageFinished(load, "https://example.org/page", "Page", false, false, true))
+        store.toggleDesktopMode()
+        assertTrue(requireNotNull(store.uiState.value.activeTab).isDesktopMode)
+        val popup = requireNotNull(store.openPopupTab(openerId))
+        assertTrue("Popup must inherit opener desktop mode", popup.isDesktopMode)
+
+        val popupLoad = requireNotNull(store.onWebPageStarted(popup.id, "https://example.org/missing"))
+        store.onWebHttpError(popup.id, 404, popupLoad)
+        assertEquals(404, requireNotNull(store.uiState.value.tabs.first { it.id == popup.id }).httpStatus)
     }
 }

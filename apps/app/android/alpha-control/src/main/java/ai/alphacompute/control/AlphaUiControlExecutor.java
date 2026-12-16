@@ -134,7 +134,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     /** The operation an observation reads back: the agent completes that operation with this observation as its post-action screen. */
-    record Readback(int opId, JSONObject result) {}
+    record Readback(int opId, JSONObject result, JSONObject preCapturedBrowserDom) {
+        Readback(int opId, JSONObject result) {
+            this(opId, result, null);
+        }
+    }
 
     private static final String ROUTE_OBSERVE = "/api/alpha-control/observe";
     private static final String ROUTE_NEXT = "/api/alpha-control/next";
@@ -627,7 +631,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 payload.put("screenshotHeight", shot.height);
             }
             if (discloseContent && AlphaControlPolicy.isNativeBrowserPackage(obs.packageName)) {
-                enrichBrowserDomObservation(payload);
+                if (readback != null && readback.preCapturedBrowserDom() != null) {
+                    applyBrowserDomObservation(payload, readback.preCapturedBrowserDom());
+                } else {
+                    enrichBrowserDomObservation(payload);
+                }
             }
             if (readback != null) {
                 payload.put("readbackOpId", readback.opId());
@@ -720,10 +728,14 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     && outcome.postSnapshotId <= 0
                     && shouldRefreshPostActuation(opType)
                     && accessibilityLiveSupplier.getAsBoolean()) {
-                    if (!"browser_snapshot".equals(opType)) {
+                    boolean isBrowserSnapshot = "browser_snapshot".equals(opType);
+                    if (!isBrowserSnapshot) {
                         settleActuation();
                     }
-                    int postSnap = observationPusher.push(false, 120, new Readback(opId, outcome.result), new ObservationAccess(() -> true, null));
+                    Readback readback = isBrowserSnapshot && outcome.result != null
+                        ? new Readback(opId, outcome.result, outcome.result)
+                        : new Readback(opId, outcome.result);
+                    int postSnap = observationPusher.push(false, 120, readback, new ObservationAccess(() -> true, null));
                     if (postSnap > 0) {
                         outcome = new StepOutcome(outcome.outcome, outcome.refusalCode, outcome.result, postSnap);
                         readBack = true;
@@ -1653,6 +1665,17 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
+    private static void applyBrowserDomObservation(JSONObject payload, JSONObject normalized) throws JSONException {
+        if (normalized == null) return;
+        payload.put("browserDom", normalized);
+        if (!payload.has("webUri")) {
+            String domUrl = optNonNullString(normalized, "url", "");
+            if (AlphaControlPolicy.isValidHttpsUrl(domUrl)) {
+                payload.put("webUri", domUrl);
+            }
+        }
+    }
+
     private void enrichBrowserDomObservation(JSONObject payload) {
         BrowserDomBridge domBridge = activeBrowserDomBridge();
         if (domBridge == null || !domBridge.isAvailable()) return;
@@ -1669,14 +1692,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             }
             if (!reply.ok() || reply.data() == null) return;
             JSONObject normalized = normalizeBrowserDomSnapshot(reply.data());
-            if (normalized == null) return;
-            payload.put("browserDom", normalized);
-            if (!payload.has("webUri")) {
-                String domUrl = normalized.optString("url", "");
-                if (AlphaControlPolicy.isValidHttpsUrl(domUrl)) {
-                    payload.put("webUri", domUrl);
-                }
-            }
+            applyBrowserDomObservation(payload, normalized);
         } catch (RuntimeException | JSONException ignored) {
             // Fall back cleanly to the accessibility tree if the isolated DOM channel is not ready.
         }
@@ -1725,11 +1741,15 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     handoffResult.put("message", clampBrowserString(reply.message(), 256));
                 }
                 if (reply.data() != null) {
-                    String origin = reply.data().optString("origin", "").trim();
+                    String origin = optNonNullString(reply.data(), "origin", "").trim();
                     if (!origin.isEmpty() && AlphaControlPolicy.isValidHttpsUrl(origin)) {
                         handoffResult.put("origin", origin);
                     }
-                    String label = reply.data().optString("label", "").trim();
+                    String category = optNonNullString(reply.data(), "category", "").trim();
+                    if (!category.isEmpty()) {
+                        handoffResult.put("category", clampBrowserString(category, 64));
+                    }
+                    String label = optNonNullString(reply.data(), "label", "").trim();
                     if (!label.isEmpty()) {
                         handoffResult.put("label", clampBrowserString(label, 120));
                     }
@@ -1845,14 +1865,56 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
+    private static final Set<String> NON_EDITABLE_INPUT_TYPES = Set.of(
+        "button", "submit", "reset", "image", "checkbox", "radio", "file", "hidden", "range", "color"
+    );
+    private static final Set<String> CLICKABLE_INPUT_TYPES = Set.of(
+        "button", "submit", "reset", "image", "checkbox", "radio"
+    );
+    private static final Set<String> CLICKABLE_ROLES = Set.of(
+        "button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option"
+    );
+
+    private static String optNonNullString(JSONObject obj, String key, String fallback) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback;
+        Object raw = obj.opt(key);
+        if (raw == null || raw == JSONObject.NULL) return fallback;
+        return raw.toString();
+    }
+
+    private static String firstNonBlankField(JSONObject obj, String... keys) {
+        for (String key : keys) {
+            String value = optNonNullString(obj, key, "").trim();
+            if (!value.isEmpty()) return value;
+        }
+        return "";
+    }
+
+    private static boolean isSensitiveDomElement(JSONObject item) {
+        if (item == null) return false;
+        if (!item.isNull("sensitive")) {
+            Object rawSensitive = item.opt("sensitive");
+            if (Boolean.TRUE.equals(rawSensitive)) return true;
+            if (rawSensitive instanceof String str) {
+                String trimmed = str.trim().toLowerCase(java.util.Locale.ROOT);
+                if (!trimmed.isEmpty() && !"false".equals(trimmed) && !"null".equals(trimmed)) {
+                    return true;
+                }
+            }
+        }
+        String type = optNonNullString(item, "type", "").trim().toLowerCase(java.util.Locale.ROOT);
+        String inputType = optNonNullString(item, "inputType", "").trim().toLowerCase(java.util.Locale.ROOT);
+        return "password".equals(type) || "password".equals(inputType);
+    }
+
     /** Normalize either nested ({documentId, result:{snapshotId,...}}) or flat snapshot JSON into bounded browserDom shape. */
     static JSONObject normalizeBrowserDomSnapshot(JSONObject raw) {
         if (raw == null) return null;
         JSONObject inner = raw.optJSONObject("result");
         JSONObject source = inner != null ? inner : raw;
-        String documentId = validBrowserToken(raw.has("documentId") ? raw.opt("documentId") : source.opt("documentId"));
-        String snapshotId = validBrowserToken(source.has("snapshotId") ? source.opt("snapshotId") : raw.opt("snapshotId"));
-        String url = source.optString("url", raw.optString("url", "")).trim();
+        String documentId = validBrowserToken(!raw.isNull("documentId") ? raw.opt("documentId") : source.opt("documentId"));
+        String snapshotId = validBrowserToken(!source.isNull("snapshotId") ? source.opt("snapshotId") : raw.opt("snapshotId"));
+        String url = optNonNullString(source, "url", optNonNullString(raw, "url", "")).trim();
         if (documentId == null || snapshotId == null || !AlphaControlPolicy.isValidHttpsUrl(url)) {
             return null;
         }
@@ -1861,9 +1923,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             out.put("documentId", documentId);
             out.put("snapshotId", snapshotId);
             out.put("url", url);
-            String title = source.optString("title", raw.optString("title", "")).trim();
+            String title = optNonNullString(source, "title", optNonNullString(raw, "title", "")).trim();
             if (!title.isEmpty()) out.put("title", clampBrowserString(title, 200));
-            String text = source.optString("text", source.optString("visibleText", "")).trim();
+            String text = optNonNullString(source, "text", optNonNullString(source, "visibleText", "")).trim();
             if (!text.isEmpty()) out.put("text", clampBrowserString(text, MAX_BROWSER_DOM_TEXT_CHARS));
             JSONArray rawElements = source.optJSONArray("elements");
             if (rawElements == null) rawElements = source.optJSONArray("nodes");
@@ -1874,26 +1936,56 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 for (int i = 0; i < limit; i++) {
                     JSONObject item = rawElements.optJSONObject(i);
                     if (item == null) continue;
-                    String nodeId = validBrowserToken(item.has("nodeId") ? item.opt("nodeId") : item.opt("id"));
+                    String nodeId = validBrowserToken(!item.isNull("nodeId") ? item.opt("nodeId") : item.opt("id"));
                     if (nodeId == null) continue;
-                    boolean sensitive = item.optBoolean("sensitive", false)
-                        || "password".equalsIgnoreCase(item.optString("inputType", ""));
+                    boolean sensitive = isSensitiveDomElement(item);
                     JSONObject entry = new JSONObject();
                     entry.put("nodeId", nodeId);
-                    String role = item.optString("role", item.optString("tag", "element")).trim();
-                    entry.put("role", clampBrowserString(role.isEmpty() ? "element" : role, 64));
-                    String label = item.optString("label", item.optString("text", item.optString("name", ""))).trim();
+                    String tag = optNonNullString(item, "tag", "").trim().toLowerCase(java.util.Locale.ROOT);
+                    String type = optNonNullString(item, "type", optNonNullString(item, "inputType", ""))
+                        .trim().toLowerCase(java.util.Locale.ROOT);
+                    String rawRole = optNonNullString(item, "role", "").trim();
+                    String resolvedRole = !rawRole.isEmpty() ? rawRole : (!tag.isEmpty() ? tag : "element");
+                    String roleLower = resolvedRole.toLowerCase(java.util.Locale.ROOT);
+                    entry.put("role", clampBrowserString(resolvedRole, 64));
+                    String label = firstNonBlankField(item, "label", "text", "name", "fieldName", "placeholder", "title");
                     if (!label.isEmpty()) {
                         entry.put("label", sensitive ? "[REDACTED]" : clampBrowserString(label, 180));
                     }
-                    String href = item.optString("href", "").trim();
+                    String href = optNonNullString(item, "href", "").trim();
                     if (!sensitive && AlphaControlPolicy.isValidHttpsUrl(href)) {
                         entry.put("href", clampBrowserString(href, 512));
                     }
-                    if (item.optBoolean("clickable", false)) entry.put("clickable", true);
-                    if (item.optBoolean("editable", false)) entry.put("editable", true);
-                    if (item.optBoolean("selectable", false)) entry.put("selectable", true);
-                    if (item.optBoolean("commitControl", false)) entry.put("commitControl", true);
+                    boolean scrollOnly = item.optBoolean("scrollOnly", false);
+                    String pressable = optNonNullString(item, "pressable", "").trim();
+                    String consequence = optNonNullString(item, "consequence", "").trim().toLowerCase(java.util.Locale.ROOT);
+                    boolean selectable = item.optBoolean("selectable", false)
+                        || "select".equals(tag)
+                        || "combobox".equals(roleLower)
+                        || "listbox".equals(roleLower)
+                        || item.optJSONArray("options") != null;
+                    boolean editable = item.optBoolean("editable", false)
+                        || "textarea".equals(tag)
+                        || "textbox".equals(roleLower)
+                        || "searchbox".equals(roleLower)
+                        || "spinbutton".equals(roleLower)
+                        || ("input".equals(tag) && !NON_EDITABLE_INPUT_TYPES.contains(type));
+                    boolean clickable = item.optBoolean("clickable", false)
+                        || (!scrollOnly && (
+                            "a".equals(tag)
+                            || "button".equals(tag)
+                            || "summary".equals(tag)
+                            || CLICKABLE_ROLES.contains(roleLower)
+                            || ("input".equals(tag) && CLICKABLE_INPUT_TYPES.contains(type))
+                            || !pressable.isEmpty()
+                        ));
+                    boolean commitControl = item.optBoolean("commitControl", false)
+                        || "commit".equals(consequence)
+                        || item.optBoolean("submits", false);
+                    if (clickable) entry.put("clickable", true);
+                    if (editable) entry.put("editable", true);
+                    if (selectable) entry.put("selectable", true);
+                    if (commitControl) entry.put("commitControl", true);
                     if (sensitive) entry.put("sensitive", true);
                     elements.put(entry);
                 }
@@ -1908,22 +2000,22 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private static JSONObject sanitizeBrowserActionResult(JSONObject raw) {
         JSONObject out = new JSONObject();
         try {
-            if (raw.has("documentId")) {
+            if (!raw.isNull("documentId")) {
                 String docId = validBrowserToken(raw.opt("documentId"));
                 if (docId != null) out.put("documentId", docId);
             }
             JSONObject inner = raw.optJSONObject("result");
             JSONObject source = inner != null ? inner : raw;
-            if (source.has("snapshotId")) {
+            if (!source.isNull("snapshotId")) {
                 String snapId = validBrowserToken(source.opt("snapshotId"));
                 if (snapId != null) out.put("snapshotId", snapId);
             }
-            if (source.has("dispatched")) out.put("dispatched", source.optBoolean("dispatched"));
-            if (source.has("requiresReadback")) out.put("requiresReadback", source.optBoolean("requiresReadback"));
-            if (source.has("navigated")) out.put("navigated", source.optBoolean("navigated"));
-            String url = source.optString("url", "").trim();
+            if (source.has("dispatched") && !source.isNull("dispatched")) out.put("dispatched", source.optBoolean("dispatched"));
+            if (source.has("requiresReadback") && !source.isNull("requiresReadback")) out.put("requiresReadback", source.optBoolean("requiresReadback"));
+            if (source.has("navigated") && !source.isNull("navigated")) out.put("navigated", source.optBoolean("navigated"));
+            String url = optNonNullString(source, "url", "").trim();
             if (AlphaControlPolicy.isValidHttpsUrl(url)) out.put("url", url);
-            String title = source.optString("title", "").trim();
+            String title = optNonNullString(source, "title", "").trim();
             if (!title.isEmpty()) out.put("title", clampBrowserString(title, 200));
         } catch (JSONException ignored) {
             return out;
@@ -1936,11 +2028,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         String candidate = canonicalHandoff(reply.handoff());
         if (candidate != null) return candidate;
         if (reply.data() != null) {
-            candidate = canonicalHandoff(reply.data().optString("handoff", null));
+            candidate = canonicalHandoff(optNonNullString(reply.data(), "handoff", null));
             if (candidate != null) return candidate;
             JSONObject inner = reply.data().optJSONObject("result");
             if (inner != null) {
-                candidate = canonicalHandoff(inner.optString("handoff", null));
+                candidate = canonicalHandoff(optNonNullString(inner, "handoff", null));
                 if (candidate != null) return candidate;
             }
         }
@@ -1967,8 +2059,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         return switch (handoff) {
             case "NeedsPrivateSignIn", "NeedsMFA", "NeedsCaptcha" -> "TakeoverAuth";
             case "NeedsCommitApproval" -> {
-                String category = data == null ? "" : data.optString("category", "").toLowerCase(java.util.Locale.ROOT);
-                String label = data == null ? "" : data.optString("label", "").toLowerCase(java.util.Locale.ROOT);
+                String category = optNonNullString(data, "category", "").toLowerCase(java.util.Locale.ROOT);
+                String label = optNonNullString(data, "label", "").toLowerCase(java.util.Locale.ROOT);
                 boolean payment = category.contains("pay") || category.contains("checkout") || category.contains("purchase")
                     || label.contains("pay") || label.contains("buy") || label.contains("checkout") || label.contains("order");
                 yield payment ? "TakeoverPayment" : "TakeoverPermission";

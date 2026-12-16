@@ -103,6 +103,10 @@ jobs:
           set -euo pipefail
           pnpm eliza
           node vibestack/spec.ts tasks //#gen @repo/app#gen @repo/cloud#build @repo/design-system#build @repo/eliza-harness#build @repo/launcher-records#build @repo/ui#build
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: ${{ !inputs.include_thin_suite && !inputs.include_headless_core }}
+        with:
+          node-version-file: .nvmrc
       - uses: ./.github/actions/native-messages
         if: ${{ !inputs.include_thin_suite && !inputs.include_headless_core }}
       - name: Build unsigned pure-native release APKs
