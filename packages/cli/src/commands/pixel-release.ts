@@ -7,7 +7,7 @@ import { chmod, cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, readli
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import type * as ElizaOs from "@elizaos/os";
 import { defineCommand } from "../runner.ts";
 import { stageVerifiedPolicyRecord } from "./pixel-bundle.ts";
@@ -231,6 +231,24 @@ function runPixelArchiveTool(program: string, args: readonly string[], cwd: stri
     pixelArchiveIsolationScript, "pixel-archive", program, ...args], cwd, { env: { TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" }, stdin });
 }
 
+function killProcessTree(child: ChildProcess, signal: NodeJS.Signals) {
+  const pid = child.pid;
+  if (pid !== undefined) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch (err) {
+      const code = typeof err === "object" && err !== null && "code" in err ? (err as { readonly code?: unknown }).code : undefined;
+      if (code === "ESRCH") return;
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    return;
+  }
+}
+
 function runPixelArchiveToolAsync(
   program: string,
   args: readonly string[],
@@ -242,10 +260,15 @@ function runPixelArchiveToolAsync(
   }
   return new Promise((resolve, reject) => {
     let settled = false;
+    let killFiber: Fiber.Fiber<void> | undefined;
     const finish = (err?: Error) => {
       if (settled) return;
       settled = true;
       options.signal?.removeEventListener("abort", onAbort);
+      if (killFiber !== undefined) {
+        void Effect.runPromise(Fiber.interrupt(killFiber));
+        killFiber = undefined;
+      }
       if (err) reject(err);
       else resolve();
     };
@@ -254,13 +277,18 @@ function runPixelArchiveToolAsync(
       cwd,
       env: { ...environment(), TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" },
       stdio: ["ignore", 2, 2],
+      detached: true,
     });
     const onAbort = () => {
       if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
-        void sleepMs(5_000).then(() => {
-          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-        });
+        killProcessTree(child, "SIGTERM");
+        killFiber = Effect.runFork(Effect.sleep("5 seconds").pipe(
+          Effect.andThen(Effect.sync(() => {
+            if (!settled && child.exitCode === null && child.signalCode === null) {
+              killProcessTree(child, "SIGKILL");
+            }
+          })),
+        ));
       }
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -1092,24 +1120,49 @@ export async function saveAbfsOutCache(options: {
   }
 }
 
-/** Runs `runMake` and retries once on a clean `out/` if an incremental build with restored CASFS `out/` fails. */
+/** Runs `runMake` and retries once on a clean `out/` if an incremental build with restored CASFS `out/` fails; returns whether the restored `out/` produced the build. */
 export async function runPixelMakeWithAbfsFallback(options: {
   readonly restoredOut: boolean;
   readonly prepareDist: () => Promise<void>;
   readonly resetOut: () => Promise<void>;
   readonly runMake: () => void;
   readonly log?: (message: string) => void;
-}): Promise<void> {
+}): Promise<boolean> {
   const log = options.log ?? logAbfs;
   await options.prepareDist();
   try {
     options.runMake();
+    return options.restoredOut;
   } catch (err) {
     if (!options.restoredOut) throw err;
     log(`Incremental build with restored CASFS out/ failed (${err instanceof Error ? err.message : String(err)}); retrying once with clean out/`);
     await options.resetOut();
     await options.prepareDist();
     options.runMake();
+    return false;
+  }
+}
+
+/** Runs post-build verification on a build and invalidates a restored CASFS `out/` manifest best-effort if any check fails so stale artifacts cannot poison future builds. */
+export async function withRestoredOutVerificationGuard<T>(options: {
+  readonly usedRestoredOut: boolean;
+  readonly resetOut: () => Promise<void>;
+  readonly verify: () => Promise<T>;
+  readonly log?: (message: string) => void;
+}): Promise<T> {
+  const log = options.log ?? logAbfs;
+  try {
+    return await options.verify();
+  } catch (err) {
+    if (options.usedRestoredOut) {
+      try {
+        log("Post-build verification failed on restored CASFS out/; invalidating cached out/ manifest");
+        await options.resetOut();
+      } catch (resetErr) {
+        log(`Failed to invalidate restored CASFS out/ manifest: ${resetErr instanceof Error ? resetErr.message : String(resetErr)}`);
+      }
+    }
+    throw err;
   }
 }
 
@@ -1490,7 +1543,7 @@ async function build(
       abfs: abfsActive,
     });
     try {
-      await runPixelMakeWithAbfsFallback({
+      const usedRestoredOut = await runPixelMakeWithAbfsFallback({
         restoredOut,
         prepareDist: async () => {
           await rm(dist, { recursive: true, force: true });
@@ -1499,45 +1552,53 @@ async function build(
         resetOut,
         runMake: () => runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()], buildRoot, { env: makeEnv, exactEnv: true }),
       });
-      const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
-      if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
-      const targetFiles = path.join(dist, targets[0]);
-      const otaKey = capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app);
-      const misc = capture("unzip", ["-p", targetFiles, "META/misc_info.txt"], guest.app);
-      if (otaKey !== "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem" || /^extra_(?:ota|recovery)_keys=[ \t]*\S/m.test(misc)) {
-        throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
-      }
-      const productOut = path.join(buildRoot, "out/target/product/stallion");
-      const stagedInBuild = path.join(buildRoot, "vendor/alphaphone");
-      runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", stagedInBuild, "--apk", effectiveApk, "--aosp-source", buildRoot,
-        "--out", productOut, "--aapt2", path.join(buildRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
-      await verifyUpdaterEnrollment(targetFiles, work, guest, run);
-      const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
-      if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
-      await verifyPixelInputPackages(targetFiles, productOut);
-      if (nativeStage) {
-        verifyPixelBootAnimation(guest.root, targetFiles, nativeStage.bootAnimationSha256, environment());
-        verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
-      }
-      const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
-      const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
-        path.join(buildRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
-      );
-      const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
-      const sourceFile = "payload_consumer/postinstall_runner_action.cc";
-      const postinstallSource = path.join(buildRoot, "system/update_engine", sourceFile);
-      if (run.purpose === "qualification") {
-        if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
-          throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
-        }
-        const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
-        const patch = await readJson(manifest, "reviewed recovery patch");
-        const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
-        const matched = files.filter(file => file.path === sourceFile);
-        if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
-          throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
-        }
-      }
+      const verified = await withRestoredOutVerificationGuard({
+        usedRestoredOut,
+        resetOut,
+        verify: async () => {
+          const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
+          if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
+          const targetFiles = path.join(dist, targets[0]);
+          const otaKey = capture("unzip", ["-p", targetFiles, "META/otakeys.txt"], guest.app);
+          const misc = capture("unzip", ["-p", targetFiles, "META/misc_info.txt"], guest.app);
+          if (otaKey !== "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem" || /^extra_(?:ota|recovery)_keys=[ \t]*\S/m.test(misc)) {
+            throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
+          }
+          const productOut = path.join(buildRoot, "out/target/product/stallion");
+          const stagedInBuild = path.join(buildRoot, "vendor/alphaphone");
+          runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", stagedInBuild, "--apk", effectiveApk, "--aosp-source", buildRoot,
+            "--out", productOut, "--aapt2", path.join(buildRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
+          await verifyUpdaterEnrollment(targetFiles, work, guest, run);
+          const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
+          if (dependencies) verifyNativeDependencies(targetFiles, dependencies, mapping, environment());
+          await verifyPixelInputPackages(targetFiles, productOut);
+          if (nativeStage) {
+            verifyPixelBootAnimation(guest.root, targetFiles, nativeStage.bootAnimationSha256, environment());
+            verifyPixelNativeApks(guest.root, targetFiles, nativeStage.suiteChecksums, effectiveLauncherSha256, environment());
+          }
+          const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
+          const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
+            path.join(buildRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
+          );
+          const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
+          const sourceFile = "payload_consumer/postinstall_runner_action.cc";
+          const postinstallSource = path.join(buildRoot, "system/update_engine", sourceFile);
+          if (run.purpose === "qualification") {
+            if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
+              throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");
+            }
+            const manifest = fileURLToPath(import.meta.resolve("@elizaos/os/aosp/patches/recovery-postinstall-snapshots/manifest.json"));
+            const patch = await readJson(manifest, "reviewed recovery patch");
+            const files = Array.isArray(patch.files) ? patch.files.map(file => objectFrom(file, "reviewed recovery source")) : [];
+            const matched = files.filter(file => file.path === sourceFile);
+            if (matched.length !== 1 || matched[0]?.afterSha256 !== await digest(postinstallSource)) {
+              throw new Error("Pixel qualification requires the reviewed postinstall recovery source");
+            }
+          }
+          return { targetFiles, mapping, symbols, postinstallSource };
+        },
+      });
+      const { targetFiles, mapping, symbols, postinstallSource } = verified;
       const [storedTargets, productArtifact, enrollmentArtifact, recoveryEvidence] = await Promise.all([
         upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
         upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),

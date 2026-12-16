@@ -14,6 +14,7 @@ import {
   runFailClosedPair,
   runPixelMakeWithAbfsFallback,
   saveAbfsOutCache,
+  withRestoredOutVerificationGuard,
 } from "../src/commands/pixel-release.ts";
 
 async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
@@ -189,10 +190,10 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
     });
   });
 
-  it("retries make once with clean out/ after a restored-out failure and never retries clean builds", async () => {
+  it("retries make once with clean out/ after a restored-out failure and invalidates restored out/ on post-build verification failure", async () => {
     const events: string[] = [];
     let attempts = 0;
-    await runPixelMakeWithAbfsFallback({
+    const usedRestoredAfterRetry = await runPixelMakeWithAbfsFallback({
       restoredOut: true,
       log: () => {},
       prepareDist: () => {
@@ -209,7 +210,48 @@ describe('Pixel ABFS persistent out/ cache, env hygiene, and parallel signing (s
         if (attempts === 1) throw new Error("stale incremental graph");
       },
     });
+    expect(usedRestoredAfterRetry).toBe(false);
     expect(events).toEqual(["prepareDist", "make-1", "resetOut", "prepareDist", "make-2"]);
+
+    const usedRestoredCleanSuccess = await runPixelMakeWithAbfsFallback({
+      restoredOut: true,
+      log: () => {},
+      prepareDist: () => Promise.resolve(),
+      resetOut: () => Promise.reject(new Error("must not reset")),
+      runMake: () => {},
+    });
+    expect(usedRestoredCleanSuccess).toBe(true);
+
+    let resetCalled = 0;
+    await expect(withRestoredOutVerificationGuard({
+      usedRestoredOut: true,
+      log: () => {},
+      resetOut: () => {
+        resetCalled += 1;
+        return Promise.resolve();
+      },
+      verify: () => Promise.reject(new Error("launcher-check failed on stale out")),
+    })).rejects.toThrow("launcher-check failed on stale out");
+    expect(resetCalled).toBe(1);
+
+    await expect(withRestoredOutVerificationGuard({
+      usedRestoredOut: true,
+      log: () => {},
+      resetOut: () => Promise.reject(new Error("reset failed")),
+      verify: () => Promise.reject(new Error("original verification error")),
+    })).rejects.toThrow("original verification error");
+
+    let cleanResetCalled = 0;
+    await expect(withRestoredOutVerificationGuard({
+      usedRestoredOut: false,
+      log: () => {},
+      resetOut: () => {
+        cleanResetCalled += 1;
+        return Promise.resolve();
+      },
+      verify: () => Promise.reject(new Error("clean build verification failure")),
+    })).rejects.toThrow("clean build verification failure");
+    expect(cleanResetCalled).toBe(0);
 
     let cleanAttempts = 0;
     await expect(runPixelMakeWithAbfsFallback({
