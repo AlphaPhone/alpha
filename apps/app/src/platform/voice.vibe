@@ -1236,6 +1236,8 @@ interface CloudVoiceSession {
   gap: TurnGap | undefined
   /** Auto-commit metadata attached to the current utterance when the server auto-started a turn on `turn.end`. */
   pendingAutoMeta?: AutoCommitMeta
+  /** Active turn ID interrupted by a synchronous `sttFinal` transcript so the following `hush` preserves live STT. */
+  bargeInTurnId?: string
   /** Whether the relay's capture cancels Alpha's own voice out of what it hears. */
   duplex: boolean
   /** Whether the utterance being heard began while Alpha spoke or a moment after, so its words are compared with Alpha's. */
@@ -1327,6 +1329,7 @@ interface CloudSpeechOwner {
   readonly session: number
   gap: TurnGap | undefined
   pendingAutoMeta?: AutoCommitMeta
+  bargeInTurnId?: string
   nearAlpha: boolean
   duringAlpha: boolean
   startedAt: number | undefined
@@ -1360,6 +1363,24 @@ function beginCloudUtterance(owner: CloudSpeechOwner, config: CloudWordsConfig):
   owner.told = false
   owner.claimed = false
   if (!owner.nearAlpha) tellCloudSpeech(owner, config)
+}
+
+function resetCloudUtteranceOnBargeIn(owner: CloudSpeechOwner): void {
+  owner.gap?.reset()
+  owner.pendingAutoMeta = undefined
+  owner.bargeInTurnId = undefined
+  owner.startedAt = undefined
+  owner.nearAlpha = false
+  owner.duringAlpha = false
+  owner.told = false
+  owner.claimed = false
+}
+
+function consumeHushKeepTranscript(owner: CloudSpeechOwner | undefined, turn: number, turnId: string | undefined): boolean {
+  if (owner === undefined) return false
+  const matchedBargeIn = turnId !== undefined && owner.bargeInTurnId === turnId
+  if (turn === 0 || turnId === undefined || matchedBargeIn) owner.bargeInTurnId = undefined
+  return turn !== 0 && (matchedBargeIn || owner.startedAt !== undefined || (owner.gap?.held ?? "") !== "")
 }
 
 function tellCloudWords(owner: CloudSpeechOwner, config: CloudWordsConfig, text: string, partial: boolean): Heard {
@@ -1446,12 +1467,14 @@ effect function closeCloudCapture(
 interface UnifiedEchoTracker {
   pushDelta(delta: string): void
   audioStart(): void
+  flushText(): void
   finish(): void
 }
 
 /** Feed streamed unified reply clauses into `SpokenReference` as they arrive and balance every `saying` with `said`. */
 function createUnifiedEchoTracker(reference: SpokenReference): UnifiedEchoTracker {
   let buffer = ""
+  let clauseWords = ""
   let active = false
   let opened = 0
 
@@ -1461,28 +1484,48 @@ function createUnifiedEchoTracker(reference: SpokenReference): UnifiedEchoTracke
     opened += 1
   }
 
+  const emitClause = (piece: string, completeSentence: boolean): void => {
+    const trimmed = piece.trim()
+    if (trimmed === "") return
+    const combined = clauseWords === "" ? trimmed : `${clauseWords} ${trimmed}`
+    record(combined)
+    clauseWords = completeSentence ? "" : combined.slice(-160)
+  }
+
   const drainClauses = (all: boolean): void => {
     if (all) {
       const trimmed = buffer.trim()
       buffer = ""
-      if (trimmed !== "") record(trimmed)
+      if (trimmed !== "") {
+        emitClause(trimmed, /[.!?;\u2014\n]\s*$/.test(trimmed))
+      }
       return
     }
-    while (buffer.length >= 24) {
-      const match = /[.!?;\u2014\n]\s+/.exec(buffer)
-      if (match !== null) {
-        const cut = match.index + match[0].length
-        const piece = buffer.slice(0, cut).trim()
+    while (buffer.length > 0) {
+      const sentenceEnd = /[.!?;\u2014\n](?:\s+|$)/.exec(buffer)
+      if (sentenceEnd !== null) {
+        const cut = sentenceEnd.index + sentenceEnd[0].length
+        const piece = buffer.slice(0, cut)
         buffer = buffer.slice(cut)
-        if (piece !== "") record(piece)
+        emitClause(piece, true)
         continue
       }
-      if (buffer.length < 64) break
-      const space = buffer.lastIndexOf(" ", 64)
-      if (space < 24) break
-      const piece = buffer.slice(0, space).trim()
-      buffer = buffer.slice(space + 1)
-      if (piece !== "") record(piece)
+      const trimmed = buffer.trim()
+      if (trimmed === "") {
+        buffer = ""
+        break
+      }
+      const trailingSpace = /\s+$/.test(buffer)
+      const words = trimmed.split(/\s+/)
+      if (words.length >= 3 || (trailingSpace && words.length >= 2)) {
+        const cutAt = trailingSpace ? buffer.length : buffer.lastIndexOf(" ")
+        if (cutAt <= 0) break
+        const piece = buffer.slice(0, cutAt)
+        buffer = buffer.slice(cutAt).replace(/^\s+/, "")
+        emitClause(piece, false)
+        continue
+      }
+      break
     }
   }
 
@@ -1497,9 +1540,13 @@ function createUnifiedEchoTracker(reference: SpokenReference): UnifiedEchoTracke
       drainClauses(true)
       if (opened === 0) record("")
     },
+    flushText: () => {
+      if (active) drainClauses(true)
+    },
     finish: () => {
       if (active) drainClauses(true)
       active = false
+      clauseWords = ""
       if (opened === 0) return
       const at = nowMs()
       const count = opened
@@ -2163,6 +2210,7 @@ interface UnifiedAndroidSession {
   readonly relay: CloudRelay
   gap: TurnGap | undefined
   pendingAutoMeta?: AutoCommitMeta
+  bargeInTurnId?: string
   armedTurnId: string | undefined
   autoBuffer: UnifiedAndroidAutoBuffer | undefined
   duplex: boolean
@@ -2220,8 +2268,7 @@ function handleUnifiedAndroidEvent(
     return
   }
   if (kind === "bargeIn") {
-    owner.gap?.reset()
-    owner.pendingAutoMeta = undefined
+    resetCloudUtteranceOnBargeIn(owner)
     owner.armedTurnId = undefined
     owner.autoBuffer = undefined
     if (owner.awaitingSendCommit || owner.reopenPendingUnmute) {
@@ -2242,7 +2289,7 @@ function handleUnifiedAndroidEvent(
     owner.hasAudio = true
     if (owner.startedAt === undefined) beginCloudUtterance(owner, config)
     const heard = tellCloudWords(owner, config, text, true)
-    if (!makesATurn(heard)) return
+    if (!makesATurn(heard) || owner.activeTurn !== undefined) return
     const current = config.getPreview()
     if (current?.session === owner.session) current.outlet?.show(owner.gap?.joined(text) ?? text)
     return
@@ -2290,6 +2337,9 @@ function handleUnifiedAndroidEvent(
       owner.armedTurnId = undefined
       owner.autoBuffer = { turnId: autoTurnId, transcript: said, deltas: [], audioStarted: false, audioEnded: false }
       owner.pendingAutoMeta = { turnId: autoTurnId, autoCommitted: true }
+    }
+    if (owner.activeTurn !== undefined && !owner.activeTurn.settled) {
+      owner.bargeInTurnId = owner.activeTurn.turnId
     }
     owner.gap?.segment(said, event.endOfTurn !== false)
     const current = config.getPreview()
@@ -2707,6 +2757,7 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
   effect function streamTurn(input: UnifiedTurnInput): (UnifiedTurnOutcome | undefined)!VoiceBridgeFailed {
     const owner = active
     if (owner?.session !== input.session || owner.failed || owner.stopped) return undefined
+    owner.bargeInTurnId = undefined
     return try commitUnifiedAndroidTurn(owner, input, config.reference)
   }
 
@@ -2750,11 +2801,12 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
     if (turn !== 0 && current === undefined && autoTurnId === undefined) return
     if (current !== undefined && turn !== 0 && current.turn !== 0 && current.turn !== turn) return
     const turnId = current?.turnId ?? autoTurnId
-    owner.armedTurnId = undefined
-    owner.autoBuffer = undefined
-    owner.pendingAutoMeta = undefined
+    const keepTranscript = consumeHushKeepTranscript(owner, turn, turnId)
+    if (turn === 0 || turnId === undefined || owner.armedTurnId === turnId) owner.armedTurnId = undefined
+    if (turn === 0 || turnId === undefined || owner.autoBuffer?.turnId === turnId) owner.autoBuffer = undefined
+    if (turn === 0 || turnId === undefined || owner.pendingAutoMeta?.turnId === turnId) owner.pendingAutoMeta = undefined
     failUnifiedAndroidTurn(owner, "cancelled")
-    try ignore(tryPromise(() => owner.relay.cancelUnifiedVoice?.({ sessionId: owner.sessionId, ...(turnId === undefined ? {} : { turnId }), discardAudio: false }) ?? Promise.resolve()))
+    try ignore(tryPromise(() => owner.relay.cancelUnifiedVoice?.({ sessionId: owner.sessionId, ...(turnId === undefined ? {} : { turnId }), discardAudio: !keepTranscript }) ?? Promise.resolve()))
   }
 
   effect function releasePendingSendMute(session: number): void!! {
@@ -3309,6 +3361,9 @@ function browserTurnRequest(input: UnifiedTurnInput, echo: UnifiedEchoTracker, s
       echo.pushDelta(delta)
       input.onTextDelta(delta)
     },
+    onTextDone: () => {
+      echo.flushText()
+    },
     onAudioStart: () => {
       echo.audioStart()
       input.onAudioStart?.()
@@ -3324,6 +3379,7 @@ interface BrowserUnifiedCallbacksHost {
   readonly currentSession: () => number
   readonly getSpeech: () => CloudVoiceSession | undefined
   readonly getPreview: () => CloudMicPreview | undefined
+  readonly activeTurnId: () => string | undefined
   readonly hasActiveTurn: () => boolean
   readonly getRelay: () => PageSpeechRelay | undefined
   readonly getUnified: () => BrowserUnifiedVoice | undefined
@@ -3345,12 +3401,12 @@ function browserUnifiedCallbacks(host: BrowserUnifiedCallbacksHost) {
     onSttInterim: (text: string) => {
       const session = host.currentSession()
       const owner = host.getSpeech()
-      if (owner?.session !== session || host.hasActiveTurn()) return
+      if (owner?.session !== session) return
       const trimmed = text.trim()
       if (trimmed === "") return
       if (owner.startedAt === undefined) beginCloudUtterance(owner, host.wordsConfig)
       const heard = tellCloudWords(owner, host.wordsConfig, trimmed, true)
-      if (!makesATurn(heard)) return
+      if (!makesATurn(heard) || host.hasActiveTurn()) return
       const preview = host.getPreview()
       if (preview?.session === session) preview.outlet?.show(owner.gap?.joined(trimmed) ?? trimmed)
     },
@@ -3381,6 +3437,8 @@ function browserUnifiedCallbacks(host: BrowserUnifiedCallbacksHost) {
       if (autoCommitted === true && turnId !== undefined) {
         owner.pendingAutoMeta = { turnId, autoCommitted: true }
       }
+      const interruptedTurnId = host.activeTurnId()
+      if (interruptedTurnId !== undefined) owner.bargeInTurnId = interruptedTurnId
       owner.gap?.segment(said, endOfTurn)
       if (preview?.session === session) {
         if ((owner.gap?.held ?? "") === "") preview.outlet?.clear()
@@ -3478,6 +3536,7 @@ effect function runBrowserVoiceTurn(
   const abort = makeAbort()
   const tracking: BrowserActiveTurn = { turn: input.turn ?? 0, turnId: input.turnId, abort }
   setActive(tracking)
+  getRelay()?.resetVad()
   const echo = createUnifiedEchoTracker(reference)
   return try ensuring(
     onInterrupt(
@@ -3500,6 +3559,7 @@ effect function runBrowserVoiceTurn(
     sync(() => {
       releaseMute(input.session, false)
       if (isActive(tracking)) setActive(undefined)
+      getRelay()?.resetVad()
       echo.finish()
     }),
   )
@@ -3584,6 +3644,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       currentSession: () => activeSession,
       getSpeech: () => cloudSpeech,
       getPreview: () => cloudPreview,
+      activeTurnId: () => activeUnifiedTurn?.turnId,
       hasActiveTurn: () => activeUnifiedTurn !== undefined,
       getRelay: () => relay,
       getUnified: () => unified,
@@ -3603,9 +3664,8 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     onInputLost: () => { unified?.retireSession() },
     onUplinkFrame: (frame) => unified?.pushUplinkFrame(frame) ?? false,
     onBargeIn: () => {
-      cloudSpeech?.gap?.reset()
       sendMute.clear()
-      if (cloudSpeech !== undefined) cloudSpeech.pendingAutoMeta = undefined
+      if (cloudSpeech !== undefined) resetCloudUtteranceOnBargeIn(cloudSpeech)
       if (activeUnifiedTurn !== undefined) {
         activeUnifiedTurn.abort.abort()
         unified?.cancelActiveTurn(activeUnifiedTurn.turnId)
@@ -3701,6 +3761,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       return try streamBrowserTextTurn(base, input)
     }
     if (activeSession === 0 || activeSession !== input.session) throw new VoiceBridgeFailed({ method: "streamUnifiedTurn", cause: "session-changed" })
+    if (cloudSpeech !== undefined) cloudSpeech.bargeInTurnId = undefined
     return try runBrowserVoiceTurn(
       input, unified, reference, () => relay, sendMute.release,
       (next) => { activeUnifiedTurn = next },
@@ -3743,10 +3804,12 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     if (activeUnifiedTurn !== undefined && (turn === 0 || activeUnifiedTurn.turn === 0 || activeUnifiedTurn.turn === turn)) {
       const target = activeUnifiedTurn
       activeUnifiedTurn = undefined
+      unified?.cancelActiveTurn(target.turnId, !consumeHushKeepTranscript(cloudSpeech, turn, target.turnId))
       target.abort.abort()
-      unified?.cancelActiveTurn(target.turnId)
-    } else if (turn === 0) unified?.cancelActiveTurn()
-    else unified?.cancelAutoTurn()
+    } else if (turn === 0) {
+      consumeHushKeepTranscript(cloudSpeech, 0, undefined)
+      unified?.cancelActiveTurn()
+    } else unified?.cancelAutoTurn()
     try speech.hush(turn)
   }
 

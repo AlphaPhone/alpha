@@ -154,8 +154,13 @@ final class AlphaUnifiedVoiceWire {
  }
 
  static String cancelFrame(String turnId) throws JSONException {
+  return cancelFrame(turnId, true);
+ }
+
+ static String cancelFrame(String turnId, boolean discardAudio) throws JSONException {
   JSONObject obj = new JSONObject().put("t", "cancel");
   if (turnId != null && !turnId.isBlank()) obj.put("turnId", turnId.trim());
+  if (!discardAudio) obj.put("discardAudio", false);
   return obj.toString();
  }
 

@@ -51,7 +51,6 @@ interface Live {
   gain: GainNode | undefined;
   turnGain: GainNode | undefined;
   audioSink: HTMLAudioElement | undefined;
-  readonly echoCancelled: boolean;
   localPlaybackRms: number;
   readonly utterances: Map<string, Utterance>;
   readonly ring: PcmRingBuffer;
@@ -69,6 +68,9 @@ interface Live {
   ready: boolean;
   muted: boolean;
   outputMuted: boolean;
+  readonly echoCancelled: boolean;
+  wasBargeInArmed: boolean;
+  wasPlaybackActive: boolean;
   turn: boolean;
   heard: string;
   playhead: number;
@@ -113,6 +115,8 @@ export interface PageSpeechRelay extends CloudStreamPort {
   isLive(): boolean;
   /** Synthesize and play `text` via Cartesia Cloud TTS without opening the microphone. */
   speakText(text: string, signal: AbortSignal, onStarted?: () => void): Promise<boolean>;
+  /** @throws {never} */
+  resetVad(): void;
 }
 
 /** The server's own /cloud relay, which the dev server names in the page's head; undefined where it names none or any other path. @throws {never} */
@@ -382,15 +386,23 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
       own.preRollRing.push(frame);
       const localPlaying = isLocalPlaying(own);
       const externalPlaying = options.isExternalPlaybackActive?.() ?? false;
+      const playbackActive = localPlaying || externalPlaying;
       const externalTurn = options.isExternalTurnActive?.() ?? false;
-      const bargeInArmed = localPlaying || externalPlaying || externalTurn;
+      const bargeInArmed = playbackActive || externalTurn;
+      if (bargeInArmed !== own.wasBargeInArmed || playbackActive !== own.wasPlaybackActive) {
+        own.wasBargeInArmed = bargeInArmed;
+        own.wasPlaybackActive = playbackActive;
+        own.vad.reset();
+      }
       if (bargeInArmed) {
-        const playbackAudible = (localPlaying || externalPlaying) && !own.outputMuted;
-        const canBargeIn = own.echoCancelled || !playbackAudible;
+        const playbackAudible = playbackActive && !own.outputMuted;
+        const allowDuplexUplink = own.echoCancelled || !playbackAudible;
         const playbackRms = playbackAudible
           ? Math.max(localPlaying ? own.localPlaybackRms : 0, externalPlaying ? (options.getExternalPlaybackRms?.() ?? 0) : 0)
           : 0;
-        if (canBargeIn && own.vad.observePcm16(frame, true, playbackRms)) {
+        if (allowDuplexUplink && own.vad.observePcm16(frame, true, playbackRms)) {
+          own.wasBargeInArmed = false;
+          own.wasPlaybackActive = false;
           const preRoll = own.preRollRing.readAll();
           stopLivePlayback(own);
           const activeIds = [...own.utterances.keys()];
@@ -425,6 +437,12 @@ async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<
               flushLiveSocket(own);
             }
           }
+          return;
+        }
+        if (!allowDuplexUplink) return;
+        if (options.onUplinkFrame?.(frame) !== true && !own.ended && own.legacyStarted) {
+          own.ring.push(frame);
+          flushLiveSocket(own);
         }
         return;
       }
@@ -736,6 +754,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         if (acquiring === request) acquiring = undefined;
       }
       const unifiedPreferred = options.preferUnifiedTransport?.() === true;
+      const echoCancelled = input.getSettings().echoCancellation !== false;
       const own: Live = {
         sessionId,
         socket: undefined,
@@ -747,14 +766,13 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         gain: undefined,
         turnGain: undefined,
         audioSink: undefined,
-        echoCancelled: input.getSettings().echoCancellation === true,
         localPlaybackRms: 0,
         utterances: new Map(),
         ring: new PcmRingBuffer(),
         turnRing: new PcmRingBuffer(),
         preRollRing: new PcmRingBuffer(BARGE_IN_PREROLL_BYTES),
         assembler: new PcmFrameAssembler(VOICE_FRAME_BYTES, VOICE_SAMPLE_RATE),
-        vad: new SpeechOnsetVad({ minRmsThreshold: 0.08, floorMultiplier: 3.5 }),
+        vad: new SpeechOnsetVad({ minRmsThreshold: 0.03, floorMultiplier: 3.0 }),
         pendingOutgoing: [],
         sourceNode: undefined,
         workletNode: undefined,
@@ -765,6 +783,9 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         ready: false,
         muted: muted === true,
         outputMuted: false,
+        echoCancelled,
+        wasBargeInArmed: false,
+        wasPlaybackActive: false,
         turn: false,
         heard: "",
         playhead: 0,
@@ -797,7 +818,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
         close(own);
         throw microphoneFailure();
       }
-      return { sessionId, sampleRate: VOICE_SAMPLE_RATE, echoCancelled: input.getSettings().echoCancellation === true };
+      return { sessionId, sampleRate: VOICE_SAMPLE_RATE, echoCancelled: own.echoCancelled };
     },
     stopCloudSpeech({ sessionId }) {
       if (acquiring?.sessionId === sessionId) acquiring = undefined;
@@ -865,9 +886,7 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       listeners.add(callback);
       return Promise.resolve({ remove: () => { listeners.delete(callback); return Promise.resolve(); } });
     },
-    hasBufferedAudio(): boolean {
-      return live !== undefined && !live.ended && live.hasSpeechEnergy && (live.turnRing.byteLength > 0 || live.streamedToUnified);
-    },
+    hasBufferedAudio: () => live !== undefined && !live.ended && live.hasSpeechEnergy && (live.turnRing.byteLength > 0 || live.streamedToUnified),
     consumeBufferedAudio(): Uint8Array<ArrayBuffer> {
       if (live === undefined || live.ended) return new Uint8Array(0);
       live.streamedToUnified = false;
@@ -903,13 +922,13 @@ export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): 
       }
       void connectLegacySocket(live);
     },
-    muteCaptureOnly(muted: boolean): void {
-      if (live !== undefined && !live.ended) {
-        live.muted = muted;
-        if (muted) live.vad.reset();
-      }
+    muteCaptureOnly: (muted) => {
+      if (live === undefined || live.ended) return;
+      live.muted = muted;
+      if (muted) live.vad.reset();
     },
     isLive: () => live !== undefined && !live.ended && live.input.readyState === "live",
     speakText: (text, signal, onStarted) => speakStandaloneText(base, text, signal, onStarted),
+    resetVad: () => { if (live !== undefined && !live.ended) live.vad.reset(); },
   };
 }

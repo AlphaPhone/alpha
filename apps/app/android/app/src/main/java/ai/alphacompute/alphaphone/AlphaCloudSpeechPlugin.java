@@ -254,7 +254,7 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  @PluginMethod public void cancelUnifiedVoice(PluginCall call) {
   AlphaUnifiedVoiceBridge bridge = unifiedBridge;
   if (bridge != null) {
-   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
+   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", true));
    bridge.cancel(call.getString("sessionId"), call.getString("turnId"), discardAudio);
   }
   call.resolve();

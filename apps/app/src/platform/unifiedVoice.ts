@@ -55,6 +55,7 @@ export interface UnifiedVoiceRequest {
   readonly player?: StreamingPcmPlayer;
   readonly onTranscript?: (text: string) => void;
   readonly onTextDelta: (delta: string) => void;
+  readonly onTextDone?: () => void;
   readonly onAudioStart?: () => void;
   readonly onAudioEnd?: () => void;
 }
@@ -292,6 +293,15 @@ export class PcmFrameAssembler {
 }
 
 /** Configuration bounds for lightweight adaptive voice-onset barge-in detection. */
+/** Playback-onset AEC convergence warmup duration (ms) matching Android `AlphaVoiceVad.AEC_WARMUP_MS`. */
+export const AEC_WARMUP_MS = 160;
+
+/** Number of 32 ms uplink frames spanned by the playback-onset AEC warmup window. */
+export const AEC_WARMUP_FRAMES = Math.ceil((AEC_WARMUP_MS * VOICE_SAMPLE_RATE) / (VOICE_FRAME_SAMPLES * 1000));
+
+/** Elevated RMS threshold enforced during playback-onset AEC warmup so TTS transients do not self-trigger barge-in. */
+export const WARMUP_BARGE_IN_RMS = 0.18;
+
 export interface SpeechOnsetVadOptions {
   readonly requiredFrames?: number;
   readonly minRmsThreshold?: number;
@@ -299,6 +309,7 @@ export interface SpeechOnsetVadOptions {
   readonly playbackLeakFactor?: number;
   readonly warmupFrames?: number;
   readonly warmupRmsFloor?: number;
+  readonly warmupRmsThreshold?: number;
 }
 
 /**
@@ -314,6 +325,7 @@ export class SpeechOnsetVad {
   readonly #warmupFrames: number;
   readonly #warmupRmsFloor: number;
   #noiseFloor = 0.008;
+  #echoFloor = 0;
   #consecutiveActive = 0;
   #latched = false;
   #wasPlaying = false;
@@ -329,14 +341,15 @@ export class SpeechOnsetVad {
     this.#floorMultiplier = options.floorMultiplier ?? 2.8;
     this.#playbackLeakFactor = options.playbackLeakFactor ?? 0.45;
     this.#warmupFrames = Math.max(0, options.warmupFrames ?? 5);
-    this.#warmupRmsFloor = options.warmupRmsFloor ?? 0.16;
+    this.#warmupRmsFloor = options.warmupRmsFloor ?? options.warmupRmsThreshold ?? 0.16;
   }
 
-  /** Reset consecutive-frame streak and latch when playback stops or a new playback turn starts. @throws {never} */
+  /** Reset consecutive-frame streak, latch, playback warmup counter, and echo floor when playback starts or stops. @throws {never} */
   reset(): void {
     this.#consecutiveActive = 0;
     this.#latched = false;
     this.#wasPlaying = false;
+    this.#echoFloor = 0;
     this.#playbackFrames = 0;
     this.#prevIn = 0;
     this.#hpPrev = 0;
@@ -344,11 +357,14 @@ export class SpeechOnsetVad {
   }
 
   /**
-   * Inspect one 32 ms PCM16 LE frame while `playbackActive` indicates whether Alpha is currently speaking.
+   * Inspect one 32 ms PCM16 LE frame while `playbackActive` indicates whether barge-in detection is armed
+   * and `audioOutputActive` indicates whether TTS audio is actively playing through the speaker.
    * Returns `true` on the exact frame where sustained voice onset crosses the barge-in threshold.
    * @throws {never}
    */
-  observePcm16(frame: Uint8Array, playbackActive: boolean, playbackRms = 0): boolean {
+  observePcm16(frame: Uint8Array, playbackActive: boolean, playbackRmsOrAudioActive: number | boolean = 0): boolean {
+    const playbackRms = typeof playbackRmsOrAudioActive === "number" ? playbackRmsOrAudioActive : 0;
+    const audioOutputActive = typeof playbackRmsOrAudioActive === "boolean" ? playbackRmsOrAudioActive : playbackRms > 0;
     const sampleCount = Math.floor(frame.byteLength / 2);
     if (sampleCount < 2) return false;
     if (playbackActive && !this.#wasPlaying) {
@@ -386,18 +402,34 @@ export class SpeechOnsetVad {
 
     const rms = Math.sqrt(sumSq / sampleCount);
     const zcr = crossings / (sampleCount - 1);
+    const inWarmup = playbackActive && this.#playbackFrames <= this.#warmupFrames;
     const leakFloor = playbackActive && playbackRms > 0 ? playbackRms * this.#playbackLeakFactor : 0;
-    const warmupFloor = playbackActive && this.#playbackFrames <= this.#warmupFrames ? this.#warmupRmsFloor : 0;
-    const threshold = Math.max(this.#minRmsThreshold, this.#noiseFloor * this.#floorMultiplier, leakFloor, warmupFloor);
+    const warmupFloor = inWarmup ? this.#warmupRmsFloor : 0;
+    const echoGate = audioOutputActive ? this.#echoFloor * 2.0 : 0;
+    const threshold = Math.max(this.#minRmsThreshold, this.#noiseFloor * this.#floorMultiplier, leakFloor, warmupFloor, echoGate);
     const speechLike = rms >= threshold && zcr >= 0.012 && zcr <= 0.42;
 
     if (!speechLike) {
-      const alpha = rms < this.#noiseFloor ? 0.15 : 0.03;
-      this.#noiseFloor = Math.max(0.004, Math.min(0.06, this.#noiseFloor * (1 - alpha) + rms * alpha));
+      if (audioOutputActive) {
+        const clamped = Math.min(0.028, rms);
+        if (inWarmup) {
+          this.#echoFloor = Math.min(0.028, this.#echoFloor * 0.97 + clamped * 0.03);
+        } else {
+          const alpha = clamped < this.#echoFloor ? 0.15 : 0.03;
+          this.#echoFloor = this.#echoFloor === 0 ? clamped : Math.min(0.028, this.#echoFloor * (1 - alpha) + clamped * alpha);
+        }
+      } else if (!playbackActive) {
+        const alpha = rms < this.#noiseFloor ? 0.15 : 0.03;
+        this.#noiseFloor = Math.max(0.004, Math.min(0.025, this.#noiseFloor * (1 - alpha) + rms * alpha));
+      }
       this.#consecutiveActive = 0;
       return false;
     }
-    if (!playbackActive || this.#latched) return false;
+    if (!playbackActive) {
+      this.#consecutiveActive = 0;
+      return false;
+    }
+    if (this.#latched) return false;
     this.#consecutiveActive += 1;
     if (this.#consecutiveActive >= this.#requiredFrames) {
       this.#latched = true;
@@ -794,6 +826,7 @@ export async function streamUnifiedVoiceHttp(
       if (typeof parsed.transcript === "string" && parsed.transcript !== "") transcript = parsed.transcript;
       if (typeof parsed.text === "string" && parsed.text !== "") text = parsed.text;
       if (player !== undefined && typeof parsed.audioChunks === "number" && parsed.audioChunks > 0) playedAudio = true;
+      request.onTextDone?.();
       return;
     }
     if (kind === "error") {
@@ -897,7 +930,7 @@ export interface BrowserUnifiedVoice {
   /** Speak a short cue or sentence directly over the warm unified WebSocket using the unlocked player. */
   speakText(request: UnifiedSpeakRequest): Promise<boolean>;
   /** @throws {never} */
-  cancelActiveTurn(turnId?: string): void;
+  cancelActiveTurn(turnId?: string, discardAudio?: boolean): void;
   /** Cancel any buffered auto-committed server turn without disturbing unrelated playback. @throws {never} */
   cancelAutoTurn(): void;
   /** @throws {never} */
@@ -912,6 +945,7 @@ interface PendingWsTurn {
   readonly tts: boolean;
   readonly onTranscript?: (text: string) => void;
   readonly onTextDelta: (delta: string) => void;
+  readonly onTextDone?: () => void;
   readonly resolve: (outcome: UnifiedVoiceOutcome) => void;
   readonly reject: (reason: unknown) => void;
   cleanup?: () => void;
@@ -947,6 +981,7 @@ interface WsMessageContext extends UnifiedSttCallbacks {
 }
 
 function settleWsTurnDone(turn: PendingWsTurn, ctx: WsMessageContext): void {
+  turn.onTextDone?.();
   if (turn.tts) {
     turn.draining = true;
     ctx.player.markStreamComplete();
@@ -1019,7 +1054,7 @@ function handleWsServerMessage(data: unknown, ctx: WsMessageContext): void {
   }
   const turn = ctx.getActiveTurn();
   if (kind === "stt_interim" && typeof parsed.text === "string") {
-    if (turn === undefined || turn.settled) ctx.onSttInterim?.(parsed.text);
+    ctx.onSttInterim?.(parsed.text);
     return;
   }
   if (kind === "stt_final" && typeof parsed.text === "string") {
@@ -1113,6 +1148,7 @@ function adoptAutoCommittedTurn(
       tts: true,
       onTranscript: request.onTranscript,
       onTextDelta: request.onTextDelta,
+      onTextDone: request.onTextDone,
       resolve,
       reject,
       awaitingTranscript: false,
@@ -1226,6 +1262,7 @@ function startWsCommitTurn(
       tts: true,
       onTranscript: request.onTranscript,
       onTextDelta: request.onTextDelta,
+      onTextDone: request.onTextDone,
       resolve,
       reject,
       awaitingTranscript: !hasText,
@@ -1506,17 +1543,17 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     });
   };
 
-  const cancelActiveTurn = (turnId?: string): void => {
+  const cancelActiveTurn = (turnId?: string, discardAudio = true): void => {
     const cancelledHttp = http.cancel(turnId);
     if (turnId === undefined || pendingContext?.turnId === turnId) pendingContext = undefined;
     if (autoBuffer !== undefined && (turnId === undefined || autoBuffer.turnId === turnId)) {
       const target = autoBuffer.turnId;
       autoBuffer = undefined;
-      sendJson({ t: "cancel", turnId: target });
+      sendJson({ t: "cancel", turnId: target, ...(discardAudio ? {} : { discardAudio: false }) });
     }
     if (activeWsTurn !== undefined && (turnId === undefined || activeWsTurn.turnId === turnId)) {
       const targetId = activeWsTurn.turnId;
-      sendJson({ t: "cancel", turnId: targetId });
+      sendJson({ t: "cancel", turnId: targetId, ...(discardAudio ? {} : { discardAudio: false }) });
       failActiveWsTurn(makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled"));
       return;
     }

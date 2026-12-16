@@ -42,8 +42,6 @@ module voiceWire {
     authCacheHardTtlMs: 120_000,
     maxSttBufferBytes: 2 * 1024 * 1024,
     maxSessionSttBytes: 16 * 1024 * 1024,
-    firstClauseMinChars: 22,
-    firstClauseMaxChars: 48,
     maxClauseChars: 240,
     sttFinalizeTimeoutMs: 1_000,
     sttHttpTimeoutMs: 15_000,
@@ -220,6 +218,7 @@ module voiceWire {
     Schema.Struct({
       t: Schema.Literal("cancel"),
       turnId: Schema.optional(turnIdField),
+      discardAudio: Schema.optional(Schema.Boolean),
     }),
   ])
 
@@ -368,13 +367,13 @@ module voiceWire {
     }
   }
 
-  /** Incremental clause splitter that emits a fast first clause (>=22 chars) and sentence-aligned continuations. */
+  /** Incremental sentence splitter that emits complete sentences within the turn character cap without mid-sentence chops. */
   export class ClauseSplitter {
     private buffer = ""
     private emittedChars = 0
     private hasFlushedFirst = false
 
-    /** Append an LLM text delta and return zero or more ready TTS clauses within the turn character cap. @throws {never} */
+    /** Append an LLM text delta and return zero or more ready TTS sentences within the turn character cap. @throws {never} */
     push(delta: string): ReadonlyArray<string> {
       if (delta.length === 0 || this.emittedChars >= VOICE_LIMITS.maxTtsChars) return []
       this.buffer += delta
@@ -386,8 +385,8 @@ module voiceWire {
         if (cut < 0) break
         const piece = this.takePiece(cut)
         if (piece.length > 0) {
-          clauses.push(piece)
           this.hasFlushedFirst = true
+          clauses.push(piece)
         }
         if (this.emittedChars >= VOICE_LIMITS.maxTtsChars) {
           this.buffer = ""
@@ -399,7 +398,7 @@ module voiceWire {
 
     /** Flush any remaining buffered text when LLM generation finishes. @throws {never} */
     flush(): string {
-      const trimmed = this.buffer.trim()
+      const trimmed = this.buffer.replace(/\s+/g, " ").trim()
       this.buffer = ""
       if (trimmed.length === 0 || this.emittedChars >= VOICE_LIMITS.maxTtsChars) return ""
       const remaining = VOICE_LIMITS.maxTtsChars - this.emittedChars
@@ -414,7 +413,7 @@ module voiceWire {
     }
 
     private takePiece(endIndex: number): string {
-      const raw = this.buffer.slice(0, endIndex).trim()
+      const raw = this.buffer.slice(0, endIndex).replace(/\s+/g, " ").trim()
       this.buffer = this.buffer.slice(endIndex).trimStart()
       if (raw.length === 0) return ""
       const remaining = VOICE_LIMITS.maxTtsChars - this.emittedChars
@@ -425,25 +424,15 @@ module voiceWire {
 
     private nextSplitIndex(): number {
       const masked = maskNonBoundaryPunctuation(this.buffer)
-      const sentence = /[.!?]\s|\n/.exec(masked)
+      const sentence = /[.!?]\s/.exec(masked)
       if (sentence !== null && sentence.index > 0) return sentence.index + 1
       if (!this.hasFlushedFirst && masked.length >= 8 && /(?:[!?]|(?<!\d|\.)\.)$/.test(masked)) {
         return masked.length
       }
-      if (!this.hasFlushedFirst && masked.length >= VOICE_LIMITS.firstClauseMinChars) {
-        const clause = /[,;:—]\s/.exec(masked.slice(VOICE_LIMITS.firstClauseMinChars - 1))
-        if (clause !== null) return VOICE_LIMITS.firstClauseMinChars - 1 + clause.index + 1
-        if (this.buffer.length >= VOICE_LIMITS.firstClauseMaxChars) {
-          let space = this.buffer.lastIndexOf(" ", VOICE_LIMITS.firstClauseMaxChars)
-          while (space >= VOICE_LIMITS.firstClauseMinChars && masked[space - 1] === " ") {
-            space = this.buffer.lastIndexOf(" ", space - 1)
-          }
-          if (space >= VOICE_LIMITS.firstClauseMinChars) return space + 1
-        }
-      }
       if (this.buffer.length >= VOICE_LIMITS.maxClauseChars) {
-        const space = this.buffer.lastIndexOf(" ", VOICE_LIMITS.maxClauseChars)
-        return space > 0 ? space + 1 : VOICE_LIMITS.maxClauseChars
+        const window = this.buffer.slice(0, VOICE_LIMITS.maxClauseChars + 1)
+        const lastWhitespace = Math.max(window.lastIndexOf(" "), window.lastIndexOf("\n"), window.lastIndexOf("\t"))
+        return lastWhitespace > 0 ? lastWhitespace + 1 : VOICE_LIMITS.maxClauseChars
       }
       return -1
     }
@@ -1270,6 +1259,12 @@ module voiceWire {
     return /^[a-z]{2,3}$/.test(base) ? base : "en"
   }
 
+  function normalizeSpokenTranscript(transcript: string, isFinal: boolean): string {
+    const collapsed = transcript.replace(/\s+/g, " ").trim()
+    if (collapsed.length === 0) return ""
+    return isFinal ? collapsed : `${collapsed} `
+  }
+
   function ttsPayload(
     config: ResolvedVoiceConfig,
     contextId: string,
@@ -1278,7 +1273,7 @@ module voiceWire {
     transcript: string,
     isFinal: boolean,
   ): string {
-    const spoken = !isFinal && transcript.length > 0 && !/\s$/.test(transcript) ? `${transcript} ` : transcript
+    const spoken = normalizeSpokenTranscript(transcript, isFinal)
     return JSON.stringify({
       model_id: config.ttsModelId,
       transcript: spoken,
@@ -1287,7 +1282,6 @@ module voiceWire {
       context_id: contextId,
       output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: sampleRate },
       continue: !isFinal,
-      flush: !isFinal,
     })
   }
 
@@ -1393,7 +1387,7 @@ module voiceWire {
     }
 
     const enqueueFallbackText = (text: string) => {
-      const clean = text.trim()
+      const clean = text.replace(/\s+/g, " ").trim()
       if (clean.length === 0 || signal.aborted || sessionClosed) return
       fallbackMode = true
       fallbackChain = fallbackChain
@@ -1520,7 +1514,8 @@ module voiceWire {
         const ws = await ensureSocket()
         if (ws && ws.readyState === 1 && !fallbackMode && !signal.aborted && !sessionClosed) {
           try {
-            if (clause.trim().length > 0) sentClauses.push(clause.trim())
+            const clean = clause.replace(/\s+/g, " ").trim()
+            if (clean.length > 0) sentClauses.push(clean)
             sharedSocket?.onActivity?.()
             ws.send(ttsPayload(config, contextId, voiceId, sampleRate, clause, isFinal))
             return
@@ -2063,6 +2058,7 @@ module voiceWire {
     lastAutoCommittedTurnId: string | undefined
     speculative: SpeculativeWsTurn | undefined
     activeTurn: ActiveWsTurn | undefined
+    awaitingTurnResetTurnId: string | undefined
     closed: boolean
   }
 
@@ -2288,11 +2284,11 @@ module voiceWire {
   }
 
   function cancelWsTurn(ctx: WsSessionContext, emitCancelled: boolean, requestedTurnId?: string): void {
-    if (requestedTurnId === undefined || ctx.speculative?.armed.turnId === requestedTurnId) {
+    if (!requestedTurnId || ctx.speculative?.turnId === requestedTurnId) {
       abortSpeculativeWsTurn(ctx)
     }
     const active = ctx.activeTurn
-    if (active && (requestedTurnId === undefined || active.turnId === requestedTurnId)) {
+    if (active && (!requestedTurnId || active.turnId === requestedTurnId)) {
       ctx.activeTurn = undefined
       active.controller.abort()
       active.releaseSlot()
@@ -2543,6 +2539,7 @@ module voiceWire {
     }
     const active: ActiveWsTurn = { turnId, ttsContextId, controller, releaseSlot }
     ctx.activeTurn = active
+    ctx.awaitingTurnResetTurnId = turnId
     const sttBytes = ctx.sttStreamedBytes
     ctx.sttStreamedBytes = 0
     const turnIdBytes = encoder.encode(turnId)
@@ -2740,13 +2737,14 @@ module voiceWire {
       if (!isCurrentSocket) return
       ctx.sttRetryAfterMs = 0
       if (text.length > 0) {
-        ctx.sttInterim = text
+        const suppressAuto = ctx.activeTurn !== undefined || ctx.awaitingTurnResetTurnId !== undefined
+        if (!suppressAuto) ctx.sttInterim = text
         sendWsJson(ctx.server, {
           t: "stt_interim",
           text,
-          ...(parsed.type === "turn.eager_end" ? { eagerEndOfTurn: true } : {}),
+          ...(parsed.type === "turn.eager_end" && !suppressAuto ? { eagerEndOfTurn: true } : {}),
         })
-        if (parsed.type === "turn.eager_end" && ctx.armed) {
+        if (parsed.type === "turn.eager_end" && !suppressAuto && ctx.armed) {
           startSpeculativeWsTurn(ctx, ctx.armed, text)
         }
       }
@@ -2761,6 +2759,10 @@ module voiceWire {
         return
       }
       if (!isCurrentSocket) return
+      if (ctx.activeTurn !== undefined || ctx.awaitingTurnResetTurnId !== undefined) {
+        sendWsJson(ctx.server, { t: "stt_final", text, endOfTurn: true })
+        return
+      }
       const armed = ctx.armed
       if (armed && !ctx.activeTurn && text.trim().length > 0) {
         ctx.armed = undefined
@@ -2868,15 +2870,28 @@ module voiceWire {
       sendWsJson(ctx.server, { t: "error", code: "invalid_pcm16" })
       return
     }
-    if (
-      ctx.sttStreamedBytes + ctx.sttBufferBytes + bytes.byteLength > VOICE_LIMITS.maxSttBufferBytes ||
-      ctx.sessionSttBytes + bytes.byteLength > VOICE_LIMITS.maxSessionSttBytes
-    ) {
+    const duringActiveOrDrain = ctx.activeTurn !== undefined || ctx.awaitingTurnResetTurnId !== undefined
+    if (ctx.sessionSttBytes + bytes.byteLength > VOICE_LIMITS.maxSessionSttBytes) {
       sendWsJson(ctx.server, { t: "error", code: "audio_too_large" })
       closeSocketQuietly(ctx.server, 1009, "audio_too_large")
       return
     }
-    const firstTurnAudio = ctx.sttStreamedBytes === 0 && ctx.sttBufferBytes === 0 && ctx.sttTurnPcmBytes === 0
+    if (duringActiveOrDrain) {
+      if (ctx.sttBufferBytes + bytes.byteLength > VOICE_LIMITS.maxSttBufferBytes) {
+        sendWsJson(ctx.server, { t: "error", code: "audio_too_large" })
+        closeSocketQuietly(ctx.server, 1009, "audio_too_large")
+        return
+      }
+      if (ctx.sttStreamedBytes + ctx.sttBufferBytes + bytes.byteLength > VOICE_LIMITS.maxSttBufferBytes) {
+        meterAbandonedStt(ctx)
+        ctx.sttStreamedBytes = 0
+      }
+    } else if (ctx.sttStreamedBytes + ctx.sttBufferBytes + bytes.byteLength > VOICE_LIMITS.maxSttBufferBytes) {
+      sendWsJson(ctx.server, { t: "error", code: "audio_too_large" })
+      closeSocketQuietly(ctx.server, 1009, "audio_too_large")
+      return
+    }
+    const firstTurnAudio = !duringActiveOrDrain && ctx.sttStreamedBytes === 0 && ctx.sttBufferBytes === 0 && ctx.sttTurnPcmBytes === 0
     if (firstTurnAudio) {
       triggerWsAuthRefresh(ctx)
       if (ctx.ttsEnabled) void ensureWarmTtsSocket(ctx)
@@ -3025,16 +3040,26 @@ module voiceWire {
       return
     }
     if (frame.t === "cancel") {
-      const targetId = frame.turnId
-      const matchesActive = targetId === undefined || ctx.activeTurn?.turnId === targetId
-      const matchesArmed = targetId === undefined || ctx.armed?.turnId === targetId
-      const matchesSpec = targetId === undefined || ctx.speculative?.armed.turnId === targetId
+      const requestedTurnId = frame.turnId
+      const matchesArmed = !requestedTurnId || ctx.armed?.turnId === requestedTurnId
+      const otherTurnArmed = requestedTurnId !== undefined && ctx.armed !== undefined && ctx.armed.turnId !== requestedTurnId
+      const otherTurnActive = requestedTurnId !== undefined && ctx.activeTurn !== undefined && ctx.activeTurn.turnId !== requestedTurnId
+      const wasAwaitingReset = ctx.awaitingTurnResetTurnId !== undefined && (!requestedTurnId || ctx.awaitingTurnResetTurnId === requestedTurnId)
       if (matchesArmed) ctx.armed = undefined
-      if (targetId === undefined || ctx.lastAutoCommittedTurnId === targetId) ctx.lastAutoCommittedTurnId = undefined
-      if (targetId === undefined || (!matchesActive && (matchesArmed || matchesSpec))) {
-        clearSttTurnState(ctx, false)
+      if (!requestedTurnId || ctx.lastAutoCommittedTurnId === requestedTurnId) {
+        ctx.lastAutoCommittedTurnId = undefined
       }
-      cancelWsTurn(ctx, true, targetId)
+      if (wasAwaitingReset) {
+        ctx.awaitingTurnResetTurnId = undefined
+        if (frame.discardAudio === false) {
+          meterAbandonedStt(ctx)
+          ctx.sttStreamedBytes = 0
+        }
+      }
+      if (frame.discardAudio !== false && !otherTurnArmed && !otherTurnActive) {
+        clearSttTurnState(ctx, true)
+      }
+      cancelWsTurn(ctx, true, requestedTurnId)
       return
     }
     if (frame.t === "speak") {
@@ -3045,6 +3070,13 @@ module voiceWire {
     }
     if (frame.t === "context") {
       triggerWsAuthRefresh(ctx)
+      if (ctx.awaitingTurnResetTurnId !== undefined && !ctx.activeTurn) {
+        ctx.awaitingTurnResetTurnId = undefined
+        meterAbandonedStt(ctx)
+        ctx.sttStreamedBytes = 0
+        ctx.sttFinal = ""
+        ctx.sttInterim = ""
+      }
       const armed: ArmedContext = {
         turnId: frame.turnId ?? generateTurnId(),
         messages: validateMessages(frame.messages ?? ctx.armed?.messages),
@@ -3071,6 +3103,9 @@ module voiceWire {
       return
     }
     ctx.lastAutoCommittedTurnId = undefined
+    if (ctx.awaitingTurnResetTurnId !== undefined && !ctx.activeTurn) {
+      ctx.awaitingTurnResetTurnId = undefined
+    }
     const turnId = frame.turnId ?? ctx.armed?.turnId ?? generateTurnId()
     const messages = frame.messages !== undefined ? validateMessages(frame.messages) : (ctx.armed?.messages ?? [])
     const voiceId = validateVoiceId(frame.voiceId ?? ctx.armed?.voiceId ?? ctx.voiceId, ctx.config)
@@ -3151,6 +3186,7 @@ module voiceWire {
       lastAutoCommittedTurnId: undefined,
       speculative: undefined,
       activeTurn: undefined,
+      awaitingTurnResetTurnId: undefined,
       closed: false,
     }
 

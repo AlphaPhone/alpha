@@ -2838,7 +2838,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
-  it("in Local Voice + Cloud LLM mode, streams unified NDJSON clauses directly into local Paradee TTS before the LLM finishes", async () => {
+  it("in Local Voice + Cloud LLM mode, streams complete unified NDJSON sentences into local Paradee TTS without splitting mid-sentence on commas or stray newlines", async () => {
+    const sentenceGate = Promise.withResolvers<void>();
     const restGate = Promise.withResolvers<void>();
     const encoder = new TextEncoder();
     const seenRequests: Array<{ readonly url: string; readonly body: Record<string, unknown> }> = [];
@@ -2852,14 +2853,16 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
         const turnId = typeof body.turnId === "string" ? body.turnId : "turn-1";
         const stream = new ReadableStream<Uint8Array>({
           async start(controller) {
-            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Sunlight scatters across tiny air molecules, and " })}\n`));
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Sunlight scatters across tiny air molecules,\nand " })}\n`));
+            await sentenceGate.promise;
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "shorter blue waves reach our eyes. " })}\n`));
             await restGate.promise;
-            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "shorter blue waves reach our eyes at 3 pm." })}\n`));
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Look up at 3 pm." })}\n`));
             controller.enqueue(encoder.encode(`${JSON.stringify({
               t: "done",
               turnId,
               transcript: "Why is the sky blue?",
-              text: "Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes at 3 pm.",
+              text: "Sunlight scatters across tiny air molecules,\nand shorter blue waves reach our eyes. Look up at 3 pm.",
               audioChunks: 0,
             })}\n`));
             controller.close();
@@ -2868,24 +2871,28 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
         return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
       }, async () => {
         await drawn(() => speakUtterance(world, "Why is the sky blue?"));
+        await settleComposer(alpha, () => document.querySelector("[data-alpha-voice-reply]")?.textContent?.includes("Sunlight scatters across tiny air molecules") === true);
+        expect(world.voice.spoken).toEqual([]);
+
+        sentenceGate.resolve();
         await settleComposer(alpha, () => world.voice.spoken.length === 1);
         expect(seenRequests.some((req) => req.url === "/cloud/api/v1/alpha/voice/turn" && req.body.tts === false && req.body.text === "Why is the sky blue?")).toBe(true);
         expect(world.voice.spoken).toEqual([
-          { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
+          { text: "Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes.", append: false, replace: true, channel: "local" },
         ]);
-        expect(document.querySelector("[data-alpha-voice-reply]")?.textContent).toContain("Sunlight scatters across tiny air molecules,");
         expect(world.ask.said).toEqual([]);
 
         restGate.resolve();
         await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
         expect(world.voice.spoken).toEqual([
-          { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
-          { text: "and shorter blue waves reach our eyes at three P M.", append: true, replace: false, channel: "local" },
+          { text: "Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes.", append: false, replace: true, channel: "local" },
+          { text: "Look up at three P M.", append: true, replace: false, channel: "local" },
         ]);
         expect(world.ask.said).toEqual([]);
         await endVoiceConversation(alpha, area);
       });
     } finally {
+      sentenceGate.resolve();
       restGate.resolve();
     }
   });
