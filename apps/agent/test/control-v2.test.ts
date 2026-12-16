@@ -653,7 +653,8 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
 
   it("supports isolated-world native Browser DOM observations, bounded ops, and HITL handoffs without changing frozen Layer-0 tools", async () => {
     expect(ALPHA_LAYER0_CORE_TOOLS).toContain(CONTROL_ACTION_NAME);
-    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(35);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(36);
+    expect(ALPHA_LAYER0_CORE_TOOLS.filter((tool) => tool.startsWith("BROWSER_"))).toEqual([]);
 
     expect(parseControlOp({ type: "browser_snapshot", structuredRegions: true })).toEqual({
       type: "browser_snapshot",
