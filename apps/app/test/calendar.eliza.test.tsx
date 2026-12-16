@@ -108,7 +108,7 @@ it('Open Calendar, save two drafts, read what landed on each date beside the age
       .toEqual([["test event", to.getTime(), to.getTime() + hour]]);
   };
 
-  await ask("Open calendar", "Opening Calendar.", { name: "VIEWS", input: { view: "calendar" } });
+  await ask("Could you open calendar?", "Opening Calendar.", { name: "VIEWS", input: { view: "calendar" } });
   await onScreen(async () => {
     expect((await shell()).trail.at(-1)).toBe("Calendar");
     const view = await app.runPromise(Effect.flatMap(Calendar, (machine) => machine.get()));

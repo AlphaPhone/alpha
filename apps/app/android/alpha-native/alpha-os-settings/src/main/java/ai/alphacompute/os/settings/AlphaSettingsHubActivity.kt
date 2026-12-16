@@ -67,6 +67,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -77,6 +78,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 
 /**
@@ -104,6 +107,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
 
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private lateinit var devicePrivacyController: DevicePrivacyController
+    private var deviceRead: Job? = null
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableIntStateOf(0)
     private var driveFocusRequest by mutableStateOf<Int?>(null)
@@ -114,7 +118,6 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         devicePrivacyController = DevicePrivacyController(AndroidDevicePrivacyAdapter(applicationContext))
-        devicePrivacyController.refresh()
         if (shouldConsumeLaunch(intent?.flags ?: 0, restored = savedInstanceState != null)) {
             applyLaunchIntent(intent, newIntent = false)
         }
@@ -185,9 +188,16 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         viewModel.onSettingsResumed()
-        if (::devicePrivacyController.isInitialized) {
+        deviceRead = lifecycleScope.launch {
+            launch { devicePrivacyController.refreshBattery() }
             devicePrivacyController.refresh()
         }
+    }
+
+    override fun onPause() {
+        deviceRead?.cancel()
+        deviceRead = null
+        super.onPause()
     }
 
     override fun currentScreen() = routeFrames.current().also(::screenRendered)
@@ -718,20 +728,17 @@ private fun AlphaSettingsNavApp(
                 pii.resume()
                 onPauseOrDispose { pii.pause() }
             }
-            LaunchedEffect(Unit) {
-                devicePrivacyController.refresh()
-            }
             SettingsDetail(SettingsHubSection.DEVICE_PRIVACY, entry, navController, onRouteRendered) { back ->
                 DevicePrivacyScreen(
                     state = devicePrivacyState,
                     pii = pii,
                     onBack = back,
-                    onSmoothDisplayToggle = { devicePrivacyController.setSmoothDisplay(it) },
-                    onAdaptiveBrightnessToggle = { devicePrivacyController.setAdaptiveBrightness(it) },
-                    onLockedUsbToggle = { devicePrivacyController.setLockedUsbProtection(it) },
-                    onBatteryLimitToggle = { devicePrivacyController.setBatteryLimit80(it) },
-                    onDisable2gToggle = { devicePrivacyController.setDisable2g(it) },
-                    onSelectAutoReboot = devicePrivacyController::selectAutoRebootInterval,
+                    onSmoothDisplayToggle = { scope.launch { devicePrivacyController.setSmoothDisplay(it) } },
+                    onAdaptiveBrightnessToggle = { scope.launch { devicePrivacyController.setAdaptiveBrightness(it) } },
+                    onLockedUsbToggle = { scope.launch { devicePrivacyController.setLockedUsbProtection(it) } },
+                    onBatteryLimitToggle = { scope.launch { devicePrivacyController.setBatteryLimit80(it) } },
+                    onDisable2gToggle = { scope.launch { devicePrivacyController.setDisable2g(it) } },
+                    onSelectAutoReboot = { scope.launch { devicePrivacyController.selectAutoRebootInterval(it) } },
                     onOpenWriteSettingsPermission = devicePrivacyController::openWriteSettingsPermission,
                     onOpenDisplaySettings = devicePrivacyController::openDisplaySettings,
                     onOpenUsbSettings = devicePrivacyController::openUsbSettings,

@@ -190,7 +190,8 @@ describe("Inline chat approvals in Ask Alpha", () => {
 
     await press("Share with agent");
     await vi.waitFor(() => expect(review.receipts).toHaveLength(1));
-    await vi.waitFor(() => expect(shownText()).toContain("Shared your availability."));
+    await vi.waitFor(() => expect(document.querySelector('[role="region"][aria-label="Share availability"]')).toBeNull());
+    expect(shownText()).not.toContain("Shared your availability.");
   });
 
   it('renders inline Telegram and Slack Send draft cards in Ask Alpha with Edit, Send, and Decline (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone")', async () => {

@@ -101,6 +101,15 @@ export function holdHomeRole(world: Scene) {
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
 }
 
+export function installSmsDefault(world: Scene) {
+  const holders = ["org.fixture.sms"];
+  for (const packageName of ["org.fixture.lookalike", ...holders]) {
+    world.launcher.apps.push({ packageName, activityName: `${packageName}.Main`, label: "Messages" });
+  }
+  world.settings.roles.push({ role: "sms", androidRole: "android.app.role.SMS", held: false, available: true, holders });
+  return holders;
+}
+
 /** An Alpha image whose host registers eliza's telephony and contacts plugins and Alpha's call plugins. */
 export const alphaImage = () => ({ ...scene(), phone: true, image: true });
 

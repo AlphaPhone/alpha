@@ -63,8 +63,14 @@ export const ReplyFailure = memo(function ReplyFailure({ kind, fix = "NoFix", wa
   />;
 });
 
+const stepNames: Readonly<Partial<Record<string, string>>> = {
+  PROPOSE_DEVICE_ACTION: "That device action",
+};
+
 /** A step's action as Alpha names it in its notice: `BOOK_TABLE` reads "Book table". */
 function stepName(action: string): string {
+  const known = stepNames[action];
+  if (known !== undefined) return known;
   const words = action.toLowerCase().split("_").filter((word) => word !== "").join(" ");
   return words === "" ? "A step" : `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }

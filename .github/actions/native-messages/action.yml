@@ -1,5 +1,5 @@
 name: Pinned Eliza Android sources
-description: Prepare pinned Calendar, Files and Messages Java sources for a standalone Android suite build
+description: Prepare pinned Browser, Calendar, Files and Messages sources for a standalone Android suite build
 runs:
   using: composite
   steps:
@@ -17,6 +17,8 @@ runs:
         persist-credentials: false
         sparse-checkout-cone-mode: false
         sparse-checkout: |
+          /packages/os/android/browser-surface/
+          /packages/os/browser/src/
           /packages/os/android/calendar/src/main/java/
           /packages/os/android/filesystem/src/main/java/
           /packages/os/android/messages/src/main/java/

@@ -60,7 +60,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -896,8 +895,7 @@ public final class AlphaCorePluginDispatch {
                 }
             }
             case "diagnosticsFacts" -> resolve.accept(buildDiagnosticsFacts(context));
-            case "settingsFacts" -> resolve.accept(buildSettingsFacts(context));
-            case "snapshot" -> resolve.accept(buildDeviceSnapshot(context));
+            case "settingsFacts", "snapshot" -> AlphaDevicePlugin.readFacts(context, method, resolve, (message, code) -> reject.accept(code, message));
             case "passwordProviderStatus" -> resolve.accept(PasswordProviderSupport.status(context));
             case "openAlphaOverlay" -> {
                 String entrySource = options.optString("entrySource", "app");
@@ -1339,13 +1337,14 @@ public final class AlphaCorePluginDispatch {
     ) {
         try {
             switch (method) {
-                case "getSystemFacts" -> {
-                    JSONObject out = new JSONObject();
-                    for (Map.Entry<String, Object> entry : SystemFacts.read(context).entrySet()) {
-                        out.put(entry.getKey(), entry.getValue());
-                    }
-                    resolve.accept(out);
-                }
+                case "getBatteryStatus" -> AlphaHeadlessPhoneStatus.battery(context.getApplicationContext()).thenAccept(battery -> {
+                    if (battery == null) reject.accept("UNAVAILABLE", "Battery status is unavailable");
+                    else resolve.accept(battery);
+                });
+                case "getSystemFacts" -> SystemFacts.request(context, options.opt("field"), facts -> {
+                    if (facts == null) reject.accept("UNAVAILABLE", "System information is unavailable");
+                    else resolve.accept(new JSONObject(facts));
+                });
                 case "getStatus" -> {
                     JSONArray roles = new JSONArray();
                     RoleManager roleManager = context.getSystemService(RoleManager.class);
@@ -1847,43 +1846,6 @@ public final class AlphaCorePluginDispatch {
             if (base.matches("[0-9a-f]{40}")) out.put("upstreamPin", base);
         } catch (Exception ignored) {
         }
-        return out;
-    }
-
-    private static JSObject buildSettingsFacts(Context context) {
-        JSObject out = new JSObject();
-        out.put("androidRelease", Build.VERSION.RELEASE);
-        out.put("systemUpdaterAvailable", AlphaDevicePlugin.systemUpdaterAvailable(context));
-        out.put("fieldUpdaterEligible", FieldSystemUpdate.eligible(context));
-        try {
-            int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
-            if (boot >= 0) out.put("bootCount", boot);
-        } catch (RuntimeException ignored) {
-        }
-        AlphaDevicePlugin.putSettingsGrants(context, out);
-        return out;
-    }
-
-    private static JSObject buildDeviceSnapshot(Context context) {
-        JSObject out = new JSObject();
-        for (Map.Entry<String, Object> fact : SystemFacts.read(context).entrySet()) {
-            out.put(fact.getKey(), fact.getValue());
-        }
-        out.put("model", Build.MODEL);
-        out.put("manufacturer", Build.MANUFACTURER);
-        out.put("androidRelease", Build.VERSION.RELEASE);
-        out.put("securityPatch", Build.VERSION.SECURITY_PATCH);
-        out.put("build", Build.DISPLAY);
-        out.put("appVersion", BuildConfig.VERSION_NAME);
-        out.put("readAt", System.currentTimeMillis());
-        int scale = AlphaDevicePlugin.textScalePercent(context);
-        out.put("textScalePercent", scale);
-        out.put("effectiveTextZoom", AlphaDevicePlugin.effectiveTextZoom(context, scale));
-        NotificationManager notifications = context.getSystemService(NotificationManager.class);
-        out.put("notificationsEnabled", notifications != null && notifications.areNotificationsEnabled());
-        AlphaDevicePlugin.putSettingsGrants(context, out);
-        out.put("passwordProvider", PasswordProviderSupport.status(context));
-        AlphaDevicePlugin.appFacts(context, out);
         return out;
     }
 

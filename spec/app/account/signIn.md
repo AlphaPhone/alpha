@@ -133,8 +133,9 @@ pure def lawEmailIsOfferedBeforeThePhoneAnswers(ticket: int): bool =
 
 ### Offline, sign-in offers nothing that needs Cloud, and says so
 
-The phone says whether it is online. Back and the choice itself still
-work.
+The phone checks connectivity in the background. Back and the choice to
+use the phone locally work while the answer is pending and while offline.
+A late answer cannot reopen sign-in or undo that choice.
 
 ```quint
 pure def lawOfflineOffersNothingThatNeedsCloud(method: S::Method, address: str, now: int): bool =

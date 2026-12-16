@@ -65,7 +65,7 @@ type Maps = {
   following: bool, guideNotice: GuideNotice, copyNotice: CopyNotice,
   typingChars: int, copying: bool, renaming: bool, quiet: bool, quietDone: bool, missedFix: bool,
   owedLocate: bool, waitingProvider: bool, imprecise: bool, dialer: bool, pin: int, pinName: str, explaining: bool,
-  handedOver: bool, restricted: bool,
+  handedOver: bool, restricted: bool, locationChecked: bool,
 }
 
 pure val initial: Maps = {
@@ -81,7 +81,7 @@ pure val initial: Maps = {
   following: false, guideNotice: Quiet, copyNotice: Uncopied,
   typingChars: 0, copying: false, renaming: false, quiet: false, quietDone: false, missedFix: false,
   owedLocate: false, waitingProvider: false, imprecise: false, dialer: false, pin: 0, pinName: "", explaining: false,
-  handedOver: false, restricted: false,
+  handedOver: false, restricted: false, locationChecked: false,
 }
 
 pure def onScreen(m: Maps): bool = not(m.trip.away)
@@ -359,7 +359,9 @@ pending "Use my location", even Clear or a repeat of the same query.
 With no provider working the search is kept, the
 coverage is read where it may be, and the search is sent once a provider
 is installed; Back or another search drops it. A hidden screen takes no
-input.
+input. Maps sends each search as soon as its provider is ready. It may
+use an already fresh position allowed on this visit, and never waits for
+a permission check, GPS or a network position to rank the results.
 
 In standalone Maps, Ask Alpha confirms opening Search once the same
 map shows the empty field and the half-height sheet has settled. That
@@ -1452,7 +1454,7 @@ pure def leaveMaps(m: Maps): Stepped =
   { state: { ...m, trip: kept, link: link,
       fromEvent: 0, sheet: if (ended) Half else m.sheet, guideNotice: if (ended) PausedAway else m.guideNotice,
       search: N::withdrawn(m.search), details: cleared(m.details), origins: N::withdrawn(m.origins),
-      pausing: false, quiet: false, quietDone: false, imprecise: false, explaining: false },
+      pausing: false, quiet: false, quietDone: false, locationChecked: false, imprecise: false, explaining: false },
     out: (if (ended) List(StopGuidance) else finderStops(m.link)).concat(drawn(m.link, link)) }
 
 pure def canComeBack(m: Maps): bool = N::canComeBack(m.trip)
@@ -1864,11 +1866,13 @@ pure def stepYourLocationIsReused(before: Maps, via: str, after: Maps, out: List
 
 ### Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit
 
-It never replaces a location session in use.
+Every visit checks permission in the background. It never replaces a location
+session in use. Leaving retires the check immediately, even while Android is
+still registering or releasing a watch. A late answer belongs to that visit alone.
 
 ```quint
 pure def canQuietFix(m: Maps): bool =
-  not(m.quietDone) and mode(m) == Browse and onScreen(m) and P::allows(m.link.location)
+  m.locationChecked and not(m.quietDone) and mode(m) == Browse and onScreen(m) and P::allows(m.link.location)
     and m.link.locator == C::Nobody and C::canLocate(m.link, C::Finder)
 
 pure def quietFix(m: Maps): Stepped =
@@ -1898,7 +1902,7 @@ pure def observeLocation(m: Maps, grant: P::Grant): Stepped =
   val allowed = m.owedLocate and P::allows(link.location)
   val now = allowed and onScreen(m) and m.trip.guidance == N::Stopped and not(lost) and C::canLocate(link, C::Finder)
   val found = C::locate(link, C::Finder)
-  { state: { ...m, link: if (now) found else link, trip: if (lost) N::endGuidance(m.trip) else m.trip,
+  { state: { ...m, locationChecked: onScreen(m), link: if (now) found else link, trip: if (lost) N::endGuidance(m.trip) else m.trip,
       sheet: if (lost) Half else m.sheet, owedLocate: allowed and not(now), quiet: if (now) false else m.quiet and link.locator == C::Finder,
       imprecise: if (lost) false else m.imprecise, explaining: m.explaining and not(P::allows(link.location)) },
     out: (if (lost) List(StopGuidance) else if (finderLost) List(StopLocation) else List())
@@ -2046,9 +2050,11 @@ same route when tapped. The Android WebView overlay sends the selected
 place and travel mode to standalone Maps in a signed app intent. Maps
 reports whether it accepted the request for a route preview or is waiting
 for the phone's location. The phone waits up to fifteen seconds for a
-provider to work. With location not allowed, it shows the destination and
-lets the owner choose Directions to set a starting point. Only the owner's
-Start begins guidance.
+provider to work. A pending permission check or fix never holds the handoff
+open. Standalone Maps can preview the route when a usable fix arrives if
+the same request is still on screen. With location unavailable, Maps shows
+the destination and lets the owner choose Directions to set a starting
+point. Only the owner's Start begins guidance.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =

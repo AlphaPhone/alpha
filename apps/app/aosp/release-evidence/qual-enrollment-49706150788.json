@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "outcome": "EnrollmentWritten",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "manifestUrl": "https://alpha-input-lab-4f8fca.endpoints.alpha-aosp-lab-20261024.cloud.goog/alpha-os-update.json",
+  "hosts": [
+    "alpha-input-lab-4f8fca.endpoints.alpha-aosp-lab-20261024.cloud.goog"
+  ],
+  "otaCertificateSha256": "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
+  "productMakefile": "vendor/alphaphone/alpha_stallion_phone.mk",
+  "productMakefileBefore": "77c381f0f5a02440e4cb851b93afc9cccca64264a916c30c822b062365df08a8",
+  "productMakefileAfter": "f8076c0aad34214a629b187ad5b2e26945b2a05a223a5d534dc79dece1f14cde",
+  "files": {
+    "vendor/alphaphone/system-update-enrollment/releasekey.x509.pem": "005ba2a089b9a020894b4e4ace49bf3cf2f2850f933d856ea8f6456118fad7d4",
+    "vendor/alphaphone/system-update-enrollment/enrollment.mk": "5b40cd504d1e1f4a8be1d660bfeb1313cdfe6138dff5de1c9bf2677bb012ddb6",
+    "vendor/alphaphone/system-update-enrollment/overlay/vendor/alphaphone/system-updater/res/values/config.xml": "21e6f457f76c82851f51a513642f83b772a9bedd7626b520c6b6c045a265c07c"
+  },
+  "sdkEnrollmentMakefileSha256": "cbe41eec106fbf00b222127a15a275506fdf97fa95051a4bfb0f9abf6003099d"
+}

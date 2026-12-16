@@ -12,6 +12,7 @@ import * as CameraModel from "../gen/app__camera.ts";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import type { Place } from "../src/areas.ts";
@@ -19,6 +20,7 @@ import { CameraAssets, requestCapture, type CaptureAnswer } from "../src/camera/
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
+import { watchChrome } from "../src/shell/chrome.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene } from "./fakes/scene.ts";
@@ -117,7 +119,7 @@ describe("Camera on a phone", () => {
     world.ask.nextActions = (metadata) => typeof metadata === "object" && metadata !== null &&
       "viewClientId" in metadata && typeof metadata.viewClientId === "string" ? [prepared(metadata.viewClientId, "camera", false)] : [];
     world.ask.nextReplyChunks = ["Opening Camera."];
-    await send("Open camera");
+    await send("Could you open Camera?");
     await until(alpha, runtime, Machine, (s) => CameraModel.ready(s));
     await until(alpha, asking, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Camera");
 
@@ -194,8 +196,8 @@ describe("Camera on a phone", () => {
     expect(button("Framing grid")).toBeUndefined();
     expect(button("Aspect ratio 4:3")).toBeUndefined();
     expect(button("Timer off")).toBeUndefined();
-    expect(document.querySelector('[data-alpha-camera="modes"]')?.className).toContain("landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]");
-    expect(document.querySelector('[data-alpha-camera="capture"]')?.className).toContain("landscape:bottom-(--alpha-dock-clearance,0px)");
+    expect(document.querySelector('[data-alpha-camera="modes"]')?.className).toContain("landscape:bottom-[calc(var(--alpha-dock-bar-clearance,0px)+--spacing(2))]");
+    expect(document.querySelector('[data-alpha-camera="capture"]')?.className).toContain("landscape:bottom-(--alpha-dock-bar-clearance,0px)");
     // spec/app/camera/index.md, "The owner chooses the photo flash off, auto or on, each by its own control; the back lens lights video with a torch": one press reaches on, never by way of auto.
     await press("Flash on");
     await until(alpha, runtime, Machine, (state) => state.flash && !state.flashAuto);
@@ -659,5 +661,55 @@ describe("Camera on a phone", () => {
     await press("Camera");
     await until(running.alpha, runtime, Machine, (state) => state.phase === "Ready" && state.last === 0);
     expect(await runtime.runPromise(Effect.flatMap(CameraAssets, (assets) => assets.newest()))).toBe(0);
+  });
+
+  it('Keeps Camera controls anchored at the resting bar when Ask Alpha sheet opens over Camera (spec/app/camera/index.md, "Story: Frame the shot")', async () => {
+    const { alpha } = await onCamera({ ...scene(), phone: true }, "assistant");
+    const classOf = (part: string) => document.querySelector(`[data-alpha-camera="${part}"]`)?.className ?? "";
+    const before = {
+      viewfinder: classOf("viewfinder"),
+      zoom: classOf("zoom"),
+      modes: classOf("modes"),
+      capture: classOf("capture"),
+    };
+    await drawn(() => void alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    const after = {
+      viewfinder: classOf("viewfinder"),
+      zoom: classOf("zoom"),
+      modes: classOf("modes"),
+      capture: classOf("capture"),
+    };
+    expect(after).toEqual(before);
+    for (const classes of Object.values(after)) {
+      expect(classes).toContain("--alpha-dock-bar-clearance");
+      expect(classes).not.toContain("--alpha-dock-clearance");
+    }
+
+    const root = document.createElement("div");
+    const host = document.createElement("div");
+    host.setAttribute("data-alpha-assistant-host", "");
+    const dock = document.createElement("div");
+    dock.dataset.alphaDetent = "bar";
+    host.append(dock);
+    root.append(host);
+    document.body.append(root);
+    let dockTop = 813;
+    let dockHeight = 102;
+    root.getBoundingClientRect = () => new DOMRect(0, 0, 412, 915);
+    dock.getBoundingClientRect = () => new DOMRect(0, dockTop, 412, dockHeight);
+    const stop = watchChrome(root, () => {});
+    try {
+      expect(root.style.getPropertyValue("--alpha-dock-clearance")).toBe("102px");
+      expect(root.style.getPropertyValue("--alpha-dock-bar-clearance")).toBe("102px");
+      dockTop = 465;
+      dockHeight = 450;
+      dock.dataset.alphaDetent = "sheet";
+      await vi.waitFor(() => expect(root.style.getPropertyValue("--alpha-dock-clearance")).toBe("450px"));
+      expect(root.style.getPropertyValue("--alpha-dock-bar-clearance")).toBe("102px");
+    } finally {
+      stop();
+      root.remove();
+    }
   });
 });

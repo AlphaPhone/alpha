@@ -17,6 +17,15 @@ import {
   validateDecisionParams,
 } from "../src/plugins/decision-models.ts";
 import {
+  type FastRetrieverScreenState,
+  type FastToolRetriever,
+  computeInverseDocumentFrequency,
+  createFastToolRetriever,
+  lemmatizeWord,
+  runFastToolRetriever,
+  tokenizeLexical,
+} from "../src/plugins/tool-retriever.ts";
+import {
   type BenchmarkCategory,
   type CatalogToolEntry,
   type RoutingBenchmarkCase,
@@ -24,7 +33,7 @@ import {
   buildGoldenRoutingDataset,
 } from "./routing-benchmark-dataset.ts";
 
-export type RouterId = "baseline-bm25" | "fixed-lexical" | "decision-model";
+export type RouterId = "baseline-bm25" | "fixed-lexical" | "fast-bm25f-retriever" | "decision-model";
 export type CatalogId = "A" | "B";
 
 export interface RouterDecision {
@@ -126,16 +135,6 @@ interface PolicyDocument {
     readonly load: readonly string[];
   };
 }
-
-const STOPWORDS = new Set([
-  "a", "an", "and", "any", "are", "as", "at", "be", "been", "by", "can", "could", "did", "do",
-  "does", "for", "from", "get", "had", "has", "have", "he", "her", "here", "him", "his", "how",
-  "i", "if", "in", "into", "is", "it", "its", "just", "me", "my", "no", "not", "of", "on", "or",
-  "our", "out", "please", "right", "she", "should", "so", "some", "tell", "than", "that", "the",
-  "their", "them", "then", "there", "these", "they", "this", "those", "to", "too", "up", "us",
-  "very", "was", "we", "were", "what", "when", "where", "which", "while", "who", "will", "with",
-  "would", "you", "your",
-]);
 
 const SCHEMA_BOILERPLATE = [
   "type", "string", "object", "properties", "required", "description", "boolean", "number",
@@ -324,22 +323,7 @@ const PURE_CHAT_PATTERNS: readonly RegExp[] = [
 ];
 
 function tokenize(text: string, stripStopwords: boolean): string[] {
-  const words = text
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 0);
-  return stripStopwords ? words.filter((w) => !STOPWORDS.has(w)) : words;
-}
-
-function stemWord(word: string): string {
-  if (word.length <= 3) return word;
-  if (word.endsWith("ies") && word.length > 4) return `${word.slice(0, -3)}y`;
-  if (word.endsWith("ing") && word.length > 5) return word.slice(0, -3);
-  if (word.endsWith("ed") && word.length > 4) return word.slice(0, -2);
-  if (word.endsWith("es") && word.length > 4) return word.slice(0, -2);
-  if (word.endsWith("s") && !word.endsWith("ss") && word.length > 3) return word.slice(0, -1);
-  return word;
+  return tokenizeLexical(text, { stripStopwords });
 }
 
 function resolveAgentRoot(): string {
@@ -380,22 +364,6 @@ export function buildScaledCatalog(prodCatalog: readonly CatalogToolEntry[]): re
   return [...prodCatalog, ...buildDistractorTools()];
 }
 
-function computeIdf(docs: readonly (readonly string[])[]): Map<string, number> {
-  const df = new Map<string, number>();
-  for (const doc of docs) {
-    const unique = new Set(doc);
-    for (const term of unique) {
-      df.set(term, (df.get(term) ?? 0) + 1);
-    }
-  }
-  const n = docs.length;
-  const idf = new Map<string, number>();
-  for (const [term, count] of df.entries()) {
-    idf.set(term, Math.log((n - count + 0.5) / (count + 0.5) + 1));
-  }
-  return idf;
-}
-
 export function runBaselineBm25Router(
   testCase: RoutingBenchmarkCase,
   catalog: readonly CatalogToolEntry[],
@@ -407,7 +375,7 @@ export function runBaselineBm25Router(
     ...tool.tags.flatMap((t) => tokenize(t, false)),
     ...tool.schemaKeywords,
   ]);
-  const idf = computeIdf(docs);
+  const idf = computeInverseDocumentFrequency(docs);
   const avgLen = docs.reduce((sum, d) => sum + d.length, 0) / Math.max(1, docs.length);
   const rawQueryText = [
     testCase.prompt,
@@ -705,9 +673,9 @@ function scoreToolRuleHints(
 
   if (tool.isDistractor === true) {
     if (domainHasTrigger(lowered, tool.domain)) {
-      const promptStems = new Set(tokenize(lowered, true).map(stemWord));
-      const actionWords = tool.name.toLowerCase().split("_").slice(1).map(stemWord);
-      const tagWords = tool.tags.map((t) => stemWord(t.toLowerCase()));
+      const promptStems = new Set(tokenize(lowered, true).map(lemmatizeWord));
+      const actionWords = tool.name.toLowerCase().split("_").slice(1).map(lemmatizeWord);
+      const tagWords = tool.tags.map((t) => lemmatizeWord(t.toLowerCase()));
       let verbHits = 0;
       for (const w of actionWords) {
         if (w.length > 2 && promptStems.has(w)) verbHits += 2;
@@ -858,9 +826,9 @@ function noToolDecision(started: number, confidence: number): RouterDecision {
 
 function catalogTerms(tool: CatalogToolEntry): string[] {
   return [
-    ...tokenize(tool.name.replace(/_/g, " "), true).map(stemWord),
-    ...tokenize(tool.description, true).map(stemWord),
-    ...tool.tags.flatMap((tag) => tokenize(tag, true).map(stemWord)),
+    ...tokenize(tool.name.replace(/_/g, " "), true).map(lemmatizeWord),
+    ...tokenize(tool.description, true).map(lemmatizeWord),
+    ...tool.tags.flatMap((tag) => tokenize(tag, true).map(lemmatizeWord)),
   ];
 }
 
@@ -884,9 +852,9 @@ export function runFixedLexicalRouter(
   const negatedDomains = detectNegatedDomains(testCase.prompt);
   const isMulti = /\b(?:and then|and also|,\s*then|also|and\s+(?:text|email|send|create|set|check|post|add|schedule|save|share|put|tell))\b/i.test(testCase.prompt);
   const docs = catalog.map(catalogTerms);
-  const idf = computeIdf(docs);
+  const idf = computeInverseDocumentFrequency(docs);
   const avgLen = docs.reduce((sum, d) => sum + d.length, 0) / Math.max(1, docs.length);
-  const queryTerms = tokenize(testCase.prompt, true).map(stemWord);
+  const queryTerms = tokenize(testCase.prompt, true).map(lemmatizeWord);
 
   const scored = catalog.map((tool, index) => {
     if (negatedDomains.has(tool.domain)) {
@@ -1087,7 +1055,7 @@ export function createOfflineCalibratedDecisionClient(
 
       const negatedDomains = detectNegatedDomains(prompt);
       const isChatOrUnsupported = isPureChatOrUnsupported(prompt);
-      const queryTerms = tokenize(prompt, true).map(stemWord);
+      const queryTerms = tokenize(prompt, true).map(lemmatizeWord);
       const isMulti = /\b(?:and then|and also|,\s*then|also|and\s+(?:text|email|send|create|set|check|post|add|schedule|save|share|put|tell))\b/i.test(prompt);
 
       const answers: Record<string, DecisionAnswer> = {};
@@ -1193,7 +1161,7 @@ function prefilterCandidatesForDecision(
   limit = 24,
 ): readonly CatalogToolEntry[] {
   const negatedDomains = detectNegatedDomains(testCase.prompt);
-  const queryTerms = tokenize(testCase.prompt, true).map(stemWord);
+  const queryTerms = tokenize(testCase.prompt, true).map(lemmatizeWord);
   const ranked = catalog.map((tool) => {
     const overlap = matchingTerms(tool, queryTerms);
     const hint = scoreToolRuleHints(testCase.prompt, testCase, tool, true, negatedDomains);
@@ -1330,7 +1298,7 @@ export async function runDecisionModelRouter(
   };
 }
 
-function percentile(values: readonly number[], p: number): number {
+export function percentile(values: readonly number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
@@ -1563,6 +1531,33 @@ async function mapWithConcurrency<T, R>(
   return out;
 }
 
+/** Execute the production pre-indexed BM25F local tool retriever on one benchmark case. */
+export function runFastBm25fRouter(
+  testCase: RoutingBenchmarkCase,
+  retriever: FastToolRetriever,
+): RouterDecision {
+  const started = performance.now();
+  const screenState: FastRetrieverScreenState = {
+    view: testCase.startView,
+    layer: testCase.screenState.layer,
+    sensitive: testCase.screenState.sensitive,
+    selectedObjectKind: testCase.screenState.selectedObject?.kind,
+    selectedObjectId: testCase.screenState.selectedObject?.id,
+    activeDraftApp: testCase.screenState.activeDraft?.app,
+    controls: testCase.screenState.controls?.map((ctrl) => ctrl.label),
+    hasScreenshot: testCase.screenState.hasScreenshot,
+  };
+  const result = runFastToolRetriever(retriever, testCase.prompt, screenState);
+  return {
+    tools: result.tools,
+    confidence: result.confidence,
+    promptTokens: 650 + result.estimatedSchemaTokens,
+    decisionInputTokens: 0,
+    imagesSent: 0,
+    latencyMs: performance.now() - started,
+  };
+}
+
 export async function runRoutingBenchmark(options: {
   readonly runs?: number;
   readonly concurrency?: number;
@@ -1579,7 +1574,12 @@ export async function runRoutingBenchmark(options: {
   const casesA = allCases.filter((c) => c.catalogMin !== "B");
   const casesB = allCases;
 
-  const routers: readonly RouterId[] = options.routers ?? ["baseline-bm25", "fixed-lexical", "decision-model"];
+  const routers: readonly RouterId[] = options.routers ?? [
+    "baseline-bm25",
+    "fixed-lexical",
+    "fast-bm25f-retriever",
+    "decision-model",
+  ];
   const catalogs: readonly { readonly id: CatalogId; readonly tools: readonly CatalogToolEntry[]; readonly cases: readonly RoutingBenchmarkCase[] }[] = [
     { id: "A", tools: prodCatalog, cases: casesA },
     { id: "B", tools: scaledCatalog, cases: casesB },
@@ -1588,6 +1588,7 @@ export async function runRoutingBenchmark(options: {
   const results: RouterCatalogMetrics[] = [];
   for (const cat of catalogs) {
     const decisionClient = options.decisionClient ?? createOfflineCalibratedDecisionClient(cat.tools);
+    const fastRetriever = createFastToolRetriever(cat.tools);
     for (const router of routers) {
       let lastOutcomes: RouterCaseOutcome[] = [];
       const runLatencies: number[] = [];
@@ -1598,6 +1599,8 @@ export async function runRoutingBenchmark(options: {
             decision = runBaselineBm25Router(testCase, cat.tools);
           } else if (router === "fixed-lexical") {
             decision = runFixedLexicalRouter(testCase, cat.tools);
+          } else if (router === "fast-bm25f-retriever") {
+            decision = runFastBm25fRouter(testCase, fastRetriever);
           } else {
             decision = await runDecisionModelRouter(testCase, cat.tools, decisionClient);
           }

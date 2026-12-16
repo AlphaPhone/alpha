@@ -68,6 +68,7 @@ export interface VoiceScene {
   /** Opt-in to expose Android's streaming voice methods (`startVoice`, `commitVoice`, etc.) on `ElizaCloudSpeech`. */
   voiceStream?: boolean;
   voiceStartGate?: () => Promise<void>;
+  voiceMuteGate?: () => Promise<{ readonly hasBufferedAudio?: boolean }>;
   readonly voiceStarts: { readonly sessionId?: string; readonly environment?: string; readonly credentialId?: string }[];
   readonly voiceContexts: Record<string, unknown>[];
   readonly voiceCommits: { readonly sessionId?: string; readonly turnId?: string; readonly text?: string; readonly tts?: boolean }[];
@@ -487,7 +488,7 @@ export function elizaCloudSpeech(voice: VoiceScene): Faked {
       },
       setVoiceMuted: ({ sessionId, muted }) => {
         voice.voiceMutes.push({ sessionId, muted });
-        return Promise.resolve({});
+        return muted && voice.voiceMuteGate ? voice.voiceMuteGate() : Promise.resolve({});
       },
       setVoiceOutputMuted: ({ muted }) => {
         voice.speakerMuted = muted;

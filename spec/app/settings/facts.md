@@ -19,6 +19,12 @@ area ([Settings](./index.md)).
 
 One asking reads every fact. The phone reports the facts it could read,
 each with the value it read, the grant of each access it could read, and its alert channels by their Android identity. Alpha's version and Android's version are independent facts. Alpha's version is the one its package reports, or, in a browser or where the package names none, the build version. Media, ring and alarm volume are read separately from Do Not Disturb. Opening Passwords reads autofill support and Android’s chosen provider alongside the phone’s other facts. Notification collection reports the device’s current access state without collecting a notification. Who holds the Home and Assistant roles, and whether this build can be the Home app, come with the roles.
+Settings shows the location grant that comes with the phone's report.
+A pending location read never holds the other rows back. A missing grant
+is unavailable until a report supplies it.
+Home and app changes go ahead while a report is pending. Checking whether
+Wi-Fi is active or the location switch is on reads just that setting.
+Neither check waits for the full report or a battery reading.
 Nothing here is kept: after a restart every row waits for a fresh answer.
 
 ```quint

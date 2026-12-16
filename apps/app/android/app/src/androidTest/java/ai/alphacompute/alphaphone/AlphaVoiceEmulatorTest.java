@@ -42,6 +42,14 @@ public final class AlphaVoiceEmulatorTest {
  private Thread serverThread;
 
  @Before public void setUp() {
+  assertTrue("Expected test to run on an Android emulator", AlphaVoiceEmulator.isEmulator());
+  if (!BuildConfig.ALPHA_CORE_HEADLESS) {
+   var instrumentation = InstrumentationRegistry.getInstrumentation();
+   instrumentation.startActivitySync(new Intent(Intent.ACTION_MAIN)
+    .addCategory(Intent.CATEGORY_HOME)
+    .setPackage(instrumentation.getTargetContext().getPackageName())
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  }
   AlphaDebugAudioFeed.shared().clear();
  }
 
@@ -66,7 +74,6 @@ public final class AlphaVoiceEmulatorTest {
 
  @Test public void emulatorStartsCaptureImmediatelyBeforeCloudReadyAndStreamsTurnInOrder() throws Exception {
   Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-  assertTrue("Expected test to run on an Android emulator", AlphaVoiceEmulator.isEmulator());
 
   AtomicReference<JSONObject> receivedBody = new AtomicReference<>();
   CountDownLatch requestSeen = new CountDownLatch(1);
@@ -138,7 +145,6 @@ public final class AlphaVoiceEmulatorTest {
 
  @Test public void liveBroadcastTriggersFullDuplexBargeInDuringRealAudioTrackPlayback() throws Exception {
   Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-  assertTrue("Expected test to run on an Android emulator", AlphaVoiceEmulator.isEmulator());
 
   CountDownLatch playbackStarted = new CountDownLatch(1);
   CountDownLatch bargeInSeen = new CountDownLatch(1);

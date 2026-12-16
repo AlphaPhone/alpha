@@ -1,4 +1,5 @@
 """A disposable GitHub Releases API for the protected Pixel publication journey."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,8 @@ import re
 import sys
 
 storage = Path(os.environ["BUNDLE_TEST_GITHUB"])
+lock_file = (storage / "github.json.lock").open("w")
+fcntl.flock(lock_file, fcntl.LOCK_EX)
 state_file = storage / "github.json"
 state = json.loads(state_file.read_text())
 args = sys.argv[1:]

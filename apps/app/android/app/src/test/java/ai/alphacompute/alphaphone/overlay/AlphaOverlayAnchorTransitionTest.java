@@ -1433,6 +1433,8 @@ public final class AlphaOverlayAnchorTransitionTest {
             String revision, IAlphaActionCallback reply) {}
         @Override public void changeTab(long deadlineMs, String ticket, String operation, String target,
             boolean privateTab, boolean commit, IAlphaActionCallback reply) {}
+        @Override public void controlPage(String owner, long epoch, long deadlineMs, String ticket, String tabId,
+            String revision, String commandJson, IAlphaActionCallback reply) {}
     }
 
     private static IAlphaContextRegistry bindRegistry(AlphaContextRegistryService registryService) {

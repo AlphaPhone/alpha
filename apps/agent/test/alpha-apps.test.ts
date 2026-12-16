@@ -11,7 +11,7 @@ import {
   attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, buildPlannerToolsFromActions, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
   runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
 } from "@elizaos/core";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
@@ -2740,6 +2740,23 @@ it('routes named Files places without substituting a category press (spec/agent/
     { pendingReviews: [{}] }, { viewClientId: "other" }, { voiceUi: { ...voiceUi, uiViews: ["files"] } }]) {
     expect((await ask("Show me downloads", "Downloads", changes)).note).toBe("Device note");
   }
+  const filesFilterResult = await (async () => {
+    const id = stringToUuid("list-my-files-no-files-cap");
+    const metadata = { observation, screen, viewDelivery: "completed-action", viewClientId: "phone", voiceUi };
+    const message = { id, roomId, agentId, entityId: owner, content: { source: "device", text: "List my files", metadata } };
+    const session = await port.begin({ headers, conversationId: roomId, requestId: id, message, signal: new AbortController().signal });
+    if (!session) throw new Error("Expected a live device turn");
+    try {
+      return await session.run(() => proposed.handler(runtime, message, undefined, { parameters: { operation: { type: "files_filter", text: "" } } }));
+    } finally {
+      await session.end();
+    }
+  })();
+  expect(filesFilterResult).toMatchObject({
+    success: false,
+    transcriptVisibility: "internal",
+    data: { code: "FILES_STORAGE_UNAVAILABLE", coachingFailure: true, proposalCreated: false, executed: false },
+  });
 });
 
 describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
@@ -3940,9 +3957,11 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Open Clock", linked)).toMatchObject({
           text: "", finishReason: "tool_calls", toolCalls: [{ name: "VIEWS", arguments: { cue: "", view: "clock" } }],
         });
-        expect(await ask("Open Clock", { ...linked, hosted: true })).toMatchObject({
+        const hostedClock = await ask("Open Clock", { ...linked, hosted: true });
+        expect(hostedClock).toMatchObject({
           toolChoice: "required", tools: [{ name: "VIEWS", parameters: { properties: { view: { enum: ["clock"] } } } }],
         });
+        expect((hostedClock as { messages?: unknown[] }).messages).toHaveLength(1);
         expect(await ask("Open Clock", {
           view: "home", renderer: true, tools: linked.tools, displayed: [{ role: "button", label: "Clock" }],
         })).toMatchObject({ toolCalls: [{ name: "VIEWS", arguments: { view: "clock" } }] });
@@ -5063,6 +5082,24 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   it("redacts known vault secrets via the loopback passwords bridge with bearer auth and fails safe when unreachable", async () => {
     const token = "a".repeat(64);
     const seenAuth: string[] = [];
+    const batchSizes: number[] = [];
+    let batchReply: unknown;
+    const readRequest = Schema.decodeUnknownSync(Schema.Union([
+      Schema.Struct({ text: Schema.String }),
+      Schema.Struct({ texts: Schema.Array(Schema.String) }),
+    ]));
+    const redact = (text: string) => {
+      const secret = "s3cr3t-vau1t-pw";
+      const start = text.indexOf(secret);
+      if (start < 0) return { ok: true, redacted: text, replacementCount: 0, matches: [] };
+      const end = start + secret.length;
+      return {
+        ok: true,
+        redacted: `${text.slice(0, start)}__ELIZA_SECRET_1__${text.slice(end)}`,
+        replacementCount: 1,
+        matches: [{ start, end, kind: "password", key: "entry-1" }],
+      };
+    };
     const server = http.createServer((req, res) => {
       seenAuth.push(req.headers.authorization ?? "");
       if (req.headers.authorization !== `Bearer ${token}`) {
@@ -5074,22 +5111,18 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       req.setEncoding("utf8");
       req.on("data", (chunk) => { body += chunk; });
       req.on("end", () => {
-        const { text } = JSON.parse(body) as { text: string };
-        const secret = "s3cr3t-vau1t-pw";
-        const start = text.indexOf(secret);
-        if (start < 0) {
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ ok: true, redacted: text, replacementCount: 0, matches: [] }));
+        if (req.method !== "POST" || req.url !== "/redact" || Buffer.byteLength(body) > 262_144) {
+          res.writeHead(400).end();
           return;
         }
-        const end = start + secret.length;
+        const request = readRequest(JSON.parse(body));
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({
-          ok: true,
-          redacted: `${text.slice(0, start)}__ELIZA_SECRET_1__${text.slice(end)}`,
-          replacementCount: 1,
-          matches: [{ start, end, kind: "password", key: "entry-1" }],
-        }));
+        if ("texts" in request) {
+          batchSizes.push(request.texts.length);
+          res.end(JSON.stringify(batchReply ?? { ok: true, results: request.texts.map(redact) }));
+        } else {
+          res.end(JSON.stringify(redact(request.text)));
+        }
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -5125,7 +5158,80 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     expect(swapped).toMatch(/__ELIZA_SECRET_/);
     expect(seenAuth).toEqual([`Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
 
+    const batchStart = batchSizes.length;
+    const batch = redactor.redactKnownSecretsBatchAsync;
+    if (!batch) throw new Error("Loopback redactor lacks batch support");
+    expect(await batch([])).toEqual([]);
+    const texts = Array.from({ length: 1177 }, (_, i) => `field ${i}`);
+    texts[0] = "";
+    texts[255] = "🔑 s3cr3t-vau1t-pw";
+    texts[256] = "repeat s3cr3t-vau1t-pw";
+    const protectedTexts = await batch(texts, (span) => `<${span.kind}:${span.rawMatch.length}>`);
+    expect(protectedTexts.map((item) => item.redacted)).toEqual(texts.map((text) => text.replace("s3cr3t-vau1t-pw", "<password:15>")));
+    expect(protectedTexts[255].spans).toMatchObject([{ start: 3, end: 18, placeholder: "<password:15>" }]);
+    expect(batchSizes.slice(batchStart)).toEqual([256, 256, 256, 256, 153]);
+
+    let occurrence = 0;
+    const repeated = await batch([texts[255], "middle", texts[255]], () => `<${++occurrence}>`);
+    expect(repeated.map((item) => item.redacted)).toEqual(["🔑 <1>", "middle", "🔑 <2>"]);
+    expect(batchSizes.at(-1)).toBe(2);
+
+    const edgeStart = batchSizes.length;
+    const prefix = '💬"\n'.repeat(100);
+    const edge = prefix + "x".repeat(262_144 - Buffer.byteLength(JSON.stringify({ texts: [prefix] })));
+    expect((await batch([edge, "tail"])).map((item) => item.redacted)).toEqual([edge, "tail"]);
+    await expect(batch([edge + "x"])).rejects.toThrow();
+    expect(batchSizes.slice(edgeStart)).toEqual([1, 1]);
+
+    const native = { ok: true, redacted: "[REDACTED_SECRET]", replacementCount: 1 };
+    batchReply = { ok: true, results: [native] };
+    expect(await batch(["s3cr3t-vau1t-pw"])).toEqual([{ redacted: native.redacted, replacementCount: 1, spans: [] }]);
+    for (const invalid of [
+      { ok: false, results: [native] },
+      { ok: true, results: [] },
+      { ok: true, results: [native, native] },
+      { ok: true, results: [{ ...native, ok: false }] },
+      { ok: true, results: [{ ...native, replacementCount: 0 }] },
+      { ok: true, results: [{ ...native, matches: [{ start: 0, end: 16, kind: "password", key: "entry" }] }] },
+    ]) {
+      batchReply = invalid;
+      await expect(batch(["s3cr3t-vau1t-pw"])).rejects.toThrow();
+    }
+
     const badAuthSvc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, "wrong")!).start({} as never);
     expect(await badAuthSvc.redactKnownSecrets("keep s3cr3t-vau1t-pw")).toEqual({ redacted: "keep s3cr3t-vau1t-pw", replacementCount: 0 });
+    await expect(badAuthSvc.getRedactor().redactKnownSecretsBatchAsync?.(["s3cr3t-vau1t-pw"])).rejects.toThrow();
+  });
+
+  it("uses HTTP keep-alive on loopback passwords bridge without caching newly added vault secrets", async () => {
+    const token = "f".repeat(64);
+    let secret = "";
+    let calls = 0;
+    const seenConn: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenConn.push(String(req.headers.connection ?? ""));
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        calls += 1;
+        const { text } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { text: string };
+        res.writeHead(200, { "content-type": "application/json", connection: "keep-alive" });
+        const idx = secret !== "" ? text.indexOf(secret) : -1;
+        const payload = idx < 0
+          ? { ok: true, redacted: text, replacementCount: 0, matches: [] }
+          : { ok: true, redacted: text.replace(secret, "__ELIZA_SECRET_1__"), replacementCount: 1, matches: [{ start: idx, end: idx + secret.length, kind: "password", key: "k1" }] };
+        res.end(JSON.stringify(payload));
+      });
+    });
+    const addr = await new Promise<net.AddressInfo>((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address() as net.AddressInfo)));
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const svc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, token)!).start({} as never);
+    expect(await svc.redactKnownSecrets("fresh-vault-pw-777")).toEqual({ redacted: "fresh-vault-pw-777", replacementCount: 0 });
+    secret = "fresh-vault-pw-777";
+    expect(await svc.redactKnownSecrets("fresh-vault-pw-777")).toEqual({ redacted: "__ELIZA_SECRET_1__", replacementCount: 1 });
+    expect(calls).toBe(2);
+    expect(seenConn).toEqual(["keep-alive", "keep-alive"]);
   });
 });

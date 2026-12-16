@@ -267,7 +267,7 @@ it('Open Photos and switch between Albums and Library with the resident agent (s
   const askFor = (prompt: string, view: string, reply: string) =>
     ask(prompt, reply, { name: "VIEWS", input: { view } });
 
-  await askFor("Open photos", "photos", "Opening Photos.");
+  await askFor("Could you open photos?", "photos", "Opening Photos.");
   await until(alpha, library, Library, (state) => state.visible && state.library.status === "Loaded" && state.tab === "Library");
   await onScreen(() => expect(button("Park.jpg")).toBeDefined());
 
@@ -313,7 +313,7 @@ it('Approve a photo requested by the resident agent (spec/app/camera/index.md, "
   await press("Send");
 
   await waitForScreen(() => {
-    expect(document.querySelector('[role="log"]')?.textContent).toContain("Open the rear camera to review the shot");
+    expect(document.querySelector('[role="log"]')?.textContent).toContain("Open the rear camera to take a photo");
     expect(button("Approve")?.disabled).toBe(false);
   });
   expect(world.camera.photos).toHaveLength(0);

@@ -188,11 +188,11 @@ actual owner and engine readiness before the worker sends any audio. Every batch
 still belong to that account and launch. Only the transcript returns to
 the conversation. Stop discards or drains the worker's outstanding audio
 under the same authority, and a stopped or replaced owner gets no late
-transcript. The on-device speech route needs no network for capture. The transcript
-is sent to the agent as a text turn using its configured backend, or, in
-Local Voice + Cloud LLM mode when no resident-agent tool, review or screen
-context is needed, streamed directly through the Cloud LLM voice turn
-endpoint (`tts: false`) and spoken by the phone's own speech output.
+transcript. The on-device speech route needs no network for capture. Every
+spoken transcript is sent to the resident agent as a turn (`VOICE_DM`) using
+its configured backend, preserving full action capability, on-device secret
+and PII protection, and Ask-First reviews, and spoken by the active speech
+output.
 
 The native overlay can also record one clip for recognition on this
 phone, including when continuing a recording from another app or when
@@ -519,7 +519,7 @@ after the pending work returns. This does not extend the handoff
 deadline or allow a late result to reach the conversation.
 
 A completed utterance without words clears what was heard,
-returns to Listening if the owner had pressed Send before saying anything,
+returns to Listening if automatic endpointing committed before anything was said,
 and leaves the number of sent turns unchanged.
 
 ```quint
@@ -544,12 +544,12 @@ pure def stepAnEmptyUtteranceSendsNothing(before: Voice, via: str, after: Voice,
 
 Over Cloud streaming speech, the owner has finished speaking once the
 end-of-speech pause passes after the relay's final words with no new
-speech, or immediately when the owner presses Send. Speech that starts
+speech, or immediately when automatic audio endpointing commits the turn. Speech that starts
 again before the pause ends continues the same turn: its words join the
 ones before, so a pause inside a sentence never sends half of it. Speech
-on the phone keeps its own timing. On the direct streaming route, a sent
-turn streams the LLM reply text first and TTS audio chunks immediately on
-the same connection.
+on the phone keeps its own timing. Every sent turn flows through the
+resident agent (`VOICE_DM`) and streams its settled reply clauses into the
+active speech output.
 
 Before a turn is sent, the owner can discard unsent words by pressing Mute
 or cancel the conversation at once by pressing Stop. The relay drops the
@@ -631,17 +631,16 @@ pure def lawAGapThatEndsWhileTheMicrophoneClosesEndsTheTurnAsItCloses(session: i
     and micClosed(ended, session).out == List(Send({ session: session, turn: 1, network: true }))
 ```
 
-### Pressing Send while listening commits what was captured at once without waiting for silence
+### Automatic audio endpointing while listening commits what was captured at once without waiting for silence
 
 While Talk is listening with an unmuted, open microphone (`mic == On`),
-Talk offers both Stop (to cancel immediately) and Send (to commit and send
-immediately); an automatic native audio endpoint (`audioEndpoint`) commits
-through this same transition. Send waits while the microphone is still
-opening (`mic == Opening`) so it never interrupts an in-flight capture or
-WebSocket open. Send closes the turn's capture while keeping its captured
-audio or words so the bridge flushes them with zero trailing silence wait;
-if nothing was said, an empty utterance returns cleanly to Listening and
-reopens the microphone.
+Talk offers Stop (to cancel immediately) without a separate Send button beside it;
+automatic audio endpointing (`audioEndpoint`, or pressing Enter on a hardware keyboard)
+commits and sends captured speech immediately through `sendTurn`. It waits while the
+microphone is still opening (`mic == Opening`) so it never interrupts an in-flight capture
+or WebSocket open, and closes the turn's capture while keeping its captured audio or words
+so the bridge flushes them with zero trailing silence wait; if nothing was said, an empty
+utterance returns cleanly to Listening and reopens the microphone.
 
 ```quint
 pure def canSendTurn(v: Voice): bool =
@@ -717,13 +716,10 @@ sentence, while Talk continues with its microphone unmuted. The owner
 speaking over Alpha then interrupts it.
 This holds on the phone's own recognizer and on the Cloud speech relay
 alike: the relay hears the owner while it plays the reply, and says when
-speech starts. Where the capture does not cancel Alpha's voice, the microphone stays
-closed until the whole reply has been heard, so Alpha's own voice never
-reaches it. On the direct streaming
-route, continuous TTS audio for a turn is tracked as a single playback unit
-(`queued == 1`) from its first audio chunk until audio drain completes or
-`Hush` silences it; `Hush` cuts local playback immediately and cancels both
-in-flight LLM generation and TTS streaming on the server.
+speech starts. Where the capture does not cancel Alpha's voice, the
+microphone stays closed until the whole reply has been heard, so Alpha's
+own voice never reaches it. `Hush` silences active speech output
+immediately and aborts the in-flight resident-agent turn.
 
 ```quint
 pure def canSentence(v: Voice, session: int, turn: int): bool =
@@ -843,8 +839,8 @@ review nor proposes the same pending text again unchanged, that spoken text
 review leaves; otherwise it stays shown with its Send and Decline while Talk
 listens.
 
-Whether a spoken turn asks for a text is the model's to read: Talk matches
-nothing in the owner's words to route a turn, and a text review works from
+Whether a spoken turn asks for a text is the model's to read. Talk never
+infers a text action from a phrase. A text review works from
 any non-sensitive screen (using Messages' chosen SIM on Messages or the
 phone's default texting SIM away from Messages) and names the recipient the
 agent proposed, for the owner to check before Send: by the contact's name
@@ -858,7 +854,8 @@ What Talk says of a reply that claims a phone step follows what that step
 did, never what the reply says of it. A reply claims a step when it
 proposed a text to send for review or a step to run at once; any other
 reply, one with a review card Talk did not show included, is said as
-before. A step that ran here, a direct Files filter or open or a page the
+before, except for a view's opening notice as described below. A step
+that ran here, a direct Files filter or open or a page the
 owner asked for, lets the reply be said, and a direct Files step says its
 own result. A review shown as a card is decided there, so the reply beside
 it is not said. A claimed step Talk neither showed as a card nor ran, such
@@ -989,16 +986,20 @@ while the editor is empty and no other send is in hand. An unsent draft
 keeps its own slot. Typed and spoken turns take the same exclusive posting
 place while either may still reach the agent. The recorded user and reply
 rows appear under the identities the agent confirms, on the latest page
-of that conversation; conversational turns answered on the direct
-streaming fast path record client-local rows on that latest page
-(`settleVoice`) and carry unsynced recent voice turns (`recentVoiceTurns`)
-to the resident agent on subsequent agent-handled turns so follow-ups keep
-full context. Opening older history keeps its place. An explicit
+of that conversation, so spoken and typed turns share one history in the
+resident agent with no shadow store. Opening older history keeps its place. An explicit
 voice mode command uses that same posting place and the active
 owner. Its phone-handled answer is spoken and appears with the utterance
 on the latest page of the selected conversation on this phone. A command
 that changes the voice ends Talk, and its answer is read once Talk has
 stopped, while that conversation still shows.
+
+A final spoken command to open one available built-in app uses that same
+place and owner. Talk gives the acknowledgment time to play, keeps it as
+the answer and opens the app through the current turn's route claim. It
+checks the source screen, conversation and pending reviews again after
+speech. A changed screen or stopped turn cancels the move. An interim
+transcript alone cannot take this shortcut. Success needs no second line.
 
 ```quint
 pure def alwaysSentTurnsBelongToASession(v: Voice): bool =
@@ -1202,7 +1203,7 @@ only at the final, 1.4 seconds after the owner spoke. When they began is when
 the speech started, not when the recognizer's final arrived after its
 end-of-speech silence. A capture that cannot cancel Alpha's voice keeps the
 microphone closed while Alpha speaks. On a full-duplex echo-cancelled capture
-(on-device recognizer or Cloud speech), sustained user voice
+(on-device recognizer or Cloud speech relay), sustained user voice
 onset (`VoiceDetected` — echo-cancelled and filtered speech activity,
 distinct from brief clicks, ambient noise without voice, or identified echo)
 interrupts Alpha immediately while it is Speaking or Thinking, hushing
@@ -1433,14 +1434,14 @@ pure def stepInterruptKeepsTheSessionAndHushesBeforeListening(before: Voice, via
 
 Stop always cancels immediately: it discards any unsent audio or words,
 closes the microphone, hushes playback, aborts any turn in flight, and
-shuts the conversation down. To commit and send captured speech without
-waiting for silence, the owner presses Send instead. A stop is settled once
+shuts the conversation down. Automatic endpointing commits and sends captured speech without a separate
+Send button beside Stop. A stop is settled once
 the microphone and speech are confirmed off. Only
 what could go on listening or making sound counts: the agent acknowledging
 that it closed its side of the speech session, a Cloud speech session the
 relay was never asked to start or refused to start, and the speaker's volume
 being set back do not. Talk's
-controls offer Stop (cancel), Send while listening, and no keyboard switch.
+controls offer Stop (cancel) without a separate Send button beside it, and no keyboard switch.
 Stop sends one shutdown request for the current session. Its only other
 request is to release the speech engine if this conversation held it.
 
@@ -1683,11 +1684,13 @@ pure def sometimesSecondQuietRetry(v: Voice): bool = v.retries == 2 and v.retryA
 
 > As the owner, I want Alpha to open the screen it is talking about and
 > keep talking there, and to keep talking when I go somewhere else myself.
+> If I ask for Messages, I want to hear the acknowledgment first and see
+> Messages as soon as it is ready.
 
 ### An active voice conversation may ask the shell to open Home or any admitted screen
 
 Place 1 names Home and every higher place names an admitted app. A
-completed reply moves the shell only by what its actions prepared, a view,
+stored or completed reply moves the shell only by what its actions prepared, a view,
 a page or directions, never by the words of the reply. The launcher opens
 the prepared directions in Maps and waits for the owner's Start.
 A streaming preview cannot move the shell. An admitted navigation
@@ -1708,6 +1711,47 @@ pure def stepNavigationBelongsToItsTurn(before: Voice, after: Voice, out: List[E
       and canSentence(before, n.session, n.turn)
     | _ => true
   })
+```
+
+### A stored reply for one app can open it before the stream ends
+
+A stored reply with just one root view prepared for this screen can open that
+app or Home while the agent finishes delivery. This applies only to a
+current, nonsensitive screen with no pending review or attachment. Pages,
+subviews and replies with other steps wait for the terminal result. Both
+paths use the same claim. Even a declined claim is never tried again on
+the final frame. A preview, acknowledgment or tool name cannot open a view.
+
+When the entire reply is the opening notice for that one app or Home, it
+stays in chat. The visible switch confirms it. If the view cannot open on
+the same screen, Talk reports that instead. Talk keeps every substantive
+answer, including extra information alongside a view.
+
+```quint
+pure def opensAtReady(singleRoot: bool, currentScreen: bool, pendingReview: bool, attached: bool): bool =
+  singleRoot and currentScreen and not(pendingReview) and not(attached)
+
+pure def lawAStoredViewCannotDisplaceReviewOrAnAttachment(pendingReview: bool, attached: bool): bool =
+  (pendingReview or attached) implies not(opensAtReady(true, true, pendingReview, attached))
+
+pure def lawOnlyOnePreparedViewOnTheCurrentScreenCanOpenEarly(singleRoot: bool, currentScreen: bool): bool =
+  opensAtReady(singleRoot, currentScreen, false, false) == (singleRoot and currentScreen)
+
+type ViewSpeech = SayAnswer | SayCouldNotOpen | NoViewSpeech
+
+pure def viewSpeech(statusOnly: bool, switched: bool, sameSource: bool): ViewSpeech =
+  if (not(statusOnly)) SayAnswer
+  else if (switched or not(sameSource)) NoViewSpeech
+  else SayCouldNotOpen
+
+pure def lawAVisibleSwitchNeedsNoSpokenNotice(sameSource: bool): bool =
+  viewSpeech(true, true, sameSource) == NoViewSpeech
+
+pure def lawARefusedViewIsReportedOnlyOnItsOwnScreen(sameSource: bool): bool =
+  viewSpeech(true, false, sameSource) == (if (sameSource) SayCouldNotOpen else NoViewSpeech)
+
+pure def lawAnAnswerBesideAViewIsStillSpoken(switched: bool, sameSource: bool): bool =
+  viewSpeech(false, switched, sameSource) == SayAnswer
 ```
 
 ### An exact spoken Files request may follow its own leased navigation once

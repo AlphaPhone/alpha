@@ -349,6 +349,8 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("timer", { name: "Recording", exact: true })).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Decline", exact: true }).click();
     await expect.element(approve).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
     await expect.element(noSound).toBeEnabled();
     expect(review.claims).toEqual([]);
     expect(world.camera.savedVideos).toEqual([]);

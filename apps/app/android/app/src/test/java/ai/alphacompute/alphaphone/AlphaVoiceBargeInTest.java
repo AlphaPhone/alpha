@@ -437,7 +437,7 @@ public final class AlphaVoiceBargeInTest {
   assertEquals(16_000, started.sampleRate);
 
   assertTrue("Expected capture loop to ingest injected audio", speechCapturedLatch.await(5, TimeUnit.SECONDS));
-  bridge.setMuted("sess-1", true);
+  assertTrue(bridge.setMuted("sess-1", true));
 
   JSONArray messages = new JSONArray().put(new JSONObject().put("role", "user").put("content", "hi"));
   bridge.commit("sess-1", "turn-1", messages, null, "voice-a", true, 256);
@@ -462,6 +462,87 @@ public final class AlphaVoiceBargeInTest {
   assertTrue(audioStartIndex > llmIndex);
   assertTrue(audioEndIndex > audioStartIndex);
   assertTrue(turnDoneIndex > audioEndIndex);
+ }
+
+ // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
+ @Test public void relayWithoutPcmInputKeepsTextOnWebSocketAndSendsSpeechOnceOverHttp() throws Exception {
+  List<JSONObject> httpTurns = new CopyOnWriteArrayList<>();
+  List<String> wsFrames = new CopyOnWriteArrayList<>();
+  CountDownLatch sendPressed = new CountDownLatch(1);
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if ("/api/v1/alpha/voice/turn".equals(path)) {
+    httpTurns.add(new JSONObject(body));
+    if (!sendPressed.await(5, TimeUnit.SECONDS)) return;
+    writeHttpResponse(out, 200, "application/x-ndjson",
+     "{\"t\":\"transcript\",\"turnId\":\"spoken\",\"text\":\"hello\"}\n"
+      + "{\"t\":\"done\",\"turnId\":\"spoken\",\"transcript\":\"hello\",\"text\":\"hi\"}\n", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (true) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+    } else if (frame.opcode == 2) {
+     wsFrames.add("pcm");
+    } else if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     String type = msg.getString("t");
+     wsFrames.add(type);
+     if ("hello".equals(type)) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000}");
+     } else if ("commit".equals(type) && "typed".equals(msg.optString("turnId")) && "next".equals(msg.optString("text"))) {
+      writeServerWsText(out, "{\"t\":\"turn_done\",\"turnId\":\"typed\",\"text\":\"ok\"}");
+     }
+    }
+   }
+  });
+
+  CountDownLatch ready = new CountDownLatch(1);
+  CountDownLatch quiet = new CountDownLatch(2);
+  CountDownLatch endpoint = new CountDownLatch(1);
+  CountDownLatch spokenDone = new CountDownLatch(1);
+  CountDownLatch typedDone = new CountDownLatch(1);
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  bridge = new AlphaVoiceBridge(new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) ready.countDown();
+    if ("level".equals(type) && payload.optDouble("peak") == 0d) quiet.countDown();
+    if ("endpoint".equals(type)) endpoint.countDown();
+    if ("turnDone".equals(type) && "spoken".equals(payload.optString("turnId"))) spokenDone.countDown();
+    if ("turnDone".equals(type) && "typed".equals(payload.optString("turnId"))) typedDone.countDown();
+   }
+  });
+  bridge.start(new AlphaVoiceBridge.StartConfig("sess-buffered", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue(ready.await(5, TimeUnit.SECONDS));
+  assertTrue(quiet.await(5, TimeUnit.SECONDS));
+  assertFalse("Silence must not send a turn", bridge.setMuted("sess-buffered", true));
+  bridge.setMuted("sess-buffered", false);
+  JSONArray messages = new JSONArray();
+  bridge.updateContext("sess-buffered", "spoken", messages, "voice-a", true, 128);
+  byte[] speech = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.45f);
+  AlphaDebugAudioFeed.shared().injectPcm16(speech, null);
+  assertTrue("Local VAD should end the turn", endpoint.await(5, TimeUnit.SECONDS));
+  assertFalse(bridge.setMuted("stale-session", true));
+  assertTrue("Send must find speech after silence", bridge.setMuted("sess-buffered", true));
+  bridge.commit("sess-buffered", "spoken", messages, null, "voice-a", true, 128);
+  bridge.commit("sess-buffered", "spoken", messages, null, "voice-a", true, 128);
+  sendPressed.countDown();
+  assertTrue(spokenDone.await(5, TimeUnit.SECONDS));
+  assertFalse("The next Send must not reuse the last turn", bridge.setMuted("sess-buffered", true));
+  assertEquals("hello", events.get(firstEventIndex(events, "sttFinal")).getString("text"));
+  bridge.commit("sess-buffered", "typed", messages, "next", "voice-a", true, 128);
+  assertTrue(typedDone.await(5, TimeUnit.SECONDS));
+  assertEquals(List.of("hello", "commit"), wsFrames);
+  assertEquals(1, httpTurns.size());
+  assertEquals("spoken", httpTurns.get(0).getString("turnId"));
+  JSONObject audio = httpTurns.get(0).getJSONObject("audio");
+  assertEquals(16_000, audio.getInt("sampleRate"));
+  byte[] sent = Base64.getDecoder().decode(audio.getString("pcm16Base64"));
+  assertTrue("Expected the entire captured utterance", okio.ByteString.of(sent).indexOf(speech, 0) >= 0);
  }
 
  @Test public void debugBroadcastTriggersLiveVoiceOnsetBargeInDuringPlayback() throws Exception {
@@ -587,7 +668,7 @@ public final class AlphaVoiceBargeInTest {
      JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
      String t = msg.optString("t");
      if ("hello".equals(t)) {
-      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
      } else if ("commit".equals(t)) {
       String tid = msg.optString("turnId");
       if ("ws-turn-1".equals(tid)) {
@@ -831,6 +912,7 @@ public final class AlphaVoiceBargeInTest {
   assertEquals(401, events.get(errIdx).getInt("status"));
  }
 
+ // spec/app/voice/index.md, "Automatic audio endpointing while listening commits what was captured at once without waiting for silence"
  @Test public void zeroRttAutoCommitAdoptsTurnSupportsBargeInAndDisconnect() throws Exception {
   CountDownLatch readySeen = new CountDownLatch(1);
   CountDownLatch sttResumeSeen = new CountDownLatch(1);
@@ -860,7 +942,7 @@ public final class AlphaVoiceBargeInTest {
      JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
      String t = msg.optString("t");
      if ("hello".equals(t)) {
-      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
      } else if ("commit".equals(t)) {
       receivedCommitFrame.set(true);
      } else if ("context".equals(t)) {
@@ -918,10 +1000,14 @@ public final class AlphaVoiceBargeInTest {
   assertTrue("Expected auto-committed audioStart", audioStartTurn1.await(5, TimeUnit.SECONDS));
   assertFalse("Expected zero client commit frames for 0-RTT auto-commit", receivedCommitFrame.get());
 
+  bridge.commit("sess-auto", "auto-turn-1", messages, null, "voice-a", true, 128);
+  assertEquals("Send must keep the automatic reply playing", 1L, audioEndTurn1.getCount());
+
   AlphaDebugAudioFeed.shared().injectSpeechBurst(420, 0.65f, "wait stop");
   assertTrue("Expected bargeIn with adopted auto-turn-1 turnId", bargeInTurn1.await(5, TimeUnit.SECONDS));
   assertTrue("Expected audioEnd with adopted auto-turn-1 turnId", audioEndTurn1.await(5, TimeUnit.SECONDS));
   assertTrue("Expected WS cancel frame for adopted auto-turn-1", cancelTurn1Seen.await(5, TimeUnit.SECONDS));
+  assertFalse("Send must not submit the adopted turn again", receivedCommitFrame.get());
 
   bridge.updateContext("sess-auto", "auto-turn-2", messages, "voice-a", true, 128);
   assertTrue("Expected mid-turn disconnect error for adopted auto-turn-2", disconnectTurn2Seen.await(5, TimeUnit.SECONDS));
@@ -998,7 +1084,7 @@ public final class AlphaVoiceBargeInTest {
     if (frame.opcode == 1) {
      JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
      if ("hello".equals(msg.optString("t"))) {
-      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
      }
     } else if (frame.opcode == 2) {
      int len = frame.payload.length;
@@ -1024,6 +1110,8 @@ public final class AlphaVoiceBargeInTest {
   bridge.start(new AlphaVoiceBridge.StartConfig("sess-burst", "staging", "cred-1", "voice-a", false, true, false));
   assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
   assertTrue("Expected coalesced pre-ready binary frame (>640 B)", burstFrameSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Speech already streamed is still buffered until commit", bridge.setMuted("sess-burst", true));
+  assertFalse(bridge.setMuted("sess-burst", true, true));
   assertTrue("Expected coalesced frame <= 8192 B, got " + maxBinaryFrameBytes.get(),
    maxBinaryFrameBytes.get() > AlphaVoiceWire.PCM_FRAME_BYTES
     && maxBinaryFrameBytes.get() <= AlphaVoiceWire.BURST_FLUSH_FRAME_BYTES);
@@ -1151,6 +1239,92 @@ public final class AlphaVoiceBargeInTest {
   assertTrue("Expected reportCredentialRefused called", refusedCalls.get() >= 1);
  }
 
+ @Test public void listeningNoiseGateSilencesAmbientNoiseFlushesPreRollOnSpeechAndClosesAfterHangover() throws Exception {
+  CountDownLatch readySeen = new CountDownLatch(1);
+  CountDownLatch ambientFramesSeen = new CountDownLatch(10);
+  CountDownLatch speechFramesSeen = new CountDownLatch(1);
+  CountDownLatch postHangoverSilenceSeen = new CountDownLatch(3);
+  AtomicBoolean ambientPhase = new AtomicBoolean(true);
+  AtomicBoolean sawSpeechOnWire = new AtomicBoolean(false);
+  AtomicInteger nonZeroDuringAmbient = new AtomicInteger();
+  ByteArrayOutputStream speechWireBytes = new ByteArrayOutputStream();
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+    } else if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     if ("hello".equals(msg.optString("t"))) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     }
+    } else if (frame.opcode == 2) {
+     boolean hasSignal = false;
+     for (byte b : frame.payload) {
+      if (b != 0) {
+       hasSignal = true;
+       break;
+      }
+     }
+     if (ambientPhase.get()) {
+      if (hasSignal) nonZeroDuringAmbient.incrementAndGet();
+      ambientFramesSeen.countDown();
+     } else if (hasSignal) {
+      synchronized (speechWireBytes) {
+       speechWireBytes.write(frame.payload);
+      }
+      sawSpeechOnWire.set(true);
+      speechFramesSeen.countDown();
+     } else if (sawSpeechOnWire.get()) {
+      postHangoverSilenceSeen.countDown();
+     }
+    }
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  CountDownLatch ambientLevelSeen = new CountDownLatch(2);
+  bridge = new AlphaVoiceBridge(new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) readySeen.countDown();
+    if ("level".equals(type) && payload.optDouble("peak", 0.0d) > 0.02d) ambientLevelSeen.countDown();
+   }
+  });
+
+  bridge.start(new AlphaVoiceBridge.StartConfig("sess-gate", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
+
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(240, 0.08f, null);
+  assertTrue("Expected capture loop to process ambient noise", ambientLevelSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected WS silence keepalive frames during ambient noise", ambientFramesSeen.await(5, TimeUnit.SECONDS));
+  assertEquals("Ambient noise must be gated to zeroed silence on WS", 0, nonZeroDuringAmbient.get());
+  assertFalse("Ambient noise must not populate turnAudioBackup", bridge.setMuted("sess-gate", true));
+
+  ambientPhase.set(false);
+  bridge.setMuted("sess-gate", false);
+  byte[] foregroundSpeech = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.45f);
+  AlphaDebugAudioFeed.shared().injectPcm16(foregroundSpeech, null);
+
+  assertTrue("Expected foreground speech to open gate and stream over WS", speechFramesSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected gate to close back to silence after hangover", postHangoverSilenceSeen.await(5, TimeUnit.SECONDS));
+  byte[] streamed;
+  synchronized (speechWireBytes) {
+   streamed = speechWireBytes.toByteArray();
+  }
+  assertTrue("Expected pre-roll flush to preserve first syllable without clipping",
+   okio.ByteString.of(streamed).indexOf(foregroundSpeech, 0) >= 0);
+  assertTrue("Foreground speech must be recorded in turnAudioBackup", bridge.setMuted("sess-gate", true));
+ }
+
  @Test public void openingANewSpeechHostOnlyPurgesItsOwnStaleDrafts() throws IOException {
   var context = RuntimeEnvironment.getApplication();
   for (var owner : AlphaLocalSpeechPlugin.Storage.values()) {
@@ -1208,6 +1382,336 @@ public final class AlphaVoiceBargeInTest {
   int idx = emittedNames.indexOf("liveCaptureBargeIn");
   assertEquals("cap-headless-1", emittedPayloads.get(idx).getString("captureId"));
   assertEquals("voiceOnset", emittedPayloads.get(idx).getString("reason"));
+ }
+
+ @Test public void localBargeInGateArmsOnSentenceOneWithoutResettingHoldoffOnAppendedSentences() {
+  AlphaLocalSpeechPlugin.LocalBargeInGate gate = new AlphaLocalSpeechPlugin.LocalBargeInGate();
+  assertTrue(gate.onPlaybackStarted(1_000L));
+  assertFalse(gate.observe(true, true, false, 0.25d, 1_100L));
+  assertFalse(gate.onPlaybackStarted(1_200L));
+  assertFalse(gate.observe(true, true, false, 0.14d, 1_250L));
+  assertTrue(gate.observe(true, false, false, 0.14d, 1_346L));
+  assertFalse(gate.observe(true, false, false, 0.14d, 1_442L));
+
+  gate.onPlaybackStopped();
+  gate.onCaptureReset();
+  assertTrue(gate.onPlaybackStarted(2_000L));
+  assertFalse(gate.observe(false, true, false, 0.30d, 2_250L));
+  assertFalse(gate.observe(false, false, false, 0.30d, 2_346L));
+  assertFalse(gate.observe(true, false, false, 0.25d, 2_400L));
+  assertFalse(gate.observe(true, false, false, 0.03d, 2_496L));
+ }
+
+ @Test public void echoCancelledUplinkContinuesDuringSpeakingAndForwardsTranscriptsWhileNonAecSuppressesUplink() throws Exception {
+  CountDownLatch readySeen = new CountDownLatch(1);
+  CountDownLatch audioStartSeen = new CountDownLatch(1);
+  CountDownLatch uplinkDuringSpeaking = new CountDownLatch(1);
+  CountDownLatch sttInterimDuringSpeaking = new CountDownLatch(1);
+  CountDownLatch sttFinalDuringSpeaking = new CountDownLatch(1);
+  CountDownLatch cancelKeepSttSeen = new CountDownLatch(1);
+  AtomicBoolean playbackStartedOnClient = new AtomicBoolean(false);
+  AtomicBoolean cancelDiscardFlag = new AtomicBoolean(true);
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+     continue;
+    }
+    if (frame.opcode == 2) {
+     if (playbackStartedOnClient.get() && frame.payload.length >= AlphaVoiceWire.PCM_FRAME_BYTES) {
+      uplinkDuringSpeaking.countDown();
+     }
+     continue;
+    }
+    if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     String t = msg.optString("t");
+     if ("hello".equals(t)) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     } else if ("commit".equals(t)) {
+      String tid = msg.optString("turnId");
+      byte[] pcm = AlphaDebugAudioFeed.synthesizeSpeechBurst(600, 0.2f);
+      byte[] bin = AlphaVoiceWire.encodeAudioFrame(tid, pcm);
+      writeServerWsFrame(out, 2, bin);
+      writeServerWsFrame(out, 2, bin);
+      writeServerWsText(out, "{\"t\":\"stt_interim\",\"text\":\"actually wait\"}");
+      writeServerWsText(out, "{\"t\":\"stt_final\",\"text\":\"actually wait check tomorrow\",\"endOfTurn\":true}");
+     } else if ("cancel".equals(t)) {
+      cancelDiscardFlag.set(msg.optBoolean("discardAudio", true));
+      cancelKeepSttSeen.countDown();
+     }
+    }
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  AlphaVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) readySeen.countDown();
+    if ("audioStart".equals(type)) {
+     playbackStartedOnClient.set(true);
+     audioStartSeen.countDown();
+    }
+    if ("sttInterim".equals(type) && "actually wait".equals(payload.optString("text"))) sttInterimDuringSpeaking.countDown();
+    if ("sttFinal".equals(type) && "actually wait check tomorrow".equals(payload.optString("text"))) sttFinalDuringSpeaking.countDown();
+   }
+  };
+  bridge = new AlphaVoiceBridge(host);
+
+  AlphaVoiceBridge.StartResult started = bridge.start(
+   new AlphaVoiceBridge.StartConfig("sess-duplex", "staging", "cred-1", "voice-a", false, true, false)
+  );
+  assertTrue("Expected echoCancelled on emulator debug feed", started.echoCancelled);
+  assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
+
+  bridge.commit("sess-duplex", "duplex-turn-1", new JSONArray(), "tell me a long story", "voice-a", true, 256);
+  assertTrue("Expected audioStart", audioStartSeen.await(5, TimeUnit.SECONDS));
+
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(240, 0.04f, null);
+  assertTrue("Expected echo-cancelled uplink PCM to keep streaming during speaking", uplinkDuringSpeaking.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected sttInterim forwarded while speaking", sttInterimDuringSpeaking.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected sttFinal forwarded while speaking", sttFinalDuringSpeaking.await(5, TimeUnit.SECONDS));
+
+  bridge.cancel("sess-duplex", "duplex-turn-1", false);
+  assertTrue("Expected cancel frame", cancelKeepSttSeen.await(5, TimeUnit.SECONDS));
+  assertFalse("Expected cancel frame to preserve live STT socket when discardAudio is false", cancelDiscardFlag.get());
+
+  bridge.destroy();
+  bridge = null;
+  server.close();
+  server = null;
+
+  CountDownLatch nonAecReady = new CountDownLatch(1);
+  CountDownLatch nonAecAudioStart = new CountDownLatch(1);
+  AtomicBoolean nonAecSpeaking = new AtomicBoolean(false);
+  AtomicInteger nonAecUplinkDuringSpeaking = new AtomicInteger(0);
+
+  ShadowBuild.setFingerprint("google/stallion/stallion:15/BP1A/9999:user/release-keys");
+  ShadowBuild.setModel("Alpha_Phone_Pixel_10a");
+  ShadowBuild.setProduct("alpha_stallion_phone");
+  ShadowBuild.setHardware("stallion");
+  ShadowBuild.setDevice("stallion");
+  AlphaDebugAudioFeed.shared().clear();
+
+  String nonAecOrigin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+     continue;
+    }
+    if (frame.opcode == 2 && nonAecSpeaking.get()) {
+     nonAecUplinkDuringSpeaking.incrementAndGet();
+     continue;
+    }
+    if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     String t = msg.optString("t");
+     if ("hello".equals(t)) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     } else if ("commit".equals(t)) {
+      String tid = msg.optString("turnId");
+      byte[] pcm = AlphaDebugAudioFeed.synthesizeSpeechBurst(600, 0.2f);
+      byte[] bin = AlphaVoiceWire.encodeAudioFrame(tid, pcm);
+      writeServerWsFrame(out, 2, bin);
+      writeServerWsFrame(out, 2, bin);
+     }
+    }
+   }
+  });
+
+  List<JSONObject> nonAecEvents = new CopyOnWriteArrayList<>();
+  AlphaVoiceBridge.Host nonAecHost = new TestHost(nonAecOrigin, "valid-token", Long.MAX_VALUE, nonAecEvents, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) nonAecReady.countDown();
+    if ("audioStart".equals(type)) {
+     nonAecSpeaking.set(true);
+     nonAecAudioStart.countDown();
+    }
+   }
+  };
+  bridge = new AlphaVoiceBridge(nonAecHost);
+  AlphaVoiceBridge.StartResult nonAecStarted = bridge.start(
+   new AlphaVoiceBridge.StartConfig("sess-no-aec", "staging", "cred-1", "voice-a", false, true, false)
+  );
+  assertFalse("Expected non-AEC session on physical props without hardware AEC", nonAecStarted.echoCancelled);
+  assertTrue("Expected non-AEC WS ready", nonAecReady.await(5, TimeUnit.SECONDS));
+
+  bridge.commit("sess-no-aec", "no-aec-turn-1", new JSONArray(), "speak", "voice-a", true, 256);
+  assertTrue("Expected non-AEC audioStart", nonAecAudioStart.await(5, TimeUnit.SECONDS));
+  Thread.sleep(60);
+  nonAecUplinkDuringSpeaking.set(0);
+  Thread.sleep(120);
+  assertEquals("Expected uplink PCM suppressed during speaking when !echoCancelled && !outputMuted", 0, nonAecUplinkDuringSpeaking.get());
+ }
+
+ @Test public void playbackVolumeScaleTracksStreamMusicVolumeSafely() {
+  assertEquals(1.0f, AlphaVoiceBridge.playbackVolumeScale(null), 1e-4f);
+  AudioManager manager = RuntimeEnvironment.getApplication().getSystemService(AudioManager.class);
+  assertNotNull(manager);
+  int maxVol = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+  assertTrue(maxVol > 0);
+  int original = manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+  try {
+   manager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+   assertEquals(0f, AlphaVoiceBridge.playbackVolumeScale(manager), 1e-4f);
+   int lowVol = Math.max(1, maxVol / 4);
+   manager.setStreamVolume(AudioManager.STREAM_MUSIC, lowVol, 0);
+   assertEquals((float) lowVol / (float) maxVol, AlphaVoiceBridge.playbackVolumeScale(manager), 1e-4f);
+   manager.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0);
+   assertEquals(1.0f, AlphaVoiceBridge.playbackVolumeScale(manager), 1e-4f);
+  } finally {
+   manager.setStreamVolume(AudioManager.STREAM_MUSIC, original, 0);
+  }
+ }
+
+ @Test public void staleCancelPreservesNextArmedContextAndPluginDefaultsDiscardAudioTrue() throws Exception {
+  CountDownLatch readySeen = new CountDownLatch(1);
+  CountDownLatch audioStartTurn1 = new CountDownLatch(1);
+  CountDownLatch cancelTurn1Seen = new CountDownLatch(1);
+  CountDownLatch turn2AutoCommitted = new CountDownLatch(1);
+  CountDownLatch turn2DeltaSeen = new CountDownLatch(1);
+  AtomicBoolean receivedDiscardAudioField = new AtomicBoolean(false);
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+     continue;
+    }
+    if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     String t = msg.optString("t");
+     if ("hello".equals(t)) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     } else if ("commit".equals(t) && "scope-turn-1".equals(msg.optString("turnId"))) {
+      byte[] pcm = AlphaDebugAudioFeed.synthesizeSpeechBurst(400, 0.2f);
+      writeServerWsFrame(out, 2, AlphaVoiceWire.encodeAudioFrame("scope-turn-1", pcm));
+     } else if ("cancel".equals(t) && "scope-turn-1".equals(msg.optString("turnId"))) {
+      receivedDiscardAudioField.set(msg.has("discardAudio"));
+      cancelTurn1Seen.countDown();
+      writeServerWsText(out, "{\"t\":\"stt_final\",\"turnId\":\"scope-turn-2\",\"autoCommitted\":true,\"text\":\"wait check tomorrow\",\"endOfTurn\":true}");
+      writeServerWsText(out, "{\"t\":\"llm_delta\",\"turnId\":\"scope-turn-2\",\"delta\":\"Checking tomorrow.\"}");
+     }
+    }
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  AlphaVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) readySeen.countDown();
+    if ("audioStart".equals(type) && "scope-turn-1".equals(payload.optString("turnId"))) audioStartTurn1.countDown();
+    if ("sttFinal".equals(type) && "scope-turn-2".equals(payload.optString("turnId"))) turn2AutoCommitted.countDown();
+    if ("llmDelta".equals(type) && "scope-turn-2".equals(payload.optString("turnId"))) turn2DeltaSeen.countDown();
+   }
+  };
+  bridge = new AlphaVoiceBridge(host);
+
+  bridge.start(new AlphaVoiceBridge.StartConfig("sess-scope", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
+
+  bridge.commit("sess-scope", "scope-turn-1", new JSONArray(), "first", "voice-a", true, 128);
+  assertTrue("Expected turn 1 audioStart", audioStartTurn1.await(5, TimeUnit.SECONDS));
+
+  JSONArray messages = new JSONArray().put(new JSONObject().put("role", "user").put("content", "first"));
+  bridge.updateContext("sess-scope", "scope-turn-2", messages, "voice-a", true, 128);
+
+  PermissionHost plugin = new PermissionHost();
+  Field bridgeField = AlphaCloudSpeechPlugin.class.getDeclaredField("voiceBridge");
+  bridgeField.setAccessible(true);
+  bridgeField.set(plugin, bridge);
+  PluginCall cancelCall = new PluginCall(
+   null, "ElizaCloudSpeech", "cancel-default", "cancelVoice",
+   new JSObject().put("sessionId", "sess-scope").put("turnId", "scope-turn-1")
+  ) {
+   @Override public void resolve() {}
+   @Override public void resolve(JSObject data) {}
+   @Override public void reject(String msg, String code, Exception ex, JSObject data) {}
+  };
+  plugin.cancelVoice(cancelCall);
+
+  assertTrue("Expected WS cancel for turn 1", cancelTurn1Seen.await(5, TimeUnit.SECONDS));
+  assertFalse("Expected omitted discardAudio to default to true (wire omits discardAudio)", receivedDiscardAudioField.get());
+  assertTrue("Expected armed turn 2 sttFinal accepted after stale turn 1 cancel", turn2AutoCommitted.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected armed turn 2 llmDelta accepted after stale turn 1 cancel", turn2DeltaSeen.await(5, TimeUnit.SECONDS));
+ }
+
+ @Test public void playbackOutputEnvelopeDoesNotCompoundVolumeScaleAcrossChunks() throws Exception {
+  AudioManager manager = RuntimeEnvironment.getApplication().getSystemService(AudioManager.class);
+  assertNotNull(manager);
+  int maxVol = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+  assertTrue(maxVol > 0);
+  int original = manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+  int lowVol = Math.max(1, maxVol / 4);
+  float expectedScale = (float) lowVol / (float) maxVol;
+  manager.setStreamVolume(AudioManager.STREAM_MUSIC, lowVol, 0);
+  try {
+   List<JSONObject> events = new CopyOnWriteArrayList<>();
+   bridge = new AlphaVoiceBridge(new TestHost("http://127.0.0.1:1", "valid-token", Long.MAX_VALUE, events, null, null, null));
+   bridge.start(new AlphaVoiceBridge.StartConfig("sess-vol", "staging", "cred-1", "voice-a", false, true, false));
+
+   Field activeSessionField = AlphaVoiceBridge.class.getDeclaredField("activeSession");
+   activeSessionField.setAccessible(true);
+   Object session = activeSessionField.get(bridge);
+   assertNotNull(session);
+
+   Class<?> sessionClass = session.getClass();
+   Field speakingField = sessionClass.getDeclaredField("speaking");
+   speakingField.setAccessible(true);
+   ((AtomicBoolean) speakingField.get(session)).set(true);
+
+   Field rawRmsField = sessionClass.getDeclaredField("playbackOutputRms");
+   rawRmsField.setAccessible(true);
+   Field updatedField = sessionClass.getDeclaredField("playbackOutputUpdatedNs");
+   updatedField.setAccessible(true);
+   Method rawMethod = sessionClass.getDeclaredMethod("rawPlaybackOutputRms");
+   rawMethod.setAccessible(true);
+   Method scaledMethod = sessionClass.getDeclaredMethod("currentPlaybackOutputRms");
+   scaledMethod.setAccessible(true);
+
+   rawRmsField.setFloat(session, 0.24f);
+   updatedField.setLong(session, System.nanoTime());
+
+   for (int i = 0; i < 5; i++) {
+    float existingRaw = (Float) rawMethod.invoke(session);
+    rawRmsField.setFloat(session, Math.max(0.01f, existingRaw));
+    updatedField.setLong(session, System.nanoTime());
+   }
+   float storedRaw = rawRmsField.getFloat(session);
+   float scaledOut = (Float) scaledMethod.invoke(session);
+   assertTrue("Expected stored playbackOutputRms to stay unscaled (~0.24), got " + storedRaw, storedRaw > 0.20f);
+   assertEquals(storedRaw * expectedScale, scaledOut, 0.01f);
+  } finally {
+   manager.setStreamVolume(AudioManager.STREAM_MUSIC, original, 0);
+  }
  }
 
  private static void upgradeWebSocket(String[] headers, OutputStream out) throws Exception {

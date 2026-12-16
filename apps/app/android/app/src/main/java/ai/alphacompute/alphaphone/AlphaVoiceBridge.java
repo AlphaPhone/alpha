@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone;
 
+import ai.eliza.voice.LocalMicrophoneLease;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -67,10 +68,16 @@ import org.json.JSONObject;
 final class AlphaVoiceBridge {
  private static final MediaType JSON_MEDIA = MediaType.get("application/json; charset=utf-8");
  private static final int INPUT_RATE = AlphaVoiceWire.INPUT_SAMPLE_RATE;
+ private static final int BARGE_IN_PREROLL_TRIM_BYTES = (200 * AlphaVoiceRingBuffer.BYTES_PER_SECOND) / 1_000;
+ static final int LISTENING_PREROLL_BYTES = BARGE_IN_PREROLL_TRIM_BYTES;
+ static final int LISTENING_GATE_HANGOVER_FRAMES = 28;
+ private static final float SOFT_DUCK_VOLUME = 0.15f;
  private static final int FRAME_BYTES = AlphaVoiceWire.PCM_FRAME_BYTES;
+ private static final byte[] SILENCE_FRAME = new byte[FRAME_BYTES];
  private static final int FRAME_MS = AlphaVoiceWire.PCM_FRAME_MS;
  private static final int BURST_FLUSH_BYTES = AlphaVoiceWire.BURST_FLUSH_FRAME_BYTES;
  private static final long LEVEL_INTERVAL_NS = 50_000_000L;
+ private static final float MIN_CAPTURE_PEAK = 0.005f;
  private static final long MAX_WS_QUEUE_BYTES = 512 * 1024;
  private static final int PLAYBACK_QUEUE_CAPACITY = 512;
  private static final int PLAYBACK_BUFFER_MS = 200;
@@ -237,6 +244,7 @@ final class AlphaVoiceBridge {
 
  private final Host host;
  private final OkHttpClient http;
+ private final OkHttpClient h2Http;
  private final ExecutorService controlExecutor;
  private final ExecutorService httpExecutor;
  private final ExecutorService textHttpExecutor;
@@ -260,6 +268,9 @@ final class AlphaVoiceBridge {
    .followRedirects(false)
    .followSslRedirects(false)
    .retryOnConnectionFailure(false)
+   .build();
+  this.h2Http = this.http.newBuilder()
+   .protocols(Arrays.asList(Protocol.HTTP_2, Protocol.HTTP_1_1))
    .build();
   this.controlExecutor = Executors.newSingleThreadExecutor(task -> {
    Thread thread = new Thread(task, "alpha-voice-ctrl");
@@ -310,7 +321,7 @@ final class AlphaVoiceBridge {
    Long previous = lastPrewarmByOrigin.get(normalized);
    if (previous != null && now - previous < PREWARM_COOLDOWN_MS) return;
    lastPrewarmByOrigin.put(normalized, now);
-   Call warm = http.newCall(new Request.Builder().url(normalized + "/health").build());
+   Call warm = h2Http.newCall(new Request.Builder().url(normalized + "/health").build());
    warm.timeout().timeout(PREWARM_TIMEOUT_MS, TimeUnit.MILLISECONDS);
    warm.enqueue(new Callback() {
     @Override public void onFailure(Call call, IOException e) {}
@@ -467,14 +478,13 @@ final class AlphaVoiceBridge {
   own.cancelTurn(turnId, discardAudio);
  }
 
- void setMuted(String sessionId, boolean muted) {
-  setMuted(sessionId, muted, false);
+ boolean setMuted(String sessionId, boolean muted) {
+  return setMuted(sessionId, muted, false);
  }
 
- void setMuted(String sessionId, boolean muted, boolean discardAudio) {
+ boolean setMuted(String sessionId, boolean muted, boolean discardAudio) {
   Session own = requireSession(sessionId);
-  if (own == null) return;
-  own.setMuted(muted, discardAudio);
+  return own != null && own.setMuted(muted, discardAudio);
  }
 
  void setOutputMuted(String sessionId, boolean muted) {
@@ -616,7 +626,7 @@ final class AlphaVoiceBridge {
     .header("Accept", "application/x-ndjson")
     .post(RequestBody.create(bodyJson, JSON_MEDIA))
     .build();
-   Call call = http.newCall(request);
+   Call call = h2Http.newCall(request);
    turn.call.set(call);
    if (!isTextTurnValid(turn)) {
     turn.call.compareAndSet(call, null);
@@ -819,6 +829,16 @@ final class AlphaVoiceBridge {
   }
  }
 
+ static boolean shouldEmitLocalEndpoint(
+  boolean wsFailed,
+  boolean wsReady,
+  boolean wsReceivedSttForUtterance,
+  boolean endOfSpeechTriggered
+ ) {
+  if (!endOfSpeechTriggered) return false;
+  return wsFailed || !wsReady || !wsReceivedSttForUtterance;
+ }
+
  private static float computePcm16Rms(byte[] pcm, int offset, int length) {
   if (pcm == null || length < 2 || offset < 0 || offset + 2 > pcm.length) return 0f;
   int usable = Math.min(length, pcm.length - offset) & ~1;
@@ -833,6 +853,20 @@ final class AlphaVoiceBridge {
    sumSq += x * x;
   }
   return (float) Math.sqrt(sumSq / samples);
+ }
+
+ static float playbackVolumeScale(AudioManager manager) {
+  if (manager == null) return 1.0f;
+  try {
+   if (manager.isStreamMute(AudioManager.STREAM_MUSIC)) return 0f;
+   int maxVol = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+   if (maxVol <= 0) return 1.0f;
+   int streamVol = manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+   if (streamVol <= 0) return 0f;
+   return Math.min(1.0f, (float) streamVol / (float) maxVol);
+  } catch (RuntimeException unavailable) {
+   return 1.0f;
+  }
  }
 
  private static byte[] concatBoundedPcm(byte[] first, byte[] second, int maxBytes) {
@@ -929,16 +963,20 @@ final class AlphaVoiceBridge {
   volatile String wsActiveTurnId = "";
   volatile String armedTurnId = "";
   volatile boolean contextArmed;
+  volatile boolean wsReceivedSttForUtterance;
   volatile String pendingContextFrame;
+  volatile boolean wsTextOnly;
   volatile long wsLastFailureMs;
   volatile int outputSampleRate = AlphaVoiceWire.DEFAULT_OUTPUT_SAMPLE_RATE;
   volatile WebSocket socket;
 
   private AudioRecord recorder;
+  private LocalMicrophoneLease micLease;
   private AcousticEchoCanceler aec;
   private NoiseSuppressor noiseSuppressor;
   private AudioTrack audioTrack;
   private int audioTrackRate;
+  private volatile boolean softDucked;
   private AudioFocusRequest focusRequest;
   private Thread captureThread;
   private Thread playbackThread;
@@ -946,6 +984,30 @@ final class AlphaVoiceBridge {
   private volatile long playbackStartedNs;
   private volatile float playbackOutputRms;
   private volatile long playbackOutputUpdatedNs;
+  private boolean listeningGateOpen;
+  private int listeningOnsetFrames;
+  private int listeningGateHangoverFrames;
+  private int closedGateBufferedBytes;
+
+  private void resetListeningGateLocked() {
+   listeningGateOpen = false;
+   listeningOnsetFrames = 0;
+   listeningGateHangoverFrames = 0;
+   closedGateBufferedBytes = 0;
+  }
+
+  private void sendOrBufferUplinkLocked(byte[] pcm, int length, boolean wsAudioCapable) {
+   if (wsAudioCapable) {
+    flushRingBufferToWsLocked();
+    if (sendBinaryFrame(pcm, length)) {
+     turnAudioBackup.write(pcm, 0, length);
+    } else {
+     ringBuffer.write(pcm, 0, length);
+    }
+   } else {
+    ringBuffer.write(pcm, 0, length);
+   }
+  }
 
   Session(StartConfig config, long epoch, AudioManager audioManager) {
    this.config = config;
@@ -986,8 +1048,22 @@ final class AlphaVoiceBridge {
    boolean hardwareAecAvailable = AcousticEchoCanceler.isAvailable();
    boolean hardwareAecAttached = false;
    boolean openedHardware = false;
+   LocalMicrophoneLease lease = null;
 
    try {
+    lease = LocalMicrophoneLease.PROCESS.reserve(
+     LocalMicrophoneLease.User.LIVE_CAPTURE,
+     false,
+     () -> retireAsync(this, "microphone-preempted")
+    );
+    synchronized (captureLock) {
+     if (closed.get()) {
+      lease.cancel();
+      lease.release();
+      return;
+     }
+     micLease = lease;
+    }
     int minBuffer = AudioRecord.getMinBufferSize(INPUT_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
     if (minBuffer > 0) {
      int source = hardwareAecAvailable
@@ -1036,6 +1112,7 @@ final class AlphaVoiceBridge {
       }
       if (abortedBeforeStart) {
        candidate.release();
+       releaseCaptureHardware();
        return;
       }
       if (closed.get()) {
@@ -1044,13 +1121,25 @@ final class AlphaVoiceBridge {
       }
       candidate.startRecording();
       if (!closed.get() && candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
-       openedHardware = true;
+       if (lease.opened()) {
+        openedHardware = true;
+       } else {
+        releaseCaptureHardware();
+       }
       } else {
        releaseCaptureHardware();
       }
      } else {
       candidate.release();
+      releaseCaptureHardware();
      }
+    } else {
+     releaseCaptureHardware();
+    }
+   } catch (LocalMicrophoneLease.Refused busy) {
+    releaseCaptureHardware();
+    if (!emulator) {
+     throw new IOException("Microphone is in use", busy);
     }
    } catch (RuntimeException | Error hardwareFailure) {
     releaseCaptureHardware();
@@ -1073,36 +1162,44 @@ final class AlphaVoiceBridge {
    captureThread.start();
   }
 
-  void setMuted(boolean nextMuted, boolean discardAudio) {
-   muted = nextMuted;
-   if (nextMuted && discardAudio) {
-    synchronized (uplinkLock) {
-     ringBuffer.clear();
-     turnAudioBackup.clear();
-    }
-    vad.resetBargeIn();
-   } else if (!nextMuted) {
-    if (!hardwareCaptureActive) {
-     Context context = host.context();
-     if (context != null && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-      submit(controlExecutor, () -> {
-       if (!closed.get() && !hardwareCaptureActive) {
-        try {
-         openRecorderHardware(
-          BuildConfig.DEBUG && AlphaVoiceEmulator.isEmulator(),
-          BuildConfig.DEBUG && AlphaDebugAudioFeed.shared().isActive()
-         );
-        } catch (Exception ignored) {
-        }
-       }
-      });
+  boolean setMuted(boolean nextMuted, boolean discardAudio) {
+   synchronized (uplinkLock) {
+    muted = nextMuted;
+    if (nextMuted) {
+     resetListeningGateLocked();
+     if (discardAudio) {
+      wsReceivedSttForUtterance = false;
+      ringBuffer.clear();
+      turnAudioBackup.clear();
+      preRollBuffer.clear();
+      vad.resetBargeIn();
+      return false;
      }
+     return valid() && activeTurnId.isEmpty()
+      && (ringBuffer.hasPeakAbove(MIN_CAPTURE_PEAK) || turnAudioBackup.hasPeakAbove(MIN_CAPTURE_PEAK));
     }
-    maybeReconnectWebSocket();
    }
+   if (!hardwareCaptureActive) {
+    Context context = host.context();
+    if (context != null && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+     submit(controlExecutor, () -> {
+      if (!closed.get() && !hardwareCaptureActive) {
+       try {
+        openRecorderHardware(
+         BuildConfig.DEBUG && AlphaVoiceEmulator.isEmulator(),
+         BuildConfig.DEBUG && AlphaDebugAudioFeed.shared().isActive()
+        );
+       } catch (Exception ignored) {
+       }
+      }
+     });
+    }
+   }
+   maybeReconnectWebSocket();
+   return false;
   }
 
-  private float currentPlaybackOutputRms() {
+  private float rawPlaybackOutputRms() {
    if (outputMuted || !speaking.get()) return 0f;
    float lastRms = playbackOutputRms;
    if (lastRms <= 1e-4f) return 0f;
@@ -1111,6 +1208,13 @@ final class AlphaVoiceBridge {
    double elapsedMs = Math.max(0.0d, (System.nanoTime() - updatedNs) / 1_000_000.0d);
    if (elapsedMs > 900.0d) return 0f;
    return (float) (lastRms * Math.exp(-elapsedMs / OUTPUT_ENVELOPE_DECAY_MS));
+  }
+
+  private float currentPlaybackOutputRms() {
+   float rawRms = rawPlaybackOutputRms();
+   if (rawRms <= 0f) return 0f;
+   float volumeScale = playbackVolumeScale(audioManager);
+   return volumeScale <= 0f ? 0f : rawRms * volumeScale;
   }
 
   private long playbackElapsedMs() {
@@ -1180,9 +1284,11 @@ final class AlphaVoiceBridge {
      }
 
      boolean alphaSpeaking = speaking.get();
+     boolean alphaThinking = !alphaSpeaking && !activeTurnId.isEmpty();
+     boolean bargeArmed = alphaSpeaking || alphaThinking;
      float outRms = alphaSpeaking ? currentPlaybackOutputRms() : 0f;
      long outElapsed = alphaSpeaking ? playbackElapsedMs() : AlphaVoiceVad.AEC_WARMUP_MS;
-     AlphaVoiceVad.Decision decision = vad.processPcm16(frame, 0, count, alphaSpeaking, outRms, outElapsed);
+     AlphaVoiceVad.Decision decision = vad.processPcm16(frame, 0, count, bargeArmed, outRms, outElapsed);
 
      long nowNs = System.nanoTime();
      if (nowNs - lastLevelNs >= LEVEL_INTERVAL_NS) {
@@ -1194,28 +1300,86 @@ final class AlphaVoiceBridge {
       preRollBuffer.write(frame, 0, count);
      }
 
-     if (alphaSpeaking) {
-      boolean bargeAllowed = echoCancelled || outputMuted;
-      if (!currentlyMuted && bargeAllowed && decision.bargeInTriggered) {
-       handleVoiceOnsetBargeIn(decision.peak);
+     if (bargeArmed) {
+      synchronized (uplinkLock) {
+       resetListeningGateLocked();
+      }
+      boolean bargeAllowed = alphaThinking || echoCancelled || outputMuted;
+      if (!currentlyMuted && bargeAllowed) {
+       if (decision.bargeInTriggered) {
+        applyTrackDuck(false);
+        handleVoiceOnsetBargeIn(decision.peak);
+       } else {
+        if (alphaSpeaking && decision.softDuck) {
+         applyTrackDuck(true);
+        } else if (softDucked) {
+         applyTrackDuck(false);
+        }
+        synchronized (uplinkLock) {
+         if (wsReady.get() && !wsFailed.get() && !wsTextOnly) {
+          sendBinaryFrame(frame, count);
+         }
+        }
+       }
+      } else if (softDucked) {
+       applyTrackDuck(false);
       }
       continue;
+     }
+     if (softDucked) {
+      applyTrackDuck(false);
      }
 
      if (!currentlyMuted) {
       synchronized (uplinkLock) {
-       if (wsReady.get()) {
-        flushRingBufferToWsLocked();
-        if (sendBinaryFrame(frame, count)) {
-         turnAudioBackup.write(frame, 0, count);
+       if (muted && !fromDebug) continue;
+       boolean wsAudioCapable = wsReady.get() && !wsFailed.get() && !wsTextOnly;
+       boolean openedNow = false;
+       if (decision.speechFrame) {
+        if (listeningGateOpen) {
+         listeningGateHangoverFrames = LISTENING_GATE_HANGOVER_FRAMES;
         } else {
-         ringBuffer.write(frame, 0, count);
+         closedGateBufferedBytes = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes + count);
+         listeningOnsetFrames++;
+         if (listeningOnsetFrames >= AlphaVoiceVad.SPEECH_ONSET_FRAMES) {
+          listeningGateOpen = true;
+          listeningOnsetFrames = 0;
+          listeningGateHangoverFrames = LISTENING_GATE_HANGOVER_FRAMES;
+          openedNow = true;
+         }
         }
        } else {
-        ringBuffer.write(frame, 0, count);
+        listeningOnsetFrames = 0;
+        if (listeningGateOpen) {
+         listeningGateHangoverFrames--;
+         if (listeningGateHangoverFrames <= 0) {
+          listeningGateOpen = false;
+          listeningGateHangoverFrames = 0;
+          closedGateBufferedBytes = 0;
+         }
+        } else {
+         closedGateBufferedBytes = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes + count);
+        }
+       }
+
+       if (openedNow) {
+        int preRollLimit = Math.min(LISTENING_PREROLL_BYTES, closedGateBufferedBytes);
+        closedGateBufferedBytes = 0;
+        byte[] preRoll = preRollLimit > 0 ? preRollBuffer.snapshotTail(preRollLimit) : new byte[0];
+        if (preRoll.length > 0) {
+         sendOrBufferUplinkLocked(preRoll, preRoll.length, wsAudioCapable);
+        } else {
+         sendOrBufferUplinkLocked(frame, count, wsAudioCapable);
+        }
+       } else if (listeningGateOpen) {
+        sendOrBufferUplinkLocked(frame, count, wsAudioCapable);
+       } else if (wsAudioCapable) {
+        flushRingBufferToWsLocked();
+        sendBinaryFrame(SILENCE_FRAME, count);
        }
       }
-      if (wsFailed.get() && activeTurnId.isEmpty() && decision.endOfSpeechTriggered) {
+      if (activeTurnId.isEmpty()
+       && shouldEmitLocalEndpoint(wsFailed.get() || wsTextOnly, wsReady.get(), wsReceivedSttForUtterance, decision.endOfSpeechTriggered)) {
        emitEndpoint();
       }
      }
@@ -1240,6 +1404,7 @@ final class AlphaVoiceBridge {
     wsActiveTurnId = "";
     armedTurnId = "";
     contextArmed = false;
+    wsReceivedSttForUtterance = false;
     pendingContextFrame = null;
     if (wsReady.get()) {
      try {
@@ -1247,15 +1412,17 @@ final class AlphaVoiceBridge {
      } catch (JSONException ignored) {
      }
     }
-    byte[] preRoll = preRollBuffer.snapshotTail(AlphaVoiceRingBuffer.BARGE_IN_PREROLL_BYTES);
+    byte[] preRoll = preRollBuffer.snapshotTail(BARGE_IN_PREROLL_TRIM_BYTES);
     ringBuffer.clear();
     turnAudioBackup.clear();
     if (preRoll.length > 0) {
      ringBuffer.write(preRoll, 0, preRoll.length);
-     if (wsReady.get()) {
-      flushRingBufferToWsLocked();
-     }
+     flushRingBufferToWsLocked();
     }
+    listeningGateOpen = true;
+    listeningOnsetFrames = 0;
+    listeningGateHangoverFrames = LISTENING_GATE_HANGOVER_FRAMES;
+    closedGateBufferedBytes = 0;
    }
    try {
     JSONObject event = new JSONObject()
@@ -1283,6 +1450,7 @@ final class AlphaVoiceBridge {
    try {
     String payload = AlphaVoiceWire.contextFrame(normalizedTurn, messages, voiceId, tts, maxTokens);
     synchronized (uplinkLock) {
+     if (wsTextOnly) return;
      armedTurnId = normalizedTurn;
      contextArmed = true;
      if (wsReady.get() && !wsFailed.get() && sendText(payload)) {
@@ -1305,8 +1473,11 @@ final class AlphaVoiceBridge {
     if (!adopt) return true;
     activeTurnId = incomingTurnId;
     wsActiveTurnId = incomingTurnId;
+    preRollBuffer.clear();
+    resetListeningGateLocked();
     armedTurnId = "";
     contextArmed = false;
+    wsReceivedSttForUtterance = false;
     pendingContextFrame = null;
     synchronized (playbackStateLock) {
      firstAudioEmitted = false;
@@ -1320,6 +1491,7 @@ final class AlphaVoiceBridge {
    synchronized (uplinkLock) {
     if (closed.get() || turnId.isEmpty() || !turnId.equals(activeTurnId)) return false;
     interruptPlaybackImmediate();
+    turnAudioBackup.clear();
     activeTurnId = "";
     wsActiveTurnId = "";
     return true;
@@ -1337,6 +1509,7 @@ final class AlphaVoiceBridge {
     }
     armedTurnId = "";
     contextArmed = false;
+    wsReceivedSttForUtterance = false;
     pendingContextFrame = null;
     return true;
    }
@@ -1383,7 +1556,7 @@ final class AlphaVoiceBridge {
   }
 
   private void maybeReconnectWebSocket() {
-   if (closed.get() || wsReady.get() || wsConnecting.get() || !wsFailed.get()) return;
+   if (closed.get() || wsTextOnly || wsReady.get() || wsConnecting.get() || !wsFailed.get()) return;
    long now = System.currentTimeMillis();
    if (now - wsLastFailureMs < WS_RECONNECT_COOLDOWN_MS) return;
    wsFailed.set(false);
@@ -1391,7 +1564,7 @@ final class AlphaVoiceBridge {
   }
 
   private void flushRingBufferToWsLocked() {
-   while (!closed.get() && wsReady.get()) {
+   while (!closed.get() && wsReady.get() && !wsTextOnly) {
     byte[] chunk = ringBuffer.peekUpTo(BURST_FLUSH_BYTES);
     if (chunk.length == 0) break;
     if (!sendBinaryFrame(chunk, chunk.length)) {
@@ -1430,21 +1603,27 @@ final class AlphaVoiceBridge {
 
    byte[] bufferedPcm;
    synchronized (uplinkLock) {
-    if (closed.get()) return;
+    if (closed.get() || turnId.equals(activeTurnId)) return;
     interruptPlaybackImmediate();
     cancelActiveHttpCall();
     vad.resetBargeIn();
+    preRollBuffer.clear();
+    resetListeningGateLocked();
     activeTurnId = turnId;
     wsActiveTurnId = "";
     armedTurnId = "";
     contextArmed = false;
+    wsReceivedSttForUtterance = false;
     pendingContextFrame = null;
-    if (wsReady.get() && !wsFailed.get()) {
+    boolean hasText = text != null && !text.isBlank();
+    if (wsReady.get() && !wsFailed.get() && (hasText || !wsTextOnly)) {
      flushRingBufferToWsLocked();
      try {
       String commitJson = AlphaVoiceWire.commitFrame(turnId, messages, text, effectiveVoice, effectiveTts, maxTokens);
       wsActiveTurnId = turnId;
+      wsReceivedSttForUtterance = false;
       if (sendText(commitJson)) {
+       if (wsTextOnly) ringBuffer.clear();
        return;
       }
       wsActiveTurnId = "";
@@ -1493,7 +1672,7 @@ final class AlphaVoiceBridge {
      .header("Accept", "application/x-ndjson")
      .post(RequestBody.create(bodyJson, JSON_MEDIA))
      .build();
-    Call call = http.newCall(request);
+    Call call = h2Http.newCall(request);
     synchronized (uplinkLock) {
      if (closed.get() || !turnId.equals(activeTurnId)) return;
      activeHttpCall.set(call);
@@ -1617,22 +1796,31 @@ final class AlphaVoiceBridge {
      activeTurnId = "";
      wsActiveTurnId = "";
     }
-    armedTurnId = "";
-    contextArmed = false;
-    pendingContextFrame = null;
+    if (all || target.equals(armedTurnId)) {
+     armedTurnId = "";
+     contextArmed = false;
+     pendingContextFrame = null;
+    }
+    if (all || discardAudio || target.equals(armedTurnId)) {
+     wsReceivedSttForUtterance = false;
+    }
     if (discardAudio) {
      ringBuffer.clear();
      turnAudioBackup.clear();
      preRollBuffer.clear();
+     resetListeningGateLocked();
     } else {
      byte[] tail = preRollBuffer.snapshotTail(AlphaVoiceRingBuffer.BARGE_IN_PREROLL_BYTES);
      ringBuffer.clear();
      turnAudioBackup.clear();
-     if (tail.length > 0) ringBuffer.write(tail, 0, tail.length);
+     resetListeningGateLocked();
+     if (tail.length > 0 && (!wsReady.get() || (!echoCancelled && !outputMuted))) {
+      ringBuffer.write(tail, 0, tail.length);
+     }
     }
     if (wsReady.get()) {
      try {
-      sendText(AlphaVoiceWire.cancelFrame(target));
+      sendText(AlphaVoiceWire.cancelFrame(target, discardAudio));
      } catch (JSONException ignored) {
      }
     }
@@ -1770,7 +1958,7 @@ final class AlphaVoiceBridge {
      byte[] data = chunk.pcm16;
      try {
       float chunkRms = outputMuted ? 0f : computePcm16Rms(data, 0, data.length);
-      float existingRms = currentPlaybackOutputRms();
+      float existingRms = rawPlaybackOutputRms();
       playbackOutputRms = Math.max(chunkRms, existingRms);
       playbackOutputUpdatedNs = System.nanoTime();
       int written = writeTrackFully(track, data, chunk.generation);
@@ -1882,7 +2070,7 @@ final class AlphaVoiceBridge {
      .build())
     .setTransferMode(AudioTrack.MODE_STREAM)
     .setBufferSizeInBytes(bufferBytes)
-    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
     .build();
    if (created.getState() != AudioTrack.STATE_INITIALIZED) {
     created.release();
@@ -1948,13 +2136,26 @@ final class AlphaVoiceBridge {
    }
   }
 
+  private void applyTrackDuck(boolean duck) {
+   if (softDucked == duck) return;
+   softDucked = duck;
+   synchronized (trackLock) {
+    if (audioTrack != null) {
+     try {
+      audioTrack.setVolume(outputMuted ? 0f : (duck ? SOFT_DUCK_VOLUME : 1f));
+     } catch (RuntimeException ignored) {
+     }
+    }
+   }
+  }
+
   void setOutputMuted(boolean mute) {
    outputMuted = mute;
    if (mute) playbackOutputRms = 0f;
    synchronized (trackLock) {
     if (audioTrack != null) {
      try {
-      audioTrack.setVolume(mute ? 0f : 1f);
+      audioTrack.setVolume(mute ? 0f : (softDucked ? SOFT_DUCK_VOLUME : 1f));
      } catch (RuntimeException ignored) {
      }
     }
@@ -1964,6 +2165,7 @@ final class AlphaVoiceBridge {
   void interruptPlaybackImmediate() {
    boolean wasSpeaking;
    String interruptedTurn;
+   softDucked = false;
    synchronized (playbackStateLock) {
     playbackGeneration.incrementAndGet();
     wasSpeaking = speaking.getAndSet(false);
@@ -2030,6 +2232,7 @@ final class AlphaVoiceBridge {
    }
    abandonAudioFocus();
    synchronized (uplinkLock) {
+    resetListeningGateLocked();
     ringBuffer.clear();
     turnAudioBackup.clear();
    }
@@ -2057,17 +2260,22 @@ final class AlphaVoiceBridge {
 
   private void releaseCaptureHardware() {
    AudioRecord rec;
+   LocalMicrophoneLease lease;
    AcousticEchoCanceler echoEffect;
    NoiseSuppressor nsEffect;
    synchronized (captureLock) {
     rec = recorder;
     recorder = null;
+    lease = micLease;
+    micLease = null;
     hardwareCaptureActive = false;
     echoEffect = aec;
     aec = null;
     nsEffect = noiseSuppressor;
     noiseSuppressor = null;
    }
+   if (lease != null) lease.cancel();
+   boolean releasedCleanly = true;
    if (rec != null) {
     try {
      rec.stop();
@@ -2075,7 +2283,8 @@ final class AlphaVoiceBridge {
     }
     try {
      rec.release();
-    } catch (RuntimeException ignored) {
+    } catch (RuntimeException failure) {
+     releasedCleanly = false;
     }
    }
    if (echoEffect != null) {
@@ -2089,6 +2298,10 @@ final class AlphaVoiceBridge {
      nsEffect.release();
     } catch (RuntimeException ignored) {
     }
+   }
+   if (lease != null) {
+    if (releasedCleanly) lease.release();
+    else lease.releaseUnconfirmed();
    }
   }
 
@@ -2249,10 +2462,15 @@ final class AlphaVoiceBridge {
        int rate = row.optInt("sampleRate", AlphaVoiceWire.DEFAULT_OUTPUT_SAMPLE_RATE);
        if (rate >= 8_000 && rate <= 48_000) outputSampleRate = rate;
        synchronized (uplinkLock) {
+        wsTextOnly = !Boolean.TRUE.equals(row.opt("pcm16Input"));
+        wsReceivedSttForUtterance = false;
         wsReady.set(true);
         wsFailed.set(false);
-        String pendingCtx = pendingContextFrame;
-        if (pendingCtx != null && sendText(pendingCtx)) {
+        if (wsTextOnly) {
+         armedTurnId = "";
+         contextArmed = false;
+         pendingContextFrame = null;
+        } else if (pendingContextFrame != null && sendText(pendingContextFrame)) {
          pendingContextFrame = null;
         }
         flushRingBufferToWsLocked();
@@ -2262,14 +2480,22 @@ final class AlphaVoiceBridge {
         .put("type", "ready")
         .put("sampleRate", outputSampleRate));
       }
-      case "stt_interim" -> host.emit("voiceEvent", new JSONObject()
-       .put("sessionId", config.sessionId)
-       .put("type", "sttInterim")
-       .put("text", row.optString("text", "")));
-      case "stt_resume" -> host.emit("voiceEvent", new JSONObject()
-       .put("sessionId", config.sessionId)
-       .put("type", "sttResume"));
+      case "stt_interim" -> {
+       String partial = row.optString("text", "");
+       if (!partial.isEmpty()) wsReceivedSttForUtterance = true;
+       host.emit("voiceEvent", new JSONObject()
+        .put("sessionId", config.sessionId)
+        .put("type", "sttInterim")
+        .put("text", partial));
+      }
+      case "stt_resume" -> {
+       wsReceivedSttForUtterance = true;
+       host.emit("voiceEvent", new JSONObject()
+        .put("sessionId", config.sessionId)
+        .put("type", "sttResume"));
+      }
       case "stt_final" -> {
+       wsReceivedSttForUtterance = false;
        String turnId = row.optString("turnId", "");
        boolean autoCommitted = row.optBoolean("autoCommitted", false);
        if (!turnId.isEmpty() && !acceptsWebSocketTurn(turnId, autoCommitted)) return;
@@ -2289,11 +2515,13 @@ final class AlphaVoiceBridge {
        emitLlmDelta(tid, row.optString("delta", ""));
       }
       case "turn_done" -> {
+       wsReceivedSttForUtterance = false;
        String tid = row.optString("turnId", wsActiveTurnId);
        if (!acceptsWebSocketTurn(tid, true)) return;
        finishTurnAfterPlayback(tid, row.optString("transcript", ""), row.optString("text", ""), row.optJSONObject("timing"));
       }
       case "cancelled" -> {
+       wsReceivedSttForUtterance = false;
        String cancelledTurn = row.optString("turnId", "");
        if (!retireWebSocketTurn(cancelledTurn)) return;
        host.emit("voiceEvent", new JSONObject()
@@ -2305,6 +2533,31 @@ final class AlphaVoiceBridge {
        String code = row.optString("code", "protocol");
        String message = row.optString("message", "Voice stream error");
        String errTurn = row.optString("turnId", wsActiveTurnId);
+       if ("stt_connect_failed".equals(code) || "stt_failed".equals(code)) {
+        WebSocket toClose = null;
+        boolean degraded = false;
+        synchronized (uplinkLock) {
+         if (activeTurnId.isEmpty() && wsActiveTurnId.isEmpty()) {
+          if (socket == ws) {
+           toClose = socket;
+           socket = null;
+          }
+          wsConnecting.set(false);
+          wsReady.set(false);
+          wsFailed.set(true);
+          wsLastFailureMs = System.currentTimeMillis();
+          wsReceivedSttForUtterance = false;
+          armedTurnId = "";
+          contextArmed = false;
+          pendingContextFrame = null;
+          degraded = true;
+         }
+        }
+        if (degraded) {
+         if (toClose != null) toClose.close(1000, code);
+         return;
+        }
+       }
        if (!retireWebSocketTurn(errTurn)) return;
        int status = 0;
        if ("invalid_credentials".equals(code) || "unauthorized".equals(code) || "authentication_required".equals(code)) {

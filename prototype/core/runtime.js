@@ -147,6 +147,7 @@ const SCENARIOS = [
   ["reminder-alert", "Due Reminder"],
   ["edit-home", "Edit Home"],
   ["voice", "Voice Session"],
+  ["voice-open", "Talk / Open Messages"],
   ["dictation", "Voice Dictation"],
   ["startup", "Startup Access"],
   ["assistant-only", "Assistant entry"],

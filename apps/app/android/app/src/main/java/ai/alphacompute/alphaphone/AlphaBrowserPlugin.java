@@ -572,6 +572,10 @@ public class AlphaBrowserPlugin extends Plugin {
       .setNegativeButton(AlphaBrowserCopy.CANCEL,null).create();
      showSiteDialog(t,dialog,()->{pickerOutstanding=false;cancelFile();});
     }
+    @Override public boolean onJsAlert(WebView v, String url, String message, JsResult result) { return jsDialog(t, url, message, null, result, null, false, false); }
+    @Override public boolean onJsConfirm(WebView v, String url, String message, JsResult result) { return jsDialog(t, url, message, null, result, null, true, false); }
+    @Override public boolean onJsPrompt(WebView v, String url, String message, String defaultValue, JsPromptResult result) { return jsDialog(t, url, message, defaultValue, result, result, true, false); }
+    @Override public boolean onJsBeforeUnload(WebView v, String url, String message, JsResult result) { return jsDialog(t, url, message, null, result, null, true, true); }
     @Override public boolean onCreateWindow(WebView v,boolean dialog,boolean gesture,android.os.Message message) { return popup(t,gesture,message); }
     @Override public void onCloseWindow(WebView window) {
      if(t.opener==null||tabs.get(t.id)!=t)return;
@@ -689,6 +693,43 @@ public class AlphaBrowserPlugin extends Plugin {
  }
 
  private boolean promptable(Tab t){return !paused&&!destroyed&&!t.dead&&tabs.get(t.id)==t&&Objects.equals(presentedId,t.id)&&t.error.isEmpty();}
+ private boolean jsDialog(Tab t, String url, String message, String defaultValue, JsResult result, JsPromptResult promptResult, boolean cancelable, boolean beforeUnload) {
+  if (result == null) return true;
+  if (!promptable(t)) { result.cancel(); return true; }
+  String host = null;
+  try { host = url == null ? null : Uri.parse(url).getHost(); } catch (Exception ignored) {}
+  if (host == null || host.isBlank()) host = "This page";
+  String body = message == null ? "" : message;
+  if (body.length() > 1000) body = body.substring(0, 1000);
+  boolean[] answered = {false};
+  Runnable resolveCancel = () -> { if (!answered[0]) { answered[0] = true; result.cancel(); } };
+  android.widget.EditText input = null;
+  AlphaBottomSheet.Builder builder = new AlphaBottomSheet.Builder(getActivity())
+   .setTitle(beforeUnload ? ("Leave " + host + "?") : (host + " says"))
+   .setMessage(body.isEmpty() && beforeUnload ? "Changes you made may not be saved." : body);
+  if (promptResult != null) {
+   input = new android.widget.EditText(getActivity());
+   input.setSingleLine(true);
+   if (defaultValue != null) input.setText(defaultValue);
+   builder.setView(input);
+  }
+  android.widget.EditText promptField = input;
+  builder.setPositiveButton(beforeUnload ? "Leave" : "OK", (d, w) -> {
+   if (answered[0]) return;
+   answered[0] = true;
+   siteDialogCancel = null;
+   if (promptResult != null) promptResult.confirm(promptField == null ? "" : promptField.getText().toString());
+   else result.confirm();
+  });
+  if (cancelable) {
+   builder.setNegativeButton(beforeUnload ? "Stay" : AlphaBrowserCopy.CANCEL, (d, w) -> {
+    siteDialogCancel = null;
+    resolveCancel.run();
+   });
+  }
+  showSiteDialog(t, builder.create(), resolveCancel);
+  return true;
+ }
  private void showSiteDialog(Tab t,AlphaBottomSheet dialog,Runnable cancel){
   dismissSiteDialogs();siteDialog=dialog;siteDialogTab=t;siteDialogCancel=cancel;siteDialogAutofill=false;siteDialogRevoke=null;
   for(Tab tab:tabs.values())disableAutofill(tab);

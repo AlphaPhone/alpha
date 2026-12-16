@@ -228,6 +228,8 @@ fun BrowserScreen(
     onLibrarySearchChange: (String) -> Unit,
     onToggleDesktopMode: () -> Unit,
     onSetSearchEngine: (BrowserSearchEngine) -> Unit,
+    onOpenExternalBrowser: (BrowserTab?) -> Unit = {},
+    onClearSiteData: (BrowserTab?) -> Unit = {},
     onOpenFindInPage: () -> Unit,
     onUpdateFindQuery: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
@@ -414,6 +416,21 @@ fun BrowserScreen(
                 onAskPage = {
                     onDismissSheet()
                     onAskAlphaPage(reviewedPage)
+                },
+                onToggleDesktopMode = onToggleDesktopMode,
+                onCycleSearchEngine = {
+                    val engines = BrowserSearchEngine.entries
+                    val next = engines[(engines.indexOf(uiState.searchEngine) + 1) % engines.size]
+                    onSetSearchEngine(next)
+                    onDismissSheet()
+                },
+                onOpenExternalBrowser = {
+                    onDismissSheet()
+                    onOpenExternalBrowser(reviewedPage)
+                },
+                onClearSiteData = {
+                    onDismissSheet()
+                    onClearSiteData(reviewedPage)
                 },
             )
         }
@@ -860,11 +877,16 @@ private fun BrowserOverflowMenuOverlay(
     onSharePage: () -> Unit,
     onOpenPasswords: () -> Unit,
     onAskPage: () -> Unit,
+    onToggleDesktopMode: () -> Unit,
+    onCycleSearchEngine: () -> Unit,
+    onOpenExternalBrowser: () -> Unit,
+    onClearSiteData: () -> Unit,
 ) {
     val hasPage = activeTab != null && !activeTab.isBlank
     val isPrivate = activeTab?.isPrivate == true
     val isLoading = activeTab?.isLoading == true
     val isBookmarked = uiState.isCurrentPageBookmarked
+    val isDesktop = activeTab?.isDesktopMode == true
 
     val items = buildList {
         add(
@@ -891,12 +913,45 @@ private fun BrowserOverflowMenuOverlay(
         }
         add(
             BrowserOverflowItem(
+                label = if (isDesktop) "Mobile site" else "Desktop site",
+                icon = BrowserIcons.Globe,
+                enabled = hasPage,
+                onClick = onToggleDesktopMode,
+            ),
+        )
+        add(
+            BrowserOverflowItem(
+                label = "Search: ${uiState.searchEngine.label}",
+                icon = BrowserIcons.Search,
+                onClick = onCycleSearchEngine,
+            ),
+        )
+        add(
+            BrowserOverflowItem(
                 label = "Share",
                 icon = BrowserIcons.Share2,
                 enabled = activeTab?.shareable == true,
                 onClick = onSharePage,
             ),
         )
+        if (activeTab?.shareable == true && activeTab.isSecure) {
+            add(
+                BrowserOverflowItem(
+                    label = "Open in another browser",
+                    icon = BrowserIcons.ExternalLink,
+                    onClick = onOpenExternalBrowser,
+                ),
+            )
+        }
+        if (activeTab?.shareable == true && !isPrivate) {
+            add(
+                BrowserOverflowItem(
+                    label = "Clear site data",
+                    icon = BrowserIcons.Trash2,
+                    onClick = onClearSiteData,
+                ),
+            )
+        }
         add(BrowserOverflowItem(label = "Passwords", icon = BrowserIcons.Lock, onClick = onOpenPasswords))
         add(
             BrowserOverflowItem(

@@ -349,6 +349,27 @@ describe("Ask Alpha dock and shell navigation", () => {
     // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"
     await act(async () => { await Effect.runPromise(Effect.sleep("700 millis")); });
     expect(section()?.getAttribute("data-alpha-detent")).toBe("bar");
+
+    // spec/app/assistant/dock.md, "While voice owns Ask Alpha, the sheet can still be dragged and a stowed pill stays stowed once voice ends"
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "voicing", on: true, now: 1 })));
+      await dockReaches(runtime, (s) => s.voice);
+    });
+    const voiceMark = document.querySelector<HTMLElement>("button[aria-label='Open conversation']");
+    await at("pointerdown", 700, voiceMark ?? window);
+    await at("pointermove", 650, voiceMark ?? window);
+    await underAct(async () => { await pressed(); });
+    await at("pointermove", 500, section() ?? window);
+    expect(section()?.getAttribute("data-alpha-detent")).toBe("sheet");
+    await at("pointerup", 500, section() ?? window);
+    await act(async () => { await shellReaches(runtime, (s) => s.assistant === "Sheet"); });
+    const voiceHandle = document.querySelector<HTMLElement>("button[aria-label='Resize chat']");
+    await at("pointerdown", 400, voiceHandle ?? window);
+    await underAct(async () => { await pressed(); });
+    await at("pointermove", 500, voiceHandle ?? window);
+    await at("pointermove", 740, voiceHandle ?? window);
+    await at("pointerup", 740, voiceHandle ?? window);
+    await act(async () => { await shellReaches(runtime, (s) => s.assistant === "Bar"); });
   });
 
   // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": a sheet put away hands over to the bar at once, whose Talk is its own button and never the sheet's black one
@@ -436,8 +457,8 @@ describe("Ask Alpha dock and shell navigation", () => {
     await restsOverCalendar(runtime);
   });
 
-  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
-  it("agent navigation moves between admitted apps and Home while keeping Ask Alpha raised (spec/app/shell/index.md, \"Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it\")", async () => {
+  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
+  it("agent navigation moves between admitted apps and Home while keeping Ask Alpha raised (spec/app/shell/index.md, \"Agent navigation shows an admitted app or Home without minimizing Ask Alpha\")", async () => {
     const { runtime } = await mountDock({ view: "Home", withToast: true, flush: underAct });
     await act(async () => {
       await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "raise", detent: "Sheet" })));

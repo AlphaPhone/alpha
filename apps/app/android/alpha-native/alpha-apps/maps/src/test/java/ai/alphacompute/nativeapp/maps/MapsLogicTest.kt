@@ -158,18 +158,19 @@ class MapsLogicTest {
         assertEquals(fresh, store.uiState.value.activeRoute)
         assertEquals(second, fresh?.geometry?.last())
         assertFalse(store.uiState.value.isLoadingRoute)
-        val location = CompletableDeferred<GeoPoint?>()
-        launch {
-            val open = VerifiedAgentOpen(
-                uri = "alpha://maps/navigate?lat=37&lng=-122", claimId = "pending", ticket = 2,
-                nonce = "nav", payload = null,
-            )
-            assertFalse(MapsAgentOpenHandler.apply(store, open) { location.await() })
-        }
-        runCurrent()
+        val receipts = mutableListOf<String?>()
+        val open = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37&lng=-122", claimId = "pending", ticket = 2,
+            nonce = "nav", payload = null,
+            replySink = AgentOpenReplySink { _, _, body, _ -> receipts.add(body) },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, open))
+        assertTrue(receipts.single().orEmpty().contains("awaiting-location"))
         store.setActiveSheet(MapsSheet.NONE)
-        location.complete(second)
-        runCurrent()
+        store.setLocationPermissionGranted(true)
+        store.onUserLocationUpdated(second, 5f)
+        store.previewWithFix()
+        assertEquals(1, receipts.size)
         assertFalse(store.uiState.value.isNavigating)
         assertNull(store.uiState.value.activeRoute)
         assertEquals(MapsSheet.NONE, store.uiState.value.activeSheet)
@@ -787,7 +788,7 @@ class MapsLogicTest {
 
         val storeNoGps = MapsStore(remoteService = remote)
         val coordNav = requireNotNull(MapsIntentParser.parseUri("google.navigation:q=37.7955,-122.3937&mode=w"))
-        storeNoGps.handleParsedIntent(coordNav) { null }
+        storeNoGps.handleParsedIntent(coordNav)
         assertEquals(0, routeRequests.size)
         assertFalse(storeNoGps.uiState.value.isNavigating)
         assertNull(storeNoGps.uiState.value.activeRoute)
@@ -801,10 +802,11 @@ class MapsLogicTest {
         val storeWithGps = MapsStore(remoteService = remote)
         val gpsOrigin = GeoPoint(37.7749, -122.4194)
         storeWithGps.setLocationPermissionGranted(true)
-        storeWithGps.handleParsedIntent(coordNav) {
-            storeWithGps.onUserLocationUpdated(gpsOrigin, 9f)
-            gpsOrigin
-        }
+        storeWithGps.handleParsedIntent(coordNav)
+        assertTrue(routeRequests.isEmpty())
+        storeWithGps.onUserLocationUpdated(gpsOrigin, 9f)
+        storeWithGps.previewWithFix()
+        storeWithGps.previewWithFix()
         assertEquals(1, routeRequests.size)
         assertEquals(gpsOrigin.latitude, routeRequests.single().first.latitude, 0.0001)
         assertEquals(37.7955, routeRequests.single().second.latitude, 0.0001)
@@ -868,7 +870,7 @@ class MapsLogicTest {
                 result = data
             },
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, navFirst) { origin })
+        assertTrue(MapsAgentOpenHandler.apply(store, navFirst))
         assertTrue(firstSwitched)
         assertTrue(result.orEmpty().contains("awaiting-confirmation"))
         assertFalse(store.uiState.value.isNavigating)
@@ -886,11 +888,11 @@ class MapsLogicTest {
             nonce = "n-nav-2",
             payload = null,
         )
-        assertFalse(MapsAgentOpenHandler.apply(store, navSecond) { origin })
+        assertFalse(MapsAgentOpenHandler.apply(store, navSecond))
         assertTrue(store.uiState.value.isNavigating)
         assertEquals("Tartine Bakery", store.uiState.value.selectedPlace?.name)
         store.stopNavigation()
-        assertTrue(MapsAgentOpenHandler.apply(store, navSecond) { origin })
+        assertTrue(MapsAgentOpenHandler.apply(store, navSecond))
         assertFalse(store.uiState.value.isNavigating)
         assertFalse(store.startNavigation(first))
         assertEquals("Ferry Building", store.uiState.value.selectedPlace?.name)
@@ -903,7 +905,7 @@ class MapsLogicTest {
             nonce = "n-place-1",
             payload = null,
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, placeSelect) { origin })
+        assertTrue(MapsAgentOpenHandler.apply(store, placeSelect))
         assertFalse(store.uiState.value.isNavigating)
         assertEquals("Tartine Bakery", store.uiState.value.selectedPlace?.name)
         assertEquals(MapsSheet.PLACE_DETAIL, store.uiState.value.activeSheet)
@@ -946,7 +948,7 @@ class MapsLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, _, err -> idleRerouteErr = err },
         )
-        assertFalse(MapsAgentOpenHandler.apply(store, idleReroute) { GeoPoint(37.7749, -122.4194) })
+        assertFalse(MapsAgentOpenHandler.apply(store, idleReroute))
         assertEquals("NotNavigating", idleRerouteErr)
 
         var idleStopErr: String? = null
@@ -958,7 +960,7 @@ class MapsLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, _, err -> idleStopErr = err },
         )
-        assertFalse(MapsAgentOpenHandler.apply(store, idleStop) { GeoPoint(37.7749, -122.4194) })
+        assertFalse(MapsAgentOpenHandler.apply(store, idleStop))
         assertEquals("NotNavigating", idleStopErr)
 
         val originA = GeoPoint(37.7749, -122.4194)
@@ -971,7 +973,7 @@ class MapsLogicTest {
         )
         store.setLocationPermissionGranted(true)
         store.onUserLocationUpdated(originA, 8f)
-        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { originA })
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen))
         assertTrue(store.startNavigation())
         assertTrue(store.uiState.value.isNavigating)
         store.advanceNavigationStep()
@@ -988,7 +990,7 @@ class MapsLogicTest {
             replySink = AgentOpenReplySink { _, _, res, _ -> rerouteResult = res },
         )
         store.onUserLocationUpdated(originB, 5f)
-        assertTrue(MapsAgentOpenHandler.apply(store, activeReroute) { originB })
+        assertTrue(MapsAgentOpenHandler.apply(store, activeReroute))
         assertTrue(store.uiState.value.isNavigating)
         assertEquals(0, store.uiState.value.activeStepIndex)
         assertEquals(originB.latitude, requestedOrigins.last().latitude, 0.0001)
@@ -1003,7 +1005,7 @@ class MapsLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, res, _ -> stopResult = res },
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, activeStop) { originB })
+        assertTrue(MapsAgentOpenHandler.apply(store, activeStop))
         assertFalse(store.uiState.value.isNavigating)
         assertTrue(stopResult.orEmpty().contains(""""state":"stopped""""))
 
@@ -1011,7 +1013,7 @@ class MapsLogicTest {
         val noLocStore = MapsStore(remoteService = remote)
         noLocStore.setLocationPermissionGranted(true)
         noLocStore.onUserLocationUpdated(originA, 8f)
-        assertTrue(MapsAgentOpenHandler.apply(noLocStore, navOpen) { originA })
+        assertTrue(MapsAgentOpenHandler.apply(noLocStore, navOpen))
         assertTrue(noLocStore.startNavigation())
         noLocStore.onUserLocationUpdated(originA, 900f, isApproximate = true)
         val missingLocReroute = VerifiedAgentOpen(
@@ -1022,7 +1024,7 @@ class MapsLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, _, err -> noLocErr = err },
         )
-        assertFalse(MapsAgentOpenHandler.apply(noLocStore, missingLocReroute) { null })
+        assertFalse(MapsAgentOpenHandler.apply(noLocStore, missingLocReroute))
         assertEquals("LocationUnavailable", noLocErr)
     }
 
@@ -1061,7 +1063,7 @@ class MapsLogicTest {
         )
         store.setLocationPermissionGranted(true)
         store.onUserLocationUpdated(GeoPoint(37.7749, -122.4194), 5f)
-        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { GeoPoint(37.7749, -122.4194) })
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen))
         assertTrue(store.startNavigation())
         store.onUserLocationUpdated(GeoPoint(37.7810, -122.4100), 7f)
         assertTrue(store.uiState.value.isNavigating)
@@ -1091,7 +1093,7 @@ class MapsLogicTest {
         pending = null
         store.setLocationPermissionGranted(true)
         store.onUserLocationUpdated(GeoPoint(37.7749, -122.4194), 5f)
-        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { GeoPoint(37.7749, -122.4194) })
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen))
         assertTrue(store.startNavigation())
         store.onUserLocationUpdated(GeoPoint(37.7810, -122.4100), 7f)
         failNext = true
@@ -1104,7 +1106,7 @@ class MapsLogicTest {
             payload = null,
             replySink = AgentOpenReplySink { _, _, _, e -> err = e },
         )
-        assertFalse(MapsAgentOpenHandler.apply(store, failingReroute) { GeoPoint(37.7810, -122.4100) })
+        assertFalse(MapsAgentOpenHandler.apply(store, failingReroute))
         assertEquals("Unavailable", err)
     }
 
@@ -1238,7 +1240,7 @@ class MapsLogicTest {
     }
 
     @Test
-    fun agentOpenSearchAwaitsInitialLocationAndFallsBackToNameParam() = runTest {
+    fun agentOpenSearchUsesAnAvailableLocationAndFallsBackToNameParam() = runTest {
         val observedNear = mutableListOf<GeoPoint?>()
         val observedQueries = mutableListOf<String>()
         val seattle = GeoPoint(47.6062, -122.3321)
@@ -1280,7 +1282,8 @@ class MapsLogicTest {
             nonce = "nm-1",
             payload = null,
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, searchUri) { seattle })
+        store.onUserLocationUpdated(seattle, 900f, isApproximate = true)
+        assertTrue(MapsAgentOpenHandler.apply(store, searchUri))
         assertEquals("coffee", observedQueries.last())
         assertEquals(seattle, observedNear.last())
         assertEquals(seattle, store.uiState.value.userLocation)
@@ -1293,7 +1296,7 @@ class MapsLogicTest {
             nonce = "nm-4",
             payload = """{"view":"Maps","action":"search","query":"coffee","lat":37.7955,"lng":-122.3937}""",
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, anchored) { error("No phone fix needed") })
+        assertTrue(MapsAgentOpenHandler.apply(store, anchored))
         assertEquals("coffee", observedQueries.last())
         assertEquals(ferryBuilding, observedNear.last())
         assertEquals(seattle, store.uiState.value.userLocation)
@@ -1305,7 +1308,7 @@ class MapsLogicTest {
             nonce = "nm-5",
             payload = """{"latitude":37.7955,"longitude":-122.3937}""",
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, payloadOnly) { error("No phone fix needed") })
+        assertTrue(MapsAgentOpenHandler.apply(store, payloadOnly))
         assertEquals("bakery", observedQueries.last())
         assertEquals(ferryBuilding, observedNear.last())
 
@@ -1327,7 +1330,7 @@ class MapsLogicTest {
             nonce = "nm-2",
             payload = null,
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, nameOnlySearch) { seattle })
+        assertTrue(MapsAgentOpenHandler.apply(store, nameOnlySearch))
         assertEquals("Blue Bottle", observedQueries.last())
         assertEquals(seattle, observedNear.last())
 
@@ -1338,7 +1341,7 @@ class MapsLogicTest {
             nonce = "nm-3",
             payload = null,
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, nameOnlyNavigate) { seattle })
+        assertTrue(MapsAgentOpenHandler.apply(store, nameOnlyNavigate))
         assertFalse(store.uiState.value.isNavigating)
         assertNotNull(store.uiState.value.activeRoute)
         assertFalse(store.startNavigation())
@@ -1349,17 +1352,8 @@ class MapsLogicTest {
 
     @Test
     fun initialLocationPolicyEnablesBoundedNetworkFallbackOnlyWhenPermittedAndEnabled() = runTest {
-        assertNull(MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = false, isLocationEnabled = true))
-        assertNull(MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = true, isLocationEnabled = false))
         assertNull(MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = false, isLocationEnabled = true))
         assertNull(MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = true, isLocationEnabled = false))
-
-        val searchPolicy = requireNotNull(
-            MapsInitialLocationPolicy.forInitialSearch(hasLocationPermission = true, isLocationEnabled = true),
-        )
-        assertTrue(searchPolicy.allowNetworkFallback)
-        assertFalse(searchPolicy.shareWithBeaconDb)
-        assertEquals(AndroidMapsLocationTracker.INITIAL_SEARCH_NETWORK_GRACE_MS, searchPolicy.networkGraceMs)
 
         val startupPolicy = requireNotNull(
             MapsInitialLocationPolicy.forStartupSync(hasLocationPermission = true, isLocationEnabled = true),
@@ -1406,7 +1400,7 @@ class MapsLogicTest {
                 payload = payload,
                 replySink = AgentOpenReplySink { _, _, _, err -> malformedError = err },
             )
-            assertFalse(path, MapsAgentOpenHandler.apply(store, malformedUri) { error("must not fall back to device location") })
+            assertFalse(path, MapsAgentOpenHandler.apply(store, malformedUri))
             assertEquals(path, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, malformedError)
             assertEquals(path, before, store.uiState.value)
         }
@@ -1431,7 +1425,8 @@ class MapsLogicTest {
             nonce = "nm-indoor-1",
             payload = null,
         )
-        assertTrue(MapsAgentOpenHandler.apply(store, indoorSearchUri) { austinIndoorFix })
+        store.onUserLocationUpdated(austinIndoorFix, 900f, isApproximate = true)
+        assertTrue(MapsAgentOpenHandler.apply(store, indoorSearchUri))
         assertEquals(austinIndoorFix, observedNear.single())
         assertEquals(austinIndoorFix, store.uiState.value.userLocation)
         assertEquals("Houndstooth Coffee", store.uiState.value.searchResults.single().name)

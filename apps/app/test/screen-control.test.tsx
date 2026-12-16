@@ -395,7 +395,7 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(screenRunNow(search, false, inbox)).toBe("ControlRunsNow");
     act(() => { root.render(<AssistantChatActions placement="sheet" onAttach={nothing} onSearch={nothing} />); });
     act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]')?.click(); });
-    const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-alpha-attach-sheet="assistant"] button'));
+    const actions = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Chat actions"] [role="menuitem"]'));
     expect(actions.map((action) => action.textContent)).toEqual(["Attach media", "Search chat"]);
     expect(actions.every(isScreenTargetProtected)).toBe(true);
     const blank = seeScreen(document);

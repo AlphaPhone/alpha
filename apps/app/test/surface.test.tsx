@@ -646,54 +646,100 @@ describe("Context bridge and system overlay touch passthrough", () => {
       unplug();
     }
 
-    const regionUpdates: Array<{ readonly rectsJson: string; readonly density: number }> = [];
-    const focusUpdates: boolean[] = [];
-    const host = globalThis as {
-      AlphaOverlayNative?: {
-        setTouchableRegions(rectsJson: string, density: number): void;
-        setFocusable(focusable: boolean): void;
-        dismiss(): void;
-        openAppIntent(uri: string, claimId: string, payloadJson: string): boolean;
-      };
-    };
-    const previousBridge = host.AlphaOverlayNative;
-    host.AlphaOverlayNative = {
-      setTouchableRegions: (rectsJson, density) => { regionUpdates.push({ rectsJson, density }); },
-      setFocusable: (focusable) => { focusUpdates.push(focusable); },
-      dismiss: () => undefined,
-      openAppIntent: () => true,
-    };
-
-    const root = document.body.appendChild(document.createElement("main"));
-    const bar = root.appendChild(document.createElement("div"));
-    bar.dataset.alphaDetent = "bar";
-    bar.getBoundingClientRect = () => new DOMRect(0, 700, 412, 88);
+    const overlay = mountOverlayBar("bar");
+    overlay.bar.getBoundingClientRect = () => new DOMRect(0, 700, 412, 88);
 
     try {
-      const stopOverlay = watchOverlaySurface(root);
-      expect(regionUpdates.length).toBe(1);
-      expect(JSON.parse(regionUpdates[0]?.rectsJson ?? "[]")).toEqual([{ left: 0, top: 700, right: 412, bottom: 788 }]);
-      expect(focusUpdates).toEqual([false]);
+      const stopOverlay = watchOverlaySurface(overlay.root);
+      expect(overlay.regionUpdates.length).toBe(1);
+      expect(JSON.parse(overlay.regionUpdates[0]?.rectsJson ?? "[]")).toEqual([{ left: 0, top: 700, right: 412, bottom: 788 }]);
+      expect(overlay.focusUpdates).toEqual([false]);
 
-      bar.dataset.alphaTyping = "";
+      overlay.bar.dataset.alphaTyping = "";
       window.dispatchEvent(new Event("resize"));
-      expect(focusUpdates).toEqual([false, true]);
+      expect(overlay.focusUpdates).toEqual([false, true]);
 
-      delete bar.dataset.alphaTyping;
+      delete overlay.bar.dataset.alphaTyping;
       window.dispatchEvent(new Event("resize"));
-      expect(focusUpdates).toEqual([false, true, false]);
+      expect(overlay.focusUpdates).toEqual([false, true, false]);
 
-      bar.dataset.alphaDetent = "typing";
+      overlay.bar.dataset.alphaDetent = "typing";
       window.dispatchEvent(new Event("resize"));
-      expect(focusUpdates).toEqual([false, true, false, true]);
+      expect(overlay.focusUpdates).toEqual([false, true, false, true]);
       stopOverlay();
     } finally {
-      root.remove();
-      if (previousBridge === undefined) delete host.AlphaOverlayNative;
-      else host.AlphaOverlayNative = previousBridge;
+      overlay.cleanup();
+    }
+  });
+
+  // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
+  it("coalesces rapid overlay DOM mutations onto one animation frame and ignores inner waveform churn", async () => {
+    const overlay = mountOverlayBar("sheet");
+    const wave = overlay.bar.appendChild(document.createElement("span"));
+    let height = 200;
+    let layoutReads = 0;
+    overlay.bar.getBoundingClientRect = () => {
+      layoutReads += 1;
+      return new DOMRect(0, 800 - height, 412, height);
+    };
+
+    try {
+      const stopOverlay = watchOverlaySurface(overlay.root);
+      expect(overlay.regionUpdates.length).toBe(1);
+      overlay.regionUpdates.length = 0;
+      layoutReads = 0;
+
+      for (let i = 1; i <= 20; i += 1) {
+        wave.style.transform = `scaleY(${i / 20})`;
+        wave.className = `wave-${i}`;
+        await Promise.resolve();
+      }
+      await Effect.runPromise(Effect.sleep("40 millis"));
+      expect([layoutReads, overlay.regionUpdates.length]).toEqual([0, 0]);
+
+      for (let i = 1; i <= 20; i += 1) {
+        height = 200 + i;
+        overlay.bar.style.height = `${height}px`;
+        await Promise.resolve();
+      }
+      await Effect.runPromise(Effect.sleep("40 millis"));
+      expect([layoutReads, overlay.regionUpdates.length]).toEqual([1, 1]);
+      expect(JSON.parse(overlay.regionUpdates[0]?.rectsJson ?? "[]")).toEqual([{ left: 0, top: 580, right: 412, bottom: 800 }]);
+      stopOverlay();
+    } finally {
+      overlay.cleanup();
     }
   });
 });
+
+function mountOverlayBar(detent: string) {
+  const regionUpdates: Array<{ readonly rectsJson: string; readonly density: number }> = [];
+  const focusUpdates: boolean[] = [];
+  const host = globalThis as {
+    AlphaOverlayNative?: {
+      setTouchableRegions(rectsJson: string, density: number): void;
+      setFocusable(focusable: boolean): void;
+      dismiss(): void;
+      openAppIntent(uri: string, claimId: string, payloadJson: string): boolean;
+    };
+  };
+  const previousBridge = host.AlphaOverlayNative;
+  host.AlphaOverlayNative = {
+    setTouchableRegions: (rectsJson, density) => { regionUpdates.push({ rectsJson, density }); },
+    setFocusable: (focusable) => { focusUpdates.push(focusable); },
+    dismiss: () => undefined,
+    openAppIntent: () => true,
+  };
+  const root = document.body.appendChild(document.createElement("main"));
+  const bar = root.appendChild(document.createElement("div"));
+  bar.dataset.alphaDetent = detent;
+  const cleanup = () => {
+    root.remove();
+    if (previousBridge === undefined) delete host.AlphaOverlayNative;
+    else host.AlphaOverlayNative = previousBridge;
+  };
+  return { root, bar, regionUpdates, focusUpdates, cleanup };
+}
 
 describe('Overlay external control banner (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {
   // spec/app/control/overlay.md, "Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time"

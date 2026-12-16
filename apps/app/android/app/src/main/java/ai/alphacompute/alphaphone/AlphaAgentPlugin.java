@@ -128,6 +128,11 @@ public final class AlphaAgentPlugin extends AgentPlugin {
     String method = call.getString("method", "");
     String path = call.getString("path", "");
     if (!AlphaAgentService.isInferenceTurn(method, path)) {
+      if (!streamed && AlphaLauncherDriveReview.isConversationsCollectionRoute(method, path)) {
+        long epoch = AgentService.channel().policy().servingEpoch();
+        super.request(observeConversationRooms(call, epoch));
+        return;
+      }
       send.run();
       return;
     }
@@ -201,6 +206,29 @@ public final class AlphaAgentPlugin extends AgentPlugin {
       return;
     }
     call.resolve(new JSObject().put("id", id));
+  }
+
+  private PluginCall observeConversationRooms(PluginCall call, long epoch) {
+    return new PluginCall(null, call.getPluginId(), call.getCallbackId(), call.getMethodName(), call.getData()) {
+      @Override public void resolve(JSObject ret) {
+        if (ret != null) {
+          int status = ret.optInt("status", 0);
+          if (status >= 200 && status < 300 && epoch > 0L
+              && AgentService.channel().policy().servingEpoch() == epoch) {
+            driveReviews.recordConversationRooms(epoch, ret.opt("data"));
+          }
+        }
+        call.resolve(ret);
+      }
+
+      @Override public void resolve() {
+        call.resolve();
+      }
+
+      @Override public void reject(String msg, String code, Exception ex, JSObject data) {
+        call.reject(msg, code, ex, data);
+      }
+    };
   }
 
   private static void stripSpoofedDriveReviewTurn(PluginCall call) {

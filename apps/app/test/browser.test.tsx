@@ -1195,7 +1195,7 @@ describe("The Browser on a phone", () => {
     world.ask.nextActions = (metadata) => (typeof metadata === "object" && metadata !== null && "viewClientId" in metadata && typeof metadata.viewClientId === "string"
       ? [prepared(metadata.viewClientId, "browser", false)]
       : []);
-    await sendFromComposer(alpha, asking, "Open the browser");
+    await sendFromComposer(alpha, asking, "Could you open the browser?");
     await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Browser"));
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
 

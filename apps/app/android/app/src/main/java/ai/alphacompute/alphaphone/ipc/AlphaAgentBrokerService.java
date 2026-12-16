@@ -1162,7 +1162,7 @@ public final class AlphaAgentBrokerService extends Service {
         try {
             AgentChannel.Response resp = listing.get(3, TimeUnit.SECONDS);
             if (resp != null && resp.status() >= 200 && resp.status() < 300 && !handle.ended && handle.current()) {
-                bridge.recordConversationRooms(scope, resp.body());
+                bridge.recordConversationRooms(scope, resp.body(), convId);
             }
         } catch (Exception ignored) {
         } finally {

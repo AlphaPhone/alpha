@@ -162,6 +162,10 @@ describe("Settings view routing guard (SET02)", () => {
         text: "",
         toolCalls: [{ id: "call-right-sound", name: "VIEWS", arguments: { cue: "", view: "sound" } }],
       },
+      {
+        text: "[answer] Sure, opening Sound Settings.",
+        toolCalls: [],
+      },
     ];
 
     runtime.registerModel(
@@ -248,7 +252,7 @@ describe("Settings view routing guard (SET02)", () => {
       await session.end();
     }
 
-    expect(seenMessagesPerCall).toHaveLength(2);
+    expect(seenMessagesPerCall).toHaveLength(3);
     const firstTurnText = JSON.stringify(seenMessagesPerCall[0]);
     expect(firstTurnText).toContain("The owner's screen showed Assistant as they sent this message");
     expect(firstTurnText).toContain("Open the requested Settings destination with VIEWS using view=sound.");
@@ -256,7 +260,7 @@ describe("Settings view routing guard (SET02)", () => {
     expect(secondTurnText).toContain("SETTINGS_VIEW_MISMATCH");
     expect(secondTurnText).toContain("Call VIEWS with view=sound.");
     expect(preparedViews).toEqual([{ viewId: "sound", label: "Sound Settings" }]);
-    expect(delivered.map((m) => m.content.text)).toEqual(["Opening Sound Settings."]);
+    expect(delivered.map((m) => m.content.text)).toEqual(["Sure, opening Sound Settings."]);
   });
 
   it("enforces every Settings destination and fails closed on non-navigation prompts and unsafe contexts", async () => {

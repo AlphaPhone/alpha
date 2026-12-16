@@ -39,7 +39,7 @@ export type AuditedTarget = { readonly element: HTMLElement; readonly kind: keyo
 export function withheldDialog(seen: SeenScreen | undefined, targets: readonly AuditedTarget[]): boolean {
   if (!seen || seen.root || seen.heading !== undefined || seen.layer !== undefined || seen.tab !== undefined
     || seen.text !== "" || seen.controls.length !== 0) return false;
-  const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"])');
+  const layer = targets[0]?.element.closest('[data-screen-withheld][data-state="open"]:is([role="dialog"],[role="alertdialog"],[role="menu"])');
   return !!layer && targets.every(({ element, kind }) => kind === "protected" && layer.contains(element));
 }
 

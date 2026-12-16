@@ -290,7 +290,7 @@ describe("startup", () => {
     // spec/app/startup/access.md, "Continue passes a step that is ready, and on one that is not asks the owner to allow it first"
     await press("Continue");
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.nextKey(s) === "Microphone");
-    // spec/app/startup/access.md, "Skip passes a step whose state is known and that is not waiting on Android, or one stalled for twenty seconds"
+    // spec/app/startup/access.md, "Skip is available during a background location check, on an idle known step or after a twenty second stall"
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.canSkip(s, "Owner"));
     await press("Skip");
     // spec/app/startup/access.md, "Every step passed is saved"
@@ -314,6 +314,9 @@ describe("startup", () => {
 
     // spec/app/startup/access.md, "A restart keeps exactly the choices that were saved and every asking Android showed, and reads every access again"
     world.residentAvailable = false;
+    const locating = Promise.withResolvers<void>();
+    onTestFinished(() => locating.resolve());
+    world.maps.permissionRead = () => locating.promise;
     const second = await openOver(fakeWorld(world), startupMounts(), { world, requireNativeSignIn: true });
     await until(second.alpha, second.alpha.runtime, Access, (s) => s.begun && walking(s) && AccessGen.nextKey(s) === "Camera");
     const kept = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
@@ -321,6 +324,15 @@ describe("startup", () => {
 
     // spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows "All set" saying so"
     await until(second.alpha, second.alpha.runtime, Startup, (s) => s.connection === "Unreachable");
+    // spec/app/startup/access.md, "Skip is available during a background location check, on an idle known step or after a twenty second stall"
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.nextKey(s) === "Camera" && AccessGen.canSkip(s, "Owner"));
+    await press("Skip");
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.nextKey(s) === "Location" && AccessGen.flow(s, "Location") === "Checking");
+    await press("Skip");
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.passed(s, "Location"));
+    locating.resolve();
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.flow(s, "Location") === "Ready");
+    expect(AccessGen.choiceOf(await second.alpha.runtime.runPromise(Access.use((access) => access.get())), "Location")).toBe("Skipped");
     while (!AccessGen.completed(await second.alpha.runtime.runPromise(Access.use((access) => access.get())))) {
       await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));
       if (button("Skip")) await press("Skip");
@@ -348,11 +360,15 @@ describe("startup", () => {
       return world;
     };
     const held = allowing();
+    const report = Promise.withResolvers<void>();
+    onTestFinished(() => report.resolve());
+    held.settings.reportGate = report.promise;
     const fresh = await openOver(fakeWorld(held), startupMounts(), { world: held, requireNativeSignIn: true });
     // spec/app/startup/access.md, "The walkthrough shows only for an owner who is set up, with nothing over it, until its last step": our own image grants every access at first boot, so no step shows
     await until(fresh.alpha, fresh.alpha.runtime, Access, (s) => AccessGen.completed(s) && s.ahead === 7);
     expect([document.body.textContent?.includes("Step 1 of"), held.settings.permissionRequests, held.settings.opened]).toEqual([false, [], []]);
     await fresh.close();
+    report.resolve();
 
     localStorage.clear();
     const filesOff = allowing();
@@ -551,7 +567,9 @@ describe("startup", () => {
   // spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/account/signIn.md, "Story: Sign in when Alpha needs it"
   it("Suppresses the unreachable assistant banner during active first-run sign-in, probes once admitted, and still shows it when sign-in is disabled and unreachable", async () => {
     underAct();
-    const acc = accountScene({ signedIn: false });
+    const connectivity = Promise.withResolvers<void>();
+    onTestFinished(() => connectivity.resolve());
+    const acc = accountScene({ signedIn: false, connectivityGate: connectivity.promise });
     const { alpha: signInAlpha, close: closeSignIn } = await openOver(accountPlatform(acc), startupMounts(), { requireNativeSignIn: true });
     const signInRuntime = startupArea.runtime(signInAlpha);
     await until(signInAlpha, signInRuntime, UpdatePage, (s) => s.mount === "Mounted");
@@ -569,11 +587,15 @@ describe("startup", () => {
     expect(document.body.textContent).not.toContain("Alpha could not reach your assistant");
 
     await drawn(() => signInRuntime.runPromise(StartupSignIn.use((s) => s.useLocalMode())));
+    acc.online = false;
+    await drawn(() => connectivity.resolve());
     await vi.waitFor(async () => {
       const snap = await signInRuntime.runPromise(Effect.flatMap(StartupDesk, (desk) => Effect.sync(() => desk.snapshot())));
       expect([snap.probingAfterSignIn, snap.agentHealthy]).toEqual([false, true]);
     });
     expect(document.querySelector("[data-alpha-connection-notice]")).toBeNull();
+    const admitted = await signInRuntime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
+    expect([admitted.stage, admitted.connection]).toEqual(["Admitted", undefined]);
     await closeSignIn();
 
     const stopped = accountScene({ signedIn: true, agentState: "stopped" });

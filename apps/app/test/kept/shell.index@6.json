@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/shell/index@6",
   "spec": "spec/app/shell/index.md",
-  "shape": "d9c47d111de95a9c",
+  "shape": "09e69cd60b439652",
   "sealed": {
-    "shape": "d9c47d111de95a9c",
-    "state": "b898be65991789ae"
+    "shape": "09e69cd60b439652",
+    "state": "e49f74d9462bcc25"
   },
   "state": {
     "trail": [
@@ -14,6 +14,7 @@
     "assistant": "Bar",
     "image": false,
     "contacts": false,
+    "localComms": false,
     "route": 0,
     "spokenRoute": 0,
     "textAsk": {
@@ -23,5 +24,32 @@
     "front": {
       "tag": "HomeFront"
     }
-  }
+  },
+  "kept": [
+    "trail"
+  ],
+  "earlier": [
+    {
+      "state": {
+        "trail": [
+          "Clock"
+        ],
+        "drawer": false,
+        "assistant": "Bar",
+        "image": false,
+        "contacts": false,
+        "route": 0,
+        "spokenRoute": 0,
+        "textAsk": {
+          "tag": "NoTextAsk"
+        },
+        "textAskThrough": 0,
+        "front": {
+          "tag": "HomeFront"
+        }
+      },
+      "until": "833e612a43",
+      "from": "63123c7fff"
+    }
+  ]
 }

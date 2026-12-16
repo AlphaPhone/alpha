@@ -1276,7 +1276,7 @@ describe("Notes", () => {
 
     // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": a reply that prepared another of Alpha's apps opens it in front, and the agent is told it switched.
     const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-    await ask("open Calendar", true, "calendar");
+    await ask("Could you open Calendar?", true, "calendar");
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(4)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "calendar" } });
     expect(world.notes.views.at(-2)?.body).not.toHaveProperty("targetProtocol");
@@ -1287,15 +1287,15 @@ describe("Notes", () => {
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(5)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "home" } });
     expect([results()[4], (await shell()).trail, (await shell()).assistant]).toEqual([{ switched: true }, [], panel]);
-    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": "Open the browser." from Home, which VIEWS answers with the browser view, brings Browser forward.
-    await ask("Open the browser.", true, "browser");
+    // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows": "Could you open the browser?" from Home, which VIEWS answers with the browser view, brings Browser forward.
+    await ask("Could you open the browser?", true, "browser");
     await drawn(() => vi.waitFor(() => expect(results()).toHaveLength(6)));
     expect(world.notes.views.at(-2)).toMatchObject({ path: "claim", body: { viewId: "browser" } });
     expect([results()[5], showing(await shell(), "Browser")]).toEqual([{ switched: true }, true]);
   });
 
-  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
-  it("A note the agent opens keeps Ask Alpha's sheet, also over Notes, and lowers the full screen, while asking for Notes itself under its sheet lowers it", async () => {
+  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
+  it("A note or Notes view the agent opens keeps Ask Alpha at its current height without minimizing", async () => {
     const { world, alpha, runtime } = await openShoppingChat();
     const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
     const raise = (detent: "Sheet" | "Full") => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "raise", detent }))));
@@ -1311,25 +1311,25 @@ describe("Notes", () => {
       return shell();
     };
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": from Home under the sheet, Notes opens on the named note and the sheet stays.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": from Home under the sheet, Notes opens on the named note and the sheet stays.
     await raise("Sheet");
     expect(await ask("open the note titled shopping list", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Sheet" });
     await rendered(() => expect(editorTitle()).toBe("shopping list"));
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Notes already showing under the sheet keeps the sheet for a named note.
     world.notes.target = "enclave";
     expect(await ask("open my enclave launch note", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Sheet" });
     await rendered(() => expect(editorTitle()).toBe("Enclave launch"));
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": Full over Notes lowers when opening a named note.
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": Full over Notes stays Full when opening a named note.
     await raise("Full");
     world.notes.target = "groceries";
-    expect(await ask("open my groceries note", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Bar" });
+    expect(await ask("open my groceries note", "notes", true)).toMatchObject({ trail: ["Notes"], assistant: "Full" });
     await rendered(() => expect(editorTitle()).toBe("Groceries"));
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": asked for Notes itself under the sheet, Ask Alpha lowers so Notes shows.
-    await raise("Sheet");
-    expect(await ask("show me notes", "notes", false)).toMatchObject({ trail: ["Notes"], assistant: "Bar" });
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha": asked for Notes itself under the sheet, Ask Alpha stays at Sheet.
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goBack" }))));
+    expect(await ask("show me notes", "notes", false)).toMatchObject({ trail: ["Notes"], assistant: "Sheet" });
   });
 
   async function startSpokenShoppingNote() {
@@ -1344,8 +1344,8 @@ describe("Notes", () => {
     return { world, alpha, runtime };
   }
 
-  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/shell/index.md, "Only a spoken move from its exact source route is marked as Talk's navigation"
-  it("A note the agent opens aloud keeps Ask Alpha's sheet, also over Notes, and lowers the full screen, while Talk keeps listening", async () => {
+  // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"; spec/app/shell/index.md, "Only a spoken move from its exact source route is marked as Talk's navigation"
+  it("A note the agent opens aloud keeps Ask Alpha at its current height while Talk keeps listening", async () => {
     const { world, alpha, runtime } = await startSpokenShoppingNote();
     const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
     const raise = (detent: "Sheet" | "Full") => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "raise", detent }))));
@@ -1359,10 +1359,10 @@ describe("Notes", () => {
       return shell();
     };
 
-    const checks: ReadonlyArray<readonly [string | undefined, "Sheet" | "Full" | undefined, string, "Sheet" | "Bar", string]> = [
+    const checks: ReadonlyArray<readonly [string | undefined, "Sheet" | "Full" | undefined, string, "Sheet" | "Full", string]> = [
       [undefined, "Sheet", "open my shopping list note", "Sheet", "shopping list"],
       ["enclave", undefined, "open my enclave launch note", "Sheet", "Enclave launch"],
-      ["groceries", "Full", "open my groceries note", "Bar", "Groceries"],
+      ["groceries", "Full", "open my groceries note", "Full", "Groceries"],
     ];
     for (const [index, [target, lift, phrase, expectedAssistant, expectedTitle]] of checks.entries()) {
       if (lift !== undefined) await raise(lift);

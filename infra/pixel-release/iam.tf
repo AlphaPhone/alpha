@@ -235,6 +235,29 @@ resource "google_project_iam_member" "dispatch_compute" {
   }
 }
 
+resource "google_project_iam_custom_role" "dispatch_abfs_cache" {
+  project     = local.project
+  role_id     = "alphaPixelAbfsCacheDisk"
+  title       = "Alpha Pixel ABFS cache disk"
+  description = "Attach the dedicated persistent ABFS cache disk to compiler VMs only."
+  permissions = [
+    "compute.disks.get",
+    "compute.disks.use",
+  ]
+}
+
+resource "google_project_iam_member" "dispatch_abfs_cache" {
+  project = local.project
+  role    = google_project_iam_custom_role.dispatch_abfs_cache.name
+  member  = google_service_account.dispatch.member
+
+  condition {
+    title       = "alpha_pixel_build_abfs_cache_disk"
+    description = "Allow only the compiler dispatcher to attach the single persistent ABFS cache disk."
+    expression  = "resource.type == 'compute.googleapis.com/Disk' && resource.name == 'projects/${local.project}/zones/${local.zone}/disks/${google_compute_disk.abfs_cache.name}'"
+  }
+}
+
 resource "google_project_iam_custom_role" "dispatch_subnet" {
   project     = local.project
   role_id     = "alphaPixelDispatchSubnet"
@@ -330,10 +353,13 @@ resource "google_project_iam_custom_role" "bake_compute" {
     "compute.images.get",
     "compute.images.getFromFamily",
     "compute.images.list",
+    "compute.images.setLabels",
+    "compute.images.useReadOnly",
     "compute.instances.create",
     "compute.instances.delete",
     "compute.instances.get",
     "compute.instances.getGuestAttributes",
+    "compute.instances.getSerialPortOutput",
     "compute.instances.setLabels",
     "compute.instances.setMetadata",
     "compute.instances.stop",

@@ -3,7 +3,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Agent } from "./agent.vibe"
 import { subscribePluginListener } from "./capacitor.ts"
 import { iosOnDeviceEngine, isIOS, registered } from "./device.vibe"
-import { notifyLocalSharedPreference } from "./sharedStore.vibe"
+import { notifyLocalSharedPreference, subscribeSharedPreferences } from "./sharedStore.vibe"
 
 /** Shared preference key mirrored alongside `alpha.llmMode`. */
 export const AI_MODE_KEY = "alpha.aiMode"
@@ -405,6 +405,20 @@ function decodeProgressEvent(raw: unknown): LocalLlmDownloadProgress | undefined
   }
 }
 
+const llmModeCache = new WeakMap<KeyValueStore.KeyValueStore, { readonly generation: number; readonly mode: AiMode | undefined }>()
+let llmModeCacheGeneration = 0
+let llmModeCacheSubscribed = false
+
+function ensureLlmModeCacheSubscription(): void {
+  if (llmModeCacheSubscribed) return
+  llmModeCacheSubscribed = true
+  subscribeSharedPreferences((change) => {
+    if (change.key === null || change.key === LLM_MODE_KEY || change.key === AI_MODE_KEY) {
+      llmModeCacheGeneration += 1
+    }
+  })
+}
+
 /** Reads the persisted shared LLM mode (`"local" | "cloud" | "own-key"`), falling back to `alpha.aiMode`. */
 export effect function readStoredLlmMode(): (AiMode | undefined)!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
@@ -415,16 +429,26 @@ export effect function readStoredLlmMode(): (AiMode | undefined)!!KeyValueStore.
   return parseAiMode(rawEarlier)
 }
 
+/** Reads the shared LLM mode with per-store caching invalidated by preference updates. */
+export effect function readCachedLlmMode(): (AiMode | undefined)!!KeyValueStore.KeyValueStore {
+  ensureLlmModeCacheSubscription()
+  const store = try KeyValueStore.KeyValueStore
+  const cached = llmModeCache.get(store)
+  if (cached !== undefined && cached.generation === llmModeCacheGeneration) return cached.mode
+  const generation = llmModeCacheGeneration
+  const mode = try readStoredLlmMode()
+  if (generation === llmModeCacheGeneration) llmModeCache.set(store, { generation, mode })
+  return mode
+}
+
 /** Persists `mode` to `alpha.llmMode` and mirrors `alpha.aiMode` in `AlphaPreferences`. */
 export effect function writeStoredLlmMode(mode: AiMode): boolean!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   return effect {
     try store.set(LLM_MODE_KEY, mode)
     try ignore(store.set(AI_MODE_KEY, mode))
-    if (!registered("AlphaPreferences")) {
-      notifyLocalSharedPreference(LLM_MODE_KEY, mode)
-      notifyLocalSharedPreference(AI_MODE_KEY, mode)
-    }
+    notifyLocalSharedPreference(LLM_MODE_KEY, mode)
+    notifyLocalSharedPreference(AI_MODE_KEY, mode)
     return true
   } catch () => false
 }
@@ -453,9 +477,7 @@ export effect function writeStoredVoiceMode(mode: VoiceMode): boolean!!KeyValueS
   const store = try KeyValueStore.KeyValueStore
   return effect {
     try store.set(VOICE_MODE_KEY, mode)
-    if (!registered("AlphaPreferences")) {
-      notifyLocalSharedPreference(VOICE_MODE_KEY, mode)
-    }
+    notifyLocalSharedPreference(VOICE_MODE_KEY, mode)
     return true
   } catch () => false
 }
@@ -492,9 +514,7 @@ export effect function writeStoredLocalModel(modelId: string): boolean!!KeyValue
   const store = try KeyValueStore.KeyValueStore
   return effect {
     try store.set(LOCAL_MODEL_KEY, modelId)
-    if (!registered("AlphaPreferences")) {
-      notifyLocalSharedPreference(LOCAL_MODEL_KEY, modelId)
-    }
+    notifyLocalSharedPreference(LOCAL_MODEL_KEY, modelId)
     return true
   } catch () => false
 }
@@ -583,8 +603,14 @@ export effect function setLocalLlmMode(
     if (!(try syncNativeLocalLlmMode(mode, selectedModel))) return false
     const store = try KeyValueStore.KeyValueStore
     return effect {
-      return (try store.get(LLM_MODE_KEY)) === mode && (try store.get(AI_MODE_KEY)) === mode &&
+      const confirmed = (try store.get(LLM_MODE_KEY)) === mode && (try store.get(AI_MODE_KEY)) === mode &&
         (try store.get(LOCAL_MODEL_KEY)) === selectedModel
+      if (confirmed) {
+        notifyLocalSharedPreference(LLM_MODE_KEY, mode)
+        notifyLocalSharedPreference(AI_MODE_KEY, mode)
+        notifyLocalSharedPreference(LOCAL_MODEL_KEY, selectedModel)
+      }
+      return confirmed
     } catch () => false
   }
   if (!(try writeStoredAiMode(mode))) return false

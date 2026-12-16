@@ -37,8 +37,8 @@
         "packages/eliza-harness/src/providers/cartesia-voice.ts"
       ],
       "status": "verified",
-      "contractHash": "acbb5f4b608d64b55536b20320db423041f6398fb8e005c81d23f64c445d695c",
-      "verifiedAt": "2026-12-04T07:22:55.967Z",
+      "contractHash": "d27ab8eab676d764f581a3eb9a912c87c4335d8dab4276b2ecf6034148abcb30",
+      "verifiedAt": "2026-12-16T14:01:08.922Z",
       "verifiedEndpoints": [
         "GET /voices",
         "POST /tts/bytes"

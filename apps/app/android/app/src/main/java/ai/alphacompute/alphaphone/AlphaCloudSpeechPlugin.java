@@ -254,7 +254,7 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
  @PluginMethod public void cancelVoice(PluginCall call) {
   AlphaVoiceBridge bridge = voiceBridge;
   if (bridge != null) {
-   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
+   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", true));
    bridge.cancel(call.getString("sessionId"), call.getString("turnId"), discardAudio);
   }
   call.resolve();
@@ -273,12 +273,10 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
 
  @PluginMethod public void setVoiceMuted(PluginCall call) {
   AlphaVoiceBridge bridge = voiceBridge;
-  if (bridge != null) {
-   boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
-   boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
-   bridge.setMuted(call.getString("sessionId"), muted, discardAudio);
-  }
-  call.resolve();
+  boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+  boolean discardAudio = Boolean.TRUE.equals(call.getBoolean("discardAudio", false));
+  boolean buffered = bridge != null && bridge.setMuted(call.getString("sessionId"), muted, discardAudio);
+  call.resolve(new JSObject().put("hasBufferedAudio", buffered));
  }
 
  @PluginMethod public void setVoiceOutputMuted(PluginCall call) {

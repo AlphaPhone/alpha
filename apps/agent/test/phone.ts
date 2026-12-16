@@ -5,7 +5,8 @@ import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { DateTime, Effect } from "effect";
+import { json } from "node:stream/consumers";
+import { DateTime, Effect, Schema } from "effect";
 import type { RuntimeJsonBridge, RuntimeStatus, RuntimeStreamFrame } from "@elizaos/agent";
 import { type Cloud, type DeviceKey, packagedWorkflowWorker, said, scratch, startCloud } from "@repo/eliza-harness";
 
@@ -104,6 +105,44 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
 
 /** A fresh 32-byte task storage key, as eliza's TaskKeyCustody releases one for a signed-in launch. */
 export const taskStorageKey = () => randomBytes(32).toString("base64");
+
+/** The native vault's loopback boundary, with one synthetic secret and no retained prompt text. */
+export async function startVaultBridge() {
+  const token = randomBytes(32).toString("base64url");
+  const secret = "evergreen";
+  const replacement = "vaultreference";
+  const decode = Schema.decodeUnknownSync(Schema.Union([
+    Schema.Struct({ text: Schema.String }),
+    Schema.Struct({ texts: Schema.Array(Schema.String) }),
+  ]));
+  const redact = (text: string) => ({
+    ok: true, redacted: text.replaceAll(secret, replacement), replacementCount: text.split(secret).length - 1,
+  });
+  let requests = 0;
+  const server = createServer(async (request, response) => {
+    if (request.method !== "POST" || request.url !== "/redact" || request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(403).end();
+      return;
+    }
+    try {
+      const body = decode(await json(request));
+      requests += 1;
+      const result = "text" in body ? redact(body.text) : { ok: true, results: body.texts.map(redact) };
+      response.writeHead(200, { "content-type": "application/json", connection: "close" })
+        .end(JSON.stringify(result));
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("Vault test bridge did not listen on a loopback port");
+  return {
+    secret, replacement, requests: () => requests,
+    environment: { ALPHA_PASSWORDS_BRIDGE_URL: `http://127.0.0.1:${address.port}`, ALPHA_PASSWORDS_BRIDGE_TOKEN: token },
+    stop: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+  };
+}
 
 /** The signed-in phone's local Gmail read broker, with synthetic mailbox data. */
 export async function startInboxBroker(zone: string) {

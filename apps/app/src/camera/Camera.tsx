@@ -32,27 +32,16 @@ const notices = { Quiet: "", NotTaken: "Not saved", NothingRecorded: "Not saved"
 
 /**
  * Camera's portrait bands on a 915px screen: header 0 to 52, viewfinder from 96,
- * zoom chips at 585, modes at 656 and the capture row at 712. Each moves up to stay clear of the Ask Alpha dock
- * (`--alpha-dock-clearance`). With the Ask Alpha sheet half open (`sheet`), the viewfinder fills the screen above it
- * and the controls lie over its bottom.
+ * zoom chips at 585, modes at 656 and the capture row at 712. Each stays anchored above Ask Alpha's resting bar
+ * (`--alpha-dock-bar-clearance`) so dragging Ask Alpha's chat sheet up slides cleanly over Camera without moving it.
  */
-function bands(sheet: boolean) {
-  return sheet
-    ? {
-      finder: "top-0 bottom-(--alpha-dock-clearance)",
-      zoom: "top-[calc(100%_-_var(--alpha-dock-clearance,0px)_-_194px)]",
-      modes: "top-[calc(100%_-_var(--alpha-dock-clearance,0px)_-_146px)]",
-      capture: "top-[calc(100%_-_var(--alpha-dock-clearance,0px)_-_98px)]",
-      below: "top-[calc(100%_-_var(--alpha-dock-clearance,0px))]",
-    }
-    : {
-      finder: "top-24 h-[min(549px,calc(100%_-_var(--alpha-dock-clearance,102px)_-_258px))]",
-      zoom: "top-[min(585px,calc(100%_-_var(--alpha-dock-clearance,102px)_-_217px))]",
-      modes: "top-[min(656px,calc(100%_-_var(--alpha-dock-clearance,102px)_-_162px))]",
-      capture: "top-[min(712px,calc(100%_-_var(--alpha-dock-clearance,102px)_-_106px))]",
-      below: "top-[calc(6rem_+_min(549px,calc(100%_-_var(--alpha-dock-clearance,102px)_-_258px)))]",
-    };
-}
+const bands = {
+  finder: "top-24 h-[min(549px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_258px))]",
+  zoom: "top-[min(585px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_217px))]",
+  modes: "top-[min(656px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_162px))]",
+  capture: "top-[min(712px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_106px))]",
+  below: "top-[calc(6rem_+_min(549px,calc(100%_-_var(--alpha-dock-bar-clearance,102px)_-_258px)))]",
+} as const;
 /** In landscape the capture row is a 132px rail at the right, and what lies over the viewfinder stops at it. */
 const railed = "landscape:right-33";
 const headerButton = cn("relative flex size-13 shrink-0 items-center justify-center rounded-tile text-foreground active:bg-accent disabled:cursor-default", focusRing);
@@ -98,10 +87,10 @@ const previewScale = (lens: Lens, zoom: number) => `${(lens === "Front" ? -1 : 1
 
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 
-/** What Camera reads of the shell: whether Ask Alpha's sheet is half open, and whether Back is drawn on and off the launcher. */
+/** What Camera reads of the shell: whether Back is drawn on and off the launcher. */
 function cameraShell(shell: Shell | undefined) {
   return shell === undefined ? undefined : {
-    sheet: shell.assistant === "Sheet", backOnLauncher: drawsAppBack(shell, true, "FirstPage"), back: drawsAppBack(shell, false, "FirstPage"),
+    backOnLauncher: drawsAppBack(shell, true, "FirstPage"), back: drawsAppBack(shell, false, "FirstPage"),
   };
 }
 
@@ -116,11 +105,10 @@ function centerVisible(button: HTMLButtonElement): boolean {
   return button.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === button;
 }
 
-function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt, thinFocus, bind }: {
+function Viewfinder({ state, native, nativePreview, zoom, clamp, focusAt, thinFocus, bind }: {
   state: Visit;
   native: boolean;
   nativePreview: boolean;
-  sheet: boolean;
   zoom: (tenths: number) => number;
   /** The zoom the lens can take nearest to `tenths`, which a pinch shows while the fingers move. */
   clamp: (tenths: number) => number;
@@ -211,8 +199,8 @@ function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt,
       data-alpha-suite-control={offersFocus ? "" : undefined}
       ref={offersFocus ? bindFocus : undefined}
       className={cn(
-        "absolute inset-x-0 block touch-none overflow-hidden landscape:top-0 landscape:right-33 landscape:bottom-(--alpha-dock-clearance,0px) landscape:h-auto",
-        bands(sheet).finder,
+        "absolute inset-x-0 block touch-none overflow-hidden landscape:top-0 landscape:right-33 landscape:bottom-(--alpha-dock-bar-clearance,0px) landscape:h-auto",
+        bands.finder,
         !native && "bg-background",
         focusRing,
       )}
@@ -301,7 +289,7 @@ function Access({ state, present, native, can, fire, takeSilent }: {
     <section role="alert" aria-label={title} data-alpha-camera-access=""
       data-alpha-suite-layer={standalone && noCamera && !failed && allow && state.agent.stage !== "Asked" ? "camera-access" : undefined}
       data-alpha-suite-describe="notice"
-      className="absolute inset-x-4 top-[38%] z-50 flex max-h-[max(160px,calc(62%_-_var(--alpha-dock-clearance,108px)))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl bg-camera-panel p-4 text-center text-foreground landscape:right-37">
+      className="absolute inset-x-4 top-[38%] z-50 flex max-h-[max(160px,calc(62%_-_var(--alpha-dock-bar-clearance,108px)))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl bg-camera-panel p-4 text-center text-foreground landscape:right-37">
       <span aria-hidden className="relative flex self-center">
         {noMic ? <MicOff className="size-8" /> : <CameraIcon className="size-8" />}
         {!noMic && <span className="absolute -top-0.5 left-1/2 -ml-px h-9 w-[2.5px] -rotate-45 rounded-full bg-current ring-2 ring-camera-panel" />}
@@ -326,7 +314,7 @@ function ZoomStops({ state, lens, top, zoom, can, hidden, bind }: {
   if (hidden || !ready(state) || enabled.length < 2) return null;
   const nearest = enabled.reduce((a, b) => Math.abs(a[0] - state.zoom) < Math.abs(b[0] - state.zoom) ? a : b);
   return (
-    <div role="radiogroup" aria-label="Zoom" data-alpha-camera="zoom" className={cn("pointer-events-none absolute inset-x-0 z-10 flex h-11 items-center justify-center landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(15))]", top, railed)}>
+    <div role="radiogroup" aria-label="Zoom" data-alpha-camera="zoom" className={cn("pointer-events-none absolute inset-x-0 z-10 flex h-11 items-center justify-center landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-bar-clearance,0px)+--spacing(15))]", top, railed)}>
       {enabled.map(([level, label, setting]) => (
         <button
           key={level}
@@ -414,8 +402,6 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
     } };
   });
   const native = port.nativePreview && state.phase === "Ready";
-  const sheet = shell?.sheet === true;
-  const band = bands(sheet);
   const clampZoom = (level: number) => Math.min(Math.min(maxZoom, lens?.maximum ?? oneTime), Math.max(Math.max(minZoom, lens?.minimum ?? oneTime), level));
   const currentZoom = (level: number) => {
     const event = { type: "zoomTo", level: clampZoom(level) } satisfies Event;
@@ -506,8 +492,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
     >
       {native && (
         <>
-          <span aria-hidden className={cn("absolute inset-x-0 top-0 h-24 bg-background landscape:hidden", sheet && "hidden")} />
-          <span aria-hidden className={cn("absolute inset-x-0 bottom-0 bg-background landscape:top-auto landscape:h-(--alpha-dock-clearance,0px)", band.below)} />
+          <span aria-hidden className="absolute inset-x-0 top-0 h-24 bg-background landscape:hidden" />
+          <span aria-hidden className={cn("absolute inset-x-0 bottom-0 bg-background landscape:top-auto landscape:h-(--alpha-dock-bar-clearance,0px)", bands.below)} />
           <span aria-hidden className="absolute inset-y-0 right-0 hidden w-33 bg-background landscape:block" />
         </>
       )}
@@ -515,14 +501,12 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         state={state}
         native={native}
         nativePreview={port.nativePreview}
-        sheet={sheet}
         bind={bind}
         zoom={currentZoom}
         clamp={clampZoom}
         thinFocus={thinFocus}
         focusAt={(point, center) => runtime.runPromise(focus(point, center))}
       />
-      {sheet && <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-(--alpha-dock-clearance,0px) h-40 bg-linear-to-b from-transparent to-background/55" />}
 
       <header data-alpha-app-header="main" className="absolute inset-x-0 top-0 z-10 flex h-13 items-center px-2.5 portrait:top-[max(--spacing(11),var(--alpha-native-inset-top,0px),env(safe-area-inset-top))]">
         {!standalone && shell && (launcher ? shell.backOnLauncher : shell.back) && <button type="button" className={cn(headerButton, "rounded-lg")} aria-label="Back to apps" onClick={() => void alpha.back()}><ChevronLeft className="size-5.5" aria-hidden /></button>}
@@ -563,10 +547,10 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
           <span className="text-subject leading-normal">{notices[state.said]}</span>
         </button>
       )}
-      <ZoomStops state={state} lens={lens} top={band.zoom} zoom={currentZoom} can={can} hidden={overlayShown} bind={thinZoom ? bindSetting : undefined} />
+      <ZoomStops state={state} lens={lens} top={bands.zoom} zoom={currentZoom} can={can} hidden={overlayShown} bind={thinZoom ? bindSetting : undefined} />
       <Access state={state} present={port.present} native={port.nativePreview} can={can} fire={fire} takeSilent={() => fire({ type: "startRecording", sound: false })} />
       {active && state.agent.stage === "Asked" && (
-        <section aria-label="Camera request" data-screen-withheld="" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(28))] landscape:translate-y-0", band.zoom)}>
+        <section aria-label="Camera request" data-screen-withheld="" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-[calc(var(--alpha-dock-bar-clearance,0px)+--spacing(28))] landscape:translate-y-0", bands.zoom)}>
           <strong>Take a photo for Alpha?</strong>
           {state.requestedLens !== "AsShown" && <span className="text-sm text-muted-foreground">{chosenLens(state) === "Front" ? "Front camera" : "Back camera"}</span>}
           <div className="flex flex-wrap justify-end gap-2">
@@ -577,7 +561,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       )}
 
       {!inProgress && (
-        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]", band.modes, railed)}>
+        <div role="radiogroup" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-bar-clearance,0px)+--spacing(2))]", bands.modes, railed)}>
           {(["Video", "Photo"] satisfies Mode[]).map((mode) => (
             <button
               key={mode}
@@ -598,7 +582,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         </div>
       )}
 
-      <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-(--alpha-dock-clearance,0px) landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", band.capture)}>
+      <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-(--alpha-dock-bar-clearance,0px) landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", bands.capture)}>
         {last && can({ type: "openLast" }) ? (
           <LastCapture key={standalone ? undefined : `${state.visit}:${state.last}`} id={state.last} media={last} thumbnails={assets.thumbnails}
             open={openCapture} openFromAsk={standalone ? undefined : openLastFromAsk} bindNative={bindNativeCapture} />

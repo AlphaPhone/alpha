@@ -6,17 +6,16 @@ import type { Fault } from "../../gen/app__voice__route.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
-import { pageMicrophone, pageSpeechBase, pageSpeechRelay, prewarmPageUplink, type PageSpeechRelay } from "./pageSpeech.ts"
+import { pageMicrophone, pageSpeechBase, pageSpeechRelay, prewarmPageUplink, speechPhrases, type PageSpeechRelay } from "./pageSpeech.ts"
 import { readInProcessSharedPreference, subscribeSharedPreferences } from "./sharedStore.vibe"
 import { FINAL_LAG_MS, type Sentence, SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
 import { CLOUD_TURN_GAP_MS, TurnGap, STREAM_TURN_GAP_MS } from "./turnGap.ts"
-import { createBrowserVoiceStream, streamVoiceHttp, type BrowserVoiceStream, type VoiceContextRequest, type VoiceStreamMessage } from "./voiceStream.ts"
 
 export type VoiceGrant = "granted" | "denied" | "prompt" | "unknown"
 
 export type VoiceEvent =
   | { readonly kind: "speechStart"; readonly session: number }
-  | { readonly kind: "speechEnd"; readonly session: number; readonly text: string; readonly turnId?: string; readonly autoCommitted?: boolean }
+  | { readonly kind: "speechEnd"; readonly session: number; readonly text: string }
   | { readonly kind: "audioEndpoint"; readonly session: number }
   | { readonly kind: "bargeIn"; readonly session: number; readonly heard: Heard }
   | { readonly kind: "ended"; readonly session: number; readonly reason: string; readonly fault?: Fault; readonly waitMs?: number; readonly cause?: unknown }
@@ -164,87 +163,11 @@ module capacitor {
     }
   }
 
-  /** Result returned immediately when Android opens `AudioRecord` for streaming voice before Cloud WS connects. */
-  export interface VoiceStartResult {
-    readonly sessionId: string
-    readonly sampleRate: number
-    readonly echoCancelled: boolean
-    readonly muted: boolean
-    readonly transport: string
-  }
-
-  /** Event payload emitted by Android `ElizaCloudSpeech` on the `voiceEvent` channel. */
-  export interface VoiceEventPayload {
-    readonly sessionId?: string
-    readonly type?: string
-    readonly peak?: number
-    readonly sampleRate?: number
-    readonly text?: string
-    readonly endOfTurn?: boolean
-    readonly autoCommitted?: boolean
-    readonly turnId?: string
-    readonly delta?: string
-    readonly transcript?: string
-    readonly reason?: string
-    readonly level?: number
-    readonly code?: string
-    readonly message?: string
-    readonly status?: number
-    readonly retryAfterMs?: number
-    readonly timing?: unknown
-  }
-
-  /** eliza's Cloud speech relay with warm-up, timing records, and Alpha's streaming voice extensions. */
+  /** eliza's Cloud speech relay with warm-up and timing records. */
   export interface CloudRelay extends ElizaCloudSpeechPlugin {
-    prewarmCloudSpeech(options: { environment: string }): Promise<unknown>
+    prewarmCloudSpeech(options: { environment: string; credentialId?: string }): Promise<unknown>
     cloudStreamTiming(options: Record<string, never>): Promise<unknown>
-    startVoice?(options: {
-      readonly sessionId?: string
-      readonly environment?: string
-      readonly credentialId?: string
-      readonly voiceId?: string
-      readonly muted?: boolean
-      readonly tts?: boolean
-      readonly outputMuted?: boolean
-    }): Promise<VoiceStartResult>
-    updateVoiceContext?(options: {
-      readonly sessionId?: string
-      readonly turnId?: string
-      readonly messages?: ReadonlyArray<{ readonly role: "system" | "user" | "assistant"; readonly content: string }>
-      readonly voiceId?: string
-      readonly tts?: boolean
-      readonly maxTokens?: number
-    }): Promise<unknown>
-    commitVoice?(options: {
-      readonly sessionId?: string
-      readonly turnId?: string
-      readonly messages?: ReadonlyArray<{ readonly role: "system" | "user" | "assistant"; readonly content: string }>
-      readonly text?: string
-      readonly voiceId?: string
-      readonly tts?: boolean
-      readonly maxTokens?: number
-    }): Promise<unknown>
-    cancelVoice?(options: {
-      readonly sessionId?: string
-      readonly turnId?: string
-      readonly discardAudio?: boolean
-    }): Promise<unknown>
-    stopVoice?(options: { readonly sessionId?: string }): Promise<unknown>
-    setVoiceMuted?(options: { readonly sessionId?: string; readonly muted: boolean }): Promise<unknown>
-    setVoiceOutputMuted?(options: { readonly sessionId?: string; readonly muted: boolean }): Promise<unknown>
-    streamTextTurn?(options: {
-      readonly sessionId?: string
-      readonly turnId: string
-      readonly environment?: string
-      readonly credentialId?: string
-      readonly text?: string
-      readonly messages?: ReadonlyArray<{ readonly role: "system" | "user" | "assistant"; readonly content: string }>
-      readonly voiceId?: string
-      readonly maxTokens?: number
-    }): Promise<{ readonly sessionId?: string; readonly turnId?: string }>
-    cancelTextTurn?(options: { readonly turnId?: string }): Promise<unknown>
     addListener(event: "cloudSpeechEvent", listener: (data: Parameters<Parameters<ElizaCloudSpeechPlugin["addListener"]>[1]>[0]) => void): Promise<ListenerHandle>
-    addListener(event: "voiceEvent", listener: (data: VoiceEventPayload) => void): Promise<ListenerHandle>
   }
 
   let relay: CloudRelay | undefined
@@ -289,17 +212,6 @@ module capacitor {
     return new AbortController()
   }
 
-  /** Whether Capacitor's `PluginHeaders` registers `method` on `plugin` in this host. @throws {never} */
-  export function hasPluginMethod(plugin: string, method: string): boolean {
-    const headers = (globalThis as {
-      Capacitor?: { PluginHeaders?: ReadonlyArray<{ readonly name: string; readonly methods?: ReadonlyArray<{ readonly name: string }> }> }
-    }).Capacitor?.PluginHeaders
-    if (headers === undefined) return false
-    const header = headers.find((one) => one.name === plugin)
-    if (header?.methods === undefined) return false
-    return header.methods.some((one) => one.name === method)
-  }
-
   /** @throws {never} */
   export function makeSessionGuard(current: () => number, expected: number): () => void {
     return () => {
@@ -307,44 +219,14 @@ module capacitor {
     }
   }
 }
-import { type ListenerHandle, type NativePageSpeech, type SavedNoteWindow, type VoiceEventPayload, type CloudRelay, hasPluginMethod, localPlugin, makeAbort, makeSessionGuard, readLocalStorageKey, readSavedNote, readVoicemail, relayPlugin, sharedPrefsPlugin, signInAccounts, signInPhone } from capacitor
+import { type NativePageSpeech, type SavedNoteWindow, localPlugin, makeAbort, makeSessionGuard, readLocalStorageKey, readSavedNote, readVoicemail, relayPlugin, sharedPrefsPlugin, signInAccounts, signInPhone } from capacitor
 export { type NativePageSpeech, type SavedNoteWindow, readSavedNote, signInAccounts }
-
-/** One conversation turn message passed to Alpha's streaming voice pipeline. */
-export type VoiceTurnMessage = VoiceStreamMessage
-
-/** Ahead-of-time conversation context pushed while listening so the voice server can auto-commit at 0 ms on `turn.end`. */
-export type VoiceContextInput = VoiceContextRequest
-
-/** Input for running a single uncached streaming STT -> LLM -> TTS (or Local STT -> Cloud LLM) voice turn. */
-export interface VoiceTurnInput {
-  readonly session: number
-  readonly turn?: number
-  readonly turnId: string
-  readonly text?: string
-  readonly messages: ReadonlyArray<VoiceTurnMessage>
-  readonly tts: boolean
-  readonly voiceId?: string
-  readonly maxTokens?: number
-  readonly onTranscript?: (text: string) => void
-  readonly onTextDelta: (delta: string) => void
-  readonly onAudioStart?: () => void
-  readonly onAudioEnd?: () => void
-}
 
 /** Deterministic drain state returned when closing or flushing the microphone for an explicit Send. */
 export interface CloseMicDrain {
   readonly transcript?: string
   readonly hasBufferedAudio: boolean
   readonly pendingFinal?: boolean
-}
-
-/** Outcome of a streaming voice turn, or a signal to fall back to the resident agent. */
-export interface VoiceTurnOutcome {
-  readonly transcript: string
-  readonly text: string
-  readonly playedAudio: boolean
-  readonly fallbackToAgent?: boolean
 }
 
 export error VoiceBridgeFailed { method: string; cause: unknown }
@@ -380,16 +262,12 @@ export service VoiceBridge {
   closeMic(session: number, keep: boolean, immediate?: boolean, forTurnEnd?: boolean): (CloseMicDrain | void)!VoiceBridgeFailed
   /** Unlock browser playback `AudioContext` synchronously inside a user tap gesture so first TTS audio plays immediately. */
   unlockAudio?(): void
-  /** Proactively open the voice WebSocket when the owner opens Ask Alpha or taps Talk. */
+  /** Prewarm browser audio capture pipeline when the owner opens Ask Alpha or taps Talk. */
   warmSocket?(): void
-  /** Push ahead-of-time conversation context over the voice WebSocket while listening so the server can auto-commit on `turn.end`. */
-  armVoiceContext?(session: number, input: VoiceContextInput): boolean!!
   /** Flush any held utterance immediately with zero turn-gap wait (used when the owner taps Send). */
   flushTurn?(session: number): CloseMicDrain!!
-  /** Whether uncommitted PCM16 audio is buffered in the voice ring buffer awaiting a turn commit. */
+  /** Whether uncommitted PCM16 audio is buffered in the uplink ring buffer. */
   hasBufferedAudio?(session: number): boolean
-  /** Execute a single uncached streaming STT -> LLM -> TTS (or Local STT -> Cloud LLM when `tts: false`) turn. */
-  streamVoiceTurn?(input: VoiceTurnInput): VoiceTurnOutcome!VoiceBridgeFailed
   awaitSpeechOutputWarmup(session: number): void!!
   playSentence(session: number, turn: number, text: string, append: boolean, screenCurrent?: boolean!!): ((() => void!!) | undefined)!VoiceBridgeFailed
   /** Speak a turn's acknowledgment in place of anything playing, running `started` at its first audible playback (never at synthesis); settles once it has played, failed or was hushed. */
@@ -697,40 +575,41 @@ effect function signedInKey(accounts: ReturnType<typeof signInAccounts>): Creden
   return status.account.credentialId
 }
 
-/** True when the owner selected on-device Local Voice mode (`alpha.voiceMode`, falling back to `alpha.aiMode`). */
-effect function readLocalVoiceMode(): boolean!! {
+function parseLocalVoiceValue(raw: string | undefined | null): boolean | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (trimmed === "local") return true
+  if (trimmed === "cloud") return false
+  return undefined
+}
+
+/** Reads a boolean mode preference (`primaryKey`, falling back to `alpha.aiMode`) from Capacitor prefs, in-process store, or localStorage. */
+effect function readModePreference(primaryKey: string, parse: (raw: string | undefined | null) => boolean | undefined): boolean!! {
   if (registered(PREFS_PLUGIN)) {
-    const voiceReply = try Effect.orElseSucceed(
-      timeout(tryPromise(() => sharedPrefsPlugin().get({ key: "alpha.voiceMode" })), RELAY_WARMUP_BOUND),
+    const primaryReply = try Effect.orElseSucceed(
+      timeout(tryPromise(() => sharedPrefsPlugin().get({ key: primaryKey })), RELAY_WARMUP_BOUND),
       () => ({ value: undefined }),
     )
-    if (typeof voiceReply.value === "string") {
-      const trimmed = voiceReply.value.trim()
-      if (trimmed === "local") return true
-      if (trimmed === "cloud") return false
-    }
+    const parsedPrimary = parse(primaryReply.value)
+    if (parsedPrimary !== undefined) return parsedPrimary
     const fallbackReply = try Effect.orElseSucceed(
       timeout(tryPromise(() => sharedPrefsPlugin().get({ key: "alpha.aiMode" })), RELAY_WARMUP_BOUND),
       () => ({ value: undefined }),
     )
-    if (typeof fallbackReply.value === "string" && fallbackReply.value.trim() !== "") return fallbackReply.value.trim() === "local"
+    const parsedFallback = parse(fallbackReply.value)
+    if (parsedFallback !== undefined) return parsedFallback
   }
-  const inProcessVoice = readInProcessSharedPreference("alpha.voiceMode")
-  if (typeof inProcessVoice === "string") {
-    const trimmed = inProcessVoice.trim()
-    if (trimmed === "local") return true
-    if (trimmed === "cloud") return false
-  }
-  const storedVoice = readLocalStorageKey("alpha.voiceMode")?.trim()
-  if (storedVoice === "local") return true
-  if (storedVoice === "cloud") return false
-  const inProcessFallback = readInProcessSharedPreference("alpha.aiMode")
-  if (typeof inProcessFallback === "string" && inProcessFallback.trim() !== "") return inProcessFallback.trim() === "local"
-  return readLocalStorageKey("alpha.aiMode")?.trim() === "local"
+  const inProcessPrimary = parse(readInProcessSharedPreference(primaryKey))
+  if (inProcessPrimary !== undefined) return inProcessPrimary
+  const storedPrimary = parse(readLocalStorageKey(primaryKey))
+  if (storedPrimary !== undefined) return storedPrimary
+  const inProcessFallback = parse(readInProcessSharedPreference("alpha.aiMode"))
+  if (inProcessFallback !== undefined) return inProcessFallback
+  return parse(readLocalStorageKey("alpha.aiMode")) ?? false
 }
 
-/** Scoped, preference-invalidated cache for `alpha.voiceMode` / `alpha.aiMode` avoiding repeated Capacitor IPC on hot voice paths. */
-effect function createLocalVoiceModeCache() {
+/** Scoped, preference-invalidated cache for a mode preference (`primaryKey` / `alpha.aiMode`) avoiding repeated Capacitor IPC on hot voice paths. */
+effect function createModePreferenceCache(primaryKey: string, parse: (raw: string | undefined | null) => boolean | undefined) {
   let cached: boolean | undefined
   let revision = 0
   const invalidate = () => {
@@ -738,14 +617,14 @@ effect function createLocalVoiceModeCache() {
     cached = undefined
   }
   const unsubscribe = subscribeSharedPreferences((change) => {
-    if (change.key === null || change.key === "alpha.voiceMode" || change.key === "alpha.aiMode") invalidate()
+    if (change.key === null || change.key === primaryKey || change.key === "alpha.aiMode") invalidate()
   })
   try addFinalizer(() => sync(unsubscribe))
   return {
     active: effect {
       while (cached === undefined) {
         const started = revision
-        const resolved = try readLocalVoiceMode()
+        const resolved = try readModePreference(primaryKey, parse)
         if (revision === started) cached = resolved
       }
       return cached
@@ -753,6 +632,11 @@ effect function createLocalVoiceModeCache() {
     revision: () => revision,
     invalidate,
   }
+}
+
+/** Scoped, preference-invalidated cache for `alpha.voiceMode` / `alpha.aiMode` avoiding repeated Capacitor IPC on hot voice paths. */
+effect function createLocalVoiceModeCache() {
+  return try createModePreferenceCache("alpha.voiceMode", parseLocalVoiceValue)
 }
 
 /** Who the phone's sign-in says holds its Cloud key now, or unknown where there is no sign-in to ask or it did not answer in time. */
@@ -945,8 +829,63 @@ effect function phoneDictation(publish: (event: VoiceEvent) => void): PhoneDicta
   }
 }
 
-function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> & { reading(): boolean } {
-  const readings = new Map<number, { readonly id: string; readonly stopped: Deferred.Deferred<boolean> }>()
+function refuseReading(queue: Queue.Enqueue<ReadingEvent, Cause.Done>): void {
+  Queue.offerUnsafe(queue, { kind: "ready", ok: false })
+  Queue.endUnsafe(queue)
+}
+
+function browserReading(getRelay: () => PageSpeechRelay | undefined): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> {
+  const readings = new Map<number, { readonly abort: AbortController }>()
+  let stoppedThrough = 0
+
+  effect function silenceReading(ticket: number): boolean!! {
+    stoppedThrough = Math.max(stoppedThrough, ticket)
+    const current = readings.get(ticket)
+    if (current === undefined) return true
+    readings.delete(ticket)
+    current.abort.abort()
+    return true
+  }
+
+  function readAloud(ticket: number, text: string | NativePageSpeech, stillCurrent?: () => boolean!!): Stream.Stream<ReadingEvent> {
+    return Stream.callback<ReadingEvent>((queue) => effect {
+      const relay = getRelay()
+      if (relay === undefined || typeof text !== "string" || text.trim() === "" || ticket <= stoppedThrough ||
+        (stillCurrent !== undefined && !(try stillCurrent()))) {
+        refuseReading(queue)
+        return
+      }
+      const abort = makeAbort()
+      let readySent = false
+      uninterruptible {
+        readings.set(ticket, { abort })
+        try addFinalizer(() => ignore(silenceReading(ticket)))
+      }
+      const completed = tryPromise(() => relay.speakText(text, abort.signal, () => {
+        if (readings.get(ticket)?.abort !== abort || abort.signal.aborted) {
+          abort.abort()
+          return
+        }
+        if (!readySent) {
+          readySent = true
+          Queue.offerUnsafe(queue, { kind: "ready", ok: true })
+        }
+      })) catch () => false
+      if (readings.get(ticket)?.abort === abort) readings.delete(ticket)
+      if (readySent) {
+        Queue.offerUnsafe(queue, { kind: "ended", ok: completed && !abort.signal.aborted })
+      } else {
+        Queue.offerUnsafe(queue, { kind: "ready", ok: false })
+      }
+      Queue.endUnsafe(queue)
+    })
+  }
+
+  return { readAloud, silenceReading }
+}
+
+function phoneReading(restoreOutput: () => boolean!!, cloudCredential: () => (CredentialId | undefined)!!): Pick<VoiceBridge.Shape, "readAloud" | "silenceReading"> & { reading(): boolean } {
+  const readings = new Map<number, { readonly id: string; readonly stop: () => boolean!! }>()
   let stoppedThrough = 0
 
   // spec/app/voice/output.md, "A reading waiting behind earlier audio is prepared once that audio is confirmed stopped; if it cannot be confirmed, reading aloud closes until Alpha restarts"
@@ -954,26 +893,70 @@ function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "
     stoppedThrough = Math.max(stoppedThrough, ticket)
     const current = readings.get(ticket)
     if (current === undefined) return true
-    const plugin = localPlugin()
-    const confirmed = effect {
-      try tryPromise(() => plugin.cancel({ requestId: current.id }))
-      try tryPromise(() => plugin.stopPlayback({ requestId: current.id }))
-      return true
-    } catch () => false
-    if (confirmed) {
-      readings.delete(ticket)
-      try Deferred.succeed(current.stopped, false)
-    }
+    const confirmed = try current.stop()
+    if (confirmed && readings.get(ticket)?.id === current.id) readings.delete(ticket)
     return confirmed
   }
 
   // spec/app/voice/output.md, "Only the current reading's audio plays, and it ends once, as its own answer says"
   function readAloud(ticket: number, text: string | NativePageSpeech, stillCurrent?: () => boolean!!): Stream.Stream<ReadingEvent> {
     return Stream.callback<ReadingEvent>((queue) => effect {
+      if (ticket <= stoppedThrough || (stillCurrent !== undefined && !(try stillCurrent()))) {
+        refuseReading(queue)
+        return
+      }
+      if (typeof text === "string" && text.trim() !== "") {
+        const credentialId = try cloudCredential()
+        if (credentialId !== undefined && ticket > stoppedThrough && (stillCurrent === undefined || (try stillCurrent()))) {
+          const id = fresh()
+          const abort = makeAbort()
+          let readySent = false
+          const stream = createCloudStreamingSpeech({
+            environment: CLOUD_ENVIRONMENT,
+            credentialId,
+            assertCurrent: makeSessionGuard(() => (readings.get(ticket)?.id === id && !abort.signal.aborted ? 1 : 0), 1),
+          }, relayPlugin())
+          const stopCloud = effect (): boolean!! => {
+            abort.abort()
+            return (effect { try tryPromise(() => stream.stop()); return true }) catch () => false
+          }
+          uninterruptible {
+            readings.set(ticket, { id, stop: stopCloud })
+            try addFinalizer(() => ignore(silenceReading(ticket)))
+          }
+          const completed = effect {
+            const parts = try Effect.try(() => speechPhrases(text))
+            for (const part of parts) {
+              if (abort.signal.aborted || readings.get(ticket)?.id !== id) return false
+              try tryPromise(() => stream.speak(part, abort.signal, () => {
+                if (readings.get(ticket)?.id !== id || abort.signal.aborted) {
+                  abort.abort()
+                  return
+                }
+                if (!readySent) {
+                  readySent = true
+                  Queue.offerUnsafe(queue, { kind: "ready", ok: true })
+                }
+              }))
+            }
+            return readySent && !abort.signal.aborted
+          } catch () => false
+          try ignore(tryPromise(() => stream.stop()))
+          if (readings.get(ticket)?.id === id) readings.delete(ticket)
+          if (readySent) {
+            Queue.offerUnsafe(queue, { kind: "ended", ok: completed && !abort.signal.aborted })
+            Queue.endUnsafe(queue)
+            return
+          }
+          if (abort.signal.aborted || ticket <= stoppedThrough || !registered(LOCAL_PLUGIN)) {
+            refuseReading(queue)
+            return
+          }
+        }
+      }
       if (!registered(LOCAL_PLUGIN) || !(try restoreOutput()) || ticket <= stoppedThrough ||
         (stillCurrent !== undefined && !(try stillCurrent()))) {
-        Queue.offerUnsafe(queue, { kind: "ready", ok: false })
-        Queue.endUnsafe(queue)
+        refuseReading(queue)
         return
       }
       const plugin = localPlugin()
@@ -982,8 +965,17 @@ function phoneReading(restoreOutput: () => boolean!!): Pick<VoiceBridge.Shape, "
       let playbackId: string | undefined
       let stoppedInBrowser = false
       let listenersReady = true
+      const stopLocal = effect (): boolean!! => {
+        const confirmed = effect {
+          try tryPromise(() => plugin.cancel({ requestId: id }))
+          try tryPromise(() => plugin.stopPlayback({ requestId: id }))
+          return true
+        } catch () => false
+        if (confirmed) try Deferred.succeed(stopped, false)
+        return confirmed
+      }
       uninterruptible {
-        readings.set(ticket, { id, stopped })
+        readings.set(ticket, { id, stop: stopLocal })
         try addFinalizer(() => ignore(silenceReading(ticket)))
         for (const [event, ok] of [["playbackEnded", true], ["playbackFailed", false], ["playbackStopped", false]] as const) {
           const listener = tryPromise(() => plugin.addListener(event, (data) => {
@@ -1048,7 +1040,7 @@ const phoneVoiceAccess = {
   releaseEngineHold: () => registered(LOCAL_PLUGIN)
     ? ignore(tryPromise(() => localPlugin().releaseSpeechEngineHold({})))
     : Effect.void,
-  canRead: () => sync(nativeReadingAvailable),
+  canRead: () => sync(() => nativeReadingAvailable() || registered(CLOUD_STREAM_PLUGIN)),
 } satisfies Pick<VoiceBridge.Shape, "available" | "checkPermission" | "requestPermission" | "streamTimings" | "holdEngine" | "releaseEngineHold" | "canRead">
 
 interface SpeakerSession {
@@ -1090,11 +1082,6 @@ effect function phoneSpeaker() {
   return { restoreLocalOutput, setLocalSpeakerMuted }
 }
 
-interface AutoCommitMeta {
-  readonly turnId: string
-  readonly autoCommitted: true
-}
-
 interface CloudVoiceSession {
   readonly session: number
   readonly stream: CloudStreamingSpeech
@@ -1104,8 +1091,6 @@ interface CloudVoiceSession {
   relayStarts: number
   /** The utterance the current capture is hearing, sent once the relay's final is followed by the long gap. */
   gap: TurnGap | undefined
-  /** Auto-commit metadata attached to the current utterance when the server auto-started a turn on `turn.end`. */
-  pendingAutoMeta?: AutoCommitMeta
   /** Whether the relay's capture cancels Alpha's own voice out of what it hears. */
   duplex: boolean
   /** Whether the utterance being heard began while Alpha spoke or a moment after, so its words are compared with Alpha's. */
@@ -1196,7 +1181,6 @@ function cloudTurnSpeech(reference: SpokenReference) {
 interface CloudSpeechOwner {
   readonly session: number
   gap: TurnGap | undefined
-  pendingAutoMeta?: AutoCommitMeta
   nearAlpha: boolean
   duringAlpha: boolean
   startedAt: number | undefined
@@ -1232,6 +1216,15 @@ function beginCloudUtterance(owner: CloudSpeechOwner, config: CloudWordsConfig):
   if (!owner.nearAlpha) tellCloudSpeech(owner, config)
 }
 
+function resetCloudUtteranceOnBargeIn(owner: CloudSpeechOwner): void {
+  owner.gap?.reset()
+  owner.startedAt = undefined
+  owner.nearAlpha = false
+  owner.duringAlpha = false
+  owner.told = false
+  owner.claimed = false
+}
+
 function tellCloudWords(owner: CloudSpeechOwner, config: CloudWordsConfig, text: string, partial: boolean): Heard {
   const overAlpha = owner.nearAlpha || config.reference.near(nowMs())
   const duringAlpha = owner.duringAlpha || config.reference.speaking
@@ -1249,6 +1242,14 @@ function tellCloudWords(owner: CloudSpeechOwner, config: CloudWordsConfig, text:
   return heard
 }
 
+effect function makeEffectClock() {
+  const context = try Effect.context<never>()
+  return {
+    set: (run: () => void, ms: number): unknown => runFork(Effect.provideContext(Effect.andThen(sleep(ms), sync(run)), context)),
+    clear: (fiber: unknown): void => { runFork(Fiber.interrupt(fiber as Fiber.Fiber<void>)) },
+  }
+}
+
 effect function attachCloudTurnGap(
   owner: CloudSpeechOwner,
   config: CloudGapConfig,
@@ -1259,23 +1260,12 @@ effect function attachCloudTurnGap(
   const previewOwner: CloudMicPreview = { session: owner.session, outlet: preview }
   config.setPreview(previewOwner)
   owner.gap?.cancel()
-  const context = try Effect.context<never>()
-  const clock = {
-    set: (run: () => void, ms: number): unknown => runFork(Effect.provideContext(Effect.andThen(sleep(ms), sync(run)), context)),
-    clear: (fiber: unknown): void => { runFork(Fiber.interrupt(fiber as Fiber.Fiber<void>)) },
-  }
+  const clock = try makeEffectClock()
   const gap = new TurnGap((text) => {
     const shown = config.getPreview()
     if (shown?.session === owner.session) shown.outlet?.clear()
-    const autoMeta = owner.pendingAutoMeta
-    owner.pendingAutoMeta = undefined
     if (config.currentSession() === owner.session && owner.gap === gap) {
-      config.publish({
-        kind: "speechEnd",
-        session: owner.session,
-        text,
-        ...(text !== "" && autoMeta !== undefined ? { turnId: autoMeta.turnId, autoCommitted: true } : {}),
-      })
+      config.publish({ kind: "speechEnd", session: owner.session, text })
     }
   }, clock, gapMs)
   owner.gap = gap
@@ -1298,7 +1288,7 @@ effect function closeCloudCapture(
   immediate: boolean,
   hasBufferedAudio: boolean,
 ): (CloseMicDrain | undefined)!VoiceBridgeFailed {
-  const { flushed, pendingFinal } = closeGap(owner, keep, immediate)
+  const { flushed, pendingFinal } = closeGap(owner, keep, immediate, hasBufferedAudio)
   if (owner.capture !== undefined) {
     const capture = owner.capture
     owner.capture = undefined
@@ -1307,72 +1297,6 @@ effect function closeCloudCapture(
   return keep && immediate
     ? { ...(flushed === "" ? {} : { transcript: flushed }), hasBufferedAudio, pendingFinal }
     : undefined
-}
-
-interface VoiceEchoTracker {
-  pushDelta(delta: string): void
-  audioStart(): void
-  finish(): void
-}
-
-/** Feed streamed voice reply clauses into `SpokenReference` as they arrive and balance every `saying` with `said`. */
-function createVoiceEchoTracker(reference: SpokenReference): VoiceEchoTracker {
-  let buffer = ""
-  let active = false
-  let opened = 0
-
-  const record = (text: string): void => {
-    const sentence = reference.saying(text)
-    reference.sounding(sentence, nowMs())
-    opened += 1
-  }
-
-  const drainClauses = (all: boolean): void => {
-    if (all) {
-      const trimmed = buffer.trim()
-      buffer = ""
-      if (trimmed !== "") record(trimmed)
-      return
-    }
-    while (buffer.length >= 24) {
-      const match = /[.!?;\u2014\n]\s+/.exec(buffer)
-      if (match !== null) {
-        const cut = match.index + match[0].length
-        const piece = buffer.slice(0, cut).trim()
-        buffer = buffer.slice(cut)
-        if (piece !== "") record(piece)
-        continue
-      }
-      if (buffer.length < 64) break
-      const space = buffer.lastIndexOf(" ", 64)
-      if (space < 24) break
-      const piece = buffer.slice(0, space).trim()
-      buffer = buffer.slice(space + 1)
-      if (piece !== "") record(piece)
-    }
-  }
-
-  return {
-    pushDelta: (delta) => {
-      if (delta === "") return
-      buffer += delta
-      if (active) drainClauses(false)
-    },
-    audioStart: () => {
-      active = true
-      drainClauses(true)
-      if (opened === 0) record("")
-    },
-    finish: () => {
-      if (active) drainClauses(true)
-      active = false
-      if (opened === 0) return
-      const at = nowMs()
-      const count = opened
-      opened = 0
-      for (let i = 0; i < count; i += 1) reference.said(at)
-    },
-  }
 }
 
 interface CloudMicConfig {
@@ -1439,7 +1363,6 @@ function cloudMicController(config: CloudMicConfig) {
       capture: undefined,
       relayStarts: 0,
       gap: undefined,
-      pendingAutoMeta: undefined,
       duplex: false,
       nearAlpha: false,
       duringAlpha: false,
@@ -1533,7 +1456,10 @@ function cloudMicController(config: CloudMicConfig) {
     owner.duplex = capture.fullDuplex
     return capture.fullDuplex
   }
-  return { clearPreview, listen }
+  effect function reattachGap(owner: CloudVoiceSession, preview?: VoicePreview): void!! {
+    try attachCloudTurnGap(owner, gapConfig, preview, config.turnGapMs ?? CLOUD_TURN_GAP_MS)
+  }
+  return { clearPreview, listen, reattachGap }
 }
 
 /** Ask the phone to stop each of `requests`, where `undefined` is all of its speech, answering those it did not confirm stopped. */
@@ -1791,11 +1717,13 @@ effect function playLocalCue(text: string, requestId: string, current: () => boo
       if (listener === undefined) throw new VoiceBridgeFailed({ method: "addListener", cause: event })
       listeners.push(listener)
     }
-    const prepared = try tryPromise({
+    if (!current() || (try Deferred.isDone(stop))) return
+    const preparing = tryPromise({
       try: () => plugin.synthesizeLocal({ requestId, text, append: false, replace: true }),
       catch: (cause) => new VoiceBridgeFailed({ method: "synthesizeLocal", cause }),
     })
-    if (!current() || prepared.playbackId === undefined || prepared.playbackId === "") return
+    const prepared = try Effect.raceFirst(preparing, Effect.as(Deferred.await(stop), undefined))
+    if (!current() || prepared?.playbackId === undefined || prepared.playbackId === "") return
     const playback = prepared.playbackId
     playbackId = playback
     try tryPromise({
@@ -1926,12 +1854,12 @@ function phoneNativeCapture(
   return { current: () => nativeCapture, openLocal, stop, retire }
 }
 
-function closeGap(owner: CloudVoiceSession, keep: boolean, immediate = false): { readonly flushed: string; readonly pendingFinal: boolean } {
+function closeGap(owner: CloudSpeechOwner, keep: boolean, immediate = false, buffered = false): { readonly flushed: string; readonly pendingFinal: boolean } {
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": words Stop finds waiting on the gap, or still being spoken, are still sent when the gap after them ends, Send flushes them immediately, and Mute drops them.
   if (keep) {
     const pendingFinal = owner.gap?.speaking ?? false
     const flushed = immediate ? (owner.gap?.flushNow() ?? "") : ""
-    owner.gap?.close()
+    owner.gap?.close(immediate && buffered)
     return { flushed, pendingFinal }
   }
   if (owner.gap !== undefined) {
@@ -1991,762 +1919,6 @@ function abortCloudSession(owner: CloudVoiceSession): void {
   owner.abort.abort()
 }
 
-interface AndroidVoiceAutoBuffer {
-  readonly turnId: string
-  transcript: string
-  readonly deltas: string[]
-  audioStarted: boolean
-  audioEnded: boolean
-  done?: { readonly transcript: string; readonly text: string }
-  error?: unknown
-}
-
-interface AndroidVoiceTurn {
-  readonly turnId: string
-  readonly turn: number
-  readonly tts: boolean
-  readonly echo: VoiceEchoTracker
-  readonly onTranscript?: (text: string) => void
-  readonly onTextDelta: (delta: string) => void
-  readonly onAudioStart?: () => void
-  readonly onAudioEnd?: () => void
-  readonly done: Deferred.Deferred<VoiceTurnOutcome, VoiceBridgeFailed>
-  awaitingTranscript: boolean
-  transcript: string
-  text: string
-  playedAudio: boolean
-  settled: boolean
-}
-
-interface AndroidVoiceSession {
-  readonly session: number
-  readonly sessionId: string
-  readonly relay: CloudRelay
-  gap: TurnGap | undefined
-  pendingAutoMeta?: AutoCommitMeta
-  armedTurnId: string | undefined
-  autoBuffer: AndroidVoiceAutoBuffer | undefined
-  duplex: boolean
-  hasAudio: boolean
-  failed: boolean
-  stopped: boolean
-  nearAlpha: boolean
-  duringAlpha: boolean
-  startedAt: number | undefined
-  told: boolean
-  claimed: boolean
-  activeTurn: AndroidVoiceTurn | undefined
-  listenerHandle: ListenerHandle | undefined
-}
-
-type AndroidVoiceConfig = CloudGapConfig
-
-function failAndroidVoiceTurn(owner: AndroidVoiceSession, cause: unknown): void {
-  const turn = owner.activeTurn
-  if (turn === undefined || turn.settled) return
-  turn.settled = true
-  owner.activeTurn = undefined
-  turn.echo.finish()
-  runFork(Deferred.fail(turn.done, new VoiceBridgeFailed({ method: "commitVoice", cause })))
-}
-
-function voiceErrorCause(event: VoiceEventPayload): Record<string, unknown> {
-  return {
-    code: asString(event.code) || "error",
-    message: asString(event.message),
-    ...(typeof event.status === "number" ? { status: event.status } : {}),
-    ...(typeof event.retryAfterMs === "number" ? { retryAfterMs: event.retryAfterMs } : {}),
-  }
-}
-
-function handleAndroidVoiceEvent(
-  owner: AndroidVoiceSession,
-  event: VoiceEventPayload,
-  config: AndroidVoiceConfig,
-  onEnded: (ended: AndroidVoiceSession) => void,
-): void {
-  if (owner.stopped || event.sessionId !== owner.sessionId) return
-  const kind = event.type
-  if (kind === "level") {
-    if (typeof event.peak === "number" && event.peak > 0.005) owner.hasAudio = true
-    return
-  }
-  if (kind === "endpoint" || kind === "speechEndpoint") {
-    if (owner.hasAudio && owner.activeTurn === undefined && config.currentSession() === owner.session) {
-      config.publish({ kind: "audioEndpoint", session: owner.session })
-    }
-    return
-  }
-  if (kind === "bargeIn") {
-    owner.gap?.cancel()
-    owner.pendingAutoMeta = undefined
-    owner.armedTurnId = undefined
-    owner.autoBuffer = undefined
-    failAndroidVoiceTurn(owner, "cancelled")
-    if (config.currentSession() === owner.session) {
-      config.publish({ kind: "bargeIn", session: owner.session, heard: "VoiceDetected" })
-    }
-    return
-  }
-  if (kind === "sttResume") return
-  if (kind === "sttInterim") {
-    const text = asString(event.text).trim()
-    if (text === "") return
-    owner.hasAudio = true
-    if (owner.startedAt === undefined) beginCloudUtterance(owner, config)
-    const heard = tellCloudWords(owner, config, text, true)
-    if (!makesATurn(heard)) return
-    const current = config.getPreview()
-    if (current?.session === owner.session) current.outlet?.show(owner.gap?.joined(text) ?? text)
-    return
-  }
-  if (kind === "sttFinal") {
-    const text = asString(event.text).trim()
-    const eventTurnId = typeof event.turnId === "string" && event.turnId !== "" ? event.turnId : undefined
-    const matchesActive = owner.activeTurn !== undefined && !owner.activeTurn.settled
-      && (eventTurnId === owner.activeTurn.turnId || (eventTurnId === undefined && owner.activeTurn.awaitingTranscript))
-    if (matchesActive && owner.activeTurn !== undefined) {
-      owner.activeTurn.awaitingTranscript = false
-      if (text !== "") {
-        owner.activeTurn.transcript = text
-        owner.activeTurn.onTranscript?.(text)
-      }
-      owner.startedAt = undefined
-      return
-    }
-    if (eventTurnId !== undefined && eventTurnId !== owner.armedTurnId) return
-    const priorStartedAt = owner.startedAt
-    if (text !== "" && priorStartedAt === undefined) {
-      beginCloudUtterance(owner, config)
-      owner.startedAt = undefined
-    }
-    const said = text !== "" && owner.claimed ? config.reference.ownerPart(text, priorStartedAt ?? nowMs() - FINAL_LAG_MS) : text
-    const heard = said === "" ? "NoWords" : tellCloudWords(owner, config, said, false)
-    owner.startedAt = undefined
-    const autoTurnId = event.autoCommitted === true ? (eventTurnId ?? owner.armedTurnId) : undefined
-    if (heard === "Echo" || !makesATurn(heard)) {
-      if (autoTurnId !== undefined) {
-        owner.armedTurnId = undefined
-        owner.autoBuffer = undefined
-        void owner.relay.cancelVoice?.({ sessionId: owner.sessionId, turnId: autoTurnId, discardAudio: false }).catch(() => undefined)
-      }
-      owner.gap?.segment(null, false)
-      if (heard === "Echo") {
-        owner.nearAlpha = config.reference.near(nowMs())
-        owner.duringAlpha = config.reference.speaking
-      }
-      const current = config.getPreview()
-      if (current?.session === owner.session) current.outlet?.clear()
-      return
-    }
-    if (autoTurnId !== undefined) {
-      owner.armedTurnId = undefined
-      owner.autoBuffer = { turnId: autoTurnId, transcript: said, deltas: [], audioStarted: false, audioEnded: false }
-      owner.pendingAutoMeta = { turnId: autoTurnId, autoCommitted: true }
-    }
-    owner.gap?.segment(said, event.endOfTurn !== false)
-    const current = config.getPreview()
-    if (current?.session === owner.session) {
-      if ((owner.gap?.held ?? "") === "") current.outlet?.clear()
-      else current.outlet?.show(owner.gap?.held ?? "")
-    }
-    return
-  }
-  if (kind === "llmDelta") {
-    const turn = owner.activeTurn
-    const delta = asString(event.delta)
-    if (delta === "") return
-    if (turn !== undefined && !turn.settled && (event.turnId === undefined || event.turnId === turn.turnId)) {
-      turn.awaitingTranscript = false
-      turn.text += delta
-      turn.echo.pushDelta(delta)
-      turn.onTextDelta(delta)
-      return
-    }
-    if (owner.autoBuffer !== undefined && event.turnId === owner.autoBuffer.turnId) {
-      owner.autoBuffer.deltas.push(delta)
-    }
-    return
-  }
-  if (kind === "audioStart") {
-    const turn = owner.activeTurn
-    if (turn !== undefined && !turn.settled && (event.turnId === undefined || event.turnId === turn.turnId)) {
-      turn.awaitingTranscript = false
-      turn.playedAudio = true
-      turn.echo.audioStart()
-      turn.onAudioStart?.()
-      return
-    }
-    if (owner.autoBuffer !== undefined && event.turnId === owner.autoBuffer.turnId) {
-      owner.autoBuffer.audioStarted = true
-    }
-    return
-  }
-  if (kind === "audioEnd") {
-    const turn = owner.activeTurn
-    if (turn !== undefined && !turn.settled && (event.turnId === undefined || event.turnId === turn.turnId)) {
-      turn.echo.finish()
-      turn.onAudioEnd?.()
-      return
-    }
-    if (owner.autoBuffer !== undefined && event.turnId === owner.autoBuffer.turnId) {
-      owner.autoBuffer.audioEnded = true
-    }
-    return
-  }
-  if (kind === "turnDone") {
-    const turn = owner.activeTurn
-    if (turn !== undefined && !turn.settled && (event.turnId === undefined || event.turnId === turn.turnId)) {
-      const transcript = asString(event.transcript) || turn.transcript
-      const text = asString(event.text) || turn.text
-      turn.settled = true
-      owner.activeTurn = undefined
-      owner.hasAudio = false
-      turn.echo.finish()
-      runFork(Deferred.succeed(turn.done, { transcript, text, playedAudio: turn.playedAudio }))
-      return
-    }
-    if (owner.autoBuffer !== undefined && event.turnId === owner.autoBuffer.turnId) {
-      owner.autoBuffer.done = {
-        transcript: asString(event.transcript) || owner.autoBuffer.transcript,
-        text: asString(event.text) || owner.autoBuffer.deltas.join(""),
-      }
-    }
-    return
-  }
-  if (kind === "cancelled") {
-    const all = event.turnId === undefined || event.turnId === ""
-    if (all || event.turnId === owner.armedTurnId) owner.armedTurnId = undefined
-    if (all || event.turnId === owner.autoBuffer?.turnId) {
-      owner.autoBuffer = undefined
-      owner.pendingAutoMeta = undefined
-    }
-    if (all || event.turnId === owner.activeTurn?.turnId) failAndroidVoiceTurn(owner, "cancelled")
-    return
-  }
-  if (kind === "error") {
-    const cause = voiceErrorCause(event)
-    const turnId = event.turnId === "" ? undefined : event.turnId
-    if (owner.activeTurn !== undefined && (turnId === undefined || turnId === owner.activeTurn.turnId)) {
-      failAndroidVoiceTurn(owner, cause)
-      return
-    }
-    if (owner.autoBuffer !== undefined && turnId === owner.autoBuffer.turnId) {
-      owner.autoBuffer.error = cause
-      return
-    }
-    if (turnId !== undefined && turnId !== owner.armedTurnId) return
-    owner.armedTurnId = undefined
-    owner.gap?.cancel()
-    owner.failed = true
-    config.clearPreview(owner.session)
-    if (interruptedByCall(cause)) {
-      config.publish({ kind: "ended", session: owner.session, reason: "call-active", cause })
-    } else {
-      const { fault, waitMs } = classifyVoiceFault(cause, true)
-      const reason = refusedForFunds(cause) ? "insufficient_credits" : "error"
-      config.publish({ kind: "ended", session: owner.session, reason, fault, waitMs, cause })
-    }
-    return
-  }
-  if (kind === "ended") {
-    owner.gap?.cancel()
-    owner.stopped = true
-    failAndroidVoiceTurn(owner, "ended")
-    config.clearPreview(owner.session)
-    onEnded(owner)
-    config.publish({ kind: "ended", session: owner.session, reason: "ended" })
-  }
-}
-
-effect function attachAndroidVoiceGap(owner: AndroidVoiceSession, config: AndroidVoiceConfig, preview?: VoicePreview): void!! {
-  try attachCloudTurnGap(owner, config, preview, STREAM_TURN_GAP_MS)
-}
-
-effect function abortVoiceOpen(owner: AndroidVoiceSession, handle: ListenerHandle, clearActive?: () => void): void!! {
-  owner.stopped = true
-  owner.gap?.cancel()
-  try ignore(tryPromise(() => handle.remove()))
-  try ignore(tryPromise(() => owner.relay.stopVoice?.({ sessionId: owner.sessionId }) ?? Promise.resolve()))
-  clearActive?.()
-}
-
-effect function setAndroidVoiceMuted(owner: AndroidVoiceSession, muted: boolean): void!VoiceBridgeFailed {
-  try tryPromise({
-    try: () => owner.relay.setVoiceMuted?.({ sessionId: owner.sessionId, muted }) ?? Promise.resolve(),
-    catch: (cause) => new VoiceBridgeFailed({ method: "setVoiceMuted", cause }),
-  })
-}
-
-effect function commitAndroidVoiceTurn(
-  owner: AndroidVoiceSession,
-  input: VoiceTurnInput,
-  reference: SpokenReference,
-): (VoiceTurnOutcome | undefined)!VoiceBridgeFailed {
-  const commit = owner.relay.commitVoice
-  if (commit === undefined) return undefined
-  if (input.turn !== undefined) reference.track(input.turn)
-  failAndroidVoiceTurn(owner, "superseded")
-  const matchedAuto = owner.autoBuffer !== undefined && owner.autoBuffer.turnId === input.turnId ? owner.autoBuffer : undefined
-  if (matchedAuto !== undefined) {
-    owner.autoBuffer = undefined
-    owner.armedTurnId = undefined
-  } else if (owner.autoBuffer !== undefined) {
-    const staleId = owner.autoBuffer.turnId
-    owner.autoBuffer = undefined
-    try ignore(tryPromise(() => owner.relay.cancelVoice?.({ sessionId: owner.sessionId, turnId: staleId, discardAudio: false }) ?? Promise.resolve()))
-  }
-  owner.armedTurnId = undefined
-  const done = try Deferred.make<VoiceTurnOutcome, VoiceBridgeFailed>()
-  const hasText = input.text !== undefined && input.text.trim() !== ""
-  const pending: AndroidVoiceTurn = {
-    turnId: input.turnId,
-    turn: input.turn ?? 0,
-    tts: input.tts,
-    echo: createVoiceEchoTracker(reference),
-    onTranscript: input.onTranscript,
-    onTextDelta: input.onTextDelta,
-    onAudioStart: input.onAudioStart,
-    onAudioEnd: input.onAudioEnd,
-    done,
-    awaitingTranscript: matchedAuto === undefined && !hasText,
-    transcript: matchedAuto?.transcript || input.text?.trim() || "",
-    text: "",
-    playedAudio: false,
-    settled: false,
-  }
-  owner.activeTurn = pending
-  return try onInterrupt(
-    effect {
-      if (matchedAuto !== undefined) {
-        if (matchedAuto.error !== undefined) {
-          pending.settled = true
-          if (owner.activeTurn === pending) owner.activeTurn = undefined
-          throw new VoiceBridgeFailed({ method: "commitVoice", cause: matchedAuto.error })
-        }
-        for (const delta of matchedAuto.deltas) {
-          pending.text += delta
-          pending.echo.pushDelta(delta)
-          pending.onTextDelta(delta)
-        }
-        if (matchedAuto.audioStarted) {
-          pending.playedAudio = true
-          pending.echo.audioStart()
-          pending.onAudioStart?.()
-        }
-        if (matchedAuto.audioEnded) {
-          pending.echo.finish()
-          pending.onAudioEnd?.()
-        }
-        if (matchedAuto.done !== undefined) {
-          pending.settled = true
-          if (owner.activeTurn === pending) owner.activeTurn = undefined
-          owner.hasAudio = false
-          pending.echo.finish()
-          return {
-            transcript: matchedAuto.done.transcript || pending.transcript,
-            text: matchedAuto.done.text || pending.text,
-            playedAudio: pending.playedAudio,
-          }
-        }
-        return try Deferred.await(done)
-      }
-      try tryPromise({
-        try: () => commit.call(owner.relay, {
-          sessionId: owner.sessionId,
-          turnId: input.turnId,
-          messages: input.messages,
-          ...(hasText ? { text: input.text?.trim() } : {}),
-          ...(input.voiceId === undefined ? {} : { voiceId: input.voiceId }),
-          tts: input.tts,
-          ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
-        }),
-        catch: (cause) => new VoiceBridgeFailed({ method: "commitVoice", cause }),
-      })
-      return try Deferred.await(done)
-    },
-    () => effect {
-      if (owner.activeTurn === pending) owner.activeTurn = undefined
-      pending.settled = true
-      pending.echo.finish()
-      try ignore(tryPromise(() => owner.relay.cancelVoice?.({ sessionId: owner.sessionId, turnId: input.turnId, discardAudio: false }) ?? Promise.resolve()))
-    },
-  )
-}
-
-/** Android voice controller over `ElizaCloudSpeech.startVoice` / `commitVoice` / `voiceEvent`. */
-function androidVoiceController(config: AndroidVoiceConfig) {
-  let active: AndroidVoiceSession | undefined
-
-  const handleEvent = (owner: AndroidVoiceSession, event: VoiceEventPayload): void => {
-    handleAndroidVoiceEvent(owner, event, config, (ended) => {
-      if (active === ended) active = undefined
-    })
-  }
-
-  const attachGap = (owner: AndroidVoiceSession, preview?: VoicePreview) => attachAndroidVoiceGap(owner, config, preview)
-
-  effect function open(session: number, credentialId: CredentialId, relay: CloudRelay, admitted: () => boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed {
-    const retired = new VoiceBridgeFailed({ method: "startVoice", cause: "session-changed" })
-    if (!admitted()) throw retired
-    const startStream = relay.startVoice
-    if (startStream === undefined) throw new VoiceBridgeFailed({ method: "startVoice", cause: "unavailable" })
-    if (active?.session === session && !active.failed && !active.stopped) {
-      const existing = active
-      try attachGap(existing, preview)
-      if (!admitted() || active !== existing || existing.stopped) throw retired
-      try setAndroidVoiceMuted(existing, false)
-      return existing.duplex
-    }
-    if (active !== undefined) {
-      const previous = active
-      active = undefined
-      previous.stopped = true
-      previous.gap?.cancel()
-      failAndroidVoiceTurn(previous, "session-changed")
-      try ignore(tryPromise(() => previous.listenerHandle?.remove() ?? Promise.resolve()))
-      try ignore(tryPromise(() => previous.relay.stopVoice?.({ sessionId: previous.sessionId }) ?? Promise.resolve()))
-      if (!admitted() || active !== undefined) throw retired
-    }
-    const sessionId = fresh()
-    const owner: AndroidVoiceSession = {
-      session,
-      sessionId,
-      relay,
-      gap: undefined,
-      pendingAutoMeta: undefined,
-      armedTurnId: undefined,
-      autoBuffer: undefined,
-      duplex: false,
-      hasAudio: false,
-      failed: false,
-      stopped: false,
-      nearAlpha: false,
-      duringAlpha: false,
-      startedAt: undefined,
-      told: true,
-      claimed: false,
-      activeTurn: undefined,
-      listenerHandle: undefined,
-    }
-    active = owner
-    try attachGap(owner, preview)
-    const retire = () => {
-      owner.stopped = true
-      owner.gap?.cancel()
-      if (active === owner) {
-        active = undefined
-        config.clearPreview(session)
-      }
-    }
-    const handle = onInterrupt(tryPromise({
-      try: (signal) => relay.addListener("voiceEvent", (event) => handleEvent(owner, event)).then((registered) => {
-        if (signal.aborted) void registered.remove().catch(() => undefined)
-        return registered
-      }),
-      catch: (cause) => new VoiceBridgeFailed({ method: "addListener", cause }),
-    }), () => sync(retire)) catch effect (failure) => {
-      retire()
-      throw failure
-    }
-    if (!admitted() || active !== owner || owner.stopped) {
-      retire()
-      try ignore(tryPromise(() => handle.remove()))
-      throw retired
-    }
-    owner.listenerHandle = handle
-    const started = onInterrupt(
-      tryPromise({
-        try: () => startStream.call(relay, {
-          sessionId,
-          environment: CLOUD_ENVIRONMENT,
-          credentialId,
-          muted: false,
-          tts: true,
-        }),
-        catch: (cause) => new VoiceBridgeFailed({ method: "startVoice", cause }),
-      }),
-      () => abortVoiceOpen(owner, handle, retire),
-    ) catch effect (failure) => {
-      retire()
-      try ignore(tryPromise(() => handle.remove()))
-      throw failure
-    }
-    if (!admitted() || active !== owner || owner.stopped) {
-      try abortVoiceOpen(owner, handle, retire)
-      throw retired
-    }
-    owner.duplex = started.echoCancelled === true
-    return owner.duplex
-  }
-
-  effect function close(session: number, keep: boolean, immediate: boolean, forTurnEnd = false): ({ readonly handled: boolean; readonly drain?: CloseMicDrain })!VoiceBridgeFailed {
-    const owner = active
-    if (owner?.session !== session) return { handled: false }
-    config.clearPreview(session)
-    let drain: CloseMicDrain | undefined
-    if (keep) {
-      const pendingFinal = owner.gap?.speaking ?? false
-      const flushed = immediate ? (owner.gap?.flushNow() ?? "") : ""
-      owner.gap?.close()
-      try setAndroidVoiceMuted(owner, true)
-      if (immediate) {
-        drain = {
-          ...(flushed === "" ? {} : { transcript: flushed }),
-          hasBufferedAudio: !owner.failed && !owner.stopped && owner.hasAudio,
-          pendingFinal,
-        }
-      }
-    } else if (forTurnEnd && owner.duplex) {
-      owner.hasAudio = false
-    } else if (forTurnEnd) {
-      owner.gap?.cancel()
-      owner.gap = undefined
-      owner.hasAudio = false
-      try setAndroidVoiceMuted(owner, true)
-    } else {
-      owner.gap?.cancel()
-      owner.gap = undefined
-      owner.pendingAutoMeta = undefined
-      owner.armedTurnId = undefined
-      owner.autoBuffer = undefined
-      owner.hasAudio = false
-      try ignore(tryPromise(() => owner.relay.cancelVoice?.({ sessionId: owner.sessionId, discardAudio: true }) ?? Promise.resolve()))
-      try setAndroidVoiceMuted(owner, true)
-    }
-    return { handled: true, ...(drain === undefined ? {} : { drain }) }
-  }
-
-  function flushTurn(session: number): CloseMicDrain | undefined {
-    const owner = active
-    if (owner?.session !== session) return undefined
-    return flushCloudGap(owner, !owner.failed && !owner.stopped && owner.hasAudio)
-  }
-
-  function hasBufferedAudio(session: number): boolean {
-    const owner = active
-    return owner?.session === session && !owner.failed && !owner.stopped && owner.hasAudio
-  }
-
-  effect function streamTurn(input: VoiceTurnInput): (VoiceTurnOutcome | undefined)!VoiceBridgeFailed {
-    const owner = active
-    if (owner?.session !== input.session || owner.failed || owner.stopped) return undefined
-    return try commitAndroidVoiceTurn(owner, input, config.reference)
-  }
-
-  effect function setOutputMuted(session: number, muted: boolean): (boolean | undefined)!! {
-    const owner = active
-    if (owner?.session !== session) return undefined
-    const set = effect {
-      try tryPromise(() => owner.relay.setVoiceOutputMuted?.({ sessionId: owner.sessionId, muted }) ?? Promise.resolve())
-      return active === owner && config.currentSession() === session
-    } catch () => false
-    return set
-  }
-
-  effect function armContext(session: number, input: VoiceContextInput): boolean!! {
-    const owner = active
-    if (owner?.session !== session || owner.failed || owner.stopped) return false
-    const update = owner.relay.updateVoiceContext
-    if (update === undefined) return false
-    owner.armedTurnId = input.turnId
-    return effect {
-      try tryPromise(() => update.call(owner.relay, {
-        sessionId: owner.sessionId,
-        turnId: input.turnId,
-        messages: input.messages,
-        ...(input.voiceId === undefined ? {} : { voiceId: input.voiceId }),
-        ...(input.tts === undefined ? {} : { tts: input.tts }),
-        ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
-      }))
-      return true
-    } catch effect () => {
-      if (owner.armedTurnId === input.turnId) owner.armedTurnId = undefined
-      return false
-    }
-  }
-
-  effect function hush(turn: number): void!! {
-    const owner = active
-    if (owner === undefined) return
-    const current = owner.activeTurn
-    const autoTurnId = owner.autoBuffer?.turnId
-    if (turn !== 0 && current === undefined && autoTurnId === undefined) return
-    if (current !== undefined && turn !== 0 && current.turn !== 0 && current.turn !== turn) return
-    const turnId = current?.turnId ?? autoTurnId
-    owner.armedTurnId = undefined
-    owner.autoBuffer = undefined
-    owner.pendingAutoMeta = undefined
-    failAndroidVoiceTurn(owner, "cancelled")
-    try ignore(tryPromise(() => owner.relay.cancelVoice?.({ sessionId: owner.sessionId, ...(turnId === undefined ? {} : { turnId }), discardAudio: false }) ?? Promise.resolve()))
-  }
-
-  function stopFor(session: number): QuietStop | undefined {
-    const owner = active
-    if (owner?.session !== session) return undefined
-    active = undefined
-    owner.stopped = true
-    owner.gap?.cancel()
-    owner.gap = undefined
-    owner.pendingAutoMeta = undefined
-    owner.armedTurnId = undefined
-    owner.autoBuffer = undefined
-    owner.hasAudio = false
-    failAndroidVoiceTurn(owner, "stopped")
-    const handle = owner.listenerHandle
-    owner.listenerHandle = undefined
-    return () => effect {
-      try ignore(tryPromise(() => handle?.remove() ?? Promise.resolve()))
-      return try settles(() => owner.relay.stopVoice?.({ sessionId: owner.sessionId }) ?? Promise.resolve())
-    }
-  }
-
-  return {
-    activeSession: () => (active !== undefined && !active.failed && !active.stopped ? active.session : undefined),
-    open,
-    close,
-    flushTurn,
-    hasBufferedAudio,
-    armContext,
-    streamTurn,
-    setOutputMuted,
-    hush,
-    stopFor,
-  }
-}
-
-interface ActiveAndroidTextTurn {
-  readonly turn: number
-  readonly turnId: string
-  readonly cancel: () => void
-}
-
-/** Stream a text-only Cloud LLM turn on Android (`Local Voice + Cloud LLM`) via `ElizaCloudSpeech.streamTextTurn`. */
-effect function streamAndroidTextTurn(
-  relay: CloudRelay,
-  credentialId: CredentialId,
-  input: VoiceTurnInput,
-  setActive: (next: ActiveAndroidTextTurn | undefined) => void,
-  isActive: (candidate: ActiveAndroidTextTurn) => boolean,
-): VoiceTurnOutcome!VoiceBridgeFailed {
-  const startTextTurn = relay.streamTextTurn
-  if (startTextTurn === undefined) {
-    return { transcript: input.text ?? "", text: "", playedAudio: false, fallbackToAgent: true }
-  }
-  const done = try Deferred.make<VoiceTurnOutcome, VoiceBridgeFailed>()
-  let expectedSessionId = `text:${input.turnId}`
-  let text = ""
-  let settled = false
-
-  const fail = (cause: unknown): void => {
-    if (settled) return
-    settled = true
-    runFork(Deferred.fail(done, new VoiceBridgeFailed({ method: "streamTextTurn", cause })))
-  }
-
-  const handle = try tryPromise({
-    try: () => relay.addListener("voiceEvent", (event) => {
-      if (settled) return
-      if (event.turnId !== input.turnId) return
-      if (event.sessionId !== undefined && event.sessionId !== "" && event.sessionId !== expectedSessionId) return
-      const kind = event.type
-      if (kind === "llmDelta") {
-        const delta = asString(event.delta)
-        if (delta === "") return
-        text += delta
-        input.onTextDelta(delta)
-      } else if (kind === "turnDone") {
-        settled = true
-        runFork(Deferred.succeed(done, {
-          transcript: asString(event.transcript) || input.text?.trim() || "",
-          text: asString(event.text) || text,
-          playedAudio: false,
-        }))
-      } else if (kind === "cancelled") {
-        fail("cancelled")
-      } else if (kind === "error") {
-        fail(voiceErrorCause(event))
-      }
-    }),
-    catch: (cause) => new VoiceBridgeFailed({ method: "addListener", cause }),
-  })
-
-  const tracking: ActiveAndroidTextTurn = {
-    turn: input.turn ?? 0,
-    turnId: input.turnId,
-    cancel: () => {
-      fail("cancelled")
-      void relay.cancelTextTurn?.({ turnId: input.turnId }).catch(() => undefined)
-    },
-  }
-  setActive(tracking)
-
-  return try ensuring(
-    onInterrupt(
-      effect {
-        const started = try tryPromise({
-          try: () => startTextTurn.call(relay, {
-            sessionId: expectedSessionId,
-            turnId: input.turnId,
-            environment: CLOUD_ENVIRONMENT,
-            credentialId,
-            ...(input.text !== undefined && input.text.trim() !== "" ? { text: input.text.trim() } : {}),
-            messages: input.messages,
-            ...(input.voiceId === undefined ? {} : { voiceId: input.voiceId }),
-            ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
-          }),
-          catch: (cause) => new VoiceBridgeFailed({ method: "streamTextTurn", cause }),
-        })
-        if (typeof started?.sessionId === "string" && started.sessionId !== "") expectedSessionId = started.sessionId
-        return try Deferred.await(done)
-      },
-      () => effect {
-        settled = true
-        try ignore(tryPromise(() => relay.cancelTextTurn?.({ turnId: input.turnId }) ?? Promise.resolve()))
-      },
-    ),
-    effect {
-      if (isActive(tracking)) setActive(undefined)
-      try ignore(tryPromise(() => handle.remove()))
-    },
-  )
-}
-
-effect function streamPhoneHttpTurn(
-  base: string,
-  input: VoiceTurnInput,
-  reference: SpokenReference,
-  setActive: (next: { readonly turn: number; readonly abort: AbortController } | undefined) => void,
-  isActive: (candidate: { readonly turn: number; readonly abort: AbortController }) => boolean,
-): VoiceTurnOutcome!VoiceBridgeFailed {
-  if (input.turn !== undefined) reference.track(input.turn)
-  const abort = makeAbort()
-  const tracking = { turn: input.turn ?? 0, abort }
-  setActive(tracking)
-  return try ensuring(
-    onInterrupt(
-      tryPromise({
-        try: () => streamVoiceHttp(base, {
-          turnId: input.turnId,
-          text: input.text,
-          messages: input.messages,
-          tts: input.tts,
-          voiceId: input.voiceId,
-          maxTokens: input.maxTokens,
-          signal: abort.signal,
-          onTranscript: input.onTranscript,
-          onTextDelta: input.onTextDelta,
-          onAudioStart: input.onAudioStart,
-          onAudioEnd: input.onAudioEnd,
-        }),
-        catch: (cause) => new VoiceBridgeFailed({ method: "streamVoiceTurn", cause }),
-      }),
-      () => sync(() => { abort.abort() }),
-    ),
-    sync(() => { if (isActive(tracking)) setActive(undefined) }),
-  )
-}
-
 effect function closePhoneRelayOrLocalMic(
   session: number,
   keep: boolean,
@@ -2774,6 +1946,39 @@ effect function closePhoneRelayOrLocalMic(
   return undefined
 }
 
+effect function prewarmPhoneCloud(
+  lifetime: Scope.Scope,
+  localVoiceActive: boolean!!,
+  current: () => boolean,
+  setKey: (next: CredentialId | undefined) => void,
+  requireSignedIn: boolean,
+): void!! {
+  if (!registered(CLOUD_STREAM_PLUGIN)) return
+  const localVoice = try localVoiceActive
+  if (localVoice || !current()) return
+  const relay = relayPlugin()
+  const accounts = signInAccounts()
+  try Effect.forkIn(ignore(timeout(effect {
+    if (!current()) return
+    const read = signedInKey(accounts) catch () => undefined
+    if (!current()) return
+    setKey(read)
+    if (requireSignedIn && read === undefined) return
+    try ignore(tryPromise(() => relay.prewarmCloudSpeech({
+      environment: CLOUD_ENVIRONMENT,
+      ...(read === undefined ? {} : { credentialId: read }),
+    })))
+  }, RELAY_WARMUP_BOUND)), lifetime)
+}
+
+function createVoiceEventHub() {
+  const subscribers = new Set<(event: VoiceEvent) => void>()
+  const publish = (event: VoiceEvent) => {
+    for (const emit of subscribers) emit(event)
+  }
+  return { subscribers, publish }
+}
+
 export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const lifetime = try Effect.scope
   const { probeStatus, warmDevice, invalidateStatus, awaitWarmup } = phoneSpeechStatus()
@@ -2787,15 +1992,20 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const { restoreLocalOutput, setLocalSpeakerMuted } = try phoneSpeaker()
   const reference = new SpokenReference()
   const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput, reference)
-  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
+  const cloudReadCredential = effect (): (CredentialId | undefined)!! => {
+    if (!registered(CLOUD_STREAM_PLUGIN) || (try localVoiceMode.active)) return undefined
+    const account = try signedInAccount(localVoiceMode.active)
+    return account.kind === "signedIn" ? account.credential as CredentialId : undefined
+  }
+  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true), cloudReadCredential)
   const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session && !cloudSpeech.failed ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
-  const eventSubscribers = new Set<(event: VoiceEvent) => void>()
-  let activeHttpTurn: { readonly turn: number; readonly abort: AbortController } | undefined
-  let activeAndroidTextTurn: ActiveAndroidTextTurn | undefined
+  const { subscribers: eventSubscribers, publish } = createVoiceEventHub()
 
-  const publish = (event: VoiceEvent) => {
-    for (const emit of eventSubscribers) emit(event)
+  const currentAccount = () => {
+    const epoch = accountEpoch
+    const choice = localVoiceMode.revision()
+    return () => epoch === accountEpoch && choice === localVoiceMode.revision()
   }
 
   effect function prewarm(network: boolean): void!! {
@@ -2804,23 +2014,11 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
       try Deferred.await(prior.ready)
       return
     }
-    const epoch = accountEpoch
-    const choice = localVoiceMode.revision()
-    const current = () => epoch === accountEpoch && choice === localVoiceMode.revision()
+    const current = currentAccount()
     const flight = try Deferred.make<void>()
     prewarmFlight = { ready: flight, current, network }
     try ensuring(effect {
-      if (network && registered(CLOUD_STREAM_PLUGIN)) {
-        const localVoice = try localVoiceMode.active
-        const relay = relayPlugin()
-        const accounts = signInAccounts()
-        if (!localVoice && current()) {
-          try Effect.forkIn(ignore(timeout(Effect.all([
-            effect { if (!current()) return; const read = signedInKey(accounts) catch () => undefined; if (current()) cloudKey = read },
-            effect { if (current()) try ignore(tryPromise(() => relay.prewarmCloudSpeech({ environment: CLOUD_ENVIRONMENT }))) },
-          ], { concurrency: "unbounded" }), RELAY_WARMUP_BOUND)), lifetime)
-        }
-      }
+      if (network) try prewarmPhoneCloud(lifetime, localVoiceMode.active, current, (next) => { cloudKey = next }, false)
       try warmDevice()
     }, effect {
       if (prewarmFlight?.ready === flight) prewarmFlight = undefined
@@ -2840,14 +2038,6 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     reference,
   })
   const clearCloudPreview = cloudMic.clearPreview
-  const androidVoice = androidVoiceController({
-    currentSession: () => activeSession,
-    getPreview: () => cloudPreview,
-    setPreview: (next) => { cloudPreview = next },
-    clearPreview: clearCloudPreview,
-    publish,
-    reference,
-  })
 
   effect function openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed!Agent {
     const reopen = activeSession === session
@@ -2856,31 +2046,20 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     const admitted = () => activeSession === session && epoch === accountEpoch
     if (network && registered(CLOUD_STREAM_PLUGIN) && !(try localVoiceMode.active)) {
       const relay = relayPlugin()
-      const hasExisting = (cloudSpeech?.session === session && !cloudSpeech.failed) || androidVoice.activeSession() === session
+      const hasExisting = cloudSpeech?.session === session && !cloudSpeech.failed
       const credentialId = hasExisting ? PAGE_CREDENTIAL : (cloudKey ?? (try signedInKey(signInAccounts())))
-      if (hasPluginMethod(CLOUD_STREAM_PLUGIN, "startVoice")) {
-        return androidVoice.open(session, credentialId, relay, admitted, preview) catch effect (failure) => {
-          const code = asString(asRecord(failure.cause)?.code).toUpperCase()
-          if (code === "UNIMPLEMENTED") return try cloudMic.listen(session, credentialId, relay, preview, admitted)
-          throw failure
-        }
-      }
       return try cloudMic.listen(session, credentialId, relay, preview, admitted)
     }
     if (!admitted()) throw new VoiceBridgeFailed({ method: "startLiveCapture", cause: "session-changed" })
     return try nativeCap.openLocal(session, reopen, preview)
   }
 
-  effect function closeMic(session: number, keep: boolean, immediate = false, forTurnEnd = false): (CloseMicDrain | void)!VoiceBridgeFailed {
+  effect function closeMic(session: number, keep: boolean, immediate = false): (CloseMicDrain | void)!VoiceBridgeFailed {
     clearCloudPreview(session)
-    const closedVoice = try androidVoice.close(session, keep, immediate, forTurnEnd)
-    if (closedVoice.handled) return closedVoice.drain
     return try closePhoneRelayOrLocalMic(session, keep, immediate, cloudSpeech, nativeCap)
   }
 
   effect function flushTurn(session: number): CloseMicDrain!! {
-    const voiceDrain = androidVoice.flushTurn(session)
-    if (voiceDrain !== undefined) return voiceDrain
     const owner = cloudSpeech
     if (owner?.session === session) return flushCloudGap(owner, false)
     const localCapture = nativeCap.current()
@@ -2888,38 +2067,10 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     return { hasBufferedAudio: false, pendingFinal }
   }
 
-  function hasBufferedAudio(session: number): boolean {
-    return androidVoice.hasBufferedAudio(session)
-  }
-
-  effect function streamVoiceTurn(input: VoiceTurnInput): VoiceTurnOutcome!VoiceBridgeFailed {
-    const nativeOutcome = try androidVoice.streamTurn(input)
-    if (nativeOutcome !== undefined) return nativeOutcome
-    if (!input.tts && registered(CLOUD_STREAM_PLUGIN) && hasPluginMethod(CLOUD_STREAM_PLUGIN, "streamTextTurn")) {
-      const credentialId = cloudKey ?? (signedInKey(signInAccounts()) catch () => undefined)
-      if (credentialId !== undefined) {
-        return try streamAndroidTextTurn(
-          relayPlugin(),
-          credentialId,
-          input,
-          (next) => { activeAndroidTextTurn = next },
-          (candidate) => activeAndroidTextTurn === candidate,
-        )
-      }
-    }
-    const base = pageSpeechBase()
-    if (base !== undefined) {
-      return try streamPhoneHttpTurn(base, input, reference, (next) => { activeHttpTurn = next }, (candidate) => activeHttpTurn === candidate)
-    }
-    return { transcript: input.text ?? "", text: "", playedAudio: false, fallbackToAgent: true }
-  }
-
-  const awaitSpeechOutputWarmup = (session: number) => awaitWarmup(() => activeSession === session && cloudSpeech === undefined && androidVoice.activeSession() !== session)
+  const awaitSpeechOutputWarmup = (session: number) => awaitWarmup(() => activeSession === session && cloudSpeech === undefined)
 
   effect function setSpeakerMuted(session: number, muted: boolean): boolean!! {
     if (session !== activeSession) return false
-    const voiceMuted = try androidVoice.setOutputMuted(session, muted)
-    if (voiceMuted !== undefined) return voiceMuted
     const cloud = cloudSpeech
     if (cloud?.session === session) {
       const set = effect {
@@ -2928,39 +2079,18 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
       } catch () => false
       return set
     }
-    return try setLocalSpeakerMuted(session, muted, { active: () => activeSession === session, local: () => cloudSpeech === undefined && androidVoice.activeSession() !== session })
+    return try setLocalSpeakerMuted(session, muted, { active: () => activeSession === session, local: () => cloudSpeech === undefined })
   }
 
   effect function hush(turn: number): void!! {
-    if (activeHttpTurn !== undefined && (turn === 0 || activeHttpTurn.turn === 0 || activeHttpTurn.turn === turn)) {
-      activeHttpTurn.abort.abort()
-      activeHttpTurn = undefined
-    }
-    if (activeAndroidTextTurn !== undefined && (turn === 0 || activeAndroidTextTurn.turn === 0 || activeAndroidTextTurn.turn === turn)) {
-      const target = activeAndroidTextTurn
-      activeAndroidTextTurn = undefined
-      target.cancel()
-    }
-    try androidVoice.hush(turn)
     try playback.hush(turn)
   }
 
   effect function shut(session: number): boolean!! {
     clearCloudPreview(session)
     const ownsSession = activeSession === session
-    if (ownsSession) {
-      activeSession = 0
-      activeHttpTurn?.abort.abort()
-      activeHttpTurn = undefined
-      if (activeAndroidTextTurn !== undefined) {
-        const target = activeAndroidTextTurn
-        activeAndroidTextTurn = undefined
-        target.cancel()
-      }
-    }
+    if (ownsSession) activeSession = 0
     const stops: QuietStop[] = [playback.sessionStop(session, ownsSession)]
-    const voiceStop = androidVoice.stopFor(session)
-    if (voiceStop !== undefined) stops.push(voiceStop)
     const owner = cloudSpeech
     if (owner?.session === session) {
       cloudSpeech = undefined
@@ -2976,17 +2106,12 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   // spec/app/voice/index.md, "A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice"
   effect function toPhone(session: number, muted: boolean): void!! {
     clearCloudPreview(session)
-    const voiceStop = androidVoice.stopFor(session)
     const owner = cloudSpeech
-    if (activeSession !== session || (owner?.session !== session && voiceStop === undefined)) return
-    const stops: QuietStop[] = []
-    if (voiceStop !== undefined) stops.push(voiceStop)
-    if (owner?.session === session) {
-      cloudSpeech = undefined
-      abortCloudSession(owner)
-      stops.push(...cloudStops(owner))
-    }
-    if (muted) try setLocalSpeakerMuted(session, true, { active: () => activeSession === session, local: () => cloudSpeech === undefined && androidVoice.activeSession() !== session })
+    if (activeSession !== session || owner?.session !== session) return
+    cloudSpeech = undefined
+    abortCloudSession(owner)
+    const stops: QuietStop[] = cloudStops(owner)
+    if (muted) try setLocalSpeakerMuted(session, true, { active: () => activeSession === session, local: () => cloudSpeech === undefined })
     try ignore(unconfirmed.settle(stops))
   }
 
@@ -2995,6 +2120,9 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   return {
     ...phoneVoiceAccess,
     prewarm,
+    warmSocket: () => {
+      if (registered(CLOUD_STREAM_PLUGIN)) runFork(ignore(prewarmPhoneCloud(lifetime, localVoiceMode.active, currentAccount(), (next) => { cloudKey = next }, true)))
+    },
     probeStatus,
     invalidateCache: () => sync(() => {
       localVoiceMode.invalidate()
@@ -3011,9 +2139,6 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     openMic,
     closeMic,
     flushTurn,
-    hasBufferedAudio,
-    armVoiceContext: androidVoice.armContext,
-    streamVoiceTurn,
     awaitSpeechOutputWarmup,
     playSentence: playback.playSentence,
     playCue: playback.playCue,
@@ -3032,170 +2157,24 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   }
 })
 
-function browserTurnRequest(input: VoiceTurnInput, echo: VoiceEchoTracker, signal: AbortSignal, bufferedAudio: () => Uint8Array<ArrayBuffer>) {
-  return {
-    turnId: input.turnId,
-    text: input.text,
-    messages: input.messages,
-    tts: input.tts,
-    voiceId: input.voiceId,
-    maxTokens: input.maxTokens,
-    signal,
-    bufferedAudio,
-    onTranscript: input.onTranscript,
-    onTextDelta: (delta: string) => {
-      echo.pushDelta(delta)
-      input.onTextDelta(delta)
-    },
-    onAudioStart: () => {
-      echo.audioStart()
-      input.onAudioStart?.()
-    },
-    onAudioEnd: () => {
-      echo.finish()
-      input.onAudioEnd?.()
-    },
-  }
-}
-
-interface BrowserVoiceCallbacksHost {
-  readonly currentSession: () => number
-  readonly getSpeech: () => CloudVoiceSession | undefined
-  readonly getPreview: () => CloudMicPreview | undefined
-  readonly hasActiveTurn: () => boolean
-  readonly getRelay: () => PageSpeechRelay | undefined
-  readonly getStream: () => BrowserVoiceStream | undefined
-  readonly clearPreview: (session: number) => void
-  readonly wordsConfig: CloudWordsConfig
-  readonly reference: SpokenReference
-  readonly publish: (event: VoiceEvent) => void
-}
-
-function browserVoiceCallbacks(host: BrowserVoiceCallbacksHost) {
-  return {
-    onReady: () => {
-      const relay = host.getRelay()
-      const voiceStream = host.getStream()
-      if (relay !== undefined && voiceStream !== undefined) {
-        relay.flushBufferedTo((frame) => voiceStream.pushUplinkFrame(frame))
-      }
-    },
-    onSttInterim: (text: string) => {
-      const session = host.currentSession()
-      const owner = host.getSpeech()
-      if (owner?.session !== session || host.hasActiveTurn()) return
-      const trimmed = text.trim()
-      if (trimmed === "") return
-      if (owner.startedAt === undefined) beginCloudUtterance(owner, host.wordsConfig)
-      const heard = tellCloudWords(owner, host.wordsConfig, trimmed, true)
-      if (!makesATurn(heard)) return
-      const preview = host.getPreview()
-      if (preview?.session === session) preview.outlet?.show(owner.gap?.joined(trimmed) ?? trimmed)
-    },
-    onSttFinal: (text: string, endOfTurn: boolean, turnId?: string, autoCommitted?: boolean) => {
-      const session = host.currentSession()
-      const owner = host.getSpeech()
-      if (owner?.session !== session) return
-      const trimmed = text.trim()
-      const priorStartedAt = owner.startedAt
-      if (trimmed !== "" && priorStartedAt === undefined) {
-        beginCloudUtterance(owner, host.wordsConfig)
-        owner.startedAt = undefined
-      }
-      const said = trimmed !== "" && owner.claimed ? host.reference.ownerPart(trimmed, priorStartedAt ?? nowMs() - FINAL_LAG_MS) : trimmed
-      const heard = said === "" ? "NoWords" : tellCloudWords(owner, host.wordsConfig, said, false)
-      owner.startedAt = undefined
-      const preview = host.getPreview()
-      if (heard === "Echo" || !makesATurn(heard)) {
-        if (autoCommitted === true && turnId !== undefined) host.getStream()?.cancelActiveTurn(turnId)
-        owner.gap?.segment(null, false)
-        if (heard === "Echo") {
-          owner.nearAlpha = host.reference.near(nowMs())
-          owner.duringAlpha = host.reference.speaking
-        }
-        if (preview?.session === session) preview.outlet?.clear()
-        return
-      }
-      if (autoCommitted === true && turnId !== undefined) {
-        owner.pendingAutoMeta = { turnId, autoCommitted: true }
-      }
-      owner.gap?.segment(said, endOfTurn)
-      if (preview?.session === session) {
-        if ((owner.gap?.held ?? "") === "") preview.outlet?.clear()
-        else preview.outlet?.show(owner.gap?.held ?? "")
-      }
-    },
-    onSessionError: (error: Error) => {
-      const session = host.currentSession()
-      if (session === 0) return
-      const owner = host.getSpeech()
-      owner?.gap?.cancel()
-      if (owner !== undefined) owner.pendingAutoMeta = undefined
-      host.clearPreview(session)
-      const { fault, waitMs } = classifyVoiceFault(error, true)
-      const reason = refusedForFunds(error) ? "insufficient_credits" : "error"
-      host.publish({ kind: "ended", session, reason, fault, waitMs, cause: error })
-    },
-    onSocketFallback: (interrupted: boolean) => {
-      const owner = host.getSpeech()
-      const hearing = owner?.startedAt !== undefined || (owner?.gap?.held ?? "") !== ""
-      host.getRelay()?.recoverSocket(interrupted || hearing)
-    },
-  }
-}
-
 // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
 /**
- * A page that is no phone: Talk over the Cloud speech relay and streaming voice endpoint of the page's own
- * server, where it offers one, with immediate mic ring buffering and adaptive voice-onset barge-in; no voice where it
- * offers none. A page has no on-phone speech, reading aloud or dictation.
+ * A page that is no phone: Talk over the Cloud speech relay of the page's own server, where it offers one,
+ * with immediate mic ring buffering and adaptive voice-onset barge-in; no voice where it offers none.
+ * A page has no on-phone speech, reading aloud or dictation.
  */
 export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   const base = pageSpeechBase()
   let activeSession = 0
   let cloudSpeech: CloudVoiceSession | undefined
   let cloudPreview: CloudMicPreview | undefined
-  let activeVoiceTurn: { readonly turn: number; readonly turnId: string; readonly abort: AbortController } | undefined
   const reference = new SpokenReference()
   const speech = cloudTurnSpeech(reference)
   const unconfirmed = try unconfirmedStops()
-  const eventSubscribers = new Set<(event: VoiceEvent) => void>()
-  const publish = (event: VoiceEvent) => {
-    for (const emit of eventSubscribers) emit(event)
-  }
-  let relay: PageSpeechRelay | undefined
-  const wordsConfig: CloudWordsConfig = { currentSession: () => activeSession, publish, reference }
-  const voiceStream: BrowserVoiceStream | undefined = base === undefined ? undefined : createBrowserVoiceStream(base, browserVoiceCallbacks({
-    currentSession: () => activeSession,
-    getSpeech: () => cloudSpeech,
-    getPreview: () => cloudPreview,
-    hasActiveTurn: () => activeVoiceTurn !== undefined,
-    getRelay: () => relay,
-    getStream: () => voiceStream,
-    clearPreview: (session) => clearCloudPreview(session),
-    wordsConfig,
-    reference,
-    publish,
-  }))
-  if (voiceStream !== undefined) {
-    try addFinalizer(() => ignore(tryPromise(() => voiceStream.close())))
-  }
-  relay = base === undefined ? undefined : pageSpeechRelay(base, {
-    isExternalPlaybackActive: () => voiceStream?.player.playing ?? false,
-    isExternalTurnActive: () => activeVoiceTurn !== undefined,
-    preferStreamTransport: () => voiceStream !== undefined && !voiceStream.isUnavailable(),
-    onInputLost: () => { voiceStream?.retireSession() },
-    onUplinkFrame: (frame) => voiceStream?.pushUplinkFrame(frame) ?? false,
+  const { subscribers: eventSubscribers, publish } = createVoiceEventHub()
+  const relay = base === undefined ? undefined : pageSpeechRelay(base, {
     onBargeIn: () => {
-      cloudSpeech?.gap?.cancel()
-      if (cloudSpeech !== undefined) cloudSpeech.pendingAutoMeta = undefined
-      if (activeVoiceTurn !== undefined) {
-        activeVoiceTurn.abort.abort()
-        voiceStream?.cancelActiveTurn(activeVoiceTurn.turnId)
-        activeVoiceTurn = undefined
-      } else {
-        voiceStream?.cancelActiveTurn()
-      }
+      if (cloudSpeech !== undefined) resetCloudUtteranceOnBargeIn(cloudSpeech)
       if (activeSession !== 0) publish({ kind: "bargeIn", session: activeSession, heard: "VoiceDetected" })
     },
   })
@@ -3212,6 +2191,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     turnGapMs: STREAM_TURN_GAP_MS,
   })
   const clearCloudPreview = browserMic.clearPreview
+  const { readAloud, silenceReading } = browserReading(() => relay)
 
   effect function openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed {
     const activeRelay = relay
@@ -3221,8 +2201,12 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       if (activeSession !== 0) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
     }
     activeSession = session
-    voiceStream?.player.unlock()
-    voiceStream?.connectSocket()
+    activeRelay.unlockAudio()
+    const existing = cloudSpeech
+    if (existing?.session === session && !existing.failed && existing.capture !== undefined && activeRelay.isLive()) {
+      try browserMic.reattachGap(existing, preview)
+      return existing.duplex
+    }
     return try browserMic.listen(session, PAGE_CREDENTIAL, activeRelay, preview)
   }
 
@@ -3238,21 +2222,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     if (owner?.session !== session) {
       return keep && immediate ? { hasBufferedAudio: buffered, pendingFinal: false } : undefined
     }
-    if (keep && immediate && voiceStream !== undefined && !voiceStream.isUnavailable()) {
-      const { flushed, pendingFinal } = closeGap(owner, true, true)
-      relay?.muteCaptureOnly(true)
-      return {
-        ...(flushed === "" ? {} : { transcript: flushed }),
-        hasBufferedAudio: buffered,
-        pendingFinal,
-      }
-    }
     return try closeCloudCapture(owner, keep, immediate, buffered)
-  }
-
-  effect function armVoiceContext(session: number, input: VoiceContextInput): boolean!! {
-    if (activeSession !== session || voiceStream === undefined || voiceStream.isUnavailable()) return false
-    return voiceStream.sendContext(input)
   }
 
   effect function flushTurn(session: number): CloseMicDrain!! {
@@ -3262,38 +2232,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     return { hasBufferedAudio: activeSession === session && buffered, pendingFinal: false }
   }
 
-  function hasBufferedAudio(session: number): boolean {
-    return activeSession === session && (relay?.hasBufferedAudio() ?? false)
-  }
-
-  effect function streamVoiceTurn(input: VoiceTurnInput): VoiceTurnOutcome!VoiceBridgeFailed {
-    if (voiceStream === undefined) return { transcript: input.text ?? "", text: "", playedAudio: false, fallbackToAgent: true }
-    if (activeSession === 0 || activeSession !== input.session) throw new VoiceBridgeFailed({ method: "streamVoiceTurn", cause: "session-changed" })
-    if (input.turn !== undefined) reference.track(input.turn)
-    const abort = makeAbort()
-    const tracking = { turn: input.turn ?? 0, turnId: input.turnId, abort }
-    activeVoiceTurn = tracking
-    const echo = createVoiceEchoTracker(reference)
-    return try ensuring(
-      onInterrupt(
-        tryPromise({
-          try: () => voiceStream.streamTurn(browserTurnRequest(
-            input, echo, abort.signal, () => relay?.consumeBufferedAudio() ?? new Uint8Array(0),
-          )),
-          catch: (cause) => new VoiceBridgeFailed({ method: "streamVoiceTurn", cause }),
-        }),
-        () => sync(() => {
-          abort.abort()
-          if (activeVoiceTurn === tracking) voiceStream.cancelActiveTurn(input.turnId)
-          echo.finish()
-        }),
-      ),
-      sync(() => {
-        if (activeVoiceTurn === tracking) activeVoiceTurn = undefined
-        echo.finish()
-      }),
-    )
-  }
+  function hasBufferedAudio(session: number): boolean { return activeSession === session && (relay?.hasBufferedAudio() ?? false) }
 
   effect function speak(session: number, turn: number, text: string, started: () => void): void!VoiceBridgeFailed {
     const cloud = cloudSpeech
@@ -3307,22 +2246,12 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     if (session !== activeSession || cloud?.session !== session) return false
     const set = effect {
       try tryPromise(() => cloud.stream.setOutputMuted(muted))
-      const confirmed = activeSession === session && cloudSpeech === cloud
-      if (confirmed) voiceStream?.setOutputMuted(muted)
-      return confirmed
+      return activeSession === session && cloudSpeech === cloud
     } catch () => false
     return set
   }
 
   effect function hush(turn: number): void!! {
-    if (activeVoiceTurn !== undefined && (turn === 0 || activeVoiceTurn.turn === 0 || activeVoiceTurn.turn === turn)) {
-      const target = activeVoiceTurn
-      activeVoiceTurn = undefined
-      target.abort.abort()
-      voiceStream?.cancelActiveTurn(target.turnId)
-    } else if (turn === 0) {
-      voiceStream?.cancelActiveTurn()
-    }
     try speech.hush(turn)
   }
 
@@ -3331,7 +2260,6 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     if (activeSession === session) {
       activeSession = 0
       speech.reset()
-      voiceStream?.retireSession()
       relay?.stopAllPlayback()
       relay?.discardBufferedAudio()
       reference.clear()
@@ -3356,16 +2284,15 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     prewarm: (network) => sync(() => {
       if (network && base !== undefined) prewarmPageUplink()
     }),
-    unlockAudio: () => { voiceStream?.player.unlock() },
-    warmSocket: () => { voiceStream?.connectSocket() },
+    unlockAudio: () => { relay?.unlockAudio() },
+    warmSocket: () => {
+      if (base !== undefined) prewarmPageUplink()
+    },
     streamTimings: () => succeed<unknown>(undefined),
     probeStatus: () => succeed<SpeechStatus>({ ready: false, ttsReady: false, liveCapture: false }),
     invalidateCache: () => Effect.void,
     forgetAccount: () => sync(() => {
-      if (activeSession === 0) {
-        cloudSpeech = undefined
-        voiceStream?.retireSession()
-      }
+      if (activeSession === 0) cloudSpeech = undefined
     }),
     holdEngine: () => succeed(false),
     releaseEngineHold: () => Effect.void,
@@ -3373,8 +2300,6 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     closeMic,
     flushTurn,
     hasBufferedAudio,
-    armVoiceContext,
-    streamVoiceTurn,
     awaitSpeechOutputWarmup: () => Effect.void,
     playSentence: effect (session, turn, text, _append, screenCurrent) => {
       if (screenCurrent === undefined || (try screenCurrent)) try speak(session, turn, text, () => undefined)
@@ -3383,9 +2308,9 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     playCue: (session, turn, text, started) => speech.withCue((stop) => Effect.raceFirst(speak(session, turn, text, started), Deferred.await(stop))),
     setSpeakerMuted,
     hush,
-    canRead: () => succeed(false),
-    readAloud: () => Stream.succeed<ReadingEvent>({ kind: "ready", ok: false }),
-    silenceReading: () => succeed(true),
+    canRead: () => succeed(relay !== undefined),
+    readAloud,
+    silenceReading,
     toPhone: () => Effect.void,
     shut,
     release: unconfirmed.release,

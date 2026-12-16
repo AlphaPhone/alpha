@@ -53,6 +53,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 [data-alpha-surface="app"] {
   --alpha-dock-overlap: 84px !important;
   --alpha-dock-clearance: 84px !important;
+  --alpha-dock-bar-clearance: 84px !important;
 }
 
 [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
@@ -63,6 +64,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"] {
   --alpha-dock-overlap: 0px !important;
   --alpha-dock-clearance: 0px !important;
+  --alpha-dock-bar-clearance: 0px !important;
 }
 
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],

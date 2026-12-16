@@ -345,10 +345,10 @@ def github_rows(path, field=None):
     rows = []
     for page in range(1, 1001):
         joiner = "&" if "?" in path else "?"
-        response = gh_json(f"repos/{REPOSITORY}/{path}{joiner}per_page=25&page={page}")
+        response = gh_json(f"repos/{REPOSITORY}/{path}{joiner}per_page=100&page={page}")
         batch = response if field is None else response[field]
         rows.extend(batch)
-        if len(batch) < 25:
+        if len(batch) < 100:
             require(field is None or response["total_count"] == len(rows), "Incomplete GitHub release history")
             return rows
     raise ValueError("Incomplete GitHub release history")
@@ -360,7 +360,7 @@ def versioned_release(tag):
       repository(owner: $owner, name: $name) {
         databaseId
         release(tagName: $tag) { databaseId tagName }
-        releases(first: 25, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+        releases(first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
           totalCount
           pageInfo { hasNextPage endCursor }
           nodes { databaseId tagName }

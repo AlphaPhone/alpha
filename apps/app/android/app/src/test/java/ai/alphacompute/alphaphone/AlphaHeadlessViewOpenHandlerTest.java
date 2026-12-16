@@ -2051,6 +2051,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
     }
 
     @Test public void notesFoldersEnrichmentValidatesDeduplicatesRespectsSensitivityAndDoesNotClobber() throws Exception {
+        assertFalse(AlphaHeadlessViewOpenHandler.wantsNotesFolders("notes", "Switch to Messages"));
+        assertFalse(AlphaHeadlessViewOpenHandler.wantsNotesFolders("home", "Open Notes"));
         assertTrue(AlphaHeadlessViewOpenHandler.wantsNotesFolders("notes", "What is the weather?"));
         assertTrue(AlphaHeadlessViewOpenHandler.wantsNotesFolders("home", "Move test note to main notes folder"));
         assertTrue(AlphaHeadlessViewOpenHandler.wantsNotesFolders("home", "Save that down"));

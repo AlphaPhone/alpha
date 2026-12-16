@@ -267,7 +267,7 @@ const readDarkSurface = () => typeof document !== "undefined" && isDarkSurface(d
 function subscribeDarkSurface(onChange: () => void): () => void {
   if (typeof document === "undefined") return () => undefined;
   const observer = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(onChange);
-  observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-alpha-theme"] });
+  observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-alpha-theme"] });
   const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
     ? window.matchMedia("(prefers-color-scheme: dark)")
     : undefined;
@@ -281,6 +281,20 @@ function subscribeDarkSurface(onChange: () => void): () => void {
 }
 
 const hexByte = (value: number) => value.toString(16).padStart(2, "0");
+
+/** Invert only HSL lightness (`L -> 1 - L`, preserving hue and saturation) of a `#rrggbb` color so a WebGL canvas under `invert(1) hue-rotate(180deg)` renders the intended dark-surface color without rotating chromatic hues. */
+export function invertHexColor(color: string): string {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color.trim());
+  if (!match) return color;
+  const r = Number.parseInt(match[1] ?? "00", 16);
+  const g = Number.parseInt(match[2] ?? "00", 16);
+  const b = Number.parseInt(match[3] ?? "00", 16);
+  const shift = 255 - (Math.max(r, g, b) + Math.min(r, g, b));
+  return `#${hexByte(r + shift)}${hexByte(g + shift)}${hexByte(b + shift)}`;
+}
+
+/** Dark-mode filter applied only to `.maplibregl-canvas` when drawing light roadmap raster tiles on a dark surface, keeping DOM markers and controls untouched. */
+const rasterDarkCanvasClass = "[&_.maplibregl-canvas]:[filter:invert(1)_hue-rotate(180deg)_brightness(0.95)_contrast(0.9)]";
 
 function resolveCssColor(node: HTMLElement, token: string): string {
   const raw = getComputedStyle(node).getPropertyValue(token).trim();
@@ -485,9 +499,25 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     const protocol = `alphamap${++protocols}`;
     const chosen = latestRef.current.style;
     const opening = latestRef.current.opening;
+    const initialCamera = latestRef.current.camera;
     const carried = cameraCarryRef.current?.surface === surface ? cameraCarryRef.current : undefined;
     cameraCarryRef.current = undefined;
+    const directCamera = carried === undefined
+      ? initialCamera.kind === "centre" && (initialCamera.lift ?? 0) === 0
+        ? { center: [initialCamera.at.lng, initialCamera.at.lat] as [number, number], zoom: initialCamera.zoom, key: initialCamera.key }
+        : initialCamera.kind === "follow"
+          ? { center: [initialCamera.at.lng, initialCamera.at.lat] as [number, number], zoom: Math.max(opening?.zoom ?? 1.5, latestRef.current.followZoom ?? 16), key: initialCamera.key }
+          : undefined
+      : undefined;
     const darkSurface = isDarkSurface(node.ownerDocument.documentElement);
+    const canvasLand = () => {
+      const color = mapLand(node);
+      return chosen.kind === "raster" && isDarkSurface(node.ownerDocument.documentElement) ? invertHexColor(color) : color;
+    };
+    const canvasAccent = () => {
+      const color = mapAccent(node);
+      return chosen.kind === "raster" && isDarkSurface(node.ownerDocument.documentElement) ? invertHexColor(color) : color;
+    };
     if (chosen.kind === "raster") {
       maplibregl.addProtocol(protocol, async (params, abort) => {
         const address = /:\/\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})$/.exec(params.url);
@@ -507,9 +537,9 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       maplibregl.setWorkerCount(1);
       maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME = maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS;
       instance = new maplibregl.Map({
-        container: node, style: styleOf(chosen, protocol, mapLand(node), darkSurface), attributionControl: false, cancelPendingTileRequestsWhileZooming: false,
-        center: carried !== undefined ? carried.center : opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat],
-        zoom: carried !== undefined ? carried.zoom : opening?.zoom ?? 1.5,
+        container: node, style: styleOf(chosen, protocol, canvasLand(), darkSurface), attributionControl: false, cancelPendingTileRequestsWhileZooming: false,
+        center: carried !== undefined ? carried.center : directCamera !== undefined ? directCamera.center : opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat],
+        zoom: carried !== undefined ? carried.zoom : directCamera !== undefined ? directCamera.zoom : opening?.zoom ?? 1.5,
         ...(carried !== undefined ? { bearing: carried.bearing, pitch: carried.pitch } : {}),
         ...(chosen.kind === "raster" ? { minZoom: chosen.minZoom, maxZoom: chosen.maxZoom } : {}),
       });
@@ -521,20 +551,21 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     const pin = (key: string) => latestRef.current.onPin(key);
     let themeObserver: MutationObserver | undefined;
     const syncPaint = () => {
-      if (instance.getLayer("route-line")) instance.setPaintProperty("route-line", "line-color", mapAccent(node));
-      if (instance.getLayer("land")) instance.setPaintProperty("land", "background-color", mapLand(node));
+      if (instance.getLayer("route-line")) instance.setPaintProperty("route-line", "line-color", canvasAccent());
+      if (instance.getLayer("land")) instance.setPaintProperty("land", "background-color", canvasLand());
     };
     instance.once("style.load", () => {
       styleLoaded = true;
       instance.addSource("route", { type: "geojson", data: lineOf([]) });
-      instance.addLayer({ id: "route-line", type: "line", source: "route", paint: { "line-width": 6, "line-color": mapAccent(node) } });
+      instance.addLayer({ id: "route-line", type: "line", source: "route", paint: { "line-width": 6, "line-color": canvasAccent() } });
       if (typeof MutationObserver !== "undefined") {
         themeObserver = new MutationObserver(syncPaint);
-        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-alpha-theme"] });
+        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-alpha-theme"] });
       }
       window.addEventListener("alpha-theme-change", syncPaint);
       paintedRef.current = unpainted();
       if (carried !== undefined) paintedRef.current.camera = carried.cameraKey;
+      else if (directCamera !== undefined) paintedRef.current.camera = directCamera.key;
       paint(instance, paintedRef.current, latestRef.current, pin);
       setMap(instance);
     });
@@ -654,10 +685,22 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     </button>
   );
 
+  const rasterDark = style.kind === "raster" && dark;
+
   return (
     <div className={cn("relative h-72 w-full overflow-hidden rounded-lg bg-muted", className)}>
       <span ref={repaint} hidden />
-      <div key={styleKey} ref={mount} role="application" aria-label={label} data-alpha-own-gesture="" data-screen-withheld="" className="size-full" />
+      <div
+        key={styleKey}
+        ref={mount}
+        role="application"
+        aria-label={label}
+        data-alpha-own-gesture=""
+        data-screen-withheld=""
+        data-map-theme={dark ? "dark" : "light"}
+        data-map-raster-dark={rasterDark ? "true" : undefined}
+        className={cn("size-full", rasterDark && rasterDarkCanvasClass)}
+      />
       {map && zoomControls && (
         <div className="absolute top-2 right-2 z-10 flex flex-col gap-1">
           <Button size="icon" variant="outline" aria-label="Zoom in" onClick={() => map.zoomIn(reducedMotion() ? { duration: 0 } : undefined)}><Plus aria-hidden /></Button>

@@ -1,12 +1,12 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSuiteOutputs, loadSuiteRegistry } from "../android/suite/generate-suite.ts";
 import { coreUpdateManifestUrl, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { carriesTelegramRegistration, environment, hostProfile, requiredClasses, retirePreviousRuntimes, runtimeArchiveFetch, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
+import { buildReleaseOnlyConsumer, carriesTelegramRegistration, environment, hostProfile, parseBuildOptions, releaseOnlyGradleArgs, requiredClasses, retirePreviousRuntimes, runtimeArchiveFetch, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -238,5 +238,129 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     expect(coreClasses).toContain("Lai/alphacompute/alphaphone/AlphaHeadlessNoticeActivity;");
     expect(coreClasses).not.toContain("Lai/alphacompute/alphaphone/AlphaSlackReturnActivity;");
     expect(coreClasses).toContain("Lai/alphacompute/alphaphone/AlphaAgentService;");
+  });
+
+  it("supports --release-only build mode targeting arm64-v8a release APK without debug, androidTest, or lintVital while preserving staging and verification", () => {
+    expect(parseBuildOptions([])).toEqual({ release: false, releaseOnly: false, mode: "integrated", withoutTelegram: false });
+    expect(parseBuildOptions(["--release"])).toEqual({ release: true, releaseOnly: false, mode: "integrated", withoutTelegram: false });
+    expect(parseBuildOptions(["--release", "--release-only"])).toEqual({ release: true, releaseOnly: true, mode: "integrated", withoutTelegram: false });
+    expect(parseBuildOptions(["--release-only"])).toEqual({ release: true, releaseOnly: true, mode: "integrated", withoutTelegram: false });
+    expect(parseBuildOptions(["--release-only", "--flavor", "core", "--without-telegram", "--view-tasks"])).toEqual({
+      release: true, releaseOnly: true, flavor: "core", mode: "tasks", withoutTelegram: true,
+    });
+    expect(() => parseBuildOptions(["--unknown-flag"])).toThrow("Usage:");
+
+    expect(releaseOnlyGradleArgs("launcher")).toEqual([
+      "--no-daemon",
+      "-PelizaSpeechBridgeCapacitor=true",
+      "-PelizaParadeeAbis=arm64-v8a",
+      ":app:assembleLauncherRelease",
+      "-x",
+      ":app:lintVitalLauncherRelease",
+    ]);
+    expect(releaseOnlyGradleArgs("core")).toEqual([
+      "--no-daemon",
+      "-PelizaSpeechBridgeCapacitor=true",
+      "-PelizaParadeeAbis=arm64-v8a",
+      ":app:assembleCoreRelease",
+      "-x",
+      ":app:lintVitalCoreRelease",
+    ]);
+    expect(() => releaseOnlyGradleArgs("other")).toThrow("Unsupported Android flavor");
+
+    const dir = mkdtempSync(join(tmpdir(), "alpha-release-only-"));
+    try {
+      const outputDir = join(dir, "artifacts");
+      const releaseOut = join(dir, "android/app/build/outputs/apk/launcher/release");
+      const mappingOut = join(dir, "android/app/build/outputs/mapping/launcherRelease");
+      mkdirSync(join(outputDir, "instrumentation"), { recursive: true });
+      writeFileSync(join(outputDir, "launcher-debug.apk"), "stale-debug");
+      writeFileSync(join(outputDir, "launcher-release.apk"), "stale-signed");
+      writeFileSync(join(outputDir, "instrumentation/launcher-androidTest.apk"), "stale-test");
+      writeFileSync(join(outputDir, "apk-manifest.json"), "stale-manifest");
+
+      const calls: { command: string; args: readonly string[]; cwd?: string }[] = [];
+      let prepareRan = false;
+      const runFake = (command: string, args: readonly string[], options: { cwd?: string }) => {
+        calls.push({ command, args, cwd: options.cwd });
+        if (command === "./gradlew") {
+          expect(existsSync(join(outputDir, "launcher-debug.apk"))).toBe(false);
+          expect(existsSync(join(outputDir, "instrumentation"))).toBe(false);
+          expect(existsSync(join(outputDir, "apk-manifest.json"))).toBe(false);
+          mkdirSync(releaseOut, { recursive: true });
+          mkdirSync(mappingOut, { recursive: true });
+          writeFileSync(join(releaseOut, "app-launcher-release-unsigned.apk"), "fresh-unsigned-apk");
+          writeFileSync(join(mappingOut, "mapping.txt"), "r8-mapping");
+        } else if (command === "verify-bin") {
+          writeFileSync(join(outputDir, "apk-manifest.json"), JSON.stringify({ results: [{ mode: "release" }] }));
+        }
+      };
+
+      const built = buildReleaseOnlyConsumer({
+        root: dir,
+        project: "android",
+        output: "artifacts",
+        variant: "launcher",
+        environment: {},
+        metadata: { release: true, releaseOnly: true, variant: "launcher" },
+        prepareSteps: [
+          { command: "cap-bin", args: ["copy", "android"] },
+          () => { prepareRan = true; },
+        ],
+        verifyCommand: { command: "verify-bin", args: ["verify", "--flavor", "launcher", "--release-only"] },
+        runCommand: runFake,
+      });
+
+      expect(prepareRan).toBe(true);
+      expect(calls).toEqual([
+        { command: "cap-bin", args: ["copy", "android"], cwd: dir },
+        { command: "./gradlew", args: releaseOnlyGradleArgs("launcher"), cwd: join(dir, "android") },
+        { command: "verify-bin", args: ["verify", "--flavor", "launcher", "--release-only"], cwd: dir },
+      ]);
+      expect(built.files).toEqual([join(outputDir, "launcher-release-unsigned.apk")]);
+      expect(readFileSync(join(outputDir, "launcher-release-unsigned.apk"), "utf8")).toBe("fresh-unsigned-apk");
+      expect(existsSync(join(outputDir, "launcher-release.apk"))).toBe(false);
+      expect(existsSync(join(outputDir, "launcher-debug.apk"))).toBe(false);
+      expect(readFileSync(join(outputDir, "mapping/launcher-release-mapping.txt"), "utf8")).toBe("r8-mapping");
+      expect(JSON.parse(readFileSync(join(outputDir, "build-config.json"), "utf8"))).toEqual({
+        release: true, releaseOnly: true, variant: "launcher",
+      });
+
+      expect(() => buildReleaseOnlyConsumer({
+        root: dir,
+        project: "android",
+        output: "artifacts",
+        variant: "launcher",
+        environment: {
+          ELIZAOS_KEYSTORE_PATH: "/tmp/k.jks",
+          ELIZAOS_KEYSTORE_PASSWORD: "p",
+          ELIZAOS_KEY_ALIAS: "a",
+          ELIZAOS_KEY_PASSWORD: "p",
+        },
+        metadata: { release: true, releaseOnly: true },
+        prepareSteps: [],
+        verifyCommand: { command: "verify-bin", args: [] },
+        runCommand: runFake,
+      })).toThrow("produced an unsigned launcher release");
+
+      expect(() => buildReleaseOnlyConsumer({
+        root: dir,
+        project: "android",
+        output: "artifacts",
+        variant: "launcher",
+        environment: {},
+        metadata: { release: true, releaseOnly: true },
+        prepareSteps: [],
+        verifyCommand: { command: "noop-verify", args: [] },
+        runCommand: (command) => {
+          if (command === "./gradlew") {
+            mkdirSync(releaseOut, { recursive: true });
+            writeFileSync(join(releaseOut, "app-launcher-release-unsigned.apk"), "apk");
+          }
+        },
+      })).toThrow("Android verification manifest is missing");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
