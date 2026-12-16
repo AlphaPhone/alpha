@@ -80,7 +80,7 @@ import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
-import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
+import { Views, appCommand, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
@@ -1116,6 +1116,7 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   captured: Parameters<typeof screenReadCommand>[1],
   review: ReturnType<typeof screenPanelCommand>,
   pending: PendingReviewSnapshot,
+  shown: readonly string[],
 ) {
   const finish: Conversation.Event = request === undefined ? { type: "finishCommand", ticket } : { type: "finishCommsCommand", ticket }
   const mayFinish = Conversation.enabled(current, finish)
@@ -1128,10 +1129,13 @@ function phoneCommandForTurn<F extends { readonly id: string; readonly mimeType:
   })
   const plainScreen = mayFinish && (plainWords !== undefined || (request !== undefined && request.contact === undefined))
     && attachedPage === undefined && !attachesOpenFile
+  const app = plainCommand && plainScreen && current.observing && !current.context.sensitive && openFile === undefined && pending.summaries.length === 0
+    ? appCommand(text, shown) : undefined
   const screenRead = plainScreen ? screenReadCommand(text, captured) : undefined
   const ownerReview = plainCommand && plainScreen && /^(?:approve it|(?:tap|press|click) approve)[.!]?$/iu.test(text)
     && pending.summaries.some((item) => item.status === "awaiting_decision" && pending.targets.get(item.id)?.target === "media")
   const command = mode !== undefined ? { kind: "mode", mode } as const
+    : app !== undefined ? app
     : ownerReview ? { kind: "ownerReview" } as const
     : plainScreen && review !== undefined ? { kind: "panel", ...review } as const
     : screenRead === undefined ? undefined : { kind: "screen", read: screenRead } as const
@@ -1277,8 +1281,11 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
     // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
     // spec/app/assistant/index.md, "A screen command from Messages, Phone or Contacts can finish on this phone"
+    const views = try Views
+    const shownViews = try views.shown()
     const { readableOpenFile, attachesOpenFile, command, finish } = phoneCommandForTurn(
       plainWords, request, current, ticket, text, context, attachedPage, openFile, files, captured, localPanel, pendingBeforeTurn,
+      effectiveTold && screen?.observation?.sensitive !== true ? shownViews : [],
     )
     const mine = outgoingLine(ticket, text, quoted?.text, files, command !== undefined)
     board.append(pageTicket, chats.chosen, mine)
@@ -1307,7 +1314,9 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         Queue.offerUnsafe(queue, { type: "lose", ticket })
       } else {
         const state = try conversation.get()
-        const answer = command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
+        if (command.kind === "app") try views.hold(ticket, { asked: try views.begin(), root: command.root })
+        const answer = command.kind === "app" ? command.receipt
+          : command.kind === "screen" ? screenReadReply(command.read, state.observing && (try screenReadingAllowed(state.context)))
           : command.kind === "ownerReview" ? "Only you can approve this action. Review the details and choose on the card."
           : command.kind === "panel" ? openedPanel ? command.success : command.failure
           : voiceAnswer ?? ""
@@ -1332,8 +1341,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         .then((sent) => { if (board.draftSeat === seat) draw(sent) }))
     }
     let heard = false
-    const views = try Views
-    const announced = context.sensitive ? "" : openingReceipt(text, try views.shown()) ?? ""
+    const announced = context.sensitive ? "" : openingReceipt(text, shownViews) ?? ""
     if (announced !== "") try ignore(reply.send({ type: "acknowledge", turn: ticket, units: announced.length }))
     board.change({ reply: "", replyUntold: [], label: announced, failure: undefined })
     const preview = (written: string, provisional: boolean) => {

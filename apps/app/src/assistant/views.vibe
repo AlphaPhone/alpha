@@ -86,6 +86,7 @@ type DirectionsHeld = { readonly asked: number; readonly directions: MapsShown }
 type HeldReply = Held | PageHeld | DirectionsHeld
 
 type TypedHeld = HeldReply
+  | { readonly asked: number; readonly root: View }
   | { readonly asked: number; readonly continueFiles: Effect.Effect<void> }
   | { readonly asked: number; readonly openAsked: boolean!!; readonly handoff?: Handoff; readonly handoffAfter?: boolean }
 
@@ -177,6 +178,17 @@ export function screenViewIds(image: boolean, contacts: boolean): readonly strin
 /** A local receipt may recognize Home’s cached, unlocked apps in addition to the views offered to the agent. */
 export function openingReceipt(text: string, shown: readonly string[]): string | undefined {
   return appOpenAcknowledgment(text, shown) ?? appOpenAcknowledgment(text, catalog.snapshot().unlockedLabels)
+}
+
+// spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
+/** An explicit command naming one built-in app offered here, never a tab, installed label or inferred destination. */
+export function appCommand(text: string, shown: readonly string[]) {
+  if (currentSurface().mode === "overlay") return undefined
+  const name = /^(?:please[, ]+)?(?:open(?: up)?|launch|bring up|switch to|go to)\s+(?:the\s+)?([a-z]+)(?:\s+app)?(?:,?\s+please)?[.!]?$/iu.exec(text.trim())?.[1]?.toLowerCase()
+  if (name === undefined || !shown.includes(name)) return undefined
+  const root = voiceViews.find((view) => view.toLowerCase() === name)
+  const receipt = appOpenAcknowledgment(text, shown)
+  return root === undefined || receipt === undefined ? undefined : { kind: "app", root, receipt } as const
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -558,6 +570,10 @@ effect function openPrepared(ticket: number) {
   const views = try Views
   const held = try views.take(ticket)
   if (Option.isNone(held) || held.value.asked !== (try views.current())) return
+  if ("root" in held.value) {
+    try navigated(ticket, held.value.root)
+    return
+  }
   if ("continueFiles" in held.value) return try held.value.continueFiles
   if ("openAsked" in held.value) {
     const ran = try held.value.openAsked
