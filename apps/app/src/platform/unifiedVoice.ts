@@ -196,6 +196,9 @@ export class PcmFrameAssembler {
 const AEC_WARMUP_MS = 160;
 export const AEC_WARMUP_FRAMES = Math.ceil((AEC_WARMUP_MS * VOICE_SAMPLE_RATE) / (VOICE_FRAME_SAMPLES * 1000));
 
+/** Elevated RMS threshold enforced during playback-onset AEC warmup so TTS transients do not self-trigger barge-in. */
+const WARMUP_BARGE_IN_RMS = 0.18;
+
 interface SpeechOnsetVadOptions {
   readonly requiredFrames?: number;
   readonly minRmsThreshold?: number;
@@ -223,7 +226,8 @@ export class SpeechOnsetVad {
   #consecutiveActive = 0;
   #latched = false;
   #wasPlaying = false;
-  #playbackFrames = 0;
+  #wasAudioOutputActive = false;
+  #audioOutputFrames = 0;
   #prevIn = 0;
   #hpPrev = 0;
   #lpPrev = 0;
@@ -235,7 +239,7 @@ export class SpeechOnsetVad {
     this.#floorMultiplier = options.floorMultiplier ?? 2.8;
     this.#playbackLeakFactor = options.playbackLeakFactor ?? 0.45;
     this.#warmupFrames = Math.max(0, options.warmupFrames ?? 5);
-    this.#warmupRmsFloor = options.warmupRmsFloor ?? options.warmupRmsThreshold ?? 0.16;
+    this.#warmupRmsFloor = options.warmupRmsFloor ?? options.warmupRmsThreshold ?? WARMUP_BARGE_IN_RMS;
   }
 
   /** Reset consecutive-frame streak, latch, playback warmup counter, and echo floor when playback starts or stops. @throws {never} */
@@ -243,8 +247,9 @@ export class SpeechOnsetVad {
     this.#consecutiveActive = 0;
     this.#latched = false;
     this.#wasPlaying = false;
+    this.#wasAudioOutputActive = false;
     this.#echoFloor = 0;
-    this.#playbackFrames = 0;
+    this.#audioOutputFrames = 0;
     this.#prevIn = 0;
     this.#hpPrev = 0;
     this.#lpPrev = 0;
@@ -262,15 +267,20 @@ export class SpeechOnsetVad {
     const sampleCount = Math.floor(frame.byteLength / 2);
     if (sampleCount < 2) return false;
     if (playbackActive && !this.#wasPlaying) {
-      this.#playbackFrames = 0;
       this.#consecutiveActive = 0;
     } else if (!playbackActive && this.#wasPlaying) {
-      this.#playbackFrames = 0;
       this.#consecutiveActive = 0;
       this.#latched = false;
     }
     this.#wasPlaying = playbackActive;
-    if (playbackActive) this.#playbackFrames += 1;
+    if (audioOutputActive && !this.#wasAudioOutputActive) {
+      this.#audioOutputFrames = 0;
+      this.#consecutiveActive = 0;
+    } else if (!audioOutputActive && this.#wasAudioOutputActive) {
+      this.#audioOutputFrames = 0;
+    }
+    this.#wasAudioOutputActive = audioOutputActive;
+    if (audioOutputActive) this.#audioOutputFrames += 1;
 
     const view = new DataView(frame.buffer, frame.byteOffset, sampleCount * 2);
     let sumSq = 0;
@@ -296,7 +306,7 @@ export class SpeechOnsetVad {
 
     const rms = Math.sqrt(sumSq / sampleCount);
     const zcr = crossings / (sampleCount - 1);
-    const inWarmup = playbackActive && this.#playbackFrames <= this.#warmupFrames;
+    const inWarmup = playbackActive && audioOutputActive && this.#audioOutputFrames <= this.#warmupFrames;
     const leakFloor = playbackActive && playbackRms > 0 ? playbackRms * this.#playbackLeakFactor : 0;
     const warmupFloor = inWarmup ? this.#warmupRmsFloor : 0;
     const echoGate = audioOutputActive ? this.#echoFloor * 2.0 : 0;
