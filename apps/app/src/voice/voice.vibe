@@ -1349,13 +1349,10 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const { transport, state: transportState } = createVoiceTurnTransport(runtime)
   const controller = new TurnController(transport)
   memory.activeController = controller
-  let settled = false
-  const stopActive = () => effect {
-    if (settled) return
-    settled = true
-    try ignore(tryPromise(() => controller.interrupt()))
-  }
-  const active = { turn, stop: stopActive }
+  const stopActive = try Effect.cached(effect {
+    if (controller.pending) try ignore(tryPromise(() => controller.interrupt()))
+  })
+  const active = { turn, stop: () => stopActive }
   memory.activeTurn = active
   const observation = observed
   const current = conversation === undefined ? undefined : try conversation.get()
@@ -1459,20 +1456,22 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const retired = Stream.merge(lease.retired, Stream.as(Stream.filter(voice.changes, (current) => !Voice.canSentence(current, session, turn)), undefined))
   const stopped = Effect.as(Stream.runHead(retired), undefined)
   const chargedTo = try allowanceOwner()
-  const pending = try fork Effect.ensuring(Effect.raceFirst(effect {
+  const navigateReady = effect {
+    const ready = try Deferred.await(stored)
+    return ready !== undefined && (try lease.verified) && (try atSource) && !(try hasPendingVoiceReview(chat))
+      ? try navigate(ready, sourceRoute) : undefined
+  }
+  const navigation = try fork navigateReady
+  const result = try Effect.ensuring(Effect.raceFirst(effect {
     const first = try sent(direct)
     return resendWithoutMode(first, direct !== undefined) && (try lease.verified) && (try currentRequest) ? try sent(undefined) : first
   }, stopped), effect {
     if (memory.activeController === controller) memory.activeController = undefined
     if (memory.activeTurn === active) memory.activeTurn = undefined
-    if (controller.pending) try stopActive()
-    else settled = true
+    try stopActive
     try Deferred.succeed(stored, undefined)
   })
-  const ready = try Deferred.await(stored)
-  const early = ready !== undefined && (try lease.verified) && (try atSource) && !(try hasPendingVoiceReview(chat))
-    ? try navigate(ready, sourceRoute) : undefined
-  const result = try Fiber.join(pending)
+  const early = try Fiber.join(navigation)
   if (!(result?.kind === "ConversationLost" ? (try sameTurn) && controller.conversation === null : try currentRequest)) {
     if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
     return try refusedAt("ReplyStale")
