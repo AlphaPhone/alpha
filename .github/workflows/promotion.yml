@@ -212,7 +212,7 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
-          mapfile -t selected < <(python3 - "$SHARD" "$SHARDS" <<'PY'
+          output=$(python3 - "$SHARD" "$SHARDS" <<'PY'
           import pathlib, re, subprocess, sys
           shard, shards = int(sys.argv[1]), int(sys.argv[2])
           app = pathlib.Path("apps/app")
@@ -241,10 +241,11 @@ jobs:
               print(rel)
           PY
           )
-          if (( ${#selected[@]} == 0 )); then
+          if [[ -z "$output" ]]; then
             echo "No browser tests assigned to shard $SHARD/$SHARDS."
             exit 0
           fi
+          mapfile -t selected <<< "$output"
           printf 'Shard %s/%s (%d files): %s\n' "$SHARD" "$SHARDS" "${#selected[@]}" "${selected[*]}"
           pnpm --filter @repo/app exec vitest run --project browser "${selected[@]}"
 
