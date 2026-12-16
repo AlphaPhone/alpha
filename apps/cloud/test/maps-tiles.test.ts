@@ -4,7 +4,7 @@ import { isMapsTileRequest, serveMapsTile } from "../src/maps-tiles.ts";
 import { alphaCloudWorker, type AlphaCloudBindings } from "../src/worker.vibe";
 import candidateProfile from "../profile/candidate.example.json" with { type: "json" };
 
-describe("maps tile proxy guard", () => {
+describe("maps tile proxy guard (spec/cloud/index.md, \"Alpha's own cloud offers inference, speech, maps, managed Google and billing, under Alpha's name, its entitlements for Alpha's package\")", () => {
   it("matches only GET /api/v1/maps/tiles/{z}/{x}/{y}", () => {
     expect(isMapsTileRequest("GET", "/api/v1/maps/tiles/2/1/0")).toBe(true);
     expect(isMapsTileRequest("GET", "/api/v1/maps/tiles/15/5251/12639")).toBe(true);
