@@ -238,11 +238,11 @@ describe("observation.chatHeight", () => {
     await setShell(alpha, "Calendar", "Sheet");
     expect(await navigating("show my calendar", "calendar", 4)).toMatchObject({ trail: ["Calendar"], assistant: "Bar" });
     await setShell(alpha, "Calendar", "Full");
-    expect(await navigating("open notes", "notes", 5)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Bar" });
+    expect(await navigating("Could you open Notes?", "notes", 5)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Bar" });
 
     // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": a sheet stays raised when the view it opens is in sight above it, as in v119.
     await setShell(alpha, "Calendar", "Sheet");
-    expect(await navigating("open notes", "notes", 6)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
+    expect(await navigating("Could you open Notes?", "notes", 6)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
     await setShell(alpha, "Calendar", "Sheet");
     expect(await navigating("go home", "home", 7)).toMatchObject({ trail: [], assistant: "Sheet" });
   });
