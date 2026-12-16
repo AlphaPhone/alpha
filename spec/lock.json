@@ -4237,7 +4237,7 @@
         "467b6267b955"
       ],
       "Story: Move between Home and the apps / On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises": [
-        "ef86e0d60672",
+        "5bf0c6c5c0ce",
         "7a07211fd80f",
         "467b6267b955"
       ],
@@ -4447,8 +4447,8 @@
         "66e9edd30bc6"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields": [
-        "3136486471d9",
-        "06e7b52aca4f",
+        "3c55aeaf6a70",
+        "9746cd60e02f",
         "903d90bbec41"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn an agent refuses whole for a direct-request mode it does not know is sent once more without it": [
@@ -4526,11 +4526,11 @@
         "3a7b459cc3fc"
       ],
       "## Story: Know when my words leave the phone": [
-        "2f9d3965d544"
+        "9399c9f8b1bb"
       ],
-      "Story: Know when my words leave the phone / A hosted provider is named wherever the owner can send, and on-device inference is never claimed for it": [
-        "28f7f3b10bd5",
-        "4d4b6e45d45a"
+      "Story: Know when my words leave the phone / Account identifies the selected provider and chat keeps the composer free of provider captions": [
+        "f4544503bb22",
+        "5e8d08dbbe70"
       ]
     },
     "spec/app/assistant/dock.md": {
@@ -4561,7 +4561,7 @@
         "e93905da4dce"
       ],
       "Story: Drag Ask Alpha where I want it / Pulled down from the bar or from typing, Ask Alpha rests on the bar": [
-        "e9f3593d7edd",
+        "4b363694a012",
         "3b251c0a1738",
         "5e64d0b31eaa"
       ],
@@ -4573,7 +4573,7 @@
       "Story: Drag Ask Alpha where I want it / A short, slow pull of the bar or the pill leaves Ask Alpha where it was": [
         "1618bdfaa61a",
         "2d05f8dc93d9",
-        "4791a2cc0fe8"
+        "e93905da4dce"
       ],
       "Story: Drag Ask Alpha where I want it / A sheet keeps the share of the screen it was left at": [
         "b71e50587d8e",
@@ -4585,7 +4585,7 @@
         "154f51adbf6d"
       ],
       "Story: Drag Ask Alpha where I want it / The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether the owner stowed Ask Alpha, and whether a drag left the bar or pill in place": [
-        "3168c5cb11d6",
+        "8a00f9572fbd",
         "f5df503b2582",
         "596435b69f2d"
       ],
@@ -4619,12 +4619,12 @@
         "f4b7c14fc4a8"
       ],
       "Story: Drag Ask Alpha where I want it / A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet": [
-        "da9d24d1000e",
+        "c3a9b2a7b8be",
         "e6ca4d017474",
         "f4b7c14fc4a8"
       ],
       "Story: Drag Ask Alpha where I want it / A gesture under the finger is dropped when the shell changes beneath it": [
-        "b27e3c88c3ae",
+        "e65916665c17",
         "3212eeaf987d",
         "74882b5bda98"
       ],
@@ -4696,17 +4696,17 @@
         "596435b69f2d"
       ],
       "## Story: Keep the app's screen while Ask Alpha rests": [
-        "551a0ae05743"
+        "3defaa587e97"
       ],
-      "Story: Keep the app's screen while Ask Alpha rests / Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet": [
-        "5948f6a032ac",
-        "80b608d1c02d",
+      "Story: Keep the app's screen while Ask Alpha rests / In Classic, apps without their own bar use the compact pill except for the Browser, and Type or a swipe up raises Ask Alpha": [
+        "cdc2be541368",
+        "ec8faa94071a",
         "733756719df2"
       ],
-      "Story: Keep the app's screen while Ask Alpha rests / Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed": [
-        "345920ee91f9",
-        "8f0eadf4819e",
-        "212e3c9318f2"
+      "Story: Keep the app's screen while Ask Alpha rests / Stowing leaves a small white pill wherever Ask Alpha draws its own dock": [
+        "806d1a36588b",
+        "c2fc481f8435",
+        "abf92b8b448b"
       ]
     },
     "spec/app/assistant/entry.md": {
