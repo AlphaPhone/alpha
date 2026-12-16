@@ -208,7 +208,7 @@ describe("Ask Alpha dock", () => {
     expect(JSON.stringify(observed())).not.toMatch(/Private/u);
   });
 
-  // spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+  // spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
   it("Drag the Browser composer (spec/app/assistant/dock.md, \"An empty Browser composer can start a drag without taking focus\")", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Browser" });
@@ -265,7 +265,7 @@ describe("Ask Alpha dock", () => {
 
     await openSheetByMark(runtime);
 
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
     await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "agentOpenView", view: "Calendar" })));
     const afterAgentNav = await runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
     expect([afterAgentNav.trail.at(-1), afterAgentNav.assistant]).toEqual(["Calendar", "Sheet"]);

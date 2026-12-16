@@ -1054,6 +1054,27 @@ public final class AlphaBrokerTurnBridgeTest {
     }
 
     @Test
+    public void recordConversationRoomsRetainsNewestEntriesAndPinsPriorityConversationWhenListingExceedsCap() throws Exception {
+        AlphaBrokerTurnBridge bridge = new AlphaBrokerTurnBridge(null, null, null, meta -> false);
+        JSONArray list = new JSONArray();
+        for (int i = 0; i < 90; i++) {
+            list.put(new JSONObject()
+                .put("id", String.format("00000000-0000-4000-8000-%012d", i))
+                .put("roomId", String.format("aaaaaaaa-0000-4000-8000-%012d", i)));
+        }
+        byte[] body = new JSONObject().put("conversations", list).toString().getBytes(StandardCharsets.UTF_8);
+
+        bridge.recordConversationRooms(DEFAULT_SCOPE, body);
+        assertEquals("aaaaaaaa-0000-4000-8000-000000000000", bridge.cachedRoomId(DEFAULT_SCOPE, "00000000-0000-4000-8000-000000000000"));
+        assertEquals("aaaaaaaa-0000-4000-8000-000000000063", bridge.cachedRoomId(DEFAULT_SCOPE, "00000000-0000-4000-8000-000000000063"));
+        assertEquals("", bridge.cachedRoomId(DEFAULT_SCOPE, "00000000-0000-4000-8000-000000000089"));
+
+        bridge.recordConversationRooms(DEFAULT_SCOPE, body, "00000000-0000-4000-8000-000000000080");
+        assertEquals("aaaaaaaa-0000-4000-8000-000000000080", bridge.cachedRoomId(DEFAULT_SCOPE, "00000000-0000-4000-8000-000000000080"));
+        assertEquals("aaaaaaaa-0000-4000-8000-000000000000", bridge.cachedRoomId(DEFAULT_SCOPE, "00000000-0000-4000-8000-000000000000"));
+    }
+
+    @Test
     public void askFirstOffBlocksCalendarDirectOpenAfterForegroundOrSensitiveTransition() throws Exception {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         ShadowChoreographer.setPaused(true);

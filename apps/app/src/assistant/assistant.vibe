@@ -950,7 +950,10 @@ effect function settleReplied(input: {
     board.rename(pageTicket, mine, result.reply.userMessageId)
   }
   board.messageNumber(result.reply.messageId)
-  if (result.reply.text !== "" || result.reply.failureKind !== undefined || result.reply.actionResults.length > 0 || untold.length > 0) board.append(pageTicket, chosen, { id: result.reply.messageId, mine: false, text: result.reply.text, ...untoldOf(untold) })
+  const replyLine: Line | undefined = result.reply.text !== "" || result.reply.failureKind !== undefined || result.reply.actionResults.length > 0 || untold.length > 0
+    ? { id: result.reply.messageId, mine: false, text: result.reply.text, ...untoldOf(untold) }
+    : undefined
+  if (replyLine !== undefined) board.append(pageTicket, chosen, replyLine)
   const recordingSummary = transcript === undefined || result.reply.failureKind !== undefined
     ? undefined : try offerRecordingSummary({ source: transcript.offered, seat, conversation: chosen,
       conversationId, message: result.reply.messageId }, result.reply.text)
@@ -1003,7 +1006,23 @@ effect function settleReplied(input: {
         card.decision !== "Deciding" && card.operation.type === "browser_navigate"
         && media.some((next) => next.id === card.id && next.digest === card.digest)
           ? (card.reasked ? card : { ...card, reasked: true }) : card)
-      board.change({ media: [...refreshed, ...media.filter((card) => !kept.some((held) => held.id === card.id && held.digest === card.digest))] })
+      const askedReads = media.filter((card) => card.asked === true && card.read !== undefined)
+      const silentReadOnly = askedReads.length > 0 && askedReads.length === media.length && result.reply.failureKind === undefined && untold.length === 0
+      const pendingLabel = result.reply.text.trim() || "Checking…"
+      if (silentReadOnly) {
+        if (replyLine !== undefined) board.drop(pageTicket, replyLine)
+        board.supersededReadReplies.add(result.reply.messageId)
+      }
+      const nextReads = silentReadOnly
+        ? [
+            ...board.snapshot().pendingReads.filter((item) => !askedReads.some((card) => card.id === item.id)),
+            ...askedReads.map((card) => ({ id: card.id, conversation: chosen, label: pendingLabel })),
+          ]
+        : board.snapshot().pendingReads
+      board.change({
+        media: [...refreshed, ...media.filter((card) => !kept.some((held) => held.id === card.id && held.digest === card.digest))],
+        ...(silentReadOnly ? { pendingReads: nextReads } : {}),
+      })
       // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
       for (const card of media) if (card.asked === true) fork.detached review.decide(card, true)
     }
@@ -1014,14 +1033,15 @@ effect function settleReplied(input: {
     const ownView = prepared !== undefined && ["browser", "phone", "contacts", "calendar", "messages"].includes(prepared.navigationBinding.viewId.toLowerCase())
     try views.hold(ticket, { asked, openAsked, ...(prepared === undefined ? {} : { handoff: prepared, handoffAfter: !ownView }) })
   }
-  else if (prepared !== undefined) {
-    const newNote = input.newNote && prepared.navigationBinding.viewId.toLowerCase() === "notes" && prepared.subview === undefined
-      && result.reply.failureKind === undefined && result.reply.actionResults.length === 1
-    try views.hold(ticket, { asked, handoff: prepared, ...(newNote ? { press: "New note" as const } : {}) })
-  }
-  else if (result.reply.failureKind === undefined) {
-    const directions = mapsDirectionsIn(result.reply.actionResults)
-    if (directions !== undefined) try views.hold(ticket, { asked, directions })
+  else {
+    const directions = result.reply.failureKind === undefined ? mapsDirectionsIn(result.reply.actionResults) : undefined
+    if (directions !== undefined && (prepared === undefined || prepared.navigationBinding.viewId.toLowerCase() === "maps")) {
+      try views.hold(ticket, { asked, directions })
+    } else if (prepared !== undefined) {
+      const newNote = input.newNote && prepared.navigationBinding.viewId.toLowerCase() === "notes" && prepared.subview === undefined
+        && result.reply.failureKind === undefined && result.reply.actionResults.length === 1
+      try views.hold(ticket, { asked, handoff: prepared, ...(newNote ? { press: "New note" as const } : {}) })
+    }
   }
 }
 
@@ -1944,7 +1964,7 @@ function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Age
     });
     when { tag: "Reread" }: run("reread", effect { try contained((try Chats.Machine).send({ type: "reread" }), "reading again") });
     when { tag: "Arrived", let recorded }: run("arrived", arrived(recorded));
-    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
+    // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha"
     when { tag: "Navigate", let turn, let view, let inside }: answer("navigate", effect {
       if (currentSurface().mode === "overlay") {
         if (view === "Maps" && inside) {
@@ -2156,6 +2176,7 @@ effect function paged(conversation: number, around: number, ticket: number): Cha
       { conversation, message: speaker.text === "Message" && (speaker.stage === "Waiting" || speaker.stage === "Preparing") ? speaker.item : 0 },
     ].filter(({ conversation, message }) => conversation > 0 && message > 0)
     const recorded = messages.map((one, at): Line => {
+      if (one.role === "assistant" && board.supersededReadReplies.has(one.id)) return { id: one.id, mine: false, text: "" }
       // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
       const aborted = one.role === "assistant" && one.failureKind === "aborted"
       const asked = aborted ? messages.slice(0, at).findLast((row) => row.role === "user")?.clientMessageId : undefined

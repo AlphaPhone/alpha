@@ -25,7 +25,7 @@ it.each([
   { prompt: "Open my inbox", name: "Inbox", view: "inbox" },
   { prompt: "Could you open Telegram?", name: "Telegram", view: "telegram" },
   { prompt: "Could you open Slack?", name: "Slack", view: "slack" },
-] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it")', async ({ prompt, name, view }) => {
+] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home without minimizing Ask Alpha")', async ({ prompt, name, view }) => {
   const mine = owner();
   const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", "notice", `view:${name}`));
   const chat = assistant.runtime(alpha);

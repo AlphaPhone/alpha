@@ -102,7 +102,7 @@ import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
 import { InboxAccountList } from "../src/components/inbox/InboxAccountList.tsx";
 import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
-import { MapView } from "../src/components/MapView.tsx";
+import { invertHexColor, MapView } from "../src/components/MapView.tsx";
 import { Avatar } from "../src/components/Avatar.tsx";
 import { AttachMediaSheet } from "../src/components/messaging/AttachMediaSheet.tsx";
 import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
@@ -639,6 +639,10 @@ describe("UI component contracts", () => {
     };
     render(<MapView {...baseProps} surface={2} style={rasterStyle} />);
     expect(mapState.maps.length).toBe(beforeRaster + 1);
+    const rasterCanvasHost = screen.getByRole("application", { name: "Map" });
+    expect(rasterCanvasHost.getAttribute("data-map-theme")).toBe("light");
+    expect(rasterCanvasHost.getAttribute("data-map-raster-dark")).toBeNull();
+    expect(rasterCanvasHost.className).not.toContain("invert(1)");
     const paintBefore = mapState.paint.length;
     act(() => {
       document.documentElement.classList.remove("light");
@@ -647,8 +651,17 @@ describe("UI component contracts", () => {
       window.dispatchEvent(new CustomEvent("alpha-theme-change", { detail: { themeId: "gruvbox", isDark: true } }));
     });
     expect(mapState.maps.length).toBe(beforeRaster + 1);
+    expect(rasterCanvasHost.getAttribute("data-map-theme")).toBe("dark");
+    expect(rasterCanvasHost.getAttribute("data-map-raster-dark")).toBe("true");
+    expect(rasterCanvasHost.className).toContain("[&_.maplibregl-canvas]:[filter:invert(1)_hue-rotate(180deg)_brightness(0.95)_contrast(0.9)]");
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("land");
     expect(mapState.paint.slice(paintBefore).map((entry) => entry.layer)).toContain("route-line");
+    const hexOf = (r: number, g: number, b: number) =>
+      `#${[r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+    expect(invertHexColor(hexOf(24, 24, 27))).toBe(hexOf(228, 228, 231));
+    expect(invertHexColor(hexOf(250, 250, 250))).toBe(hexOf(5, 5, 5));
+    expect(invertHexColor(hexOf(59, 130, 246))).toBe(hexOf(9, 80, 196));
+    expect(invertHexColor("transparent")).toBe("transparent");
   });
 
   // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"

@@ -1385,4 +1385,85 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect((tMissing.res.responseContent?.text ?? "").trim().length).toBeGreaterThan(0);
     expect(tMissing.res.responseContent?.text).toContain("Recently deleted");
   });
+
+  it("normalizes NOTES_UPDATE append aliases and refuses dropped edit keys or no-op title-only updates", async () => {
+    const receivedParams: Record<string, unknown>[] = [];
+    const noteActions: AgentAction[] = [
+      {
+        name: "NOTES_LIST",
+        description: "List notes",
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({
+          success: true,
+          text: "1 note",
+          data: {
+            notesRevision: 2,
+            notes: [{ id: "note-qa-1", title: "QA Action Sweep", body: "milk and eggs" }],
+          },
+        }),
+      },
+      {
+        name: "NOTES_UPDATE",
+        description: "Update a note",
+        validate: () => Promise.resolve(true),
+        handler: (_rt, _msg, _st, options) => {
+          const params = (options?.parameters ?? {}) as Record<string, unknown>;
+          receivedParams.push(params);
+          return Promise.resolve({
+            success: true,
+            text: 'Updated note "QA Action Sweep" (note-qa-1). notesRevision: 3.',
+            data: { noteId: "note-qa-1", notesRevision: 3, note: { id: "note-qa-1", title: "QA Action Sweep" } },
+          });
+        },
+      },
+    ];
+    const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: noteActions };
+    withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
+    const updateAct = noteActions[1];
+
+    const appended = await updateAct.handler(
+      emptyRuntime,
+      turnMessage({ id: "nu-append", askBeforeActing: false }),
+      emptyState,
+      { parameters: { noteId: "note-qa-1", title: "QA Action Sweep", append: "bread", expectedRevision: 2 } },
+    );
+    expect(appended?.success).toBe(true);
+    expect(receivedParams[0]).toMatchObject({
+      noteId: "note-qa-1",
+      textEdit: { action: "append", field: "item", text: "bread" },
+      expectedRevision: 2,
+    });
+    expect(receivedParams[0]).not.toHaveProperty("append");
+
+    const parsedEdit = await updateAct.handler(
+      emptyRuntime,
+      turnMessage({ id: "nu-json", askBeforeActing: false }),
+      emptyState,
+      { parameters: { noteId: "note-qa-1", textEdit: JSON.stringify({ action: "append", field: "item", text: "butter" }), expectedRevision: 3 } },
+    );
+    expect(parsedEdit?.success).toBe(true);
+    expect(receivedParams[1]?.textEdit).toEqual({ action: "append", field: "item", text: "butter" });
+
+    const dropped = await updateAct.handler(
+      emptyRuntime,
+      turnMessage({ id: "nu-dropped", askBeforeActing: false }),
+      emptyState,
+      { parameters: { noteId: "note-qa-1", title: "QA Action Sweep", text: "bread", expectedRevision: 3 } },
+    );
+    expect(dropped?.success).toBe(false);
+    expect(dropped?.transcriptVisibility).toBe("internal");
+    expect(dropped?.data).toMatchObject({ code: "NOTES_UPDATE_UNRECOGNIZED_EDIT_PARAM", coachingFailure: true });
+    expect(receivedParams).toHaveLength(2);
+
+    const noop = await updateAct.handler(
+      emptyRuntime,
+      turnMessage({ id: "nu-noop", askBeforeActing: false }),
+      emptyState,
+      { parameters: { noteId: "note-qa-1", title: "QA Action Sweep", expectedRevision: 3 } },
+    );
+    expect(noop?.success).toBe(false);
+    expect(noop?.transcriptVisibility).toBe("internal");
+    expect(noop?.data).toMatchObject({ code: "NOTES_NOOP_EDIT", coachingFailure: true });
+    expect(receivedParams).toHaveLength(2);
+  });
 });
