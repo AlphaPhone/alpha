@@ -23,7 +23,7 @@ export function stageWebsiteBrowser(encoded: string, directory: string) {
   writeFileSync(join(root, "res/xml/twins_network_security.xml"),
     '<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config cleartextTrafficPermitted="false"><domain includeSubdomains="false">127.0.0.1</domain><trust-anchors><certificates src="@raw/twins_test_ca"/></trust-anchors></domain-config></network-security-config>');
   writeFileSync(join(root, "AndroidManifest.xml"),
-    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"><application android:networkSecurityConfig="@xml/twins_network_security" android:usesCleartextTraffic="false" tools:replace="android:usesCleartextTraffic"/></manifest>');
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"><application android:networkSecurityConfig="@xml/twins_network_security" android:usesCleartextTraffic="false" tools:replace="android:networkSecurityConfig,android:usesCleartextTraffic"/></manifest>');
   return root;
 }
 
