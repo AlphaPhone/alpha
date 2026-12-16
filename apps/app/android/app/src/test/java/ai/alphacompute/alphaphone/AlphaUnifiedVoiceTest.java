@@ -189,6 +189,28 @@ public final class AlphaUnifiedVoiceTest {
   assertEquals(1, endpoints);
  }
 
+ @Test public void vadSuppressesAmbientNoiseBelowThresholdAndDetectsForegroundSpeech() {
+  assertEquals(0.042f, AlphaVoiceVad.MIN_SPEECH_RMS, 0.0001f);
+  assertEquals(3.0f, AlphaVoiceVad.SPEECH_SNR_MULTIPLIER, 0.0001f);
+  assertEquals(3, AlphaVoiceVad.SPEECH_ONSET_FRAMES);
+
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  byte[] ambientRoom = AlphaDebugAudioFeed.synthesizeSpeechBurst(400, 0.08f);
+  for (int offset = 0; offset + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= ambientRoom.length; offset += AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(ambientRoom, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, false);
+   assertFalse("Ambient room noise must not trigger listening speechFrame", d.speechFrame);
+   assertFalse(d.endOfSpeechTriggered);
+  }
+
+  byte[] foreground = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.35f);
+  int speechFrames = 0;
+  for (int offset = 0; offset + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= foreground.length; offset += AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(foreground, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, false);
+   if (d.speechFrame) speechFrames++;
+  }
+  assertTrue("Foreground speech must trigger multiple speech frames", speechFrames >= AlphaVoiceVad.SPEECH_ONSET_FRAMES);
+ }
+
  @Test public void localVadBackupEndpointTriggersWhenServerSttIsSilent() {
   assertFalse(AlphaUnifiedVoiceBridge.shouldEmitLocalEndpoint(false, true, false, false));
   assertFalse(AlphaUnifiedVoiceBridge.shouldEmitLocalEndpoint(false, true, true, true));

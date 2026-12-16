@@ -1239,6 +1239,92 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertTrue("Expected reportCredentialRefused called", refusedCalls.get() >= 1);
  }
 
+ @Test public void listeningNoiseGateSilencesAmbientNoiseFlushesPreRollOnSpeechAndClosesAfterHangover() throws Exception {
+  CountDownLatch readySeen = new CountDownLatch(1);
+  CountDownLatch ambientFramesSeen = new CountDownLatch(10);
+  CountDownLatch speechFramesSeen = new CountDownLatch(1);
+  CountDownLatch postHangoverSilenceSeen = new CountDownLatch(3);
+  AtomicBoolean ambientPhase = new AtomicBoolean(true);
+  AtomicBoolean sawSpeechOnWire = new AtomicBoolean(false);
+  AtomicInteger nonZeroDuringAmbient = new AtomicInteger();
+  ByteArrayOutputStream speechWireBytes = new ByteArrayOutputStream();
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+    } else if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     if ("hello".equals(msg.optString("t"))) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"pcm16Input\":true,\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     }
+    } else if (frame.opcode == 2) {
+     boolean hasSignal = false;
+     for (byte b : frame.payload) {
+      if (b != 0) {
+       hasSignal = true;
+       break;
+      }
+     }
+     if (ambientPhase.get()) {
+      if (hasSignal) nonZeroDuringAmbient.incrementAndGet();
+      ambientFramesSeen.countDown();
+     } else if (hasSignal) {
+      synchronized (speechWireBytes) {
+       speechWireBytes.write(frame.payload);
+      }
+      sawSpeechOnWire.set(true);
+      speechFramesSeen.countDown();
+     } else if (sawSpeechOnWire.get()) {
+      postHangoverSilenceSeen.countDown();
+     }
+    }
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  CountDownLatch ambientLevelSeen = new CountDownLatch(2);
+  bridge = new AlphaUnifiedVoiceBridge(new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) readySeen.countDown();
+    if ("level".equals(type) && payload.optDouble("peak", 0.0d) > 0.02d) ambientLevelSeen.countDown();
+   }
+  });
+
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-gate", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
+
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(240, 0.08f, null);
+  assertTrue("Expected capture loop to process ambient noise", ambientLevelSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected WS silence keepalive frames during ambient noise", ambientFramesSeen.await(5, TimeUnit.SECONDS));
+  assertEquals("Ambient noise must be gated to zeroed silence on WS", 0, nonZeroDuringAmbient.get());
+  assertFalse("Ambient noise must not populate turnAudioBackup", bridge.setMuted("sess-gate", true));
+
+  ambientPhase.set(false);
+  bridge.setMuted("sess-gate", false);
+  byte[] foregroundSpeech = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.45f);
+  AlphaDebugAudioFeed.shared().injectPcm16(foregroundSpeech, null);
+
+  assertTrue("Expected foreground speech to open gate and stream over WS", speechFramesSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected gate to close back to silence after hangover", postHangoverSilenceSeen.await(5, TimeUnit.SECONDS));
+  byte[] streamed;
+  synchronized (speechWireBytes) {
+   streamed = speechWireBytes.toByteArray();
+  }
+  assertTrue("Expected pre-roll flush to preserve first syllable without clipping",
+   okio.ByteString.of(streamed).indexOf(foregroundSpeech, 0) >= 0);
+  assertTrue("Foreground speech must be recorded in turnAudioBackup", bridge.setMuted("sess-gate", true));
+ }
+
  @Test public void openingANewSpeechHostOnlyPurgesItsOwnStaleDrafts() throws IOException {
   var context = RuntimeEnvironment.getApplication();
   for (var owner : AlphaLocalSpeechPlugin.Storage.values()) {

@@ -16,8 +16,8 @@ final class AlphaVoiceVad {
  static final float ECHO_SNR_MULTIPLIER = 2.0f;
  static final long AEC_WARMUP_MS = 160L;
  static final float WARMUP_BARGE_IN_RMS = 0.18f;
- static final float MIN_SPEECH_RMS = 0.028f;
- static final float SPEECH_SNR_MULTIPLIER = 2.5f;
+ static final float MIN_SPEECH_RMS = 0.042f;
+ static final float SPEECH_SNR_MULTIPLIER = 3.0f;
  static final int SPEECH_ONSET_FRAMES = 3;
  static final int SILENCE_ENDPOINT_FRAMES = 22;
  static final int SOFT_DUCK_FRAMES = 2;
