@@ -1121,6 +1121,45 @@ effect function presentSpokenReviews(input: SpokenReviewsInput): boolean!! {
 
 type SpokenActions = Extract<TurnResult, { kind: "Replied" }>["reply"]["actionResults"]
 
+// spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"
+function spokenViewDelivery(input: Omit<Parameters<typeof syncSpokenNavigation>[0], "actions" | "expectedRoute"> & {
+  readonly output: ReturnType<typeof voiceTurnOutput>
+  readonly stored: Deferred.Deferred<SpokenActions | undefined>
+  readonly lease: SpokenChatLease
+  readonly sourceRoute: number
+  readonly chat: Talk.Shape["board"] | undefined
+  readonly pendingReview: boolean
+  readonly attached: boolean
+}) {
+  const { views, output, stored, lease, sourceRoute, chat, atSource, shell } = input
+  const rootOf = (actions: SpokenActions) => input.admittedScreen && views !== undefined && currentSurface().mode !== "overlay"
+    ? soleRootView(actions, views.clientId) : undefined
+  const speechStream = {
+    ...output.hooks,
+    onReady(text: string, actions: SpokenActions) {
+      output.hooks.onReady(text, actions)
+      if (Voice.opensAtReady(rootOf(actions) !== undefined, input.admittedScreen, input.pendingReview, input.attached)) {
+        Deferred.doneUnsafe(stored, succeed(actions))
+      }
+    },
+  }
+  const navigate = (actions: SpokenActions, expectedRoute: number) => syncSpokenNavigation({ ...input, actions, expectedRoute })
+  const navigateReady = effect {
+    const ready = try Deferred.await(stored)
+    return ready !== undefined && (try lease.verified) && (try atSource) && !(try hasPendingVoiceReview(chat))
+      ? try navigate(ready, sourceRoute) : undefined
+  }
+  const sayViewReply = effect (actions: SpokenActions, text: string, switched: boolean) => {
+    const root = rootOf(actions)
+    const statusOnly = root !== undefined && text === `Opening ${root}.`
+    const speech = Voice.viewSpeech(statusOnly, switched, statusOnly && (try shell.get()).route === sourceRoute && (try atSource))
+    if (speech === "SayAnswer") output.finishSpeech(text)
+    else if (speech === "SayCouldNotOpen") output.finishSpeech(`I couldn't open ${root}.`)
+    return speech !== "NoViewSpeech"
+  }
+  return { speechStream, navigate, navigateReady, sayViewReply }
+}
+
 effect function syncSpokenNavigation(input: {
   readonly views: Views.Shape | undefined
   readonly admittedScreen: boolean
@@ -1413,22 +1452,12 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const admittedScreen = direct === undefined ? sameScreen : try atSource
   const bridge = try VoiceBridge
   const beforeAction = effect { try finishActionCue(output.receipt, { session, sourceRoute, memory, voice, bridge, shell }) }
-  const navigate = (actions: SpokenActions, expectedRoute: number) => syncSpokenNavigation({
-    views, admittedScreen, asked, actions, expectedRoute, session, turn, atSource, memory, voice, shell, conversation, beforeAction,
-  })
-  // spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"
   const stored = try Deferred.make<SpokenActions | undefined>()
-  const pendingReview = pendingBeforeTurn.summaries.length > 0 || priorSpokenSms.length > 0
-  const speechStream = {
-    ...output.hooks,
-    onReady(text: string, actions: SpokenActions) {
-      output.hooks.onReady(text, actions)
-      const root = views !== undefined && soleRootView(actions, views.clientId) !== undefined
-      if (Voice.opensAtReady(root, admittedScreen && currentSurface().mode !== "overlay", pendingReview, observed?.attachment !== undefined)) {
-        Deferred.doneUnsafe(stored, succeed(actions))
-      }
-    },
-  }
+  const { speechStream, navigate, navigateReady, sayViewReply } = spokenViewDelivery({
+    views, admittedScreen, asked, session, turn, atSource, memory, voice, shell, conversation, beforeAction,
+    output, stored, lease, sourceRoute, chat, attached: observed?.attachment !== undefined,
+    pendingReview: pendingBeforeTurn.summaries.length > 0 || priorSpokenSms.length > 0,
+  })
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
   const recentVoice = chat === undefined ? { turns: [], ids: [] } : recentVoiceTurnsPayload(chat.unsyncedUnifiedLinesFor(record.id))
   const sent = effect (directTurn: typeof direct) => {
@@ -1456,11 +1485,6 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const retired = Stream.merge(lease.retired, Stream.as(Stream.filter(voice.changes, (current) => !Voice.canSentence(current, session, turn)), undefined))
   const stopped = Effect.as(Stream.runHead(retired), undefined)
   const chargedTo = try allowanceOwner()
-  const navigateReady = effect {
-    const ready = try Deferred.await(stored)
-    return ready !== undefined && (try lease.verified) && (try atSource) && !(try hasPendingVoiceReview(chat))
-      ? try navigate(ready, sourceRoute) : undefined
-  }
   const navigation = try fork navigateReady
   const result = try Effect.ensuring(Effect.raceFirst(effect {
     const first = try sent(direct)
@@ -1542,16 +1566,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     || (texter !== undefined && textSession !== undefined && proposedReview(replied) && (try texter.proposedText(textSession, replied)))
   const says = Voice.replySaid(claimed, asks, filesRan || pageOpened || readRan || decisionResult.handled,
     filesReport !== undefined || readReport !== undefined || decisionResult.note !== undefined)
-  if (says) {
-    const root = admittedScreen && views !== undefined && currentSurface().mode !== "overlay"
-      ? soleRootView(replied, views.clientId) : undefined
-    const statusOnly = root !== undefined && finalText === `Opening ${root}.`
-    const speech = Voice.viewSpeech(statusOnly, navigatedByTurn, statusOnly && (try shell.get()).route === sourceRoute && (try atSource))
-    if (speech === "SayAnswer") output.finishSpeech(finalText)
-    else if (speech === "SayCouldNotOpen") output.finishSpeech(`I couldn't open ${root}.`)
-    else return { type: "replyEnds", session, turn, asks, says: false }
-  }
-  return { type: "replyEnds", session, turn, asks, says }
+  return { type: "replyEnds", session, turn, asks, says: says && (try sayViewReply(replied, finalText, navigatedByTurn)) }
 }
 
 const MAX_UNIFIED_HISTORY_MESSAGES = 20
