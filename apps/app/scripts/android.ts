@@ -2,7 +2,7 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/agent/index.md, "Story: Build the pack only from the pinned eliza"; spec/agent/index.md, "The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code"
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,7 @@ const DEFAULT_FLAVOR = "launcher";
 const speechTools = "cmake/3.22.1/bin";
 const VALID_FLAVORS = new Set(["launcher", "core"]);
 const abis = ["arm64-v8a", "x86_64"] as const;
+const releaseAbis = ["arm64-v8a"] as const;
 const voiceAssets = "assets/paradee-voice/v1/";
 const nodeLicence = "assets/agent/notices/node/LICENSE";
 const nodeLicenceBySource = new Map([
@@ -37,7 +38,7 @@ const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
 const TELEGRAM_API_ID_PATTERN = /^[1-9][0-9]*$/;
 const TELEGRAM_API_HASH_PATTERN = /^[0-9a-fA-F]{32}$/;
-const usage = "Usage: node scripts/android.ts <pin|inputs [--release]|pack [--without-telegram]|stage|web [--view-tasks]|serve PORT|host|build [--release] [--view-tasks] [--without-telegram] [--flavor launcher|core]|verify [--debug-only|--release-only] [--without-telegram] [--flavor launcher|core]|audit DIR>";
+const usage = "Usage: node scripts/android.ts <pin|inputs [--release]|pack [--without-telegram]|stage|web [--view-tasks]|serve PORT|host|build [--release] [--release-only] [--view-tasks] [--without-telegram] [--flavor launcher|core]|verify [--debug-only|--release-only] [--without-telegram] [--flavor launcher|core]|audit DIR>";
 
 function resolveFlavor(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   const candidate = (explicit ?? env.ALPHA_FLAVOR ?? DEFAULT_FLAVOR).trim();
@@ -368,7 +369,7 @@ export function runtimeArchiveFetch(entries: unknown, cache: string, download = 
 }
 
 /** The staged runtime payload: libeliza_node.so per ABI, agent.mjs, its manifest and inventory, for the bundle the pack built. */
-export async function stageRuntime(): Promise<string> {
+export async function stageRuntime(targetAbis: readonly (typeof abis)[number][] = abis): Promise<string> {
   const bundle = packBundle();
   const entry = join(bundle, "agent.mjs");
   const manifestFile = join(bundle, "manifest.json");
@@ -378,7 +379,7 @@ export async function stageRuntime(): Promise<string> {
   const digest = createHash("sha256")
     .update(prepared().commit)
     .update("\0")
-    .update(abis.join(","))
+    .update(targetAbis.join(","))
     .update("\0")
     .update(readFileSync(entry))
     .update("\0")
@@ -395,7 +396,7 @@ export async function stageRuntime(): Promise<string> {
     rmSync(output, { recursive: true, force: true });
     try {
       const archives = runtimeArchiveFetch(nodeLock().entries, join(android, ".cache", "node-archives"));
-      const payload = stageRuntimePayload({ abi: [...abis], bundleDir: bundle, workflowWorker: worker, output });
+      const payload = stageRuntimePayload({ abi: [...targetAbis], bundleDir: bundle, workflowWorker: worker, output });
       await runEffect(Effect.provideService(payload, FetchHttpClient.Fetch, archives));
     } catch (cause) {
       const failure = record(cause);
@@ -585,8 +586,109 @@ interface BuildConsumer {
 
 const consumerModule: string = "@elizaos/os/android/build-consumer.mjs";
 
-/** Both distributions of the launcher: the debug APK, its instrumentation APK and, with `release`, the unsigned release APK and its mapping, which carries Telegram's registration unless `withoutTelegram`. */
-export async function build(release: boolean, flavor?: string, mode: LauncherMode = "monolith", withoutTelegram = false) {
+interface ReleaseOnlyBuildOptions {
+  readonly root: string;
+  readonly project: string;
+  readonly output: string;
+  readonly variant: string;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly metadata: Record<string, unknown>;
+  readonly prepareSteps: readonly (
+    | { readonly command: string; readonly args: readonly string[] }
+    | (() => void)
+  )[];
+  readonly verifyCommand: { readonly command: string; readonly args: readonly string[] };
+  readonly runCommand?: (command: string, args: readonly string[], options: { cwd?: string; env?: NodeJS.ProcessEnv }) => void;
+}
+
+/** Gradle argv for `--release-only`: assembles only the `arm64-v8a` release APK and skips `lintVital` (verified in CI). */
+export function releaseOnlyGradleArgs(flavor: string): readonly string[] {
+  const variant = resolveFlavor(flavor);
+  const capitalized = `${variant[0]?.toUpperCase() ?? ""}${variant.slice(1)}`;
+  return [
+    "--no-daemon",
+    "-PelizaSpeechBridgeCapacitor=true",
+    `-PelizaParadeeAbis=${releaseAbis.join(",")}`,
+    `:app:assemble${capitalized}Release`,
+    "-x",
+    `:app:lintVital${capitalized}Release`,
+  ];
+}
+
+/** Runs a release-only Gradle build with the same clean-room staging, signing, build-config, and verification guarantees as `buildAndroidConsumer`. */
+export function buildReleaseOnlyConsumer({
+  root: consumerRoot,
+  project,
+  output,
+  variant,
+  environment: buildEnv,
+  metadata,
+  prepareSteps,
+  verifyCommand,
+  runCommand = run,
+}: ReleaseOnlyBuildOptions): { readonly files: readonly string[] } {
+  const resolvedVariant = resolveFlavor(variant, buildEnv);
+  const projectDirectory = join(consumerRoot, project);
+  const outputs = join(projectDirectory, "app/build/outputs");
+  const outputDirectory = join(consumerRoot, output);
+  const signingRequested = signingNames.every((name) => typeof buildEnv[name] === "string" && buildEnv[name].trim() !== "");
+  for (const step of prepareSteps) {
+    if (typeof step === "function") step();
+    else runCommand(step.command, step.args, { cwd: consumerRoot, env: buildEnv });
+  }
+  rmSync(join(outputs, "apk", resolvedVariant, "release"), { recursive: true, force: true });
+  rmSync(join(outputs, "mapping", `${resolvedVariant}Release`), { recursive: true, force: true });
+  rmSync(join(outputDirectory, "mapping"), { recursive: true, force: true });
+  rmSync(join(outputDirectory, "instrumentation"), { recursive: true, force: true });
+  rmSync(join(outputDirectory, `${resolvedVariant}-debug.apk`), { force: true });
+  const manifest = join(outputDirectory, "apk-manifest.json");
+  rmSync(manifest, { force: true });
+  runCommand("./gradlew", releaseOnlyGradleArgs(resolvedVariant), { cwd: projectDirectory, env: buildEnv });
+  const releaseDirectory = join(outputs, "apk", resolvedVariant, "release");
+  const signed = existsSync(join(releaseDirectory, `app-${resolvedVariant}-release.apk`));
+  if (signingRequested && !signed) {
+    throw new Error(`${signingNames.join(", ")} are set but Gradle produced an unsigned ${resolvedVariant} release`);
+  }
+  const apkName = `${resolvedVariant}-release${signed ? "" : "-unsigned"}.apk`;
+  const apkSource = join(releaseDirectory, `app-${apkName}`);
+  if (!existsSync(apkSource) || !lstatSync(apkSource).isFile()) {
+    throw new Error("Android APK output is not a file");
+  }
+  mkdirSync(outputDirectory, { recursive: true });
+  const recordFile = join(outputDirectory, "build-config.json");
+  rmSync(recordFile, { force: true });
+  rmSync(join(outputDirectory, `${resolvedVariant}-release${signed ? "-unsigned" : ""}.apk`), { force: true });
+  const apkTarget = join(outputDirectory, apkName);
+  rmSync(apkTarget, { force: true });
+  copyFileSync(apkSource, apkTarget, constants.COPYFILE_FICLONE);
+  const mappingSource = join(outputs, "mapping", `${resolvedVariant}Release`, "mapping.txt");
+  if (existsSync(mappingSource)) {
+    mkdirSync(join(outputDirectory, "mapping"), { recursive: true });
+    const mappingTarget = join(outputDirectory, "mapping", `${resolvedVariant}-release-mapping.txt`);
+    rmSync(mappingTarget, { force: true });
+    copyFileSync(mappingSource, mappingTarget, constants.COPYFILE_FICLONE);
+  }
+  const pendingRecord = join(outputDirectory, ".build-config.json.pending");
+  writeFileSync(pendingRecord, `${JSON.stringify(metadata, null, 2)}\n`);
+  renameSync(pendingRecord, recordFile);
+  rmSync(manifest, { force: true });
+  runCommand(verifyCommand.command, verifyCommand.args, { cwd: consumerRoot, env: buildEnv });
+  if (!existsSync(manifest) || !lstatSync(manifest).isFile()) {
+    throw new Error("Android verification manifest is missing");
+  }
+  return { files: [apkTarget] };
+}
+
+/** Both distributions of the launcher, or with `releaseOnly` only the verified `arm64-v8a` release APK and its mapping, carrying Telegram's registration unless `withoutTelegram`. */
+export async function build(
+  release: boolean,
+  flavor?: string,
+  mode: LauncherMode = "monolith",
+  withoutTelegram = false,
+  options: { readonly releaseOnly?: boolean } = {},
+) {
+  const releaseOnly = options.releaseOnly === true;
+  if (releaseOnly && !release) throw new Error("--release-only requires a release build");
   const env = environment();
   const variant = resolveFlavor(flavor, env);
   const telegramRequired = release && !withoutTelegram;
@@ -595,45 +697,64 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
   run(process.execPath, [join(app, "scripts/licences.ts")], { env });
   const voice = await stageVoice(env);
   buildPack(env, telegramRequired);
-  const runtime = await stageRuntime();
+  const runtime = await stageRuntime(releaseOnly ? releaseAbis : abis);
   buildWeb(mode);
   const findings = auditBundle(join(app, androidPaths.web));
   if (findings.length > 0) throw new Error(`The production bundle audit failed:\n${findings.join("\n")}`);
   const host = await generateHost(runtime, variant);
   process.stdout.write(`Generated the ${host.appId} Android host (${host.files.length} files, Gradle ${host.toolchain})\n`);
-  const consumer = (await import(consumerModule)) as BuildConsumer;
-  consumer.buildAndroidConsumer({
-    root: app,
-    environment: {
-      ...env,
-      ORG_GRADLE_PROJECT_elizaInferenceEngineDir: voice.engine,
-      ORG_GRADLE_PROJECT_elizaParadeeNativeDir: voice.directory,
-    },
-    variants: [variant],
-    release,
-    lint: false,
-    androidTest: true,
-    daemon: false,
-    project: androidPaths.project,
-    output: "artifacts",
-    androidTestOutput: "instrumentation",
-    mappings: release,
-    signing: { environment: signingNames },
-    gradleArguments: ["-PelizaSpeechBridgeCapacitor=true", `-PelizaParadeeAbis=${abis.join(",")}`],
-    prepare: [
-      { command: join(app, "node_modules/.bin/cap"), args: ["copy", "android"] },
-      () => keepGzipAssets(join(app, androidPaths.project, "app/src/main/assets/public")),
-    ],
-    record: {
-      name: "build-config.json",
-      metadata: {
-        createdAt: new Date().toISOString(), testMocks: false, release, applicationId: identity.appId, variant,
-        cloud: production.cloud, versionOverride: { code: env.ELIZAOS_VERSION_CODE ?? null, name: env.ELIZAOS_VERSION_NAME ?? null },
-        alphaCommit: git(root, "rev-parse", "HEAD"), elizaCommit: String(record(readJson(join(root, "eliza.lock.json"))).commit),
-      },
-    },
-    verify: { command: process.execPath, args: [fileURLToPath(import.meta.url), "verify", "--flavor", variant, ...(release ? [] : ["--debug-only"]), ...(telegramRequired ? [] : ["--without-telegram"])] },
-  });
+  const buildEnv: NodeJS.ProcessEnv = {
+    ...env,
+    ORG_GRADLE_PROJECT_elizaInferenceEngineDir: voice.engine,
+    ORG_GRADLE_PROJECT_elizaParadeeNativeDir: voice.directory,
+  };
+  const prepareSteps = [
+    { command: join(app, "node_modules/.bin/cap"), args: ["copy", "android"] },
+    () => keepGzipAssets(join(app, androidPaths.project, "app/src/main/assets/public")),
+  ] as const;
+  const metadata = {
+    createdAt: new Date().toISOString(), testMocks: false, release, ...(releaseOnly ? { releaseOnly: true } : {}),
+    applicationId: identity.appId, variant,
+    cloud: production.cloud, versionOverride: { code: env.ELIZAOS_VERSION_CODE ?? null, name: env.ELIZAOS_VERSION_NAME ?? null },
+    alphaCommit: git(root, "rev-parse", "HEAD"), elizaCommit: String(record(readJson(join(root, "eliza.lock.json"))).commit),
+  };
+  const verifyArgs = [
+    fileURLToPath(import.meta.url), "verify", "--flavor", variant,
+    ...(releaseOnly ? ["--release-only"] : release ? [] : ["--debug-only"]),
+    ...(telegramRequired ? [] : ["--without-telegram"]),
+  ];
+  if (releaseOnly) {
+    buildReleaseOnlyConsumer({
+      root: app,
+      project: androidPaths.project,
+      output: "artifacts",
+      variant,
+      environment: buildEnv,
+      metadata,
+      prepareSteps,
+      verifyCommand: { command: process.execPath, args: verifyArgs },
+    });
+  } else {
+    const consumer = (await import(consumerModule)) as BuildConsumer;
+    consumer.buildAndroidConsumer({
+      root: app,
+      environment: buildEnv,
+      variants: [variant],
+      release,
+      lint: false,
+      androidTest: true,
+      daemon: false,
+      project: androidPaths.project,
+      output: "artifacts",
+      androidTestOutput: "instrumentation",
+      mappings: release,
+      signing: { environment: signingNames },
+      gradleArguments: ["-PelizaSpeechBridgeCapacitor=true", `-PelizaParadeeAbis=${abis.join(",")}`],
+      prepare: [...prepareSteps],
+      record: { name: "build-config.json", metadata },
+      verify: { command: process.execPath, args: verifyArgs },
+    });
+  }
   if (!release) for (const name of [`${variant}-release.apk`, `${variant}-release-unsigned.apk`, `mapping/${variant}-release-mapping.txt`]) rmSync(join(artifacts, name), { force: true });
   mkdirSync(join(artifacts, "sbom"), { recursive: true });
   rmSync(join(artifacts, "sbom/alpha.cdx.json"), { force: true });
@@ -952,6 +1073,25 @@ function parseFlavorFlag(args: readonly string[], allowedFlags: ReadonlySet<stri
   return { flavor, flags };
 }
 
+/** Parses `android.ts build` flags; `--release-only` implies a release build without debug or instrumentation APKs. */
+export function parseBuildOptions(args: readonly string[]): {
+  readonly release: boolean;
+  readonly releaseOnly: boolean;
+  readonly flavor?: string;
+  readonly mode: LauncherMode;
+  readonly withoutTelegram: boolean;
+} {
+  const parsed = parseFlavorFlag(args, new Set(["--release", "--release-only", "--view-tasks", "--without-telegram"]));
+  const releaseOnly = parsed.flags.has("--release-only");
+  return {
+    release: parsed.flags.has("--release") || releaseOnly,
+    releaseOnly,
+    ...(parsed.flavor === undefined ? {} : { flavor: parsed.flavor }),
+    mode: parsed.flags.has("--view-tasks") ? "tasks" : "monolith",
+    withoutTelegram: parsed.flags.has("--without-telegram"),
+  };
+}
+
 async function main(argv: readonly string[]) {
   const [command, ...rest] = argv;
   switch (command) {
@@ -995,8 +1135,8 @@ async function main(argv: readonly string[]) {
       return 0;
     }
     case "build": {
-      const parsed = parseFlavorFlag(rest, new Set(["--release", "--view-tasks", "--without-telegram"]));
-      await build(parsed.flags.has("--release"), parsed.flavor, parsed.flags.has("--view-tasks") ? "tasks" : "monolith", parsed.flags.has("--without-telegram"));
+      const parsed = parseBuildOptions(rest);
+      await build(parsed.release, parsed.flavor, parsed.mode, parsed.withoutTelegram, { releaseOnly: parsed.releaseOnly });
       return 0;
     }
     case "verify": {
