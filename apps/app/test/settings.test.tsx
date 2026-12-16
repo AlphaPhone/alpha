@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { Effect } from "effect";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as Activity from "../gen/app__settings__activity.effect.vibe";
 import * as Android from "../gen/app__settings__android.effect.vibe";
 import * as Carrier from "../gen/app__settings__carrier.effect.vibe";
@@ -517,8 +517,12 @@ describe("Settings", () => {
   it("See what the phone says (spec/app/settings/facts.md, \"Story: See what the phone says\")", async () => {
     const initial = { ...scene(), phone: true };
     initial.maps.precision = "approximate";
+    const permission = Promise.withResolvers<void>();
+    onTestFinished(() => permission.resolve());
+    initial.maps.permissionRead = () => permission.promise;
     const { alpha, machines, world } = await settingsOpen(initial);
     await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loaded");
+    permission.resolve();
     const shown = await machines.runPromise(Facts.Machine.use((facts) => facts.get()));
     // spec/app/settings/facts.md, "Only the newest asking's answer is taken, and it replaces everything shown": what the phone did not report is unavailable, never guessed.
     expect([Facts.word(shown, "Wifi"), Facts.word(shown, "Bluetooth"), Facts.word(shown, "Versions"), Facts.word(shown, "AndroidVersion"), Facts.accessWord(shown, "LocationAccess"), Facts.accessWord(shown, "CameraAccess"), Facts.accessWord(shown, "MicrophoneAccess")])

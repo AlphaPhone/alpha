@@ -3,6 +3,7 @@ import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, Listener
 import type { PasswordProvider, PasswordProviderAction, SavedPaymentCardSummary } from "../../src/platform/systemSettings.vibe";
 import type { PermissionState } from "@capacitor/core";
 import type { LauncherScene } from "./launcher.ts";
+import type { MapsScene } from "./maps.ts";
 import { answered, type Faked, plugin, rejection } from "./phone.ts";
 import type { Route } from "./routes.ts";
 
@@ -526,11 +527,11 @@ function passwordProvider(scene: SettingsScene): PasswordProvider | undefined {
 }
 
 /** The Android-only Settings and device methods exposed by AlphaDevice. */
-export function settingsHost(scene: SettingsScene) {
+export function settingsHost(scene: SettingsScene, location: MapsScene) {
   const permissionState = (permission: AppPermission) => scene.permissionStates[permission] ??
     (permission === "camera" && scene.hostFacts.permissions.Camera ? "granted" : "denied");
   return {
-    settingsFacts: () => Promise.resolve(scene.hostFacts),
+    settingsFacts: () => Promise.resolve({ ...scene.hostFacts, locationAccess: location.allowed === "granted" ? location.precision : "denied" }),
     openHomeRecovery: async ({ route }: { route: string }) => {
       const target = route === "Chooser" ? "home" : route === "DefaultApps" ? "default-apps" : route === "AndroidSettings" ? "system" : undefined;
       if (!target || !scene.roles.some((role) => role.role === "home" && role.available && role.held)) throw rejection("Not Home");

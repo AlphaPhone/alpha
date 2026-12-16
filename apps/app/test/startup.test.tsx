@@ -290,7 +290,7 @@ describe("startup", () => {
     // spec/app/startup/access.md, "Continue passes a step that is ready, and on one that is not asks the owner to allow it first"
     await press("Continue");
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.nextKey(s) === "Microphone");
-    // spec/app/startup/access.md, "Skip passes a step whose state is known and that is not waiting on Android, or one stalled for twenty seconds"
+    // spec/app/startup/access.md, "Skip is available during a background location check, on an idle known step or after a twenty second stall"
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.canSkip(s, "Owner"));
     await press("Skip");
     // spec/app/startup/access.md, "Every step passed is saved"
@@ -314,6 +314,9 @@ describe("startup", () => {
 
     // spec/app/startup/access.md, "A restart keeps exactly the choices that were saved and every asking Android showed, and reads every access again"
     world.residentAvailable = false;
+    const locating = Promise.withResolvers<void>();
+    onTestFinished(() => locating.resolve());
+    world.maps.permissionRead = () => locating.promise;
     const second = await openOver(fakeWorld(world), startupMounts(), { world, requireNativeSignIn: true });
     await until(second.alpha, second.alpha.runtime, Access, (s) => s.begun && walking(s) && AccessGen.nextKey(s) === "Camera");
     const kept = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
@@ -321,6 +324,15 @@ describe("startup", () => {
 
     // spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows "All set" saying so"
     await until(second.alpha, second.alpha.runtime, Startup, (s) => s.connection === "Unreachable");
+    // spec/app/startup/access.md, "Skip is available during a background location check, on an idle known step or after a twenty second stall"
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.nextKey(s) === "Camera" && AccessGen.canSkip(s, "Owner"));
+    await press("Skip");
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.nextKey(s) === "Location" && AccessGen.flow(s, "Location") === "Checking");
+    await press("Skip");
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.passed(s, "Location"));
+    locating.resolve();
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.flow(s, "Location") === "Ready");
+    expect(AccessGen.choiceOf(await second.alpha.runtime.runPromise(Access.use((access) => access.get())), "Location")).toBe("Skipped");
     while (!AccessGen.completed(await second.alpha.runtime.runPromise(Access.use((access) => access.get())))) {
       await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));
       if (button("Skip")) await press("Skip");

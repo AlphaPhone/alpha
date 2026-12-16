@@ -1239,11 +1239,17 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => s.enabled);
+      const permission = Promise.withResolvers<void>();
+      onTestFinished(() => permission.resolve());
+      world.maps.permissionRead = () => permission.promise;
       write("Refresh");
       await press("Send");
       await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 7 && s.turn.reply === "Complete");
-      // spec/app/assistant/context.md, "A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location": turned on again, the locator holds nothing, and the turn waits for the read it started and carries its fix.
-      expect(locationIn(world.ask.metadata?.at(-1))?.latitude).toBe(43.73);
+      // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read": after enabling again, send even while Android has yet to answer.
+      expect(locationIn(world.ask.metadata?.at(-1))).toBeUndefined();
+      delete world.maps.permissionRead;
+      permission.resolve();
+      await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
       world.maps.here = undefined;
       await later(alpha, 1_800_001);
       write("Too old");
@@ -2239,7 +2245,8 @@ describe("Ask Alpha edge flows", () => {
 it("Maps knows where I am on the first request after the warm-up (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
   const world = { ...scene(), phone: true };
   world.ask.metadata = [];
-  const { alpha, runtime } = await openAssistantWithPreferences(world);
+  const opened = await openAssistantWithPreferences(world);
+  const { alpha, runtime } = opened;
   await until(alpha, runtime, Conversation, (s) => s.observing);
   await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
   write("What city am I in?");
@@ -2247,6 +2254,17 @@ it("Maps knows where I am on the first request after the warm-up (spec/app/assis
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
   expect(world.ask.said).toEqual(["What city am I in?"]);
   expect(world.ask.metadata.map(locationIn)).toMatchObject([{ latitude: 43.73, longitude: 7.42, accuracyMeters: 8 }]);
+
+  // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read": a cached fix alone cannot authorize a new turn.
+  const permission = Promise.withResolvers<void>();
+  onTestFinished(() => permission.resolve());
+  world.maps.permissionRead = () => permission.promise;
+  world.maps.allowed = "denied";
+  await sendTurn(opened, "Where am I now?");
+  expect(world.ask.metadata.map(locationIn)).toEqual([expect.objectContaining({ latitude: 43.73 }), undefined]);
+  permission.resolve();
+  await until(alpha, runtime, Locator, (s) => s.permission.grant === "Denied" && s.gpsAt < 0);
+  expect(world.ask.said).toEqual(["What city am I in?", "Where am I now?"]);
 });
 
 it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
@@ -2255,15 +2273,16 @@ it("A Maps request keeps going when the phone's position has not arrived yet (sp
   world.platform.network.failing = true;
   world.maps.network = { latitude: 43.7311, longitude: 7.4222, accuracy: 900 };
   const network = Promise.withResolvers<void>();
+  onTestFinished(() => network.resolve());
   world.maps.networkAnswer = network.promise;
   world.ask.metadata = [];
-  // spec/app/assistant/context.md, "A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location"; spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": with the network answer still pending the first turn goes without a position after its wait, and the next turn carries the answer.
+  // spec/app/assistant/context.md, "A turn uses an authorized position already in hand or goes without it, even during a permission check or a read"; spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": the first turn goes without a position, and the next turn carries the answer.
   const { alpha, runtime } = await openAssistant(world);
   write("Find coffee shops near me");
   await press("Send");
-  await later(alpha, 1_500);
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
-  expect(world.ask.metadata.map((one) => (one as { observation?: { location?: unknown } }).observation?.location)).toEqual([undefined]);
+  await until(alpha, runtime, Locator, (s) => s.network.status === "Loading");
+  expect(world.ask.metadata.map(locationIn)).toEqual([undefined]);
 
   network.resolve();
   await until(alpha, runtime, Locator, (s) => s.networkAt >= 0 && s.gpsAt < 0 && s.network.status === "Loaded");
@@ -2282,7 +2301,8 @@ it('Carries AlphaNetworkLocation indoors on a near-me turn when GPS is absent (s
   world.platform.network.lng = -121.889;
   world.platform.network.accuracy = 45;
   world.ask.metadata = [];
-  const { alpha, runtime } = await openAssistant(world);
+  const { alpha, runtime } = await openAssistantWithPreferences(world);
+  await until(alpha, runtime, Locator, (s) => s.networkAt >= 0);
   write("Find coffee shops near me");
   await press("Send");
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");

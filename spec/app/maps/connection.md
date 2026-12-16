@@ -472,8 +472,10 @@ pure def needsSettings(c: Connection): bool = P::needsSettings(c.location) and n
 Guidance takes the location from "Use my location"; nothing takes it from
 guidance. A session is admitted one at a time: none starts while Android's
 prompt is open ("Location is still starting. Try again in a moment."), and
-the phone starts a new watch only once it has confirmed that the watch
-before it was cleared.
+the phone retires the old session before starting another. A new watch
+can start while Android is still registering or clearing the previous
+one. A late registration is cleared by its own handle, and a retired
+session can no longer move the map or change guidance.
 
 ```quint
 pure def canLocate(c: Connection, owner: Locator): bool =

@@ -13,6 +13,10 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -23,6 +27,12 @@ import org.json.JSONObject;
  */
 public final class AlphaHeadlessLocationProvider {
     public static final long MAX_FIX_AGE_MS = 30L * 60L * 1000L;
+    private static final AtomicBoolean READING = new AtomicBoolean();
+    private static final Executor WORKER = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "alpha-turn-location");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public record LocationFix(
         double latitude,
@@ -44,21 +54,37 @@ public final class AlphaHeadlessLocationProvider {
 
     private AlphaHeadlessLocationProvider() {}
 
-    public static LocationFix readCurrentLocation(Context context) {
-        if (context == null) return null;
-        return readCurrentLocation(new AndroidEnvironment(context.getApplicationContext()));
+    /** The optional fix for this turn only. A busy reader never queues another turn or shares its result. */
+    public static CompletableFuture<LocationFix> request(Context context, boolean sensitive) {
+        if (context == null || sensitive) return CompletableFuture.completedFuture(null);
+        return request(new AndroidEnvironment(context.getApplicationContext()));
     }
 
-    public static LocationFix readCurrentLocation(Environment env) {
+    static CompletableFuture<LocationFix> request(Environment env) {
+        if (!READING.compareAndSet(false, true)) return CompletableFuture.completedFuture(null);
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return readCurrentLocation(env);
+            } catch (RuntimeException unavailable) {
+                return null;
+            } finally {
+                READING.set(false);
+            }
+        }, WORKER);
+    }
+
+    static LocationFix readCurrentLocation(Environment env) {
         if (env == null) return null;
         if (env.isDeviceLocked()) return null;
         boolean hasFine = env.hasFineLocationPermission();
         boolean hasCoarse = env.hasCoarseLocationPermission();
         if (!hasFine && !hasCoarse) return null;
 
-        long now = env.nowMs();
         List<LocationFix> fixes = env.readKnownFixes();
         if (fixes == null || fixes.isEmpty()) return null;
+        if (env.isDeviceLocked() || hasFine != env.hasFineLocationPermission()
+            || (!hasFine && !env.hasCoarseLocationPermission())) return null;
+        long now = env.nowMs();
 
         LocationFix best = null;
         for (LocationFix candidate : fixes) {
@@ -78,12 +104,7 @@ public final class AlphaHeadlessLocationProvider {
         );
     }
 
-    public static JSONObject readLocationJson(Context context) {
-        if (context == null) return null;
-        return toLocationJson(readCurrentLocation(context));
-    }
-
-    public static JSONObject readLocationJson(Environment env) {
+    static JSONObject readLocationJson(Environment env) {
         return toLocationJson(readCurrentLocation(env));
     }
 
@@ -105,12 +126,7 @@ public final class AlphaHeadlessLocationProvider {
         }
     }
 
-    public static JSONObject buildTurnContextMetadata(Context context, boolean includeLocation) {
-        if (context == null) return new JSONObject();
-        return buildTurnContextMetadata(new AndroidEnvironment(context.getApplicationContext()), includeLocation);
-    }
-
-    public static JSONObject buildTurnContextMetadata(Environment env, boolean includeLocation) {
+    static JSONObject buildTurnContextMetadata(Environment env, boolean includeLocation) {
         JSONObject meta = new JSONObject();
         if (env == null) return meta;
         ZoneId zone = env.timeZone() != null ? env.timeZone() : ZoneId.systemDefault();

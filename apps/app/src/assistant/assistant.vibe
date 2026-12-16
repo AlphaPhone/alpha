@@ -63,7 +63,7 @@ import { CommsPrompts, commsViewOf } from "../comms/index.vibe"
 import { MailQuestions, reviewedMail, type MailQuestion } from "../inbox/mail-context.vibe"
 import { emailDraftIn, type EmailDraftHandoff } from "../inbox/handoff.vibe"
 import { MessagingBridge, type MessagingBridgeApi, type MessagingPlatform, boundedMessagingContext } from "../messaging/bridge.vibe"
-import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
+import { Job, answer, applying, asides, contained, fieldsOf, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
@@ -77,7 +77,7 @@ import {
 import { SlackDesk } from "../slack/desk.vibe"
 import { TelegramDesk } from "../telegram/desk.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
-import { type Locating, heldForTurn } from "./locating.vibe"
+import { checkedPermission, refresh } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type Seen, type StoredNotice, Talk, keepUpTo, recentVoiceTurnsPayload, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, openingReceipt, pageIn, preparedIn, resendWithoutMode, screenViewIds } from "./views.vibe"
@@ -420,15 +420,15 @@ function observed(
 }
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram, Slack or Signal screen context with a chat turn, and changes Gmail, Calendar or Drive, only when the phone read that the owner allowed it"
-/** Where the phone is for a turn, as the locator holds it once the turn's own reads answered or the wait for them ended. */
-effect function whereabouts(sensitive: boolean, told: boolean, refresh: boolean): (LocationObservation | undefined)!!(Locating | Talk) {
-  if (sensitive || !told) return undefined
+/** The position ready at send time, if Android answered this turn's check and the owner still allows sharing. */
+effect function whereabouts(ticket: number | undefined, sensitive: boolean): (LocationObservation | undefined)!!(Locator.Machine | Prefs.Machine | Talk | Time) {
+  if (ticket === undefined || sensitive || !Prefs.allows(try (try Prefs.Machine).get(), "AgentLocation")) return undefined
+  const state = try (try Locator.Machine).get()
+  const now = try (try Time).now()
+  if (state.access.ticket !== ticket || !Locator.sendsLocation(state, now, !sensitive, true)) return undefined
   const { board } = try Talk
-  const held = try heldForTurn(refresh)
-  if (held === undefined) return undefined
-  const { state, now } = held
-  const position = Locator.gpsCurrent(state, now) ? board.positionFor(state.gps.ticket) : Locator.networkCurrent(state, now) ? board.networkFor(state.network.ticket) : undefined
-  if (position === undefined || !Locator.sendsLocation(state, now, !sensitive, told)) return undefined
+  const position = Locator.positionForTurn(state, now) === "HeldGps" ? board.positionAt(state.gpsAt) : board.networkAt(state.networkAt)
+  if (position === undefined) return undefined
   const accuracy = position.accuracy >= 0 && position.accuracy <= 1_000_000 ? { accuracyMeters: position.accuracy } : {}
   return { latitude: position.lat / 1e6, longitude: position.lng / 1e6, ...accuracy, capturedAt: Math.trunc(position.taken) }
 }
@@ -521,7 +521,7 @@ interface ScreenTold {
 /** What a turn sent now tells the agent of the screen, read as it is sent: a review from Messages uses the same selected SIM its observation names, the open Files document goes as the turn's attachment, the Browser page in front beside the observation, and the live assistant overlay height. */
 const noteFolderUtterance = /\b(?:notes?|folders?|notebooks?|save|write\s+(?:that|this|it)\s+down)\b/i
 
-effect function screenTold(told: boolean, context: Conversation.Context, reviewWaits: boolean, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer, ownerWords?: string): ScreenTold!!ScreenContext {
+effect function screenTold(told: boolean, context: Conversation.Context, reviewWaits: boolean, locationTicket: number | undefined, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer, ownerWords?: string): ScreenTold!!ScreenContext {
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
   const shellState = try (try Shell).get()
@@ -542,7 +542,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   const browserShareAllowed = Prefs.allows(prefState, "BrowserPage")
   const now = try (try Time).now()
   const isOverlay = currentSurface().mode === "overlay"
-  const [nativeScreen, seen, selection, file, place, localFront, folders, status, eagerLocation] = try Effect.all([
+  const [nativeScreen, seen, selection, file, place, localFront, folders, status] = try Effect.all([
     seeSelection && isOverlay ? getNativeScreen() : succeed(undefined),
     seeSelection && view === "notes"
       ? (transcript === undefined ? notesSelection() : Effect.map(transcriptCurrent(transcript), (ok) => (ok ? transcript.record : undefined)))
@@ -554,13 +554,12 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     seeSelection && view === "browser" ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
     wantsNotesFolders ? notesFolders() : succeed(undefined),
     seeSelection ? phoneStatus(refresh) : succeed(undefined),
-    !isOverlay ? whereabouts(screenSensitive(view, context.sensitive, undefined), told, refresh) : succeed(undefined),
   ], { concurrency: "unbounded" })
-  const [location, attachment, safariFront] = try Effect.all([
-    isOverlay ? whereabouts(screenSensitive(view, context.sensitive, nativeScreen), told, refresh) : succeed(eagerLocation),
+  const [attachment, safariFront] = try Effect.all([
     file === undefined ? succeed(undefined) : effect { return try (try FileContext).read(file) },
     localFront === undefined && seeSelection && view === "browser" && browserShareAllowed ? safariFrontOf(context.revision, now) : succeed(undefined),
   ], { concurrency: "unbounded" })
+  const location = try whereabouts(locationTicket, screenSensitive(view, context.sensitive, nativeScreen))
   const accountOpen = (view === "settings" || view === "inbox") && layerListed(layerState, accountLayerId)
   const account = accountOpen ? accountSectionNow() : undefined
   const accountId = Locator.accountSelection(accountOpen, account?.signingIn === true, accountTabOf(account?.tab))
@@ -599,7 +598,10 @@ export const spokenScreen = started(effect {
   }
   const changes = Stream.mergeAll([Stream.as(chats.changes, undefined), Stream.as(conversation.changes, undefined), Stream.as(composer.changes, undefined), boardChanges(board)], { concurrency: "unbounded" })
   memory.chat = { context: chatContext, writer, free, changes, begin: (session, turn, current) => Effect.provideContext(spokenChat(session, turn, current), chatContext) }
-  memory.screen = (shown, reviewWaits, ownerWords) => Effect.provideContext(screenTold(true, shown, reviewWaits, undefined, undefined, undefined, ownerWords), context)
+  memory.screen = (shown, reviewWaits, ownerWords) => Effect.provideContext(effect {
+    const locationTicket = shown.sensitive ? undefined : try refresh(false)
+    return try screenTold(true, shown, reviewWaits, locationTicket, undefined, undefined, undefined, ownerWords)
+  }, context)
   memory.screenAllowed = (shown) => Effect.provideContext(screenReadingAllowed(shown), context)
 }, "telling voice the screen")
 
@@ -1228,6 +1230,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     if (known === undefined || (text.trim() === "" && files.length === 0 && !held.mail && !held.transcript) || (held.quote > 0 && quoted === undefined) || expectedFiles !== files.length) {
       return try endRefused(queue, ticket, false)
     }
+    const locationTicket = choice === undefined && told && !context.sensitive ? try refresh(false) : undefined
     if (controller.conversation?.id !== known.record.id) try ignore(tryPromise(() => controller.bind(known.record)))
     const review = try MediaReview
     const enrolled = context.sensitive || choice !== undefined ? undefined : try review.session()
@@ -1253,7 +1256,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
     const plainWords = choice === undefined && request === undefined && !held.mail && !held.transcript && files.length === 0 && quoted === undefined ? text : undefined
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
-    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
+    const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, effectiveTold ? locationTicket : undefined, transcript?.offered, mailReview.email, attachedPage?.offered, attachedPage === undefined ? plainWords : undefined)
     const visit = screenVisit(captured, choice === undefined && request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
@@ -1764,9 +1767,8 @@ effect function readFix(ticket: number): void!!(Locator.Machine | Location | Tim
     try contained(locator.send({ type: "fixed", ticket, ok: false, taken: untimed, now: untimed }), "reporting no position")
     return
   }
-  board.rememberPosition(ticket, sighting)
   const accepted = try contained(locator.send({ type: "fixed", ticket, ok: true, taken, now: untimed }), "recording the position")
-  if (!accepted || (try locator.get()).gpsAt < 0) board.forgetPosition()
+  if (accepted && (try locator.get()).gpsAt === taken) board.rememberPosition({ ...sighting, taken })
 }
 
 // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
@@ -1781,13 +1783,13 @@ effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Ne
     try contained(locator.send({ type: "looked", ticket, ok: false, taken: untimed, now: untimed }), "reporting no network answer")
     return
   }
-  board.rememberNetwork(ticket, found.value)
   const accepted = try contained(locator.send({ type: "looked", ticket, ok: true, taken, now: untimed }), "recording the network answer")
-  if (!accepted || (try locator.get()).networkAt < 0) board.forgetNetwork()
+  if (accepted && (try locator.get()).networkAt === taken) board.rememberNetwork({ ...found.value, taken })
 }
 
 function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | NetworkLocation | Time | Talk, []> {
   return match (fx) {
+    when { tag: "CheckPermission", let ticket, let warm }: Job.Start({ key: "permission", work: checkedPermission(ticket, warm) });
     when { tag: "ReadFix", let ticket }: run("fix", readFix(ticket));
     when { tag: "LookUp", let ticket }: run("lookup", lookedAt(ticket));
   }
@@ -1807,8 +1809,8 @@ const forgetting = started(effect {
   const locator = try Locator.Machine
   const { board } = try Talk
   try Stream.runForEach(locator.changes, () => effect {
-    if ((try locator.get()).gpsAt < 0) board.forgetPosition()
-    if ((try locator.get()).networkAt < 0) board.forgetNetwork()
+    if ((try locator.get()).gpsAt < 0) board.rememberPosition(undefined)
+    if ((try locator.get()).networkAt < 0) board.rememberNetwork(undefined)
   })
 }, "forgetting the position")
 
