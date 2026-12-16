@@ -5,7 +5,7 @@ import { TurnController, type ConversationRecord, type TurnContext, type TurnRes
 import { Machine as Conversation, canLeave, type Context as Screen } from "../../gen/app__assistant.effect.vibe"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
 import { sendsOpenDocument } from "../../gen/app__assistant__context.effect.vibe"
-import { ackLimit, cueBoundMs, cutOffOf as replyCutOffOf, replyWaitMs, type Cue, type CutOff, type Failure, type Fix } from "../../gen/app__assistant__reply.effect.vibe"
+import { ackLimit, actionWaitMs, cueBoundMs, cutOffOf as replyCutOffOf, replyWaitMs, type Cue, type CutOff, type Failure, type Fix } from "../../gen/app__assistant__reply.effect.vibe"
 import { Machine as Phone, clear, liveCall } from "../../gen/app__phone.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
@@ -15,7 +15,8 @@ import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
-import { Views, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, viewOfPlace } from "../assistant/views.vibe"
+import { Views, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, soleRootView, viewOfPlace } from "../assistant/views.vibe"
+import { currentSurface } from "../surface.ts"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
 import { MediaReview, proposedReview, ranDirect } from "../assistant/media-review.vibe"
@@ -186,6 +187,7 @@ type SpeechPiece = {
 
 interface SpokenCue {
   readonly turn: number
+  readonly queuedAt: bigint
   phase: Cue
   navigation: boolean
   readonly ended: Promise<void>
@@ -198,6 +200,33 @@ function endCue(cue: SpokenCue, how: "Ended" | "Dropped"): void {
   cue.end()
 }
 
+// spec/app/assistant/reply.md, "Talk gives a short acknowledgment time to play before a phone action"
+effect function finishActionCue(cue: SpokenCue | undefined, source: {
+  readonly session: number
+  readonly sourceRoute: number
+  readonly memory: VoiceMemory
+  readonly voice: Voice.Machine.Shape
+  readonly bridge: VoiceBridge.Shape
+  readonly shell: Shell.Machine.Shape
+}): void!! {
+  if (cue === undefined || cue.phase === "Ended" || cue.phase === "Dropped") return
+  const { session, sourceRoute, voice, shell, memory, bridge } = source
+  const silent = (state: Voice.Voice) => !Voice.canSentence(state, session, cue.turn) || state.speaker === "SpeakerOff" || state.speaker === "SpeakerMuting"
+  const cancelled = Stream.merge(Stream.filter(voice.changes, silent), Stream.filter(shell.changes, (s) => s.route !== sourceRoute))
+  const finished = Effect.raceFirst(Effect.promise(() => cue.ended), Stream.runHead(cancelled))
+  const wait = effect {
+    const elapsed = Math.floor(Number((try Clock.monotonicTimeNanos) - cue.queuedAt) / 1_000_000)
+    const remaining = actionWaitMs(cue.phase, elapsed, silent(try voice.get()) || (try shell.get()).route !== sourceRoute)
+    if (remaining > 0) try Effect.timeoutOption(finished, remaining)
+  }
+  if (cue.phase === "Preparing") try wait
+  if (cue.phase === "Audible") try wait
+  if (cue.phase === "Preparing" || cue.phase === "Audible") {
+    endCue(cue, "Dropped")
+    if (memory.cue === cue) try bridge.hush(cue.turn)
+  }
+}
+
 export service VoiceWords {
   readonly memory: VoiceMemory
   readonly snapshot: (this: void) => VoiceSnapshot
@@ -206,6 +235,7 @@ export service VoiceWords {
 
 export const voiceWords = Layer.effect(VoiceWords, effect {
   const playLock = try Semaphore.make(1)
+  const clock = try Clock.Clock
   const shelf = createShelf<VoiceSnapshot>({ dictatedText: "", dictatedDurationMs: undefined, heardText: "" })
   const publish = () => {
     shelf.set({ dictatedText: memory.dictatedText, dictatedDurationMs: memory.dictatedDurationMs, heardText: memory.heardText?.text ?? "" })
@@ -214,6 +244,14 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
   let lastInterim: InterimWords | undefined
   const interimListeners = new Set<() => void>()
   let waiting: SpeechPiece[] = []
+  const discardWaiting = (what: "all" | "progress") => {
+    waiting = waiting.filter((piece) => {
+      if (what === "progress" && (piece.cue === undefined || piece.cue.navigation)) return true
+      piece.endStream?.()
+      if (piece.cue !== undefined) endCue(piece.cue, "Dropped")
+      return false
+    })
+  }
   let dispatched = 0
   const activeStreamEnds = new Set<() => void>()
   let said: SaidWords | undefined
@@ -296,7 +334,7 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     },
     enqueueSentence(turn, text, screenCurrent) {
       if (!prepareTurn(turn)) return
-      waiting = waiting.filter((piece) => piece.cue === undefined || piece.cue.navigation)
+      discardWaiting("progress")
       waiting.push(screenCurrent === undefined ? { text } : { text, screenCurrent })
     },
     enqueueStreamAudio(turn) {
@@ -312,15 +350,10 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     },
     enqueueCue(turn, text, kind) {
       if (!prepareTurn(turn)) return undefined
-      if (kind === "acknowledgment") {
-        if (dispatched > 0) return undefined
-        for (const piece of waiting) piece.endStream?.()
-        waiting = []
-      } else {
-        waiting = waiting.filter((piece) => piece.cue === undefined || piece.cue.navigation)
-      }
+      if (kind === "acknowledgment" && dispatched > 0) return undefined
+      discardWaiting(kind === "acknowledgment" ? "all" : "progress")
       const { promise, resolve } = Promise.withResolvers<void>()
-      const cue: SpokenCue = { turn, phase: "Preparing", navigation: false, ended: promise, end: resolve }
+      const cue: SpokenCue = { turn, queuedAt: clock.monotonicTimeNanosUnsafe(), phase: "Preparing", navigation: false, ended: promise, end: resolve }
       waiting.push({ text, cue })
       return cue
     },
@@ -338,8 +371,7 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
       if (retired > memory.clearedThrough) memory.clearedThrough = retired
       if (memory.armedTurn !== undefined && memory.armedTurn.turn <= retired) memory.armedTurn = undefined
       if (memory.autoCommittedTurn !== undefined && memory.autoCommittedTurn.turn <= retired) memory.autoCommittedTurn = undefined
-      for (const piece of waiting) piece.endStream?.()
-      waiting = []
+      discardWaiting("all")
       for (const end of [...activeStreamEnds]) end()
       activeStreamEnds.clear()
       dispatched = 0
@@ -350,8 +382,7 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     if (turn <= memory.clearedThrough || turn < memory.playbackTurn) return false
     if (memory.playbackTurn !== turn) {
       memory.playbackTurn = turn
-      for (const piece of waiting) piece.endStream?.()
-      waiting = []
+      discardWaiting("all")
       dispatched = 0
     }
     return true
@@ -733,6 +764,8 @@ type VoiceOutput = Pick<VoicePost, "session" | "turn" | "queue"> & {
   readonly memory: VoiceMemory
 }
 
+const openingNotice = /^Opening [^\s.]+\.$/u
+
 function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCurrent?: boolean!!) {
   const literal = screenCurrent !== undefined
   let shown = ""
@@ -777,7 +810,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     if (provisional || proposing || turn <= memory.clearedThrough) return
     const clean = speakableText(replyBlocks(written, true).words, true)
     if (clean === "") return
-    if (!advance(clean, false)) return
+    if (!openingNotice.test(clean) && !advance(clean, false)) return
     // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": v119 45f6bed30 agent-adapter.ts:2253-2254 set the spoken text and the chat text in the same frame.
     memory.showSpoken(session, turn, written)
   }
@@ -806,7 +839,9 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
   }
   const ran = (name: string) => {
     toolRan = true
-    if (name === "VIEWS" && initialCue !== undefined) initialCue.navigation = true
+    if (initialCue !== undefined && (name === "VIEWS" || name === "BROWSER_OPEN" || name === "MAPS_NAVIGATION_START" || name === "MAPS_SELECT")) {
+      initialCue.navigation = true
+    }
     if (name === "PROPOSE_DEVICE_ACTION") {
       proposing = true
       awaitingFiles = usedDirect
@@ -820,7 +855,9 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     for (const { action } of actionResults) ran(action)
     if (filedRequests(actionResults).length > 0) proposing = true
     if (proposing || turn <= memory.clearedThrough) return
-    advance(speakableText(replyBlocks(fullText).words), true)
+    if (!openingNotice.test(fullText) || actionResults.length !== 1 || actionResults[0]?.action !== "VIEWS") {
+      advance(speakableText(replyBlocks(fullText).words), true)
+    }
     memory.showSpoken(session, turn, fullText)
   }
   const hooks = {
@@ -850,6 +887,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
       toolRan = false
     },
     get usedDirect() { return usedDirect },
+    get receipt() { return initialCue },
     get awaitingFiles() { return awaitingFiles },
     finishSpeech(finalText: string) {
       if (turn <= memory.clearedThrough) return
@@ -1081,11 +1119,14 @@ effect function presentSpokenReviews(input: SpokenReviewsInput): boolean!! {
   return shown
 }
 
+type SpokenActions = Extract<TurnResult, { kind: "Replied" }>["reply"]["actionResults"]
+
 effect function syncSpokenNavigation(input: {
   readonly views: Views.Shape | undefined
   readonly admittedScreen: boolean
   readonly asked: number
-  readonly actions: ReadonlyArray<Extract<TurnResult, { kind: "Replied" }>["reply"]["actionResults"][number]>
+  readonly actions: SpokenActions
+  readonly beforeAction: void!!
   readonly expectedRoute: number
   readonly session: number
   readonly turn: number
@@ -1105,7 +1146,9 @@ effect function syncSpokenNavigation(input: {
     : directions !== undefined ? { asked, directions } : undefined
   if (views !== undefined && held !== undefined) {
     const sameSource = effect { return (try atSource) && (try shell.get()).route === expectedRoute }
+    if (currentSurface().mode === "overlay") try input.beforeAction
     try views.spoken(held, sameSource, (place, inside) => effect {
+      try input.beforeAction
       const opened = try openRouteForVoice(placeOf(place === "Home" ? undefined : place), expectedRoute, session, turn, atSource, memory, voice, shell, inside ? "Inside" : "Show")
       if (opened) {
         navigatedByTurn = true
@@ -1237,7 +1280,7 @@ function createVoiceTurnTransport(runtime: TurnTransport) {
   return { transport, state }
 }
 
-effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
+effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceBridge | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, lease, spoken } = post
   const { runtime } = try Agent
   const { memory } = try VoiceWords
@@ -1371,6 +1414,24 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   if (chat?.snapshot().failure !== undefined) chat.change({ failure: undefined })
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
+  const bridge = try VoiceBridge
+  const beforeAction = effect { try finishActionCue(output.receipt, { session, sourceRoute, memory, voice, bridge, shell }) }
+  const navigate = (actions: SpokenActions, expectedRoute: number) => syncSpokenNavigation({
+    views, admittedScreen, asked, actions, expectedRoute, session, turn, atSource, memory, voice, shell, conversation, beforeAction,
+  })
+  // spec/app/voice/index.md, "A stored reply for one app can open it before the stream ends"
+  const stored = try Deferred.make<SpokenActions | undefined>()
+  const pendingReview = pendingBeforeTurn.summaries.length > 0 || priorSpokenSms.length > 0
+  const speechStream = {
+    ...output.hooks,
+    onReady(text: string, actions: SpokenActions) {
+      output.hooks.onReady(text, actions)
+      const root = views !== undefined && soleRootView(actions, views.clientId) !== undefined
+      if (Voice.opensAtReady(root, admittedScreen && currentSurface().mode !== "overlay", pendingReview, observed?.attachment !== undefined)) {
+        Deferred.doneUnsafe(stored, succeed(actions))
+      }
+    },
+  }
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
   const recentVoice = chat === undefined ? { turns: [], ids: [] } : recentVoiceTurnsPayload(chat.unsyncedUnifiedLinesFor(record.id))
   const sent = effect (directTurn: typeof direct) => {
@@ -1390,7 +1451,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
       : enrolled !== undefined && (try atSource) ? try review.turnHeaders(enrolled, false) : undefined
     return tryPromise(() => controller.send({
       text: spoken, channelType: "VOICE_DM", ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
-    }, { stream: output.hooks, ...(headers === undefined ? {} : { headers }) })) catch effect (failure) => {
+    }, { stream: speechStream, ...(headers === undefined ? {} : { headers }) })) catch effect (failure) => {
       try noteTalkTurn("SendFailed", session, turn, failureName(failure))
       return undefined
     }
@@ -1398,7 +1459,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const retired = Stream.merge(lease.retired, Stream.as(Stream.filter(voice.changes, (current) => !Voice.canSentence(current, session, turn)), undefined))
   const stopped = Effect.as(Stream.runHead(retired), undefined)
   const chargedTo = try allowanceOwner()
-  const result = try Effect.ensuring(Effect.raceFirst(effect {
+  const pending = try fork Effect.ensuring(Effect.raceFirst(effect {
     const first = try sent(direct)
     return resendWithoutMode(first, direct !== undefined) && (try lease.verified) && (try currentRequest) ? try sent(undefined) : first
   }, stopped), effect {
@@ -1406,7 +1467,12 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     if (memory.activeTurn === active) memory.activeTurn = undefined
     if (controller.pending) try stopActive()
     else settled = true
+    try Deferred.succeed(stored, undefined)
   })
+  const ready = try Deferred.await(stored)
+  const early = ready !== undefined && (try lease.verified) && (try atSource) && !(try hasPendingVoiceReview(chat))
+    ? try navigate(ready, sourceRoute) : undefined
+  const result = try Fiber.join(pending)
   if (!(result?.kind === "ConversationLost" ? (try sameTurn) && controller.conversation === null : try currentRequest)) {
     if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
     return try refusedAt("ReplyStale")
@@ -1419,6 +1485,10 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const { streamed } = transportState
   if (result?.kind === "Replied" && recentVoice.ids.length > 0) chat?.markUnifiedSynced(record.id, recentVoice.ids)
   try settleSpokenOutcome(lease, result, spoken, streamed, chat, chats, memory)
+  const replied = result?.kind === "Replied" ? result.reply.actionResults : []
+  const directAction = ranDirect(replied)
+  const decisions = result?.kind === "Replied" && result.reply.failureKind === undefined && streamed ? parsePendingReviewDecisions(replied) : []
+  if (directAction || decisions.length > 0) try beforeAction
   const { filesRan, filesReport } = try runSpokenFiles({
     usedDirect: output.usedDirect, awaitingFiles: output.awaitingFiles, direct, review, files, origin, streamed, result,
     conversation, screen, session, turn, atSource, stillTalking, memory, voice, shell,
@@ -1426,10 +1496,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
   const { pageOpened, readRan, readReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking, visit })
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
-  const replied = result?.kind === "Replied" ? result.reply.actionResults : []
-  const pendingDecisions = result?.kind === "Replied" && result.reply.failureKind === undefined && streamed
-    && (try atSource) && (try lease.verified)
-    ? parsePendingReviewDecisions(replied) : []
+  const pendingDecisions = decisions.length > 0 && (try atSource) && (try lease.verified) ? decisions : []
   const decisionResult = pendingDecisions.length > 0 && chat !== undefined
     ? try applyPendingReviewDecisions(pendingDecisions, pendingBeforeTurn, chat, "Voice")
     : { handled: false, decidedMediaIds: new Set<string>(), stillPending: false, note: undefined as string | undefined }
@@ -1449,9 +1516,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const finalText = filesReport ?? readReport ?? decisionResult.note ?? (result?.kind === "Replied" ? result.reply.text : "")
   let navigatedByTurn = false
   if (!filesRan && !smsShown && !hasNonMediaReview && !decisionResult.handled && result?.kind === "Replied" && result.reply.failureKind === undefined) {
-    const nav = try syncSpokenNavigation({
-      views, admittedScreen, asked, actions: result.reply.actionResults, expectedRoute, session, turn, atSource, memory, voice, shell, conversation,
-    })
+    const nav = early ?? (try navigate(result.reply.actionResults, expectedRoute))
     expectedRoute = nav.expectedRoute
     navigatedByTurn = nav.navigatedByTurn
   }
@@ -1474,11 +1539,19 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a reply that proposed a text to send or a step to run at once, which Talk neither showed as a card nor ran, speaks of what did not happen, so the turn ends quietly without setting reviewPending; the chat keeps the reply.
   const texter = smsReview ?? review
   const textSession = smsText?.opened ?? enrolled
-  const claimed = ranDirect(replied)
+  const claimed = directAction
     || (texter !== undefined && textSession !== undefined && proposedReview(replied) && (try texter.proposedText(textSession, replied)))
   const says = Voice.replySaid(claimed, asks, filesRan || pageOpened || readRan || decisionResult.handled,
     filesReport !== undefined || readReport !== undefined || decisionResult.note !== undefined)
-  if (says) output.finishSpeech(finalText)
+  if (says) {
+    const root = admittedScreen && views !== undefined && currentSurface().mode !== "overlay"
+      ? soleRootView(replied, views.clientId) : undefined
+    const statusOnly = root !== undefined && finalText === `Opening ${root}.`
+    const speech = Voice.viewSpeech(statusOnly, navigatedByTurn, statusOnly && (try shell.get()).route === sourceRoute && (try atSource))
+    if (speech === "SayAnswer") output.finishSpeech(finalText)
+    else if (speech === "SayCouldNotOpen") output.finishSpeech(`I couldn't open ${root}.`)
+    else return { type: "replyEnds", session, turn, asks, says: false }
+  }
   return { type: "replyEnds", session, turn, asks, says }
 }
 
@@ -1592,10 +1665,6 @@ effect function tryUnifiedVoiceTurn(input: {
   const cancelAutoIfNeeded = effect {
     if (autoCommitted !== undefined) try bridge.hush(turn)
   }
-  if (!(try unifiedStateEligible(memory, chat, chatPage, screen))) {
-    try cancelAutoIfNeeded
-    return undefined
-  }
   const requiresResidentAgent = (text: string): boolean => {
     if (text === "") return false
     if (screen?.context.sensitive === false && voiceModeCommand(text) !== undefined) return true
@@ -1604,7 +1673,7 @@ effect function tryUnifiedVoiceTurn(input: {
     if (shownViews !== undefined && openingReceipt(text, shownViews) !== undefined) return true
     return false
   }
-  if (requiresResidentAgent(spoken)) {
+  if (requiresResidentAgent(spoken) || !(try unifiedStateEligible(memory, chat, chatPage, screen))) {
     try cancelAutoIfNeeded
     return undefined
   }

@@ -865,7 +865,8 @@ What Talk says of a reply that claims a phone step follows what that step
 did, never what the reply says of it. A reply claims a step when it
 proposed a text to send for review or a step to run at once; any other
 reply, one with a review card Talk did not show included, is said as
-before. A step that ran here, a direct Files filter or open or a page the
+before, except for a view's opening notice as described below. A step
+that ran here, a direct Files filter or open or a page the
 owner asked for, lets the reply be said, and a direct Files step says its
 own result. A review shown as a card is decided there, so the reply beside
 it is not said. A claimed step Talk neither showed as a card nor ran, such
@@ -1696,11 +1697,13 @@ pure def sometimesSecondQuietRetry(v: Voice): bool = v.retries == 2 and v.retryA
 
 > As the owner, I want Alpha to open the screen it is talking about and
 > keep talking there, and to keep talking when I go somewhere else myself.
+> If I ask for Messages, I want to hear the acknowledgment first and see
+> Messages as soon as it is ready.
 
 ### An active voice conversation may ask the shell to open Home or any admitted screen
 
 Place 1 names Home and every higher place names an admitted app. A
-completed reply moves the shell only by what its actions prepared, a view,
+stored or completed reply moves the shell only by what its actions prepared, a view,
 a page or directions, never by the words of the reply. The launcher opens
 the prepared directions in Maps and waits for the owner's Start.
 A streaming preview cannot move the shell. An admitted navigation
@@ -1721,6 +1724,47 @@ pure def stepNavigationBelongsToItsTurn(before: Voice, after: Voice, out: List[E
       and canSentence(before, n.session, n.turn)
     | _ => true
   })
+```
+
+### A stored reply for one app can open it before the stream ends
+
+A stored reply with just one root view prepared for this screen can open that
+app or Home while the agent finishes delivery. This applies only to a
+current, nonsensitive screen with no pending review or attachment. Pages,
+subviews and replies with other steps wait for the terminal result. Both
+paths use the same claim. Even a declined claim is never tried again on
+the final frame. A preview, acknowledgment or tool name cannot open a view.
+
+When the entire reply is the opening notice for that one app or Home, it
+stays in chat. The visible switch confirms it. If the view cannot open on
+the same screen, Talk reports that instead. Talk keeps every substantive
+answer, including extra information alongside a view.
+
+```quint
+pure def opensAtReady(singleRoot: bool, currentScreen: bool, pendingReview: bool, attached: bool): bool =
+  singleRoot and currentScreen and not(pendingReview) and not(attached)
+
+pure def lawAStoredViewCannotDisplaceReviewOrAnAttachment(pendingReview: bool, attached: bool): bool =
+  (pendingReview or attached) implies not(opensAtReady(true, true, pendingReview, attached))
+
+pure def lawOnlyOnePreparedViewOnTheCurrentScreenCanOpenEarly(singleRoot: bool, currentScreen: bool): bool =
+  opensAtReady(singleRoot, currentScreen, false, false) == (singleRoot and currentScreen)
+
+type ViewSpeech = SayAnswer | SayCouldNotOpen | NoViewSpeech
+
+pure def viewSpeech(statusOnly: bool, switched: bool, sameSource: bool): ViewSpeech =
+  if (not(statusOnly)) SayAnswer
+  else if (switched or not(sameSource)) NoViewSpeech
+  else SayCouldNotOpen
+
+pure def lawAVisibleSwitchNeedsNoSpokenNotice(sameSource: bool): bool =
+  viewSpeech(true, true, sameSource) == NoViewSpeech
+
+pure def lawARefusedViewIsReportedOnlyOnItsOwnScreen(sameSource: bool): bool =
+  viewSpeech(true, false, sameSource) == (if (sameSource) SayCouldNotOpen else NoViewSpeech)
+
+pure def lawAnAnswerBesideAViewIsStillSpoken(switched: bool, sameSource: bool): bool =
+  viewSpeech(false, switched, sameSource) == SayAnswer
 ```
 
 ### An exact spoken Files request may follow its own leased navigation once

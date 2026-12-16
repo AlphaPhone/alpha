@@ -81,14 +81,15 @@ effect function noticesNow(): (Notices | undefined)!! {
   return readPhoneStatus({ [phoneStatusKey]: { notices } })?.notices
 }
 
-/** What the phone reads of itself for a turn sent now, each part only where it could be read: the battery and the volumes from Android, the appearance and text size Alpha holds, the account signed in, and the notifications Alpha collects. */
-export effect function phoneStatus(): (PhoneStatus | undefined)!!Prefs.Machine {
+// spec/app/assistant/context.md, "Opening an app does not wait for a new position or Android status"
+/** The status Alpha holds, with battery, volumes and notices from Android when the turn needs a fresh read. */
+export effect function phoneStatus(refresh = true): (PhoneStatus | undefined)!!Prefs.Machine {
   const prefs = try (try Prefs.Machine).get()
-  const system = registered("ElizaSystem") ? try answered(() => systemOf()) : undefined
+  const system = refresh && registered("ElizaSystem") ? try answered(() => systemOf()) : undefined
   const [facts, settings, notices, account, app] = try Effect.all([
     system === undefined ? succeed(undefined) : answered(() => system.getSystemFacts()),
     system === undefined ? succeed(undefined) : answered(() => system.getDeviceSettings()),
-    noticesNow(),
+    refresh ? noticesNow() : succeed(undefined),
     accountNow(),
     appNow(),
   ], { concurrency: "unbounded" })

@@ -114,6 +114,7 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
         )}
         {!speakerConfirmed && !speakerWaits && can({ type: "interrupt" }) && <Button variant="ghost" size="icon" aria-label="Stop speaking" onClick={() => void send({ type: "interrupt" })}><VolumeX /></Button>}
         {(speakerConfirmed || speakerWaits) && <Button variant="ghost" size="icon" className="disabled:opacity-35" disabled={speakerWaits || !can(setSpeaker)} aria-pressed={speakerMuted}
+          data-story='spec/app/voice/index.md, "Story: Mute, interrupt and stop"' data-quint="setSpeakerMuted"
           aria-label={speakerMuted ? "Unmute speaker" : "Mute speaker"} onClick={() => void send(setSpeaker)}>
           {speakerMuted ? <VolumeX /> : <Volume2 />}
         </Button>}
@@ -121,10 +122,12 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
           aria-label={micLabel} onClick={() => void send(mute)}>
           {off || held ? <MicOff /> : <Mic />}
         </Button>
-        <Button variant="outline" size="icon" className="disabled:opacity-35" disabled={!canStop} aria-label="Stop voice conversation" onClick={() => void send(STOP_EVENT)}>
+        <Button variant="outline" size="icon" className="disabled:opacity-35" disabled={!canStop} aria-label="Stop voice conversation" onClick={() => void send(STOP_EVENT)}
+          data-story='spec/app/voice/index.md, "Story: Mute, interrupt and stop"' data-quint="stop">
           <VoiceStopIcon />
         </Button>
-        {showSend && <Button variant="primary" size="icon" className="disabled:opacity-35" disabled={!canSend} aria-label="Send voice message" onClick={() => void send(SEND_EVENT)}>
+        {showSend && <Button variant="primary" size="icon" className="disabled:opacity-35" disabled={!canSend} aria-label="Send voice message" onClick={() => void send(SEND_EVENT)}
+          data-story='spec/app/voice/index.md, "Story: Hold a spoken conversation"' data-quint="sendTurn">
           <ArrowUp aria-hidden />
         </Button>}
         {trailing}
