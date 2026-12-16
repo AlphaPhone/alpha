@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-revision=b5ded0fc1225e65d101ea5780aa5e86e53c6372c
+revision=6e5e70c78eed6001be49cedb25e77c8ff592a7af
 if [[ ! -c /dev/kvm ]]; then
   echo "::error::The requested Android tour requires hardware virtualization."
   exit 1
@@ -28,6 +28,7 @@ test "$("${isolated[@]}" git -C "$work/source" rev-parse FETCH_HEAD)" = "$revisi
 "${isolated[@]}" git -C "$work/source" archive "$revision" | tar -xC "$twins"
 "${isolated[@]}" pnpm --dir "$twins" install --frozen-lockfile --ignore-scripts --package-import-method=copy
 "${isolated[@]}" pnpm --dir "$twins" gen
+"${isolated[@]}" pnpm --dir "$twins" exec vibelang --noEmit -p tsconfig.json
 chmod -R a-w "$twins"
 
 "${isolated[@]}" PORT=0 node "$twins/qa/device.mjs" > "$work/session.json" &
@@ -54,5 +55,5 @@ if [[ ! -w /dev/kvm ]]; then
 fi
 [[ -r /dev/kvm && -w /dev/kvm ]]
 "${isolated[@]}" "ANDROID_HOME=$ANDROID_HOME" "JAVA_HOME=$JAVA_HOME" \
-  node "$twins/qa/android.mjs" alpha "$work/session.json" "$apk"
-echo "Alpha opened all 17 website simulators on Android 35 at $revision." >> "$GITHUB_STEP_SUMMARY"
+  node "$twins/qa/android.mjs" link "$work/session.json" "$apk" ai.alphacompute.native.browser.twins/ai.alphacompute.nativeapp.browser.BrowserActivity
+echo "Alpha searched and opened a result on all 17 website simulators on Android 35 at $revision." >> "$GITHUB_STEP_SUMMARY"
