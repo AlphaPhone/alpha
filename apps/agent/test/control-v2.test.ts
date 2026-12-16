@@ -5,13 +5,16 @@ import {
   AlphaControlCoordinator,
   BLOCKED_PACKAGES,
   CONTROL_ACTION_NAME,
+  NATIVE_BROWSER_PACKAGE,
   type DiscoveredAppFunction,
   type ObservedUiNode,
   controlActions,
   controlProvider,
   controlRoutes,
   isBlockedTarget,
+  parseControlOp,
 } from "../src/plugins/control.ts";
+import { ALPHA_LAYER0_CORE_TOOLS } from "../src/plugins/app-guide.ts";
 import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
 
 async function callControlRoute(
@@ -646,5 +649,170 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.purchaseactivity")).toBe(true);
     expect(isBlockedTarget("com.google.android.gms", "com.google.android.gms.AUTH.loginactivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
+  });
+
+  it("supports isolated-world native Browser DOM observations, bounded ops, and HITL handoffs without changing frozen Layer-0 tools", async () => {
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain(CONTROL_ACTION_NAME);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(35);
+
+    expect(parseControlOp({ type: "browser_snapshot", structuredRegions: true })).toEqual({
+      type: "browser_snapshot",
+      structuredRegions: true,
+    });
+    expect(parseControlOp({
+      type: "browser_click",
+      snapshotId: 1,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-1",
+      domSnapshotId: "snap-1",
+      nodeId: "btn-1",
+    })).toMatchObject({ type: "browser_click", nodeId: "btn-1" });
+    expect(parseControlOp({
+      type: "browser_click",
+      snapshotId: 1,
+      expectedPackage: "com.android.chrome",
+      documentId: "doc-1",
+      domSnapshotId: "snap-1",
+      nodeId: "btn-1",
+    })).toBeUndefined();
+    expect(parseControlOp({
+      type: "browser_fill",
+      snapshotId: 1,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-1",
+      domSnapshotId: "snap-1",
+      nodeId: "q",
+      text: "bad\0value",
+    })).toBeUndefined();
+    expect(parseControlOp({
+      type: "browser_guide",
+      snapshotId: 1,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-1",
+      domSnapshotId: "snap-1",
+      guidance: { kind: "show", tone: "offer" },
+    })).toBeUndefined();
+
+    const coordinator = new AlphaControlCoordinator();
+    const routes = controlRoutes(coordinator, () => 20_000);
+    const [deviceControl] = controlActions(coordinator, () => 20_000, 0);
+
+    const observed = coordinator.observe({
+      tier: "TierAccessibility",
+      capabilities: ["ui.observe.v1", "ui.act.v1", "browser.dom.v1"],
+      packageName: NATIVE_BROWSER_PACKAGE,
+      activityName: "ai.alphacompute.nativeapp.browser.BrowserActivity",
+      protection: "ScreenClear",
+      webUri: "https://shop.example.com/",
+      browserDom: {
+        documentId: "doc-10",
+        snapshotId: "dom-snap-10",
+        url: "https://shop.example.com/",
+        title: "Example Shop",
+        text: "Fresh coffee beans",
+        elements: [
+          { nodeId: "search-input", role: "searchbox", label: "Search products", editable: true },
+          { nodeId: "pwd-input", role: "textbox", label: "my-secret", editable: true, sensitive: true },
+          { nodeId: "checkout-btn", role: "button", label: "Pay now", clickable: true, commitControl: true },
+        ],
+      },
+    }, 20_000);
+    expect(observed.ok).toBe(true);
+    if (!observed.ok) throw new Error("expected observe ok");
+
+    const dom = coordinator.readState().foreground.browserDom;
+    expect(dom?.documentId).toBe("doc-10");
+    expect(dom?.elements[1]).toMatchObject({ nodeId: "pwd-input", sensitive: true, label: "[REDACTED]" });
+
+    const rendererState = await callControlRoute(routes, "GET", "/api/alpha/control/state");
+    expect((rendererState.body as { foreground: { browserDom: unknown; browserHandoff: unknown } }).foreground).toMatchObject({
+      browserDom: null,
+      browserHandoff: null,
+    });
+
+    const noLease = await deviceControl.handler({} as AgentRuntimeLike, {} as Memory, undefined, {
+      parameters: { op: { type: "browser_snapshot" } },
+    });
+    expect(noLease).toMatchObject({ success: false, data: { code: "LEASE_REQUIRED" } });
+    expect(noLease.text).toContain("allow Alpha in Browser");
+
+    const lease = coordinator.grantLease({
+      packageName: NATIVE_BROWSER_PACKAGE,
+      maxOps: 5,
+      durationMs: 60_000,
+    }, 20_001);
+    expect(lease.ok).toBe(true);
+
+    const snapDispatch = coordinator.dispatch({ type: "browser_snapshot", structuredRegions: true }, 20_002);
+    expect(snapDispatch.ok).toBe(true);
+    expect(coordinator.readState().lease.usedOps).toBe(0);
+    if (!snapDispatch.ok) throw new Error("expected snapshot dispatch");
+    coordinator.observe({
+      tier: "TierAccessibility",
+      packageName: NATIVE_BROWSER_PACKAGE,
+      activityName: "ai.alphacompute.nativeapp.browser.BrowserActivity",
+      protection: "ScreenClear",
+      readbackOpId: snapDispatch.pending.opId,
+      browserDom: {
+        documentId: "doc-10",
+        snapshotId: "dom-snap-11",
+        url: "https://shop.example.com/",
+        elements: [
+          { nodeId: "search-input", role: "searchbox", label: "Search products", editable: true },
+          { nodeId: "pwd-input", role: "textbox", label: "secret", editable: true, sensitive: true },
+          { nodeId: "checkout-btn", role: "button", label: "Pay now", clickable: true, commitControl: true },
+        ],
+      },
+    }, 20_003);
+    const snapId = coordinator.readState().foreground.snapId;
+
+    const sensitiveAttempt = coordinator.dispatch({
+      type: "browser_fill",
+      snapshotId: snapId,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-10",
+      domSnapshotId: "dom-snap-11",
+      nodeId: "pwd-input",
+      text: "hunter2",
+    }, 20_004);
+    expect(sensitiveAttempt).toMatchObject({ ok: false, code: "SENSITIVE_VIEW" });
+
+    const clickDispatch = coordinator.dispatch({
+      type: "browser_click",
+      snapshotId: snapId,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-10",
+      domSnapshotId: "dom-snap-11",
+      nodeId: "checkout-btn",
+    }, 20_005);
+    expect(clickDispatch.ok).toBe(true);
+    expect(coordinator.readState().lease.usedOps).toBe(1);
+    if (!clickDispatch.ok) throw new Error("expected click dispatch");
+
+    const handoffReceipt = coordinator.recordReceipt({
+      opId: clickDispatch.pending.opId,
+      outcome: "refused",
+      refusalCode: "NEEDS_COMMIT_APPROVAL",
+      result: { handoff: "NeedsCommitApproval", takeoverReason: "TakeoverPayment", label: "Pay now" },
+    }, 20_006);
+    expect(handoffReceipt.ok).toBe(true);
+    if (!handoffReceipt.ok) throw new Error("expected handoff receipt ok");
+    expect(handoffReceipt.effects).toContainEqual({
+      tag: "PauseForTakeover",
+      reason: "TakeoverPayment",
+      surfaceToForeground: false,
+    });
+    expect(coordinator.readState().takeover).toBe("TakeoverPayment");
+    expect(coordinator.readState().needsReconcile).toBe(true);
+
+    const blockedDuringTakeover = coordinator.dispatch({
+      type: "browser_scroll",
+      snapshotId: snapId,
+      expectedPackage: NATIVE_BROWSER_PACKAGE,
+      documentId: "doc-10",
+      domSnapshotId: "dom-snap-11",
+      direction: "down",
+    }, 20_007);
+    expect(blockedDuringTakeover).toMatchObject({ ok: false, code: "RECONCILIATION_REQUIRED" });
   });
 });

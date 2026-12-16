@@ -54,6 +54,18 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         BooleanSupplier ambientScreenConsent();
     }
 
+    /** Bridge connecting AlphaUiControlExecutor to Alpha's native Browser isolated-world DOM channel. */
+    public interface BrowserDomBridge {
+        /** Result of one bounded native Browser DOM command. */
+        record ControlReply(boolean ok, JSONObject data, String handoff, String errorCode, String message) {}
+
+        /** Whether Alpha's native Browser currently holds a live, non-sensitive HTTPS page visit. */
+        boolean isAvailable();
+
+        /** Run one allowlisted page command (snapshot/click/fill/select/scroll/follow/guide) in the isolated world. */
+        ControlReply controlPage(JSONObject command);
+    }
+
     /** Minimal HTTP response returned by the native resident agent transport. */
     public static final class TransportResponse {
         public final int status;
@@ -132,11 +144,22 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private static final long OWNER_OBSERVATION_LIMIT_MS = 5_000;
     private static final long DEFAULT_POST_ACTUATION_SETTLE_MS = 180L;
     private static final long UNCOVER_WAIT_MS = 1_500L;
+    private static final int MAX_BROWSER_FILL_CHARS = 4_096;
+    private static final int MAX_BROWSER_DOM_ELEMENTS = 120;
+    private static final int MAX_BROWSER_DOM_TEXT_CHARS = 4_000;
+    private static final Set<String> BROWSER_SCROLL_DIRECTIONS = Set.of("up", "down", "left", "right");
+    private static final Set<String> BROWSER_GUIDE_KINDS = Set.of("show", "hide", "pause", "action-status");
     private static volatile OverlayBridge overlayBridge;
+    private static volatile BrowserDomBridge browserDomBridge;
 
     /** Register or clear the native floating-overlay bridge for live control status and coordinate auto-dodge. */
     public static void setOverlayBridge(OverlayBridge bridge) {
         overlayBridge = bridge;
+    }
+
+    /** Register or clear the native Browser isolated-world DOM bridge. */
+    public static void setBrowserDomBridge(BrowserDomBridge bridge) {
+        browserDomBridge = bridge;
     }
 
     private final Context appContext;
@@ -148,6 +171,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private final OperationDispatcher dispatcher;
     private final ObservationPusher observationPusher;
     private final BooleanSupplier accessibilityLiveSupplier;
+    private final BrowserDomBridge instanceBrowserDomBridge;
     private final long postActuationSettleMs;
     private final Object workerLock = new Object();
     private final Object opStateLock = new Object();
@@ -216,6 +240,32 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         VirtualDisplaySessionManager customSessionManager,
         ReversibleProfileController customProfileController
     ) {
+        this(
+            context,
+            transport,
+            customDispatcher,
+            customObservationPusher,
+            accessibilityLiveSupplier,
+            postActuationSettleMs,
+            customAppFunctionsBridge,
+            customSessionManager,
+            customProfileController,
+            null
+        );
+    }
+
+    AlphaUiControlExecutor(
+        Context context,
+        NativeAgentTransport transport,
+        OperationDispatcher customDispatcher,
+        ObservationPusher customObservationPusher,
+        BooleanSupplier accessibilityLiveSupplier,
+        long postActuationSettleMs,
+        AppFunctionsBridge customAppFunctionsBridge,
+        VirtualDisplaySessionManager customSessionManager,
+        ReversibleProfileController customProfileController,
+        BrowserDomBridge customBrowserDomBridge
+    ) {
         this.appContext = context == null ? null : context.getApplicationContext();
         this.transport = transport;
         this.bridgeClient = this.appContext == null ? null : new AlphaControlBridgeClient(this.appContext);
@@ -237,7 +287,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         this.accessibilityLiveSupplier = accessibilityLiveSupplier != null
             ? accessibilityLiveSupplier
             : () -> AlphaAccessibilityService.live() != null;
+        this.instanceBrowserDomBridge = customBrowserDomBridge;
         this.postActuationSettleMs = Math.max(0L, postActuationSettleMs);
+    }
+
+    private BrowserDomBridge activeBrowserDomBridge() {
+        return instanceBrowserDomBridge != null ? instanceBrowserDomBridge : browserDomBridge;
     }
 
     /** Start listening to AlphaAccessibilityService and poll only while a control service is connected. */
@@ -337,6 +392,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         if (hasAppFunctionsManager()) {
             caps.add("app.functions.v1");
             caps.add("app.functions.v2");
+        }
+        if (activeBrowserDomBridge() != null) {
+            caps.add("browser.dom.v1");
         }
         caps.add("os.profile.reversible.v1");
         return caps;
@@ -568,6 +626,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 payload.put("screenshotWidth", shot.width);
                 payload.put("screenshotHeight", shot.height);
             }
+            if (discloseContent && AlphaControlPolicy.isNativeBrowserPackage(obs.packageName)) {
+                enrichBrowserDomObservation(payload);
+            }
             if (readback != null) {
                 payload.put("readbackOpId", readback.opId());
                 if (readback.result() != null) payload.put("result", readback.result());
@@ -659,7 +720,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     && outcome.postSnapshotId <= 0
                     && shouldRefreshPostActuation(opType)
                     && accessibilityLiveSupplier.getAsBoolean()) {
-                    settleActuation();
+                    if (!"browser_snapshot".equals(opType)) {
+                        settleActuation();
+                    }
                     int postSnap = observationPusher.push(false, 120, new Readback(opId, outcome.result), new ObservationAccess(() -> true, null));
                     if (postSnap > 0) {
                         outcome = new StepOutcome(outcome.outcome, outcome.refusalCode, outcome.result, postSnap);
@@ -800,6 +863,20 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     return executeProfileApply(op);
                 case "profile_restore":
                     return executeProfileRestore(op);
+                case "browser_snapshot":
+                case "browser_click":
+                case "browser_fill":
+                case "browser_select":
+                case "browser_scroll":
+                case "browser_follow":
+                case "browser_guide": {
+                    BooleanSupplier browserCurrent = () -> active.getAsBoolean()
+                        && observation == acknowledgedObservation
+                        && observation != null
+                        && observation.packageName().equals(lastObservedPackage)
+                        && (AlphaAccessibilityService.live() == null || uiOperationCurrent(observation, activeSession, active));
+                    return executeBrowserDomOperation(type, op, observation, expectedPackage, requestedDisplay, browserCurrent);
+                }
                 default:
                     return new StepOutcome("refused", "UNKNOWN_OPERATION", null);
             }
@@ -1576,6 +1653,367 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
+    private void enrichBrowserDomObservation(JSONObject payload) {
+        BrowserDomBridge domBridge = activeBrowserDomBridge();
+        if (domBridge == null || !domBridge.isAvailable()) return;
+        try {
+            JSONObject snapshotCmd = new JSONObject()
+                .put("subaction", "snapshot")
+                .put("structuredRegions", true);
+            BrowserDomBridge.ControlReply reply = domBridge.controlPage(snapshotCmd);
+            if (reply == null) return;
+            String handoff = resolveBrowserHandoff(reply);
+            if (handoff != null) {
+                payload.put("browserHandoff", handoff);
+                return;
+            }
+            if (!reply.ok() || reply.data() == null) return;
+            JSONObject normalized = normalizeBrowserDomSnapshot(reply.data());
+            if (normalized == null) return;
+            payload.put("browserDom", normalized);
+            if (!payload.has("webUri")) {
+                String domUrl = normalized.optString("url", "");
+                if (AlphaControlPolicy.isValidHttpsUrl(domUrl)) {
+                    payload.put("webUri", domUrl);
+                }
+            }
+        } catch (RuntimeException | JSONException ignored) {
+            // Fall back cleanly to the accessibility tree if the isolated DOM channel is not ready.
+        }
+    }
+
+    private StepOutcome executeBrowserDomOperation(
+        String type,
+        JSONObject op,
+        AcknowledgedObservation observation,
+        String expectedPackage,
+        int requestedDisplay,
+        BooleanSupplier current
+    ) {
+        if (requestedDisplay != Display.DEFAULT_DISPLAY || sessionManager.currentSnapshot().displayId != Display.DEFAULT_DISPLAY) {
+            return new StepOutcome("refused", "INVALID_DISPLAY_ID", null);
+        }
+        if (!AlphaControlPolicy.isNativeBrowserPackage(expectedPackage)
+            || observation == null
+            || !AlphaControlPolicy.isNativeBrowserPackage(observation.packageName())) {
+            return new StepOutcome("refused", "UNSUPPORTED_BROWSER_PACKAGE", null);
+        }
+        if (!current.getAsBoolean()) {
+            return new StepOutcome("refused", "STALE_SNAPSHOT", null);
+        }
+        JSONObject command = buildBrowserDomCommand(type, op);
+        if (command == null) {
+            return new StepOutcome("refused", "INVALID_OPERATION", null);
+        }
+        BrowserDomBridge domBridge = activeBrowserDomBridge();
+        if (domBridge == null || !domBridge.isAvailable()) {
+            return new StepOutcome("refused", "BROWSER_DOM_UNAVAILABLE", null);
+        }
+        BrowserDomBridge.ControlReply reply = domBridge.controlPage(command);
+        if (reply == null) {
+            return new StepOutcome("refused", "BROWSER_DOM_UNAVAILABLE", null);
+        }
+        String handoff = resolveBrowserHandoff(reply);
+        if (handoff != null) {
+            String takeoverReason = takeoverReasonForBrowserHandoff(handoff, reply.data());
+            String refusalCode = handoffRefusalCode(handoff);
+            JSONObject handoffResult = new JSONObject();
+            try {
+                handoffResult.put("handoff", handoff);
+                handoffResult.put("takeoverReason", takeoverReason);
+                if (reply.message() != null && !reply.message().isBlank()) {
+                    handoffResult.put("message", clampBrowserString(reply.message(), 256));
+                }
+                if (reply.data() != null) {
+                    String origin = reply.data().optString("origin", "").trim();
+                    if (!origin.isEmpty() && AlphaControlPolicy.isValidHttpsUrl(origin)) {
+                        handoffResult.put("origin", origin);
+                    }
+                    String label = reply.data().optString("label", "").trim();
+                    if (!label.isEmpty()) {
+                        handoffResult.put("label", clampBrowserString(label, 120));
+                    }
+                }
+            } catch (JSONException ignored) {
+                // Keep partial handoff payload.
+            }
+            return new StepOutcome("refused", refusalCode, handoffResult);
+        }
+        if (!reply.ok()) {
+            String code = sanitizeBrowserErrorCode(reply.errorCode());
+            JSONObject errorResult = null;
+            if (reply.message() != null && !reply.message().isBlank()) {
+                try {
+                    errorResult = new JSONObject().put("message", clampBrowserString(reply.message(), 256));
+                } catch (JSONException ignored) {
+                    errorResult = null;
+                }
+            }
+            return new StepOutcome("refused", code, errorResult);
+        }
+        if ("browser_snapshot".equals(type)) {
+            JSONObject normalized = normalizeBrowserDomSnapshot(reply.data());
+            return normalized != null
+                ? new StepOutcome("done", null, normalized)
+                : new StepOutcome("refused", "BROWSER_DOM_UNAVAILABLE", null);
+        }
+        JSONObject result = reply.data() != null ? sanitizeBrowserActionResult(reply.data()) : null;
+        return new StepOutcome("done", null, result);
+    }
+
+    /** Build a strictly allowlisted page-command JSON object for {@code IAlphaBrowserPageSource.controlPage}. */
+    static JSONObject buildBrowserDomCommand(String type, JSONObject op) {
+        if (type == null || op == null) return null;
+        try {
+            switch (type) {
+                case "browser_snapshot": {
+                    JSONObject cmd = new JSONObject();
+                    cmd.put("subaction", "snapshot");
+                    cmd.put("structuredRegions", op.optBoolean("structuredRegions", true));
+                    return cmd;
+                }
+                case "browser_click":
+                case "browser_follow": {
+                    String documentId = validBrowserToken(op.opt("documentId"));
+                    String domSnapshotId = validBrowserToken(op.has("domSnapshotId") ? op.opt("domSnapshotId") : op.opt("snapshotId"));
+                    String nodeId = validBrowserToken(op.opt("nodeId"));
+                    if (documentId == null || domSnapshotId == null || nodeId == null) return null;
+                    return new JSONObject()
+                        .put("subaction", "browser_click".equals(type) ? "click" : "follow")
+                        .put("documentId", documentId)
+                        .put("snapshotId", domSnapshotId)
+                        .put("nodeId", nodeId);
+                }
+                case "browser_fill":
+                case "browser_select": {
+                    String documentId = validBrowserToken(op.opt("documentId"));
+                    String domSnapshotId = validBrowserToken(op.has("domSnapshotId") ? op.opt("domSnapshotId") : op.opt("snapshotId"));
+                    String nodeId = validBrowserToken(op.opt("nodeId"));
+                    if (!(op.opt("text") instanceof String text) || text.length() > MAX_BROWSER_FILL_CHARS || text.indexOf('\0') >= 0) {
+                        return null;
+                    }
+                    if (documentId == null || domSnapshotId == null || nodeId == null) return null;
+                    return new JSONObject()
+                        .put("subaction", "browser_fill".equals(type) ? "fill" : "select")
+                        .put("documentId", documentId)
+                        .put("snapshotId", domSnapshotId)
+                        .put("nodeId", nodeId)
+                        .put("text", text);
+                }
+                case "browser_scroll": {
+                    String documentId = validBrowserToken(op.opt("documentId"));
+                    String domSnapshotId = validBrowserToken(op.has("domSnapshotId") ? op.opt("domSnapshotId") : op.opt("snapshotId"));
+                    String direction = op.optString("direction", "").trim();
+                    if (documentId == null || domSnapshotId == null || !BROWSER_SCROLL_DIRECTIONS.contains(direction)) {
+                        return null;
+                    }
+                    JSONObject cmd = new JSONObject()
+                        .put("subaction", "scroll")
+                        .put("documentId", documentId)
+                        .put("snapshotId", domSnapshotId)
+                        .put("direction", direction);
+                    if (op.has("nodeId") && !op.isNull("nodeId")) {
+                        String nodeId = validBrowserToken(op.opt("nodeId"));
+                        if (nodeId == null) return null;
+                        cmd.put("nodeId", nodeId);
+                    }
+                    return cmd;
+                }
+                case "browser_guide": {
+                    String documentId = validBrowserToken(op.opt("documentId"));
+                    String domSnapshotId = validBrowserToken(op.has("domSnapshotId") ? op.opt("domSnapshotId") : op.opt("snapshotId"));
+                    JSONObject guidance = op.optJSONObject("guidance");
+                    if (documentId == null || domSnapshotId == null || guidance == null) return null;
+                    String kind = guidance.optString("kind", "").trim();
+                    if (!BROWSER_GUIDE_KINDS.contains(kind)
+                        || guidance.has("answers")
+                        || guidance.has("answerKey")
+                        || "offer".equals(guidance.optString("tone", ""))) {
+                        return null;
+                    }
+                    return new JSONObject()
+                        .put("subaction", "guide")
+                        .put("documentId", documentId)
+                        .put("snapshotId", domSnapshotId)
+                        .put("guidance", new JSONObject(guidance.toString()));
+                }
+                default:
+                    return null;
+            }
+        } catch (JSONException invalid) {
+            return null;
+        }
+    }
+
+    /** Normalize either nested ({documentId, result:{snapshotId,...}}) or flat snapshot JSON into bounded browserDom shape. */
+    static JSONObject normalizeBrowserDomSnapshot(JSONObject raw) {
+        if (raw == null) return null;
+        JSONObject inner = raw.optJSONObject("result");
+        JSONObject source = inner != null ? inner : raw;
+        String documentId = validBrowserToken(raw.has("documentId") ? raw.opt("documentId") : source.opt("documentId"));
+        String snapshotId = validBrowserToken(source.has("snapshotId") ? source.opt("snapshotId") : raw.opt("snapshotId"));
+        String url = source.optString("url", raw.optString("url", "")).trim();
+        if (documentId == null || snapshotId == null || !AlphaControlPolicy.isValidHttpsUrl(url)) {
+            return null;
+        }
+        try {
+            JSONObject out = new JSONObject();
+            out.put("documentId", documentId);
+            out.put("snapshotId", snapshotId);
+            out.put("url", url);
+            String title = source.optString("title", raw.optString("title", "")).trim();
+            if (!title.isEmpty()) out.put("title", clampBrowserString(title, 200));
+            String text = source.optString("text", source.optString("visibleText", "")).trim();
+            if (!text.isEmpty()) out.put("text", clampBrowserString(text, MAX_BROWSER_DOM_TEXT_CHARS));
+            JSONArray rawElements = source.optJSONArray("elements");
+            if (rawElements == null) rawElements = source.optJSONArray("nodes");
+            if (rawElements == null) rawElements = source.optJSONArray("controls");
+            JSONArray elements = new JSONArray();
+            if (rawElements != null) {
+                int limit = Math.min(rawElements.length(), MAX_BROWSER_DOM_ELEMENTS);
+                for (int i = 0; i < limit; i++) {
+                    JSONObject item = rawElements.optJSONObject(i);
+                    if (item == null) continue;
+                    String nodeId = validBrowserToken(item.has("nodeId") ? item.opt("nodeId") : item.opt("id"));
+                    if (nodeId == null) continue;
+                    boolean sensitive = item.optBoolean("sensitive", false)
+                        || "password".equalsIgnoreCase(item.optString("inputType", ""));
+                    JSONObject entry = new JSONObject();
+                    entry.put("nodeId", nodeId);
+                    String role = item.optString("role", item.optString("tag", "element")).trim();
+                    entry.put("role", clampBrowserString(role.isEmpty() ? "element" : role, 64));
+                    String label = item.optString("label", item.optString("text", item.optString("name", ""))).trim();
+                    if (!label.isEmpty()) {
+                        entry.put("label", sensitive ? "[REDACTED]" : clampBrowserString(label, 180));
+                    }
+                    String href = item.optString("href", "").trim();
+                    if (!sensitive && AlphaControlPolicy.isValidHttpsUrl(href)) {
+                        entry.put("href", clampBrowserString(href, 512));
+                    }
+                    if (item.optBoolean("clickable", false)) entry.put("clickable", true);
+                    if (item.optBoolean("editable", false)) entry.put("editable", true);
+                    if (item.optBoolean("selectable", false)) entry.put("selectable", true);
+                    if (item.optBoolean("commitControl", false)) entry.put("commitControl", true);
+                    if (sensitive) entry.put("sensitive", true);
+                    elements.put(entry);
+                }
+            }
+            out.put("elements", elements);
+            return out;
+        } catch (JSONException invalid) {
+            return null;
+        }
+    }
+
+    private static JSONObject sanitizeBrowserActionResult(JSONObject raw) {
+        JSONObject out = new JSONObject();
+        try {
+            if (raw.has("documentId")) {
+                String docId = validBrowserToken(raw.opt("documentId"));
+                if (docId != null) out.put("documentId", docId);
+            }
+            JSONObject inner = raw.optJSONObject("result");
+            JSONObject source = inner != null ? inner : raw;
+            if (source.has("snapshotId")) {
+                String snapId = validBrowserToken(source.opt("snapshotId"));
+                if (snapId != null) out.put("snapshotId", snapId);
+            }
+            if (source.has("dispatched")) out.put("dispatched", source.optBoolean("dispatched"));
+            if (source.has("requiresReadback")) out.put("requiresReadback", source.optBoolean("requiresReadback"));
+            if (source.has("navigated")) out.put("navigated", source.optBoolean("navigated"));
+            String url = source.optString("url", "").trim();
+            if (AlphaControlPolicy.isValidHttpsUrl(url)) out.put("url", url);
+            String title = source.optString("title", "").trim();
+            if (!title.isEmpty()) out.put("title", clampBrowserString(title, 200));
+        } catch (JSONException ignored) {
+            return out;
+        }
+        return out;
+    }
+
+    static String resolveBrowserHandoff(BrowserDomBridge.ControlReply reply) {
+        if (reply == null) return null;
+        String candidate = canonicalHandoff(reply.handoff());
+        if (candidate != null) return candidate;
+        if (reply.data() != null) {
+            candidate = canonicalHandoff(reply.data().optString("handoff", null));
+            if (candidate != null) return candidate;
+            JSONObject inner = reply.data().optJSONObject("result");
+            if (inner != null) {
+                candidate = canonicalHandoff(inner.optString("handoff", null));
+                if (candidate != null) return candidate;
+            }
+        }
+        return canonicalHandoff(reply.errorCode());
+    }
+
+    static String canonicalHandoff(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        return switch (raw.trim()) {
+            case "NeedsPrivateSignIn", "NEEDS_PRIVATE_SIGN_IN" -> "NeedsPrivateSignIn";
+            case "NeedsMFA", "NEEDS_MFA" -> "NeedsMFA";
+            case "NeedsCaptcha", "NEEDS_CAPTCHA" -> "NeedsCaptcha";
+            case "NeedsFileUpload", "NEEDS_FILE_UPLOAD" -> "NeedsFileUpload";
+            case "NeedsCommitApproval", "NEEDS_COMMIT_APPROVAL" -> "NeedsCommitApproval";
+            case "NeedsUntrustedOriginApproval", "NEEDS_UNTRUSTED_ORIGIN_APPROVAL" -> "NeedsUntrustedOriginApproval";
+            case "NeedsUserDisambiguation", "NEEDS_USER_DISAMBIGUATION" -> "NeedsUserDisambiguation";
+            default -> null;
+        };
+    }
+
+    /** Translate a page-command / walkthrough HITL handoff into Alpha's takeover reason wire enum. */
+    static String takeoverReasonForBrowserHandoff(String handoff, JSONObject data) {
+        if (handoff == null) return "TakeoverPermission";
+        return switch (handoff) {
+            case "NeedsPrivateSignIn", "NeedsMFA", "NeedsCaptcha" -> "TakeoverAuth";
+            case "NeedsCommitApproval" -> {
+                String category = data == null ? "" : data.optString("category", "").toLowerCase(java.util.Locale.ROOT);
+                String label = data == null ? "" : data.optString("label", "").toLowerCase(java.util.Locale.ROOT);
+                boolean payment = category.contains("pay") || category.contains("checkout") || category.contains("purchase")
+                    || label.contains("pay") || label.contains("buy") || label.contains("checkout") || label.contains("order");
+                yield payment ? "TakeoverPayment" : "TakeoverPermission";
+            }
+            case "NeedsUserDisambiguation" -> "TakeoverAmbiguous";
+            default -> "TakeoverPermission";
+        };
+    }
+
+    static String handoffRefusalCode(String handoff) {
+        return switch (handoff) {
+            case "NeedsPrivateSignIn" -> "NEEDS_PRIVATE_SIGN_IN";
+            case "NeedsMFA" -> "NEEDS_MFA";
+            case "NeedsCaptcha" -> "NEEDS_CAPTCHA";
+            case "NeedsFileUpload" -> "NEEDS_FILE_UPLOAD";
+            case "NeedsCommitApproval" -> "NEEDS_COMMIT_APPROVAL";
+            case "NeedsUntrustedOriginApproval" -> "NEEDS_UNTRUSTED_ORIGIN_APPROVAL";
+            case "NeedsUserDisambiguation" -> "NEEDS_USER_DISAMBIGUATION";
+            default -> "BROWSER_HANDOFF_REQUIRED";
+        };
+    }
+
+    private static String sanitizeBrowserErrorCode(String raw) {
+        if (raw == null || raw.isBlank()) return "BROWSER_DOM_FAILED";
+        String clean = raw.trim().toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9_]", "_");
+        return clean.isEmpty() ? "BROWSER_DOM_FAILED" : clampBrowserString(clean, 64);
+    }
+
+    private static String validBrowserToken(Object value) {
+        if (!(value instanceof String str)) return null;
+        String trimmed = str.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 128) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x21 || c == 0x7F) return null;
+        }
+        return trimmed;
+    }
+
+    private static String clampBrowserString(String value, int maxLen) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        return trimmed.length() <= maxLen ? trimmed : trimmed.substring(0, maxLen);
+    }
+
     private static ReversibleProfileController.ProfileSpec resolveProfileSpec(JSONObject op) {
         String profileId = op.optString("profileId", "");
         JSONObject overrides = op.optJSONObject("settings");
@@ -1632,6 +2070,13 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             case "app_open_url":
             case "app_launch_package":
             case "app_function_execute":
+            case "browser_snapshot":
+            case "browser_click":
+            case "browser_fill":
+            case "browser_select":
+            case "browser_scroll":
+            case "browser_follow":
+            case "browser_guide":
                 return true;
             default:
                 return false;
@@ -1657,6 +2102,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             case "app_launch_package":
             case "app_open_url":
             case "virtual_display_launch":
+            case "browser_click":
+            case "browser_fill":
+            case "browser_select":
+            case "browser_scroll":
+            case "browser_follow":
+            case "browser_guide":
                 return true;
             default:
                 return false;
