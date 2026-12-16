@@ -2347,7 +2347,7 @@ function signPixelRelease(request: ReturnType<typeof pixelSigningRequest>, scrat
     const workspace = mkdtempSync(join(dirname(out), ".alpha-signed-pixel-"));
     try {
       const pending = join(workspace, "release");
-      const threads = Math.min(32, Math.max(1, availableParallelism()));
+      const threads = Math.min(64, Math.max(1, availableParallelism()));
       writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending, threads }), { mode: 0o600, flag: "wx" });
       const log = join(temporary, "signing.log");
       const diagnostics = openSync(log, "wx", 0o600);
