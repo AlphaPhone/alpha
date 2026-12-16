@@ -2608,7 +2608,7 @@ export function draftCardOf(writing: Pick<Composer.Composer, "slot" | "unsettled
 /** Whether Ask Alpha is over an app whose own bar stands in for it, where the conversation draws no card about the draft. */
 function overBarApp(at: Placed): boolean {
   const view = at.trail.at(-1)
-  return view !== undefined && barApp(view)
+  return at.image && view !== undefined && barApp(view)
 }
 
 // spec/app/assistant/composer.md, "Story: Keep what I am writing"

@@ -41,7 +41,7 @@ import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
 import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
-import { scene } from "./fakes/scene.ts";
+import { installSmsDefault, scene } from "./fakes/scene.ts";
 import { bindDirect } from "./review-support.tsx";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -237,8 +237,33 @@ async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
   await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
 }
 
+it('opens the built-in Messages, then Phone, and keeps Ask Alpha usable while the provider stalls (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const { alpha, runtime } = await openAssistant(world, true, true, [...mounts, ...only("home", "notice", "view:Messages", "view:Phone", "view:Notes")]);
+  await until(alpha, alpha.runtime, Shell, (s) => s.image);
+  world.ask.stalled = true;
+  write("Open Messages");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Messages");
+  const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+  if (shell.assistant !== "Bar") await hardware("back");
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Messages") && s.assistant === "Bar");
+  await vi.waitFor(() => expect(button("Open Alpha")).toBeDefined());
+  await fill("Search or ask", "Open Phone");
+  await press("Ask Alpha");
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Phone") && s.assistant === "Sheet");
+  await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Phone");
+  await fill("Ask Alpha", "Open Notes");
+  await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
+  expect(world.ask.said).toEqual([]);
+});
+
 it('switches between Notes and Clock while resident replies are stalled (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
   const world = { ...scene(), phone: true };
+  installSmsDefault(world);
   const { alpha, runtime, close } = await openAssistant(world, true, true, [...mounts, ...only("view:Notes", "view:Clock")]);
   world.ask.stalled = true;
   for (const [prompt, view] of [["Open Notes", "Notes"], ["Open Clock", "Clock"], ["Open Messages", "Messages"], ["Open Phone", "Phone"], ["Switch to Notes.", "Notes"]] as const) {

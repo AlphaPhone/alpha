@@ -82,6 +82,10 @@ pure def lawOnlyPhoneAndMessagesCanShowAccess(s: Shell, view: View): bool =
 
 ### The phone says what it admits, and an app it no longer admits leaves the trail
 
+The phone reports system access and Contacts access separately from the
+Android launcher's ability to show a local access screen. Losing system
+access closes the private view even when its access screen can stay.
+
 ```quint
 pure def admit(s: Shell, image: bool, contacts: bool, localComms: bool): Shell =
   val told = { ...s, image: image, contacts: contacts, localComms: localComms }
@@ -169,6 +173,8 @@ or Alpha. The app's bar takes the place of the whole resting
 the pill in another app. Tapping Alpha's mark or dragging up opens the
 sheet. Closing it restores the app's bar. An ongoing voice conversation
 keeps its controls accessible above the bar.
+The access screen has no communications bar, so Ask Alpha keeps its own
+input there.
 The bar or pill stays in reach on Home and in other apps, with a clear
 viewfinder for standalone Camera as described below.
 
@@ -373,6 +379,10 @@ current height, so the card the owner is reading stays. A saved note the
 agent opens is a page inside Notes: a sheet over Notes stays, with the
 note in sight above it, while the full screen lowers to the bar, since it
 would hide the note.
+
+An explicit request from the owner can show the Phone or Messages access
+screen in the Android launcher. Opening anything inside either app still
+requires access to the app.
 
 This departs from v119, and the owner sees it. v119 kept Ask Alpha's
 height on every agent navigation. Here the full screen lowers to the bar
