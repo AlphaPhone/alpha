@@ -537,9 +537,12 @@ describe("Settings", () => {
     await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Failed" && s.reported.length === 0);
     answer();
     // spec/app/settings/facts.md, "Leaving Settings retires the read in flight and forgets what was shown, so the next opening waits for a fresh answer"
-    await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
-    await until(alpha, machines, Facts.Machine, (s) => s.reported.length === 0 && s.read.read.status !== "Loading");
+    const leaveSettings = async () => {
+      await hardware("home");
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+      await until(alpha, machines, Facts.Machine, (s) => s.reported.length === 0 && s.read.read.status !== "Loading");
+    };
+    await leaveSettings();
     await press("Settings");
     await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loaded" && s.reported.length > 0);
     // spec/app/settings/facts.md, "Opening Settings and Refresh read the phone; Alpha coming back to the front reads it again if Settings is showing"
@@ -553,9 +556,7 @@ describe("Settings", () => {
     await seen(false);
     await seen(true);
     await until(alpha, machines, Facts.Machine, (s) => s.read.read.status === "Loading");
-    await hardware("home");
-    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
-    await until(alpha, machines, Facts.Machine, (s) => s.reported.length === 0 && s.read.read.status !== "Loading");
+    await leaveSettings();
     report.resolve();
   });
 
