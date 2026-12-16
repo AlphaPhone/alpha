@@ -357,8 +357,9 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
 
   it("uses the canonical Alpha Compute starburst emblem on splash, assistant, overlay, quick settings, and native settings marks", () => {
     const starburstPath = extractCanonicalStarburstPath();
+    const shared = readFileSync(join(ANDROID_DIR, "alpha-native/native-ui/src/main/res/values/alpha_starburst.xml"), "utf8");
+    expect(shared).toContain(`<string name="alpha_native_starburst_path" translatable="false">${starburstPath}</string>`);
     const starburstDrawables = [
-      "alpha-app-runtime/src/main/res/drawable/alpha_launch_mark.xml",
       "alpha-native/alpha-apps/assistant/src/main/res/drawable/ic_alpha_starburst_mark.xml",
       "alpha-native/alpha-overlay/src/main/res/drawable/ic_launcher_foreground.xml",
       "alpha-native/native-ui/src/main/res/drawable/ic_alpha_splash_starburst.xml",
@@ -368,7 +369,7 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
 
     for (const relPath of starburstDrawables) {
       const xml = readFileSync(join(ANDROID_DIR, relPath), "utf8");
-      expect(xml, `${relPath} must use canonical starburst`).toContain(starburstPath);
+      expect(extractXmlPathData(xml), relPath).toContain("@string/alpha_native_starburst_path");
       expect(xml, `${relPath} must use evenOdd fillType`).toContain('android:fillType="evenOdd"');
     }
 
@@ -378,6 +379,8 @@ describe('Alpha suite cohesive adaptive icons (spec/app/image/index.md, "Story: 
       join(ANDROID_DIR, "alpha-app-runtime/src/main/res/drawable/alpha_launch_mark.xml"),
       "utf8",
     );
+    expect(extractXmlPathData(launchMark)).toContain(starburstPath);
+    expect(launchMark).toContain('android:fillType="evenOdd"');
     expect(launchMark).toContain('android:fillColor="@color/alpha_foreground"');
     expect(launchMark).not.toContain("#0000FF");
 
