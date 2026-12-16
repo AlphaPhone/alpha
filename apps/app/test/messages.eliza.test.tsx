@@ -29,7 +29,7 @@ it('Open Messages and address a conversation by name or number from Ask Alpha (s
   }), only("home", "assistant", "view:Messages", "notice"));
   const runtime = assistant.runtime(alpha);
   const requests = [
-    { prompt: "Open messages", tool: "VIEWS", input: { view: "Messages" }, title: undefined },
+    { prompt: "Could you open messages?", tool: "VIEWS", input: { view: "Messages" }, title: undefined },
     ...["Shaw", "Shaw Walters"].map((name) => ({
       prompt: `Open my messages with ${name}`, tool: "PROPOSE_DEVICE_ACTION",
       input: { operation: { type: "sms_compose", draft: true, target: { kind: "contact", query: name } } satisfies DeviceOperation },

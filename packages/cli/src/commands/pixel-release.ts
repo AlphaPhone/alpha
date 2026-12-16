@@ -894,7 +894,7 @@ async function captureAbfsTreeManifest(mountRoot: string, sourceKey: string): Pr
   return { schema: "alpha-pixel-abfs-tree/v1", sourceKey, entries };
 }
 
-function parseAbfsTreeManifest(raw: JsonRecord, expectedKey: string): AbfsTreeManifest {
+export function parseAbfsTreeManifest(raw: JsonRecord, expectedKey: string): AbfsTreeManifest {
   if (raw.schema !== "alpha-pixel-abfs-tree/v1" || raw.sourceKey !== expectedKey || !Array.isArray(raw.entries)) {
     throw new Error("Invalid cached ABFS tree manifest");
   }
@@ -1127,7 +1127,7 @@ async function build(
       stagedDir: staged,
       suiteApksDir: nativeSuiteDir,
       purpose: guest.purpose,
-      aospRoot,
+      aospRoot: buildRoot,
       aapt: "aapt",
       apksigner: "apksigner",
     });
@@ -1154,7 +1154,8 @@ async function build(
       throw new Error("Pixel signing requires just the primary enrolled key for OTA and recovery");
     }
     const productOut = path.join(buildRoot, "out/target/product/stallion");
-    runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", effectiveApk, "--aosp-source", aospRoot,
+    const stagedInBuild = path.join(buildRoot, "vendor/alphaphone");
+    runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", stagedInBuild, "--apk", effectiveApk, "--aosp-source", buildRoot,
       "--out", productOut, "--aapt2", path.join(buildRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
     await verifyUpdaterEnrollment(targetFiles, work, guest, run);
     const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);

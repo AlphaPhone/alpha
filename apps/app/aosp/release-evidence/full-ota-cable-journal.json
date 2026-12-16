@@ -1,0 +1,77 @@
+{
+  "schema": "alpha-private-ota-journal-review/v1",
+  "rawSha256": "01301d4d7df144da2d77fd020f9e8a0b5beca52b5d1750b0ca02aa39b7c6190c",
+  "deviceSha256": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+  "journal": {
+    "schema": 1,
+    "kind": "aosp-ota-update-journal",
+    "binding": {
+      "serial": "265da0dc52c9d14925d3c28c1b6dddd2ab30083655d9c42e9ffe36f97c4e0f1d",
+      "channel": "3dd14c6748f148b77dfef92f2b0a52ec539bfbad793ab9ec29edc776ef7c7642",
+      "installedRecord": "e905369ae02a3f54b308f5e3fc2849225c1174a33ed77c711a858615e0d6c4fe",
+      "candidateRecord": "442af23beddcd258014ab23ffeeea522c727e4460458e2dc4191eb5203127c01",
+      "ota": "4219cf32d5c3b967ba37a4c0ca7bdbd654c4f2803afeb2f0eda3fe6b14cb6adf"
+    },
+    "state": {
+      "phase": "Verified",
+      "start": {
+        "originalSlot": "SlotB",
+        "installedBuild": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+        "candidateBuild": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49706150788.1:user/release-keys"
+      }
+    },
+    "events": [
+      {
+        "at": "2026-12-16T07:30:59.721Z",
+        "phase": "AwaitingSideload",
+        "observed": {
+          "tag": "OnAndroid",
+          "device": "stallion",
+          "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+          "slot": "SlotB",
+          "selinux": "Enforcing",
+          "flashLocked": false,
+          "verifiedBoot": {
+            "tag": "BootRead",
+            "booted": "Orange"
+          }
+        }
+      },
+      {
+        "at": "2026-12-16T07:31:05.691Z",
+        "phase": "AwaitingSideload"
+      },
+      {
+        "at": "2026-12-16T07:36:45.927Z",
+        "phase": "Sideloading",
+        "observed": {
+          "tag": "InSideload"
+        }
+      },
+      {
+        "at": "2026-12-16T07:43:29.553Z",
+        "phase": "Transferred"
+      },
+      {
+        "at": "2026-12-16T07:44:02.062Z",
+        "phase": "Verified",
+        "observed": {
+          "tag": "OnAndroid",
+          "device": "stallion",
+          "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49706150788.1:user/release-keys",
+          "slot": "SlotA",
+          "selinux": "Enforcing",
+          "flashLocked": false,
+          "verifiedBoot": {
+            "tag": "BootRead",
+            "booted": "Orange"
+          }
+        }
+      },
+      {
+        "at": "2026-12-16T07:44:02.095Z",
+        "phase": "Verified"
+      }
+    ]
+  }
+}

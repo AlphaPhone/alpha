@@ -1,5 +1,5 @@
 // spec/release/os.md, "Story: Publish a signed OS update"
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
 import { createWriteStream, openAsBlob } from "node:fs";
@@ -8,6 +8,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 
 const policyMember = /^(?:SYSTEM|PRODUCT|SYSTEM_EXT|VENDOR|ODM)\/(?:[a-z_]+\/)*etc\/selinux\/[\w.-]*mac_permissions\.xml$/;
 const policyName = /^[\w.-]*mac_permissions\.xml$/;
@@ -18,6 +19,20 @@ const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("h
 
 function output(program: string, args: string[], maxBuffer = policyLimit) {
   return execFileSync(program, args, { maxBuffer, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+const execFileAsync = promisify(execFile);
+
+async function outputAsync(program: string, args: string[], maxBuffer = policyLimit): Promise<Buffer> {
+  const { stdout } = await execFileAsync(program, args, { maxBuffer, encoding: "buffer" });
+  return stdout;
+}
+
+async function runAll<T>(tasks: readonly Promise<T>[]): Promise<T[]> {
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failed) throw failed.reason;
+  return results.map((result) => (result as PromiseFulfilledResult<T>).value);
 }
 
 function inventory(archive: string) {
@@ -185,7 +200,7 @@ export async function verifyPixelImagePolicy({ targetFiles, factory, ota, macPer
     const selected = partitions.filter((p) => factoryMembers.has(`${p}.img`));
     if (!selected.includes("system") || !selected.includes("vendor")) throw new Error("Missing Pixel factory policy partitions");
     const extractor = path.join(tools, "ota_extractor");
-    const extracted = spawnSync(extractor, [`--payload=${payload}`, `--output_dir=${scratch}`, `--partitions=${partitions.join(",")}`, "--single_thread=true"],
+    const extracted = spawnSync(extractor, [`--payload=${payload}`, `--output_dir=${scratch}`, `--partitions=${partitions.join(",")}`],
       { encoding: "utf8", maxBuffer: policyLimit, timeout: 60 * 60 * 1000 });
     if (extracted.error) throw extracted.error;
     if (extracted.status !== 0) throw new Error(`The pinned OTA extractor refused the Pixel payload: ${extracted.stderr.slice(-2048)}`);
@@ -193,36 +208,52 @@ export async function verifyPixelImagePolicy({ targetFiles, factory, ota, macPer
     if (verified.join() !== [...selected].sort().join()) throw new Error("Pixel OTA contains missing, extra or duplicate verified policy partitions");
     const reconstructed = (await readdir(scratch)).filter((name) => name.endsWith(".img")).sort();
     if (reconstructed.join() !== selected.map((p) => `${p}.img`).sort().join()) throw new Error("Pixel factory and OTA policy partition inventories differ");
-    const observed: FactoryPolicyRead = { policies: new Map(), directories: new Set(), aliasDestinations: new Set() };
-    for (const partition of selected) {
+    const perPartition = await runAll(selected.map(async (partition): Promise<FactoryPolicyRead> => {
       const name = `${partition}.img`;
       const otaImage = path.join(scratch, name);
-      const size = (await stat(otaImage)).size;
-      if (size <= 0 || size > pixelPolicyImageLimit) throw new Error(`Invalid Pixel OTA partition size: ${name}`);
-      const packed = path.join(scratch, "factory.img");
-      await extract(factory, name, packed);
-      const initial = await header(packed);
+      const packed = path.join(scratch, `factory-${partition}.img`);
       let raw = packed;
-      if (initial.readUInt32LE() === 0xed26ff3a) {
-        if (initial.readUInt32LE(12) * initial.readUInt32LE(16) !== size) throw new Error(`Unexpected sparse Pixel partition size: ${name}`);
-        raw = path.join(scratch, "expanded.img");
-        output(path.join(tools, "simg2img"), [packed, raw]);
+      try {
+        const size = (await stat(otaImage)).size;
+        if (size <= 0 || size > pixelPolicyImageLimit) throw new Error(`Invalid Pixel OTA partition size: ${name}`);
+        await extract(factory, name, packed);
+        const initial = await header(packed);
+        if (initial.readUInt32LE() === 0xed26ff3a) {
+          if (initial.readUInt32LE(12) * initial.readUInt32LE(16) !== size) throw new Error(`Unexpected sparse Pixel partition size: ${name}`);
+          raw = path.join(scratch, `expanded-${partition}.img`);
+          await outputAsync(path.join(tools, "simg2img"), [packed, raw]);
+        }
+        if ((await stat(raw)).size !== size) throw new Error(`Pixel factory and OTA partition differ: ${name}`);
+        const [rawDigest, otaDigest] = await runAll([digestFile(raw), digestFile(otaImage)]);
+        if (rawDigest !== otaDigest) throw new Error(`Pixel factory and OTA partition differ: ${name}`);
+        if ((await header(raw)).readUInt16LE(1080) !== 0xef53) throw new Error(`Unsupported Pixel policy filesystem: ${name}`);
+        const partObserved: FactoryPolicyRead = { policies: new Map(), directories: new Set(), aliasDestinations: new Set() };
+        imagePolicies(raw, partition, path.join(tools, "debugfs_static"), partObserved);
+        return partObserved;
+      } finally {
+        await rm(otaImage, { force: true });
+        await rm(packed, { force: true });
+        if (raw !== packed) await rm(raw, { force: true });
       }
-      if ((await stat(raw)).size !== size || await digestFile(raw) !== await digestFile(otaImage)) throw new Error(`Pixel factory and OTA partition differ: ${name}`);
-      if ((await header(raw)).readUInt16LE(1080) !== 0xef53) throw new Error(`Unsupported Pixel policy filesystem: ${name}`);
-      imagePolicies(raw, partition, path.join(tools, "debugfs_static"), observed);
-      await rm(otaImage);
-      await rm(packed);
-      if (raw !== packed) await rm(raw);
+    }));
+    const observed: FactoryPolicyRead = { policies: new Map(), directories: new Set(), aliasDestinations: new Set() };
+    for (const partObserved of perPartition) {
+      for (const [key, value] of partObserved.policies) {
+        if (observed.policies.has(key)) throw new Error(`Ambiguous or non-regular Pixel SELinux policy ${key}`);
+        observed.policies.set(key, value);
+      }
+      for (const dir of partObserved.directories) observed.directories.add(dir);
+      for (const dest of partObserved.aliasDestinations) observed.aliasDestinations.add(dest);
     }
     for (const destination of observed.aliasDestinations) {
       if (!observed.directories.has(destination)) throw new Error(`Missing Pixel policy directory alias destination ${destination}`);
     }
     samePolicies(expected, observed.policies, "factory");
     const sorted = Object.fromEntries([...expected.keys()].sort().map((key) => [key, expected.get(key)]));
+    const [targetFilesSha256, factorySha256, otaSha256] = await runAll([digestFile(targetFiles), digestFile(factory), digestFile(ota)]);
     return {
       schema: 1 as const, policyCount: expected.size, macPermissionsSha256: hash(Buffer.from(JSON.stringify(sorted))),
-      targetFilesSha256: await digestFile(targetFiles), factorySha256: await digestFile(factory), otaSha256: await digestFile(ota),
+      targetFilesSha256, factorySha256, otaSha256,
     };
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -416,7 +447,7 @@ export async function verifyBridgePartitions(
     system.extents.hash_tree_extent && system.extents.fec_extent, "Missing verity tree or FEC for Pixel system postinstall");
   verifiedVerity(delta, canonicalVbmeta);
   assert(delta.partitions.some(p => p.sourceOperations > 0), "No verified operations read the Pixel source");
-  const verified: (BridgePartition & { readonly prior: ImageDigest })[] = [];
+  const checked: { readonly applied: BridgePartition; readonly previous: BridgePartition; readonly canonical: BridgePartition }[] = [];
   for (const applied of delta.partitions) {
     const previous = source.partitions.find(p => p.name === applied.name);
     const canonical = target.partitions.find(p => p.name === applied.name);
@@ -425,13 +456,17 @@ export async function verifyBridgePartitions(
     if (applied.source !== null) assert.deepEqual(applied.source, previous.target, `Incremental source differs: ${applied.name}`);
     assert.deepEqual(applied.target, canonical.target, `Incremental target differs: ${applied.name}`);
     assert.deepEqual(applied.postinstall, canonical.postinstall, `Incremental postinstall differs: ${applied.name}`);
-    const image = applied.name + ".img";
-    await verifiedImage(path.join(directories.source, image), previous.target);
-    await verifiedImage(path.join(directories.target, image), canonical.target);
-    await verifiedImage(path.join(directories.delta, image), canonical.target);
-    verified.push({ ...applied, prior: previous.target });
+    checked.push({ applied, previous, canonical });
   }
-  return verified;
+  return runAll(checked.map(async ({ applied, previous, canonical }): Promise<BridgePartition & { readonly prior: ImageDigest }> => {
+    const image = applied.name + ".img";
+    await runAll([
+      verifiedImage(path.join(directories.source, image), previous.target),
+      verifiedImage(path.join(directories.target, image), canonical.target),
+      verifiedImage(path.join(directories.delta, image), canonical.target),
+    ]);
+    return { ...applied, prior: previous.target };
+  }));
 }
 
 type BridgeFile = { readonly ota: string; readonly record: string };
@@ -491,7 +526,7 @@ async function verifyPixelBridge(source: BridgeFile, target: BridgeFile, delta: 
       const manifest = { ...signedManifest, properties };
       assert(/^[1-9][0-9]*$/.test(metadata["post-timestamp"]) && manifest.timestamp === Number(metadata["post-timestamp"]) &&
         manifest.securityPatch === build.securityPatch, "Pixel payload build differs from OTA metadata");
-      const args = [`--payload=${payload}`, `--output_dir=${images}`, "--single_thread=true"];
+      const args = [`--payload=${payload}`, `--output_dir=${images}`];
       if (inputDir) args.push(`--input_dir=${inputDir}`);
       execFileSync(path.join(tools, "ota_extractor"), args, { env, maxBuffer: 8 * 1024 ** 2, timeout: 3600000 });
       await rm(payload);

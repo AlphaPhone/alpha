@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "gate": "channel",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "manifestUrl": "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json",
+  "hosts": [
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com"
+  ],
+  "channelRecord": {
+    "file": "aosp/release-evidence/pixel10a-ota-channel.json",
+    "sha256": "3dd14c6748f148b77dfef92f2b0a52ec539bfbad793ab9ec29edc776ef7c7642"
+  },
+  "publishedManifest": {
+    "file": "aosp/release-evidence/os-stable-v1532.json",
+    "sha256": "780da344e2d6ac82c1f3f30e427f71c92cc7fab938ab00c077cff213ae77bd1c",
+    "publication": {
+      "run": "48788653797",
+      "attempt": "1",
+      "commit": "ec4b6ef2ebd4099dd1add969220b5e7264d752f3"
+    }
+  },
+  "qualificationEnrollment": {
+    "file": "aosp/release-evidence/qual-enrollment-49672936838.json",
+    "sha256": "1f787dc577b96f9d23bbb5984b5b0a1f2bc459f3df0b769325b88a8f66bd59c5",
+    "outcome": "EnrollmentWritten"
+  }
+}

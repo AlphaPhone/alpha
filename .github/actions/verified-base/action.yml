@@ -1,5 +1,5 @@
 name: Verified comparison base
-description: Compare a pull request with its base or a develop push with the last successful ancestor checked by this workflow. An empty base requires all checks.
+description: Compare a pull request with its base or a develop/main push with the last successful ancestor checked by this workflow. An empty base requires all checks.
 outputs:
   sha:
     description: Git revision to compare against HEAD
@@ -16,11 +16,12 @@ runs:
         workflow=${workflow%@*}
         if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
           base=HEAD^1
-        elif [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/develop ]]; then
-          if ! green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?branch=develop&event=push&status=success&per_page=100" |
-            jq -r --arg path "$workflow" '.workflow_runs[] | select(
+        elif [[ $GITHUB_EVENT_NAME == push && ($GITHUB_REF == refs/heads/develop || $GITHUB_REF == refs/heads/main) ]]; then
+          branch=${GITHUB_REF#refs/heads/}
+          if ! green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?branch=$branch&event=push&status=success&per_page=100" |
+            jq -r --arg path "$workflow" --arg branch "$branch" '.workflow_runs[] | select(
               .path == $path and .head_repository.id == .repository.id and
-              .head_branch == "develop" and .event == "push" and .status == "completed" and .conclusion == "success"
+              .head_branch == $branch and .event == "push" and .status == "completed" and .conclusion == "success"
             ) | .head_sha'); then
             echo "::warning::Cannot confirm earlier checks. Running in full."
             exit 0

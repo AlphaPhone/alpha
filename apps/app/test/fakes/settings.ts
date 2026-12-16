@@ -3,6 +3,7 @@ import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, Listener
 import type { PasswordProvider, PasswordProviderAction, SavedPaymentCardSummary } from "../../src/platform/systemSettings.vibe";
 import type { PermissionState } from "@capacitor/core";
 import type { LauncherScene } from "./launcher.ts";
+import type { MapsScene } from "./maps.ts";
 import { answered, type Faked, plugin, rejection } from "./phone.ts";
 import type { Route } from "./routes.ts";
 
@@ -52,6 +53,7 @@ export interface SettingsScene {
   hostFacts: { androidRelease: string; systemUpdaterAvailable?: boolean; fieldUpdaterEligible?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
   /** Reads of the phone's facts wait for this before they answer. */
   gate: Promise<unknown>;
+  reportGate?: Promise<void>;
   /** Android takes the Home role for Alpha when its dialog closes. */
   grantsHome: boolean;
   readonly opened: string[];
@@ -200,6 +202,7 @@ export function localPiiRoutes(scene: SettingsScene): Route[] {
  */
 export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
   return plugin<SystemPlugin & SystemHostPlugin & {
+    getBatteryStatus(): Promise<unknown>;
     setStreamLevel(options: Parameters<SystemPlugin["setVolume"]>[0]): Promise<VolumeReply>;
     setStreamMuted(options: { stream: SystemVolumeStatus["stream"]; muted: boolean }): Promise<VolumeReply>;
   }, { launcherAppsChanged: LauncherAppsChange }>((emit) => {
@@ -264,8 +267,14 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       openWriteSettings: () => page(scene, "write-settings"),
       openDisplaySettings: () => page(scene, "display"),
       openSoundSettings: () => page(scene, "sound"),
-      getSystemFacts: async () => {
+      getBatteryStatus: async () => {
         await scene.gate;
+        const { batteryPercent: percent, charging, plugged, powerSave } = scene.facts;
+        return { percent, ...(charging === undefined ? {} : { charging }), ...(plugged === undefined ? {} : { plugged }), ...(powerSave === undefined ? {} : { powerSave }) };
+      },
+      getSystemFacts: async (options) => {
+        if (options?.field !== undefined) return { [options.field]: scene.facts[options.field] };
+        await (scene.reportGate ?? scene.gate);
         return { ...scene.facts };
       },
       openSettingsPage: ({ page: asked }: { page: SystemSettingsPage }) => {
@@ -526,11 +535,11 @@ function passwordProvider(scene: SettingsScene): PasswordProvider | undefined {
 }
 
 /** The Android-only Settings and device methods exposed by AlphaDevice. */
-export function settingsHost(scene: SettingsScene) {
+export function settingsHost(scene: SettingsScene, location: MapsScene) {
   const permissionState = (permission: AppPermission) => scene.permissionStates[permission] ??
     (permission === "camera" && scene.hostFacts.permissions.Camera ? "granted" : "denied");
   return {
-    settingsFacts: () => Promise.resolve(scene.hostFacts),
+    settingsFacts: () => Promise.resolve({ ...scene.hostFacts, locationAccess: location.allowed === "granted" ? location.precision : "denied" }),
     openHomeRecovery: async ({ route }: { route: string }) => {
       const target = route === "Chooser" ? "home" : route === "DefaultApps" ? "default-apps" : route === "AndroidSettings" ? "system" : undefined;
       if (!target || !scene.roles.some((role) => role.role === "home" && role.available && role.held)) throw rejection("Not Home");

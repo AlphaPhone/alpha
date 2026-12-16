@@ -157,7 +157,7 @@ describe("observation.chatHeight", () => {
     await sendFromCurrentHeight(alpha, area, "From Browser resting bar", 7);
     expect(metaAt(world, 6)?.observation).toMatchObject({ view: "browser", sensitive: false, chatHeight: "bar" });
 
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "admit", image: true, contacts: true }))));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "admit", image: true, contacts: true, localComms: false }))));
     await setShell(alpha, "Phone", "Bar");
     await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Phone");
     await sendFromCurrentHeight(alpha, area, "From Phone bar app", 8);
@@ -238,11 +238,11 @@ describe("observation.chatHeight", () => {
     await setShell(alpha, "Calendar", "Sheet");
     expect(await navigating("show my calendar", "calendar", 4)).toMatchObject({ trail: ["Calendar"], assistant: "Bar" });
     await setShell(alpha, "Calendar", "Full");
-    expect(await navigating("open notes", "notes", 5)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Bar" });
+    expect(await navigating("Could you open Notes?", "notes", 5)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Bar" });
 
     // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it": a sheet stays raised when the view it opens is in sight above it, as in v119.
     await setShell(alpha, "Calendar", "Sheet");
-    expect(await navigating("open notes", "notes", 6)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
+    expect(await navigating("Could you open Notes?", "notes", 6)).toMatchObject({ trail: ["Calendar", "Notes"], assistant: "Sheet" });
     await setShell(alpha, "Calendar", "Sheet");
     expect(await navigating("go home", "home", 7)).toMatchObject({ trail: [], assistant: "Sheet" });
   });

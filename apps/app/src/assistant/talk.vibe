@@ -230,18 +230,11 @@ export interface Board {
   lastTranscriptOffer: number
   previewFile(file: Attached): number
   bindArchiveAuthority(authority: ArchiveAuthority | undefined): boolean
-  /** Keep `sighting` under the `ticket` the locator accepted. */
-  rememberPosition(ticket: number, sighting: Sighting): void
-  /** Forget any remembered position once the locator has none. */
-  forgetPosition(): void
-  /** The remembered position for `ticket`, if the locator still holds that ticket. */
-  positionFor(ticket: number): Sighting | undefined
-  /** Keep a network `sighting` under the `ticket` the locator accepted. */
-  rememberNetwork(ticket: number, sighting: Sighting): void
-  /** Forget any remembered network position once the locator has none. */
-  forgetNetwork(): void
-  /** The remembered network position for `ticket`, if the locator still holds that ticket. */
-  networkFor(ticket: number): Sighting | undefined
+  /** The last accepted positions, kept through refreshes only while the locator still holds their timestamps. */
+  rememberPosition(sighting: Sighting | undefined): void
+  positionAt(taken: number): Sighting | undefined
+  rememberNetwork(sighting: Sighting | undefined): void
+  networkAt(taken: number): Sighting | undefined
   waitingRequest: (CommsRequest & { readonly ticket: number }) | undefined
   postingRequest: { readonly ticket: number; readonly request: CommsRequest } | undefined
   change(patch: Partial<Seen>): void
@@ -271,6 +264,8 @@ export interface Board {
   unsyncedUnifiedLinesFor(conversationId: string): ReadonlyArray<Line>
   /** Mark unified-voice lines as synced once the resident agent has accepted a follow-up turn carrying them. */
   markUnifiedSynced(conversationId: string, ids: ReadonlyArray<string>): void
+  /** Persisted unified-voice lines matching `query` across known conversations under the current authority, newest first. */
+  searchUnifiedLines(query: string): ReadonlyArray<{ readonly conversation: number; readonly message: number; readonly id: string; readonly mine: boolean; readonly text: string }>
   append(ticket: number, conversation: number, line: Line): void
   rename(ticket: number, line: Line, id: string): void
   drop(ticket: number, line: Line): void
@@ -510,6 +505,10 @@ function createUnifiedVoiceStore(store: KeyValueStore.KeyValueStore) {
         .filter((entry) => entry.conversationId === conversationId)
         .map((entry): Line => ({ id: entry.id, mine: entry.mine, text: entry.text }))
     },
+    search(query: string): ReadonlyArray<UnifiedStoredLine> {
+      const needle = query.toLowerCase()
+      return entries.filter((entry) => entry.text.toLowerCase().includes(needle)).toReversed()
+    },
     unsyncedFor(conversationId: string): ReadonlyArray<Line> {
       const active = entries.filter((entry) => entry.conversationId === conversationId && unifiedSyncCount(entry) < maxCarriedSyncTurns)
       if (active.length === 0) return []
@@ -592,8 +591,8 @@ export const talk = Layer.effect(Talk, effect {
   const messages: string[] = []
   const numbers = new Map<string, number>()
   const listeners = new Set<() => void>()
-  let position: { readonly ticket: number; readonly sighting: Sighting } | undefined
-  let network: { readonly ticket: number; readonly sighting: Sighting } | undefined
+  let position: Sighting | undefined
+  let network: Sighting | undefined
   let loadedPage: number | undefined
   let turnPage: { readonly ticket: number } | undefined
   let readLines: readonly ReadLine[] = []
@@ -639,12 +638,10 @@ export const talk = Layer.effect(Talk, effect {
       board.change({ preview: { ticket, file } })
       return ticket
     },
-    rememberPosition: (ticket, sighting) => { position = { ticket, sighting } },
-    forgetPosition: () => { position = undefined },
-    positionFor: (ticket) => (position?.ticket === ticket ? position.sighting : undefined),
-    rememberNetwork: (ticket, sighting) => { network = { ticket, sighting } },
-    forgetNetwork: () => { network = undefined },
-    networkFor: (ticket) => (network?.ticket === ticket ? network.sighting : undefined),
+    rememberPosition: (sighting) => { position = sighting },
+    positionAt: (taken) => position?.taken === taken ? position : undefined,
+    rememberNetwork: (sighting) => { network = sighting },
+    networkAt: (taken) => network?.taken === taken ? network : undefined,
     get waitingRequest() { return waitingRequest },
     set waitingRequest(request: Board["waitingRequest"]) {
       if (request === waitingRequest) return
@@ -770,6 +767,7 @@ export const talk = Layer.effect(Talk, effect {
     unifiedLinesFor: (conversationId) => unifiedStore.forConversation(conversationId),
     unsyncedUnifiedLinesFor: (conversationId) => unifiedStore.unsyncedFor(conversationId),
     markUnifiedSynced: (conversationId, ids) => unifiedStore.markSynced(conversationId, ids),
+    searchUnifiedLines: (query) => unifiedStore.search(query).flatMap((e) => { const c = board.conversationNamed(e.conversationId); return c > 0 ? [{ conversation: c, message: board.messageNumber(e.id), id: e.id, mine: e.mine, text: e.text }] : [] }),
     append: (ticket, conversation, line) => {
       const current = board.page(ticket)
       if (!current.some((one) => one.id === line.id)) board.putPage(ticket, conversation, [...current, line])

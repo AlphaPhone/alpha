@@ -123,9 +123,9 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
     return true;
   };
   let verified: string | undefined;
-  const finish = async (claim: Claim, prior?: PixelPublication) => {
+  const finish = async (claim: Claim, prior?: PixelPublication, admitted = false) => {
     const target = ota(claim.publication);
-    await port.admit(claim.publication, prior);
+    if (!admitted) await port.admit(claim.publication, prior);
     const before = await port.channel();
     const armed = await receipts.read("parent/" + target);
     if (armed !== undefined && link(armed) !== claim.parent) throw mismatch();
@@ -182,7 +182,7 @@ export async function publishStable(incoming: PixelPublication, port: Port) {
   if (current ? !isDeepStrictEqual(live?.manifest, current.manifest) : live !== undefined) throw mismatch();
   const next: Claim = { schema: 1, parent, publication: candidate };
   await receipts.create("next/" + parent, next);
-  await finish(next, current);
+  await finish(next, current, true);
   return { sha256: ota(candidate) };
 }
 

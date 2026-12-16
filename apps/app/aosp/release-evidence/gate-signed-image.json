@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "gate": "signed-image",
+  "result": "passed",
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "signedReleases": {
+    "knownGoodV1508": {
+      "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+      "record": {
+        "file": "aosp/release-evidence/release-v1508.json",
+        "sha256": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+      },
+      "signedTargetFilesSha256": "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29",
+      "otaSha256": "17f798ece730edfc4bb0bb3c7bce7e552531e25bb7cd842e7e6c4899fccc6166"
+    },
+    "publishedV1532": {
+      "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48757063906.1:user/release-keys",
+      "record": {
+        "file": "aosp/release-evidence/release-v1532.json",
+        "sha256": "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813"
+      },
+      "signedTargetFilesSha256": "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
+      "otaSha256": "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2"
+    },
+    "qualificationBaseline49672936838": {
+      "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.qual.49672936838.1:user/release-keys",
+      "buildReceipt": {
+        "file": "aosp/release-evidence/qual-build-49672936838.json",
+        "sha256": "d9265acc9ce62fa74bf364a450b21a678911c6f6afa97b7df59f32cd2bab8797"
+      },
+      "signerReceipt": {
+        "file": "aosp/release-evidence/qual-signer-49672936838.json",
+        "sha256": "77639e35240f41341e6bb4676203cc092bec4f95a9de3740365df9cb60800259"
+      },
+      "record": {
+        "file": "aosp/release-evidence/qual-release-49672936838.json",
+        "sha256": "e905369ae02a3f54b308f5e3fc2849225c1174a33ed77c711a858615e0d6c4fe"
+      },
+      "finalImagePolicy": {
+        "policyCount": 5,
+        "macPermissionsSha256": "bc2ed28766b4aa6f08007142e7b980838ffd41378bc7f5db753916cea0fdddb3",
+        "targetFilesSha256": "ed1d4e3d3c2194b8db7b6296a35db86e0b5be0933168a9ea4f5c67cf1daf70e6",
+        "factorySha256": "93e17038875b414589e5219b39d420ba8628ea0160f6d2711c1a2839be923084",
+        "otaSha256": "b2b27509b233320bffab1f84df7bba079705ab96e722b44582230b180f982849"
+      }
+    }
+  }
+}

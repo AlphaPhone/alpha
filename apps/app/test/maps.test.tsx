@@ -163,11 +163,18 @@ describe("Maps on a phone", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.rerouting);
     await vi.waitFor(() => expect(world.maps.asked.filter((r) => r.path.endsWith("/routes"))).toHaveLength(3));
     const stale = (await snapshot()).trip.plan.ticket;
+    const cleanup = Promise.withResolvers<void>();
+    onTestFinished(() => cleanup.resolve());
+    world.maps.clearAnswer = cleanup.promise;
     await press("End navigation");
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped");
+    await vi.waitFor(() => expect(world.maps.guidance.session).toBeUndefined());
     world.maps.here = { ...from, accuracy: 8 };
     await press("Start");
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.journey > previous.journey);
+    await vi.waitFor(() => expect(world.maps.watches.size).toBe(2));
+    cleanup.resolve();
+    await vi.waitFor(() => expect(world.maps.watches.size).toBe(1));
     late.resolve();
     await drawn(() => undefined);
     const restarted = await snapshot();
@@ -1226,6 +1233,22 @@ describe("Maps in a browser", () => {
     await until(first.alpha, first.runtime, Screen, (s) => s.link.locator === "Nobody");
     const timedOut = await first.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
     expect([timedOut.missedFix, world.maps.watches.size]).toEqual([false, 0]);
+
+    const registering = Promise.withResolvers<void>();
+    const registered = Promise.withResolvers<void>();
+    onTestFinished(() => registered.resolve());
+    world.maps.watchAnswer = () => {
+      registering.resolve();
+      return registered.promise;
+    };
+    await press("Recenter");
+    await registering.promise;
+    await hardware("home");
+    await until(first.alpha, first.runtime, Screen, (s) => s.trip.away && s.link.locator === "Nobody");
+    world.maps.here = { latitude: 37.778, longitude: -122.42, accuracy: 5 };
+    await drawn(() => registered.resolve());
+    expect(world.maps.watches.size).toBe(0);
+    expect((await first.runtime.runPromise(Atlas)).snapshot().here).toBeUndefined();
     await first.close();
 
     const secondWorld = { ...scene(), phone: true };
@@ -1846,17 +1869,21 @@ describe("Maps in a browser", () => {
       reading.resolve();
       return permission.promise;
     };
-    const late = unaskedRuntime.runPromise(navigated({ kind: "start", request: { destination: other, travelMode: "drive" } }, true));
+    await seen(false);
+    await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.trip.away);
+    await seen(true);
     await reading.promise;
+    const late = await askFrom(unaskedRuntime, { kind: "start", request: { destination: other, travelMode: "drive" } });
+    expect(late).toEqual({ status: { state: "awaiting-location", placeName: other.name } });
+    await hardware("home");
+    await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.trip.away);
     delete promptWorld.maps.permissionRead;
     promptWorld.maps.allowed = "prompt";
     promptWorld.signedIn = false;
-    await hardware("home");
     await until(unasked.alpha, unasked.alpha.runtime, Shell, (s) => s.trail.length === 0);
     await showMaps(unasked.alpha);
     await until(unasked.alpha, unaskedRuntime, Screen, (s) => s.link.account === 0 && !s.trip.away);
-    permission.resolve();
-    expect(await late).toMatchObject({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" } });
+    await drawn(() => permission.resolve());
     expect(await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).toMatchObject({
       place: 0, question: "NoQuestion", link: { location: { grant: "Unasked" } },
     });
@@ -2184,7 +2211,7 @@ describe("Maps in a browser", () => {
     await until(alpha, alpha.runtime, Layers, (state) => layerListed(state, "account"));
   });
 
-  it(`Seeds a handed-over indoor search with AlphaNetworkLocation, bounds slow lookups, and accepts standing cached fixes past 30s (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/connection.md, "Story: Use my location")`, async () => {
+  it(`Uses available indoor positions without delaying handed-over searches or app switches (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/connection.md, "Story: Use my location")`, async () => {
     const world = { ...scene(), phone: true };
     world.maps.allowed = "granted";
     world.maps.precision = "precise";
@@ -2194,15 +2221,14 @@ describe("Maps in a browser", () => {
     world.platform.network.accuracy = 45;
     const { alpha } = await open(world, withMaps);
     const runtime = maps.runtime(alpha);
+    const { NetworkLocation } = await import("../src/platform/networkLocation.vibe");
+    expect((await alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate())))._tag).toBe("Some");
     act(() => { handToMaps("harbour"); });
     await showMaps(alpha);
     await until(alpha, runtime, Screen, (s) => s.searching && s.search.status === "Loaded" && s.results === 2);
     const search = world.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
     expect(search?.body).toEqual({ query: "harbour", limit: 10, near: { latitude: 37.329, longitude: -121.889 } });
-    expect([world.platform.network.asked.length, (await runtime.runPromise(Atlas)).snapshot().here]).toEqual([
-      1,
-      { at: { lat: 37_329_000, lng: -121_889_000 }, accuracy: 45, approximate: true },
-    ]);
+    expect(world.platform.network.asked).toHaveLength(1);
     await closeAll();
 
     const slowWorld = { ...scene(), phone: true };
@@ -2213,17 +2239,27 @@ describe("Maps in a browser", () => {
     slowWorld.platform.network.answer = pending.promise;
     const slow = await open(slowWorld, withMaps);
     const slowRuntime = maps.runtime(slow.alpha);
+    const lookup = slow.alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate()));
     try {
+      await vi.waitFor(() => expect(slowWorld.platform.network.asked).toHaveLength(1));
       act(() => { handToMaps("harbour"); });
       await showMaps(slow.alpha);
-      await until(slow.alpha, slowRuntime, Screen, (s) => s.searching && s.search.status === "Loading");
-      await later(slow.alpha, 1_500);
       await until(slow.alpha, slowRuntime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
       const fallbackSearch = slowWorld.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
       expect(fallbackSearch?.body).toEqual({ query: "harbour", limit: 10 });
+      await hardware("home");
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.trip.away);
+      slowWorld.maps.permissionRead = () => pending.promise;
+      await showMaps(slow.alpha);
+      await until(slow.alpha, slowRuntime, Screen, (s) => !s.trip.away);
+      await hardware("home");
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.trip.away);
     } finally {
       pending.resolve();
     }
+    await lookup;
+    expect(slowWorld.maps.asked.filter((entry) => entry.path === "/api/v1/maps/places/search")).toHaveLength(1);
+    expect((await slowRuntime.runPromise(Atlas)).snapshot().here).toBeUndefined();
     await closeAll();
 
     const cachedWorld = { ...scene(), phone: true };
@@ -2232,7 +2268,6 @@ describe("Maps in a browser", () => {
     cachedWorld.maps.here = undefined;
     const cached = await open(cachedWorld, withMaps);
     const cachedRuntime = maps.runtime(cached.alpha);
-    const { NetworkLocation } = await import("../src/platform/networkLocation.vibe");
     expect((await cached.alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate())))._tag).toBe("Some");
     await later(cached.alpha, 60_000);
     await showMaps(cached.alpha);

@@ -140,6 +140,7 @@
     "signOff": true,
     "remote": {
       "commands": {
+        "qa": { "memoryGb": 24 },
         "check": { "memoryGb": 14 },
         "verify": { "memoryGb": 14 },
         "accept": { "memoryGb": 14 },

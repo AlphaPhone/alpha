@@ -796,7 +796,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
       : <ShellLayerHost alpha={alpha} portalContainer={portalNode}>{null}{cover}</ShellLayerHost>;
   }
   const inert = shellFailed || (layers !== undefined && layers.pageInert);
-  const comms = isCommsView(showing);
+  const accessOnly = showing !== undefined && !available(state, showing);
+  const comms = !accessOnly && isCommsView(showing);
   const side = state.textAsk.tag === "NoTextAsk" && showing === undefined && canvas?.landscape === true && (phone || coarse);
   const nativeHomeSide = phone && side;
   const inboxLandscapeBar = !phone && showing === "Inbox" && state.assistant === "Bar" && state.textAsk.tag === "NoTextAsk"
@@ -868,12 +869,17 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
                   onAnimationEnd={(event) => { if (event.target === event.currentTarget) risenOver(); }}
                   className={cn("relative flex min-h-0 flex-1 flex-col in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent", !windowed && "motion-safe:animate-rise", showing === "Camera" ? "bg-camera-panel" : "bg-background")}
                 >
-                  {!viewHasHeader(showing) && <AppHeader
+                  {(accessOnly || !viewHasHeader(showing)) && <AppHeader
                     title={views[showing].label}
                     leading={back && <AppBack alpha={alpha} />}
                     className={launcherHeaderTop}
                   />}
-                  {alpha.slot(`view:${showing}`)}
+                  {accessOnly ? <EmptyState role="status" title={showing === "Messages" ? "Text messages are private" : "Call history is private"}
+                    className="my-auto text-center">
+                    <p className="text-sm text-muted-foreground">{showing === "Messages"
+                      ? "Open Messages in the system launcher to read and send texts."
+                      : "Open Phone in the system launcher to see recent calls and dial."}</p>
+                  </EmptyState> : alpha.slot(`view:${showing}`)}
                 </div>
               )}
             </>

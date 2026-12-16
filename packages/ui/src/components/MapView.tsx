@@ -267,7 +267,7 @@ const readDarkSurface = () => typeof document !== "undefined" && isDarkSurface(d
 function subscribeDarkSurface(onChange: () => void): () => void {
   if (typeof document === "undefined") return () => undefined;
   const observer = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(onChange);
-  observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-alpha-theme"] });
+  observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-alpha-theme"] });
   const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
     ? window.matchMedia("(prefers-color-scheme: dark)")
     : undefined;
@@ -485,8 +485,16 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     const protocol = `alphamap${++protocols}`;
     const chosen = latestRef.current.style;
     const opening = latestRef.current.opening;
+    const initialCamera = latestRef.current.camera;
     const carried = cameraCarryRef.current?.surface === surface ? cameraCarryRef.current : undefined;
     cameraCarryRef.current = undefined;
+    const directCamera = carried === undefined
+      ? initialCamera.kind === "centre" && (initialCamera.lift ?? 0) === 0
+        ? { center: [initialCamera.at.lng, initialCamera.at.lat] as [number, number], zoom: initialCamera.zoom, key: initialCamera.key }
+        : initialCamera.kind === "follow"
+          ? { center: [initialCamera.at.lng, initialCamera.at.lat] as [number, number], zoom: Math.max(opening?.zoom ?? 1.5, latestRef.current.followZoom ?? 16), key: initialCamera.key }
+          : undefined
+      : undefined;
     const darkSurface = isDarkSurface(node.ownerDocument.documentElement);
     if (chosen.kind === "raster") {
       maplibregl.addProtocol(protocol, async (params, abort) => {
@@ -508,8 +516,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME = maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS;
       instance = new maplibregl.Map({
         container: node, style: styleOf(chosen, protocol, mapLand(node), darkSurface), attributionControl: false, cancelPendingTileRequestsWhileZooming: false,
-        center: carried !== undefined ? carried.center : opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat],
-        zoom: carried !== undefined ? carried.zoom : opening?.zoom ?? 1.5,
+        center: carried !== undefined ? carried.center : directCamera !== undefined ? directCamera.center : opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat],
+        zoom: carried !== undefined ? carried.zoom : directCamera !== undefined ? directCamera.zoom : opening?.zoom ?? 1.5,
         ...(carried !== undefined ? { bearing: carried.bearing, pitch: carried.pitch } : {}),
         ...(chosen.kind === "raster" ? { minZoom: chosen.minZoom, maxZoom: chosen.maxZoom } : {}),
       });
@@ -530,11 +538,12 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       instance.addLayer({ id: "route-line", type: "line", source: "route", paint: { "line-width": 6, "line-color": mapAccent(node) } });
       if (typeof MutationObserver !== "undefined") {
         themeObserver = new MutationObserver(syncPaint);
-        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-alpha-theme"] });
+        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-alpha-theme"] });
       }
       window.addEventListener("alpha-theme-change", syncPaint);
       paintedRef.current = unpainted();
       if (carried !== undefined) paintedRef.current.camera = carried.cameraKey;
+      else if (directCamera !== undefined) paintedRef.current.camera = directCamera.key;
       paint(instance, paintedRef.current, latestRef.current, pin);
       setMap(instance);
     });
