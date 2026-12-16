@@ -5180,4 +5180,36 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     expect(await badAuthSvc.redactKnownSecrets("keep s3cr3t-vau1t-pw")).toEqual({ redacted: "keep s3cr3t-vau1t-pw", replacementCount: 0 });
     await expect(badAuthSvc.getRedactor().redactKnownSecretsBatchAsync?.(["s3cr3t-vau1t-pw"])).rejects.toThrow();
   });
+
+  it("uses HTTP keep-alive on loopback passwords bridge without caching newly added vault secrets", async () => {
+    const token = "f".repeat(64);
+    let secret = "";
+    let calls = 0;
+    const seenConn: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenConn.push(String(req.headers.connection ?? ""));
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        calls += 1;
+        const { text } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { text: string };
+        res.writeHead(200, { "content-type": "application/json", connection: "keep-alive" });
+        const idx = secret !== "" ? text.indexOf(secret) : -1;
+        const payload = idx < 0
+          ? { ok: true, redacted: text, replacementCount: 0, matches: [] }
+          : { ok: true, redacted: text.replace(secret, "__ELIZA_SECRET_1__"), replacementCount: 1, matches: [{ start: idx, end: idx + secret.length, kind: "password", key: "k1" }] };
+        res.end(JSON.stringify(payload));
+      });
+    });
+    const addr = await new Promise<net.AddressInfo>((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address() as net.AddressInfo)));
+    onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const svc = await createAlphaKnownSecretRedactorService(createLoopbackPasswordsRedactorBackend(baseUrl, token)!).start({} as never);
+    expect(await svc.redactKnownSecrets("fresh-vault-pw-777")).toEqual({ redacted: "fresh-vault-pw-777", replacementCount: 0 });
+    secret = "fresh-vault-pw-777";
+    expect(await svc.redactKnownSecrets("fresh-vault-pw-777")).toEqual({ redacted: "__ELIZA_SECRET_1__", replacementCount: 1 });
+    expect(calls).toBe(2);
+    expect(seenConn).toEqual(["keep-alive", "keep-alive"]);
+  });
 });

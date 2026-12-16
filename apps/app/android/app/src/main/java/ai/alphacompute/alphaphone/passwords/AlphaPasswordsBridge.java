@@ -18,10 +18,13 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -42,7 +45,11 @@ public final class AlphaPasswordsBridge {
     static final int MAX_HEADERS = 32;
     static final int MAX_BODY_BYTES = 262_144;
     private static final int MAX_BATCH_SIZE = 256;
+    private static final int MAX_KEEPALIVE_REQUESTS = 4_096;
+    private static final int MAX_KEEPALIVE_SOCKETS = 2;
+    private static final int WORKER_THREADS = 6;
     private static final int SOCKET_TIMEOUT_MS = 5_000;
+    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_000;
     private static final int TOKEN_BYTE_LENGTH = 32;
 
     /** Immutable snapshot of a started Passwords redaction bridge session. */
@@ -60,6 +67,8 @@ public final class AlphaPasswordsBridge {
     private final SecureRandom secureRandom = new SecureRandom();
     private final BooleanSupplier current;
     private final Object lifecycleLock = new Object();
+    private final Set<Socket> activeClients = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger activeKeepAlive = new AtomicInteger();
     private volatile boolean active;
     private volatile int listeningPort;
     private volatile String activeToken;
@@ -124,7 +133,7 @@ public final class AlphaPasswordsBridge {
             listenerSocket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             listeningPort = listenerSocket.getLocalPort();
             pool = new ThreadPoolExecutor(
-                1, 4, 30L, TimeUnit.SECONDS,
+                WORKER_THREADS, WORKER_THREADS, 30L, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(32),
                 task -> {
                     Thread thread = new Thread(task, "AlphaPasswordsBridgeWorker");
@@ -132,6 +141,7 @@ public final class AlphaPasswordsBridge {
                     return thread;
                 }
             );
+            pool.allowCoreThreadTimeOut(true);
             active = true;
             Thread accept = new Thread(this::acceptLoop, "AlphaPasswordsBridgeAccept");
             accept.setDaemon(true);
@@ -155,6 +165,10 @@ public final class AlphaPasswordsBridge {
         if (socketToClose != null) {
             try { socketToClose.close(); } catch (IOException ignored) {}
         }
+        for (Socket open : activeClients) {
+            closeQuietly(open);
+        }
+        activeClients.clear();
         if (poolToStop != null) poolToStop.shutdownNow();
     }
 
@@ -181,92 +195,128 @@ public final class AlphaPasswordsBridge {
     }
 
     private void serve(Socket client) {
+        activeClients.add(client);
+        boolean holdingKeepAlive = false;
         try (Socket socket = client) {
-            socket.setSoTimeout(SOCKET_TIMEOUT_MS);
-            InputStream in = new BufferedInputStream(socket.getInputStream());
+            InputStream in = new BufferedInputStream(socket.getInputStream(), 8_192);
             OutputStream out = socket.getOutputStream();
-            if (rejectRetired(out)) return;
-            String requestLine = readAsciiLine(in, MAX_HEADER_BYTES);
-            if (requestLine == null || requestLine.isEmpty()) return;
-            String[] parts = requestLine.split(" ");
-            if (parts.length < 2) {
-                writeJson(out, 400, "Bad Request", errorBody("BAD_REQUEST", "Malformed request line"));
-                return;
-            }
-            String method = parts[0];
-            String target = parts[1];
-            Map<String, String> headers = new LinkedHashMap<>();
-            int headerBytes = requestLine.length();
-            while (headers.size() < MAX_HEADERS) {
-                String line = readAsciiLine(in, MAX_HEADER_BYTES - headerBytes);
-                if (line == null || line.isEmpty()) break;
-                headerBytes += line.length();
-                int colon = line.indexOf(':');
-                if (colon <= 0) {
-                    writeJson(out, 400, "Bad Request", errorBody("BAD_HEADER", "Malformed header"));
-                    return;
-                }
-                headers.put(line.substring(0, colon).trim().toLowerCase(Locale.ROOT), line.substring(colon + 1).trim());
-            }
-            if (headers.containsKey("origin")) {
-                writeJson(out, 403, "Forbidden", errorBody("ORIGIN_REFUSED", "Browser origins refused"));
-                return;
-            }
-            String host = headers.getOrDefault("host", "");
-            if (!host.startsWith("127.0.0.1:") && !host.equals("127.0.0.1") && !host.startsWith("localhost:")) {
-                writeJson(out, 403, "Forbidden", errorBody("HOST_REFUSED", "Non-loopback host refused"));
-                return;
-            }
-            if (!authorized(headers.get("authorization"))) {
-                writeJson(out, 401, "Unauthorized", errorBody("UNAUTHORIZED", "Invalid bearer token"));
-                return;
-            }
-            if (!"POST".equals(method) || !"/redact".equals(target)) {
-                writeJson(out, 404, "Not Found", errorBody("NOT_FOUND", "Unsupported route"));
-                return;
-            }
-            int contentLength;
-            try {
-                contentLength = Integer.parseInt(headers.getOrDefault("content-length", "-1"));
-            } catch (NumberFormatException invalid) {
-                contentLength = -1;
-            }
-            if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
-                writeJson(out, 413, "Payload Too Large", errorBody("INVALID_LENGTH", "Body length out of bounds"));
-                return;
-            }
-            byte[] bodyBytes = readExact(in, contentLength);
-            if (bodyBytes == null) {
-                writeJson(out, 400, "Bad Request", errorBody("TRUNCATED_BODY", "Truncated request body"));
-                return;
-            }
-            JSONObject req;
-            try {
-                req = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
-            } catch (JSONException malformed) {
-                writeJson(out, 400, "Bad Request", errorBody("BAD_REQUEST", "Malformed request body"));
-                return;
-            }
-            String[] texts = requestedTexts(req);
-            if (texts == null) {
-                writeJson(out, 400, "Bad Request", errorBody("INVALID_TEXT", "Expected text or a bounded array of strings"));
-                return;
-            }
-            JSONArray results = new JSONArray();
-            for (String text : texts) {
+            for (int handled = 0; handled < MAX_KEEPALIVE_REQUESTS; handled++) {
+                socket.setSoTimeout(handled == 0 ? SOCKET_TIMEOUT_MS : KEEPALIVE_IDLE_TIMEOUT_MS);
+                if (handled == 0 && rejectRetired(out)) return;
+                String requestLine = readAsciiLine(in, MAX_HEADER_BYTES);
+                if (requestLine == null || requestLine.isEmpty()) return;
+                socket.setSoTimeout(SOCKET_TIMEOUT_MS);
                 if (rejectRetired(out)) return;
-                JSONObject result = backend.redact(text);
-                if (result == null || !Boolean.TRUE.equals(result.opt("ok"))) {
-                    writeJson(out, 503, "Service Unavailable", errorBody("REDACTION_FAILED", "Redaction unavailable"));
+                String[] parts = requestLine.split(" ");
+                if (parts.length < 2) {
+                    writeJson(out, 400, "Bad Request", errorBody("BAD_REQUEST", "Malformed request line"), false);
                     return;
                 }
-                results.put(result);
+                String method = parts[0];
+                String target = parts[1];
+                Map<String, String> headers = new LinkedHashMap<>();
+                int headerBytes = requestLine.length();
+                int headerCount = 0;
+                while (true) {
+                    String line = readAsciiLine(in, MAX_HEADER_BYTES - headerBytes);
+                    if (line == null || line.isEmpty()) break;
+                    headerCount++;
+                    if (headerCount > MAX_HEADERS) {
+                        writeJson(out, 431, "Request Header Fields Too Large", errorBody("TOO_MANY_HEADERS", "Header count exceeded"), false);
+                        return;
+                    }
+                    headerBytes += line.length();
+                    int colon = line.indexOf(':');
+                    if (colon <= 0) {
+                        writeJson(out, 400, "Bad Request", errorBody("BAD_HEADER", "Malformed header"), false);
+                        return;
+                    }
+                    String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                    String val = line.substring(colon + 1).trim();
+                    if ("content-length".equals(name) && headers.containsKey("content-length")) {
+                        writeJson(out, 400, "Bad Request", errorBody("DUPLICATE_CONTENT_LENGTH", "Duplicate Content-Length"), false);
+                        return;
+                    }
+                    headers.put(name, val);
+                }
+                if (headers.containsKey("transfer-encoding")) {
+                    writeJson(out, 400, "Bad Request", errorBody("UNSUPPORTED_ENCODING", "Transfer-Encoding refused"), false);
+                    return;
+                }
+                if (headers.containsKey("origin")) {
+                    writeJson(out, 403, "Forbidden", errorBody("ORIGIN_REFUSED", "Browser origins refused"), false);
+                    return;
+                }
+                String host = headers.getOrDefault("host", "");
+                if (!host.startsWith("127.0.0.1:") && !host.equals("127.0.0.1") && !host.startsWith("localhost:")) {
+                    writeJson(out, 403, "Forbidden", errorBody("HOST_REFUSED", "Non-loopback host refused"), false);
+                    return;
+                }
+                if (!authorized(headers.get("authorization"))) {
+                    writeJson(out, 401, "Unauthorized", errorBody("UNAUTHORIZED", "Invalid bearer token"), false);
+                    return;
+                }
+                if (!"POST".equals(method) || !"/redact".equals(target)) {
+                    writeJson(out, 404, "Not Found", errorBody("NOT_FOUND", "Unsupported route"), false);
+                    return;
+                }
+                int contentLength;
+                try {
+                    contentLength = Integer.parseInt(headers.getOrDefault("content-length", "-1"));
+                } catch (NumberFormatException invalid) {
+                    contentLength = -1;
+                }
+                if (contentLength <= 0 || contentLength > MAX_BODY_BYTES) {
+                    writeJson(out, 413, "Payload Too Large", errorBody("INVALID_LENGTH", "Body length out of bounds"), false);
+                    return;
+                }
+                byte[] bodyBytes = readExact(in, contentLength);
+                if (bodyBytes == null) {
+                    writeJson(out, 400, "Bad Request", errorBody("TRUNCATED_BODY", "Truncated request body"), false);
+                    return;
+                }
+                JSONObject req;
+                try {
+                    req = new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8));
+                } catch (JSONException malformed) {
+                    writeJson(out, 400, "Bad Request", errorBody("BAD_REQUEST", "Malformed request body"), false);
+                    return;
+                }
+                String[] texts = requestedTexts(req);
+                if (texts == null) {
+                    writeJson(out, 400, "Bad Request", errorBody("INVALID_TEXT", "Expected text or a bounded array of strings"), false);
+                    return;
+                }
+                JSONArray results = new JSONArray();
+                for (String text : texts) {
+                    if (rejectRetired(out)) return;
+                    JSONObject result = backend.redact(text);
+                    if (result == null || !Boolean.TRUE.equals(result.opt("ok"))) {
+                        writeJson(out, 503, "Service Unavailable", errorBody("REDACTION_FAILED", "Redaction unavailable"), false);
+                        return;
+                    }
+                    results.put(result);
+                }
+                JSONObject response = req.has("texts")
+                    ? new JSONObject().put("ok", true).put("results", results)
+                    : results.getJSONObject(0);
+                boolean keepAlive = handled + 1 < MAX_KEEPALIVE_REQUESTS
+                    && wantsKeepAlive(parts, headers);
+                if (keepAlive && !holdingKeepAlive) {
+                    if (tryAcquireKeepAliveSlot()) {
+                        holdingKeepAlive = true;
+                    } else {
+                        keepAlive = false;
+                    }
+                }
+                if (rejectRetired(out)) return;
+                writeJson(out, 200, "OK", response, keepAlive);
+                if (!keepAlive) return;
             }
-            if (rejectRetired(out)) return;
-            writeJson(out, 200, "OK", req.has("texts")
-                ? new JSONObject().put("ok", true).put("results", results)
-                : results.getJSONObject(0));
         } catch (JSONException | IOException ignored) {
+        } finally {
+            if (holdingKeepAlive) activeKeepAlive.decrementAndGet();
+            activeClients.remove(client);
         }
     }
 
@@ -286,8 +336,29 @@ public final class AlphaPasswordsBridge {
 
     private boolean rejectRetired(OutputStream out) throws IOException {
         if (active && current.getAsBoolean()) return false;
-        writeJson(out, 503, "Service Unavailable", errorBody("RETIRED", "Bridge retired"));
+        writeJson(out, 503, "Service Unavailable", errorBody("RETIRED", "Bridge retired"), false);
         return true;
+    }
+
+    private boolean tryAcquireKeepAliveSlot() {
+        while (true) {
+            int cur = activeKeepAlive.get();
+            if (cur >= MAX_KEEPALIVE_SOCKETS) return false;
+            if (activeKeepAlive.compareAndSet(cur, cur + 1)) return true;
+        }
+    }
+
+    private static boolean wantsKeepAlive(String[] requestParts, Map<String, String> headers) {
+        if (requestParts.length < 3 || !"HTTP/1.1".equals(requestParts[2])) return false;
+        String conn = headers.getOrDefault("connection", "").toLowerCase(Locale.ROOT);
+        if (conn.isEmpty()) return false;
+        boolean hasKeepAlive = false;
+        for (String token : conn.split(",")) {
+            String trimmed = token.trim();
+            if ("close".equals(trimmed)) return false;
+            if ("keep-alive".equals(trimmed)) hasKeepAlive = true;
+        }
+        return hasKeepAlive;
     }
 
     private boolean authorized(String header) {
@@ -306,13 +377,13 @@ public final class AlphaPasswordsBridge {
         }
     }
 
-    private static void writeJson(OutputStream out, int status, String reason, JSONObject body) throws IOException {
+    private static void writeJson(OutputStream out, int status, String reason, JSONObject body, boolean keepAlive) throws IOException {
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 " + status + " " + reason + "\r\n"
             + "Content-Type: application/json; charset=utf-8\r\n"
             + "Content-Length: " + payload.length + "\r\n"
             + "Cache-Control: no-store\r\n"
-            + "Connection: close\r\n\r\n";
+            + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         out.write(payload);
         out.flush();
