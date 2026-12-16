@@ -1,10 +1,34 @@
 #!/bin/bash
 set -euo pipefail
 umask 022
+log_file=/var/log/alpha-bake.log
+exec 3>&1 4>&2
+exec > >(tee -a "$log_file") 2>&1
 metadata=http://metadata.google.internal/computeMetadata/v1/instance
 read_input() { curl -fsS --noproxy '*' -H 'Metadata-Flavor: Google' "$metadata/attributes/$1"; }
 report() { curl -fsS --noproxy '*' -X PUT -H 'Metadata-Flavor: Google' --data-binary "$1" "$metadata/guest-attributes/alpha-release/bake"; }
-trap 'report failed' ERR
+on_err() {
+  local rc=$? line=$1 cmd=$2 diag
+  trap - ERR
+  set +e
+  exec 1>&3 2>&4
+  exec 3>&- 4>&-
+  sleep 1
+  diag=$(mktemp /tmp/alpha-bake-error-XXXXXXXX)
+  {
+    printf 'provision.sh failed (exit %s) at line %s: %.1000s\n' "$rc" "$line" "$cmd"
+    if [[ -s "$log_file" ]]; then
+      printf -- '--- last 100 lines of %s ---\n' "$log_file"
+      tail -n 100 "$log_file" | tail -c 22000
+    fi
+  } > "$diag"
+  curl -fsS --noproxy '*' -X PUT -H 'Metadata-Flavor: Google' --data-binary @"$diag" \
+    "$metadata/guest-attributes/alpha-release/bake-error" || true
+  rm -f "$diag"
+  report failed || true
+  exit "$rc"
+}
+trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
 export DEBIAN_FRONTEND=noninteractive
 export ALPHA_ELIZA_DIR=/srv/eliza
 export npm_config_store_dir=/srv/pnpm-store
@@ -19,13 +43,42 @@ tools_sha=$(read_input alpha-tools-sha)
 for commit in "${commits[@]}"; do [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; done
 [[ "$tools_sha" =~ ^[0-9a-f]{64}$ ]]
 if [[ "$mode" == full ]]; then
-  apt-get update -q
-  apt-get install -y python3-protobuf bc bison build-essential ca-certificates curl file flex fontconfig git git-lfs jq \
-    lib32z1-dev libc6-dev-i386 libgl1-mesa-dev liblz4-tool libncurses-dev libssl-dev libx11-dev \
-    libxml2-utils lzop openjdk-21-jdk-headless python3 rsync unzip x11proto-dev xsltproc zip zlib1g-dev zstd
-  if [[ "$role" == build ]]; then
-    apt-get install -y gettext-base libcap2-bin "linux-headers-$(uname -r)"
+  # Prefer the regional GCE Ubuntu mirror for noble-security as well as noble/noble-updates.
+  # security.ubuntu.com round-robins across Canonical IPs that can lag each other (404 on freshly
+  # published security updates) and throttle to ~130 KB/s, while the regional GCE mirror serves
+  # GPG-signed noble-security packages consistently at full internal GCE speed.
+  gce_ubuntu_mirror=""
+  if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+    gce_ubuntu_mirror=$(grep -oE 'https?://[a-z0-9-]+\.gce\.archive\.ubuntu\.com/ubuntu/?' /etc/apt/sources.list.d/ubuntu.sources | head -n 1 || true)
+    gce_ubuntu_mirror=${gce_ubuntu_mirror%/}
+    if [[ -n "$gce_ubuntu_mirror" ]]; then
+      sed -i -E "s|https?://security\.ubuntu\.com/ubuntu/?|${gce_ubuntu_mirror}|g" /etc/apt/sources.list.d/ubuntu.sources
+    fi
   fi
+  if [[ -n "$gce_ubuntu_mirror" && -f /etc/apt/sources.list ]]; then
+    sed -i -E "s|https?://security\.ubuntu\.com/ubuntu/?|${gce_ubuntu_mirror}|g" /etc/apt/sources.list
+  fi
+  apt_install() {
+    local attempt
+    for attempt in 1 2 3; do
+      if apt-get update -q -o Acquire::Retries=5 && apt-get install -y -o Acquire::Retries=5 "$@"; then
+        return 0
+      fi
+      if (( attempt == 3 )); then
+        return 1
+      fi
+      sleep 10
+    done
+  }
+  apt_packages=(
+    python3-protobuf bc bison build-essential ca-certificates curl file flex fontconfig git git-lfs jq
+    lib32z1-dev libc6-dev-i386 libgl1-mesa-dev liblz4-tool libncurses-dev libssl-dev libx11-dev
+    libxml2-utils lzop openjdk-21-jdk-headless python3 rsync unzip x11proto-dev xsltproc zip zlib1g-dev zstd
+  )
+  if [[ "$role" == build ]]; then
+    apt_packages+=(gettext-base libcap2-bin "linux-headers-$(uname -r)")
+  fi
+  apt_install "${apt_packages[@]}"
   dpkg-query -W google-compute-engine-oslogin
   install -d -m 755 /srv/aosp /srv/factory /srv/releasetools /srv/pnpm-store /mnt/pixel-source
   mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/disk/by-id/google-pixel-input /mnt/pixel-source
@@ -412,5 +465,8 @@ rm -rf "$stage"
 apt-get clean
 cloud-init clean --logs --machine-id
 rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+exec 1>&3 2>&4
+exec 3>&- 4>&-
+rm -f "$log_file"
 sync
 report ready
