@@ -845,6 +845,20 @@ final class AlphaUnifiedVoiceBridge {
   return (float) Math.sqrt(sumSq / samples);
  }
 
+ static float playbackVolumeScale(AudioManager manager) {
+  if (manager == null) return 1.0f;
+  try {
+   if (manager.isStreamMute(AudioManager.STREAM_MUSIC)) return 0f;
+   int maxVol = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+   if (maxVol <= 0) return 1.0f;
+   int streamVol = manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+   if (streamVol <= 0) return 0f;
+   return Math.min(1.0f, (float) streamVol / (float) maxVol);
+  } catch (RuntimeException unavailable) {
+   return 1.0f;
+  }
+ }
+
  private static byte[] concatBoundedPcm(byte[] first, byte[] second, int maxBytes) {
   int firstLen = first == null ? 0 : (first.length & ~1);
   int secondLen = second == null ? 0 : (second.length & ~1);
@@ -1121,7 +1135,7 @@ final class AlphaUnifiedVoiceBridge {
    return false;
   }
 
-  private float currentPlaybackOutputRms() {
+  private float rawPlaybackOutputRms() {
    if (outputMuted || !speaking.get()) return 0f;
    float lastRms = playbackOutputRms;
    if (lastRms <= 1e-4f) return 0f;
@@ -1130,6 +1144,13 @@ final class AlphaUnifiedVoiceBridge {
    double elapsedMs = Math.max(0.0d, (System.nanoTime() - updatedNs) / 1_000_000.0d);
    if (elapsedMs > 900.0d) return 0f;
    return (float) (lastRms * Math.exp(-elapsedMs / OUTPUT_ENVELOPE_DECAY_MS));
+  }
+
+  private float currentPlaybackOutputRms() {
+   float rawRms = rawPlaybackOutputRms();
+   if (rawRms <= 0f) return 0f;
+   float volumeScale = playbackVolumeScale(audioManager);
+   return volumeScale <= 0f ? 0f : rawRms * volumeScale;
   }
 
   private long playbackElapsedMs() {
@@ -1215,8 +1236,16 @@ final class AlphaUnifiedVoiceBridge {
 
      if (alphaSpeaking) {
       boolean bargeAllowed = echoCancelled || outputMuted;
-      if (!currentlyMuted && bargeAllowed && decision.bargeInTriggered) {
-       handleVoiceOnsetBargeIn(decision.peak);
+      if (!currentlyMuted && bargeAllowed) {
+       if (decision.bargeInTriggered) {
+        handleVoiceOnsetBargeIn(decision.peak);
+       } else {
+        synchronized (uplinkLock) {
+         if (wsReady.get() && !wsFailed.get() && !wsTextOnly) {
+          sendBinaryFrame(frame, count);
+         }
+        }
+       }
       }
       continue;
      }
@@ -1647,10 +1676,14 @@ final class AlphaUnifiedVoiceBridge {
      activeTurnId = "";
      wsActiveTurnId = "";
     }
-    armedTurnId = "";
-    contextArmed = false;
-    wsReceivedSttForUtterance = false;
-    pendingContextFrame = null;
+    if (all || target.equals(armedTurnId)) {
+     armedTurnId = "";
+     contextArmed = false;
+     pendingContextFrame = null;
+    }
+    if (all || discardAudio || target.equals(armedTurnId)) {
+     wsReceivedSttForUtterance = false;
+    }
     if (discardAudio) {
      ringBuffer.clear();
      turnAudioBackup.clear();
@@ -1659,11 +1692,13 @@ final class AlphaUnifiedVoiceBridge {
      byte[] tail = preRollBuffer.snapshotTail(AlphaVoiceRingBuffer.BARGE_IN_PREROLL_BYTES);
      ringBuffer.clear();
      turnAudioBackup.clear();
-     if (tail.length > 0) ringBuffer.write(tail, 0, tail.length);
+     if (tail.length > 0 && (!wsReady.get() || (!echoCancelled && !outputMuted))) {
+      ringBuffer.write(tail, 0, tail.length);
+     }
     }
     if (wsReady.get()) {
      try {
-      sendText(AlphaUnifiedVoiceWire.cancelFrame(target));
+      sendText(AlphaUnifiedVoiceWire.cancelFrame(target, discardAudio));
      } catch (JSONException ignored) {
      }
     }
@@ -1801,7 +1836,7 @@ final class AlphaUnifiedVoiceBridge {
      byte[] data = chunk.pcm16;
      try {
       float chunkRms = outputMuted ? 0f : computePcm16Rms(data, 0, data.length);
-      float existingRms = currentPlaybackOutputRms();
+      float existingRms = rawPlaybackOutputRms();
       playbackOutputRms = Math.max(chunkRms, existingRms);
       playbackOutputUpdatedNs = System.nanoTime();
       int written = writeTrackFully(track, data, chunk.generation);
@@ -1913,7 +1948,7 @@ final class AlphaUnifiedVoiceBridge {
      .build())
     .setTransferMode(AudioTrack.MODE_STREAM)
     .setBufferSizeInBytes(bufferBytes)
-    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
     .build();
    if (created.getState() != AudioTrack.STATE_INITIALIZED) {
     created.release();

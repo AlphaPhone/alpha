@@ -1,5 +1,10 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
 /**
  * Adaptive ambient noise-floor and speech-band barge-in gate for native overlay voice capture.
  * Tracks sustained background room noise via an exponential moving average, filters for the
@@ -192,15 +197,26 @@ final class AlphaVoiceNoiseGate {
      * ambient floor before authorizing barge-in.
      */
     static final class LevelBargeInGuard {
-        static final float MIN_ABSOLUTE_BARGE_IN_LEVEL = 0.28f;
-        static final float MIN_RISE_ABOVE_FLOOR = 0.16f;
+        static final float MIN_ABSOLUTE_BARGE_IN_LEVEL = 0.09f;
+        static final float MIN_RISE_ABOVE_FLOOR = 0.06f;
         static final float MIN_RATIO_OVER_FLOOR = 1.38f;
-        static final long BARGE_IN_DEBOUNCE_MS = 320L;
+        static final long BARGE_IN_DEBOUNCE_MS = 240L;
         static final int MIN_BARGE_IN_FRAMES = 4;
+        static final long PLAYBACK_WARMUP_MS = 180L;
 
         private static final float FLOOR_EMA_IDLE = 0.15f;
         private static final float FLOOR_EMA_SPEAKING = 0.12f;
         private static final float FLOOR_EMA_DOWNWARD = 0.25f;
+        private static final int MAX_REFERENCE_WORDS = 400;
+        private static final int MAX_HEARD_WORDS = 60;
+        private static final int ECHO_RUN = 3;
+        private static final double ECHO_SHARE = 0.6d;
+        private static final Set<String> INTERRUPT_WORDS = Set.of(
+            "no", "stop", "wait", "pause", "quiet", "cancel", "hold", "alpha", "hey"
+        );
+        private static final Set<String> FILLER_WORDS = Set.of(
+            "uh", "um", "er", "ah", "hmm", "hm", "mm", "mhm", "uhh", "umm"
+        );
 
         record LevelOutcome(
             float normalizedDisplayLevel,
@@ -210,19 +226,41 @@ final class AlphaVoiceNoiseGate {
 
         private float ambientFloor = 0.08f;
         private boolean initialized;
+        private long playbackStartMs = -1L;
         private long riseStartMs = -1L;
         private int consecutiveRiseFrames;
+        private List<String> spokenWords = List.of();
 
         synchronized void reset() {
             ambientFloor = 0.08f;
             initialized = false;
+            playbackStartMs = -1L;
+            riseStartMs = -1L;
+            consecutiveRiseFrames = 0;
+            spokenWords = List.of();
+        }
+
+        synchronized void onPlaybackStarted() {
+            playbackStartMs = -1L;
             riseStartMs = -1L;
             consecutiveRiseFrames = 0;
         }
 
-        synchronized void onPlaybackStarted() {
-            riseStartMs = -1L;
-            consecutiveRiseFrames = 0;
+        synchronized void recordSpokenText(String text) {
+            List<String> tokens = tokenize(text);
+            if (tokens.isEmpty()) return;
+            List<String> combined = new ArrayList<>(spokenWords.size() + tokens.size());
+            combined.addAll(spokenWords);
+            combined.addAll(tokens);
+            int overflow = combined.size() - MAX_REFERENCE_WORDS;
+            spokenWords = overflow > 0
+                ? List.copyOf(combined.subList(overflow, combined.size()))
+                : List.copyOf(combined);
+        }
+
+        synchronized void clearSpokenText() {
+            spokenWords = List.of();
+            playbackStartMs = -1L;
         }
 
         synchronized float ambientFloor() {
@@ -244,7 +282,11 @@ final class AlphaVoiceNoiseGate {
 
             boolean triggerBargeIn = false;
             if (alphaSpeaking) {
-                if (aboveFloor) {
+                if (playbackStartMs < 0L) {
+                    playbackStartMs = timestampMs;
+                }
+                boolean inWarmup = Math.max(0L, timestampMs - playbackStartMs) < PLAYBACK_WARMUP_MS;
+                if (aboveFloor && !inWarmup) {
                     if (riseStartMs < 0L) {
                         riseStartMs = timestampMs;
                         consecutiveRiseFrames = 1;
@@ -264,6 +306,7 @@ final class AlphaVoiceNoiseGate {
                     ambientFloor = clampUnit(ambientFloor + alpha * (clamped - ambientFloor));
                 }
             } else {
+                playbackStartMs = -1L;
                 riseStartMs = -1L;
                 consecutiveRiseFrames = 0;
                 if (!aboveFloor) {
@@ -277,18 +320,129 @@ final class AlphaVoiceNoiseGate {
             return new LevelOutcome(displayLevel, ambientFloor, triggerBargeIn);
         }
 
-        boolean shouldAcceptTranscriptBargeIn(String text, float lastDisplayLevel) {
-            if (text == null) return false;
-            String trimmed = text.trim();
-            if (trimmed.length() < 3) return false;
-            int letters = 0;
-            for (int i = 0; i < trimmed.length(); i++) {
-                if (Character.isLetterOrDigit(trimmed.charAt(i))) {
-                    letters++;
+        synchronized boolean shouldAcceptTranscriptBargeIn(String text, float lastDisplayLevel) {
+            List<String> tokens = tokenize(text);
+            if (tokens.isEmpty()) return false;
+            List<String> heard = new ArrayList<>(Math.min(tokens.size(), MAX_HEARD_WORDS));
+            for (int i = 0; i < tokens.size() && heard.size() < MAX_HEARD_WORDS; i++) {
+                String word = tokens.get(i);
+                if (!FILLER_WORDS.contains(word)) {
+                    heard.add(word);
                 }
             }
-            if (letters < 3) return false;
-            return lastDisplayLevel >= 0.18f || trimmed.indexOf(' ') > 0;
+            if (heard.isEmpty()) return false;
+            if (heard.size() == 1) {
+                String single = heard.get(0);
+                if (INTERRUPT_WORDS.contains(single)) return true;
+                if (containsPhrase(heard, spokenWords, false)) return false;
+                return single.length() >= 3 && lastDisplayLevel >= 0.18f;
+            }
+            if (heard.size() == 2) {
+                return !containsPhrase(heard, spokenWords, true);
+            }
+            boolean isEcho = longestRun(heard, spokenWords) >= ECHO_RUN
+                && inOrder(heard, spokenWords) >= (int) Math.ceil(heard.size() * ECHO_SHARE);
+            return !isEcho;
+        }
+
+        private static List<String> tokenize(String text) {
+            if (text == null || text.isBlank()) return List.of();
+            String lower = text.toLowerCase(Locale.ROOT);
+            List<String> words = new ArrayList<>();
+            StringBuilder current = new StringBuilder();
+            for (int i = 0; i < lower.length(); i++) {
+                char c = lower.charAt(i);
+                if (Character.isLetterOrDigit(c)) {
+                    current.append(c);
+                } else if ((c == '\'' || c == '\u2019' || c == '-') && current.length() > 0
+                    && i + 1 < lower.length() && Character.isLetterOrDigit(lower.charAt(i + 1))) {
+                    current.append(c == '\u2019' ? '\'' : c);
+                } else if (current.length() > 0) {
+                    words.add(current.toString());
+                    current.setLength(0);
+                }
+            }
+            if (current.length() > 0) {
+                words.add(current.toString());
+            }
+            return words;
+        }
+
+        private static boolean containsPhrase(List<String> heard, List<String> said, boolean fuzzy) {
+            if (heard.isEmpty() || heard.size() > said.size()) return false;
+            for (int i = 0; i <= said.size() - heard.size(); i++) {
+                boolean match = true;
+                for (int j = 0; j < heard.size(); j++) {
+                    String h = heard.get(j);
+                    String s = said.get(i + j);
+                    if (fuzzy ? !wordsMatch(h, s) : !h.equals(s)) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) return true;
+            }
+            return false;
+        }
+
+        private static boolean wordsMatch(String heard, String said) {
+            if (heard.equals(said)) return true;
+            if (heard.length() < 3 || said.length() < 3 || heard.charAt(0) != said.charAt(0)) return false;
+            if (heard.length() == 3 && said.length() == 3) {
+                return heard.charAt(2) == said.charAt(2) && editDistanceWithin(heard, said, 1);
+            }
+            return editDistanceWithin(heard, said, Math.min(heard.length(), said.length()) >= 6 ? 2 : 1);
+        }
+
+        private static boolean editDistanceWithin(String a, String b, int max) {
+            if (Math.abs(a.length() - b.length()) > max) return false;
+            int[] prev = new int[b.length() + 1];
+            for (int j = 0; j <= b.length(); j++) prev[j] = j;
+            for (int i = 1; i <= a.length(); i++) {
+                int[] curr = new int[b.length() + 1];
+                curr[0] = i;
+                int rowMin = i;
+                for (int j = 1; j <= b.length(); j++) {
+                    int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                    int best = Math.min(Math.min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost);
+                    curr[j] = best;
+                    if (best < rowMin) rowMin = best;
+                }
+                if (rowMin > max) return false;
+                prev = curr;
+            }
+            return prev[b.length()] <= max;
+        }
+
+        private static int inOrder(List<String> heard, List<String> said) {
+            if (heard.isEmpty() || said.isEmpty()) return 0;
+            int[] row = new int[said.size() + 1];
+            for (String word : heard) {
+                int[] next = new int[said.size() + 1];
+                for (int j = 1; j <= said.size(); j++) {
+                    next[j] = wordsMatch(word, said.get(j - 1))
+                        ? row[j - 1] + 1
+                        : Math.max(row[j], next[j - 1]);
+                }
+                row = next;
+            }
+            return row[said.size()];
+        }
+
+        private static int longestRun(List<String> heard, List<String> said) {
+            if (heard.isEmpty() || said.isEmpty()) return 0;
+            int best = 0;
+            int[] row = new int[said.size() + 1];
+            for (String word : heard) {
+                int[] next = new int[said.size() + 1];
+                for (int j = 1; j <= said.size(); j++) {
+                    if (!wordsMatch(word, said.get(j - 1))) continue;
+                    next[j] = row[j - 1] + 1;
+                    if (next[j] > best) best = next[j];
+                }
+                row = next;
+            }
+            return best;
         }
 
         private static float clampUnit(float value) {

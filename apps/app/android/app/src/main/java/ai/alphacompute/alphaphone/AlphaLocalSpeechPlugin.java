@@ -61,7 +61,12 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private volatile long localPlaybackStartedAtMs;
  private volatile boolean localPlaybackBargeLatched;
  private final Object localBargeInLock = new Object();
- private static final float DEFAULT_LOCAL_PEAK_FLOOR = 0.12f;
+ private static final float DEFAULT_LOCAL_PEAK_FLOOR = 0.03f;
+ private static final float MIN_LOCAL_PEAK_FLOOR = 0.015f;
+ private static final float MAX_LOCAL_PEAK_FLOOR = 0.25f;
+ private static final long LOCAL_BARGE_WARMUP_MS = 180L;
+ private static final double LOCAL_SPEECH_EDGE_MIN_PEAK = 0.06d;
+ private static final double LOCAL_PEAK_ONLY_MIN_PEAK = 0.14d;
  private float localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
  private final AlphaVoiceVad localBargeInVad = BuildConfig.DEBUG ? new AlphaVoiceVad() : null;
  private final AtomicInteger consecutiveLocalSpeechEvents = new AtomicInteger();
@@ -174,6 +179,42 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   super.stopLiveCapture(call);
  }
 
+ boolean isLocalSpeakerBusy() {
+  return speakerBusy();
+ }
+
+ void markLocalPlaybackStarted() {
+  localPlaybackActive = true;
+  localPlaybackStartedAtMs = SystemClock.elapsedRealtime();
+  localPlaybackBargeLatched = false;
+  synchronized (localBargeInLock) {
+   localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
+  }
+  if (localBargeInVad != null) localBargeInVad.onPlaybackStarted();
+  consecutiveLocalSpeechEvents.set(0);
+ }
+
+ @Override @PluginMethod public void play(PluginCall call) {
+  markLocalPlaybackStarted();
+  PluginCall wrapped = new PluginCall(null, call.getPluginId(), call.getCallbackId(), call.getMethodName(), call.getData()) {
+   @Override public void resolve(JSObject result) {
+    call.resolve(result);
+   }
+   @Override public void resolve() {
+    call.resolve();
+   }
+   @Override public void reject(String msg, String code, Exception ex, JSObject data) {
+    if (!isLocalSpeakerBusy()) {
+     localPlaybackActive = false;
+     localPlaybackBargeLatched = false;
+     consecutiveLocalSpeechEvents.set(0);
+    }
+    call.reject(msg, code, ex, data);
+   }
+  };
+  super.play(wrapped);
+ }
+
  @Override protected void notifyListeners(String eventName, JSObject data, boolean retainUntilConsumed) {
   if ("liveCaptureEnded".equals(eventName)) {
    String endedId = data == null ? null : data.getString("captureId");
@@ -188,14 +229,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     consecutiveLocalSpeechEvents.set(0);
    }
   } else if ("playbackSegmentStarted".equals(eventName)) {
-   localPlaybackActive = true;
-   localPlaybackStartedAtMs = SystemClock.elapsedRealtime();
-   localPlaybackBargeLatched = false;
-   synchronized (localBargeInLock) {
-    localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
-   }
-   if (localBargeInVad != null) localBargeInVad.onPlaybackStarted();
-   consecutiveLocalSpeechEvents.set(0);
+   markLocalPlaybackStarted();
   } else if ("playbackEnded".equals(eventName) || "playbackStopped".equals(eventName) || "playbackFailed".equals(eventName)) {
    localPlaybackActive = false;
    localPlaybackBargeLatched = false;
@@ -207,8 +241,16 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     boolean emulator = BuildConfig.DEBUG && (AlphaVoiceEmulator.isEmulator() || AlphaDebugAudioFeed.shared().isActive());
     activeLocalEchoCancelled = pendingLocalEchoCancel && (AcousticEchoCanceler.isAvailable() || emulator);
    }
-   if (localPlaybackActive) {
-    inspectLocalBargeIn(data);
+   boolean speakingNow = localPlaybackActive || isLocalSpeakerBusy();
+   if (speakingNow) {
+    if (!localPlaybackActive && !localPlaybackBargeLatched) {
+     markLocalPlaybackStarted();
+    }
+    if (!localPlaybackBargeLatched) {
+     inspectLocalBargeIn(data);
+    }
+   } else if (localPlaybackBargeLatched) {
+    localPlaybackBargeLatched = false;
    }
   }
   deliverPluginEvent(eventName, data, retainUntilConsumed);
@@ -237,14 +279,18 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   long elapsedMs = SystemClock.elapsedRealtime() - localPlaybackStartedAtMs;
   boolean triggered = false;
   synchronized (localBargeInLock) {
-   if (elapsedMs < 250L) {
-    localPeakFloor = Math.max(0.06f, Math.min(0.45f, localPeakFloor + 0.20f * ((float) peak - localPeakFloor)));
+   if (elapsedMs < LOCAL_BARGE_WARMUP_MS) {
+    localPeakFloor = Math.max(MIN_LOCAL_PEAK_FLOOR, Math.min(MAX_LOCAL_PEAK_FLOOR, localPeakFloor + 0.20f * ((float) peak - localPeakFloor)));
     consecutiveLocalSpeechEvents.set(0);
     return;
    }
-   double speechThreshold = Math.max(0.32d, localPeakFloor * 1.6d);
-   double peakOnlyThreshold = Math.max(0.45d, localPeakFloor * 2.0d);
-   if ((speechEdge && peak >= speechThreshold) || peak >= peakOnlyThreshold) {
+   double speechThreshold = Math.max(LOCAL_SPEECH_EDGE_MIN_PEAK, localPeakFloor * 1.6d);
+   double peakOnlyThreshold = Math.max(LOCAL_PEAK_ONLY_MIN_PEAK, localPeakFloor * 2.2d);
+   if (speechEdge && peak >= speechThreshold) {
+    consecutiveLocalSpeechEvents.set(0);
+    localPlaybackBargeLatched = true;
+    triggered = true;
+   } else if (peak >= peakOnlyThreshold) {
     if (consecutiveLocalSpeechEvents.incrementAndGet() >= 2) {
      consecutiveLocalSpeechEvents.set(0);
      localPlaybackBargeLatched = true;
@@ -252,7 +298,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     }
    } else {
     float alpha = peak < localPeakFloor ? 0.25f : 0.12f;
-    localPeakFloor = Math.max(0.06f, Math.min(0.45f, localPeakFloor + alpha * ((float) peak - localPeakFloor)));
+    localPeakFloor = Math.max(MIN_LOCAL_PEAK_FLOOR, Math.min(MAX_LOCAL_PEAK_FLOOR, localPeakFloor + alpha * ((float) peak - localPeakFloor)));
     consecutiveLocalSpeechEvents.set(0);
    }
   }

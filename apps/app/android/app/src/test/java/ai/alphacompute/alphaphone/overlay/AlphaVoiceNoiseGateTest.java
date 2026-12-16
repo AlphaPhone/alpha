@@ -170,6 +170,68 @@ public final class AlphaVoiceNoiseGateTest {
         }
     }
 
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+    @Test
+    public void transcriptBargeInAcceptsQuietInterruptWordsAndRejectsSpokenEchoLeaks() {
+        AlphaVoiceNoiseGate.LevelBargeInGuard guard = new AlphaVoiceNoiseGate.LevelBargeInGuard();
+        guard.recordSpokenText("Here is the full weather breakdown for the week.");
+
+        for (String command : List.of("No", "No.", "Stop", "Stop!", "Wait", "Pause", "Quiet", "Cancel", "Hold", "Alpha", "Hey")) {
+            assertTrue("Expected quiet interrupt command accepted: " + command,
+                guard.shouldAcceptTranscriptBargeIn(command, 0.0f));
+        }
+
+        assertFalse(guard.shouldAcceptTranscriptBargeIn("uh", 0.0f));
+        assertFalse(guard.shouldAcceptTranscriptBargeIn("um", 0.45f));
+        assertFalse(guard.shouldAcceptTranscriptBargeIn("ok", 0.0f));
+
+        assertFalse("Expected 2-word spoken echo rejected at quiet level",
+            guard.shouldAcceptTranscriptBargeIn("weather breakdown", 0.0f));
+        assertFalse("Expected 2-word spoken echo rejected even at higher level",
+            guard.shouldAcceptTranscriptBargeIn("full weather", 0.35f));
+        assertFalse("Expected fuzzy 2-word spoken echo rejected",
+            guard.shouldAcceptTranscriptBargeIn("weather breakdowns", 0.0f));
+        assertFalse("Expected 3-word spoken echo rejected",
+            guard.shouldAcceptTranscriptBargeIn("the full weather breakdown", 0.0f));
+
+        assertTrue("Expected non-echo user phrase accepted at quiet AEC level",
+            guard.shouldAcceptTranscriptBargeIn("actually wait", 0.0f));
+        assertTrue("Expected non-echo user question accepted at quiet AEC level",
+            guard.shouldAcceptTranscriptBargeIn("check my calendar tomorrow", 0.0f));
+
+        guard.clearSpokenText();
+        assertTrue("Expected phrase accepted once spoken reference cleared",
+            guard.shouldAcceptTranscriptBargeIn("weather breakdown", 0.0f));
+    }
+
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+    @Test
+    public void levelGuardTriggersOnRealisticAecSpeechAfterWarmupWhileRejectingOnsetAndEcho() {
+        AlphaVoiceNoiseGate.LevelBargeInGuard guard = new AlphaVoiceNoiseGate.LevelBargeInGuard();
+        for (int i = 0; i < 6; i++) {
+            guard.onLevelSample(0.02f, i * 60L, false);
+        }
+        guard.onPlaybackStarted();
+
+        long t = 1_000L;
+        for (int i = 0; i < 3; i++) {
+            assertFalse("Expected playback onset warmup to suppress barge-in",
+                guard.onLevelSample(0.16f, t + i * 50L, true).shouldBargeIn());
+        }
+        for (int i = 0; i < 10; i++) {
+            assertFalse("Expected quiet AEC residual echo not to trigger barge-in",
+                guard.onLevelSample(0.03f, t + 200L + i * 60L, true).shouldBargeIn());
+        }
+        boolean triggered = false;
+        long speechStart = t + 1_000L;
+        for (int i = 0; i < 6; i++) {
+            if (guard.onLevelSample(0.11f, speechStart + i * 70L, true).shouldBargeIn()) {
+                triggered = true;
+            }
+        }
+        assertTrue("Expected realistic AEC speech peak (0.11) after warmup to trigger barge-in", triggered);
+    }
+
     @Test
     public void screenAttachmentRequiresTheSameClearWindowThroughoutCapture() throws JSONException {
         var captured = new java.util.concurrent.atomic.AtomicInteger();

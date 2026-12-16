@@ -134,6 +134,17 @@ export class TurnGap {
     this.finish(text);
   }
 
+  /** Clear held words, pending gap timer, and closing flags so the same gap accepts the next utterance after barge-in. @throws {never} */
+  reset(): void {
+    if (this.#done) return;
+    this.#stopTimer();
+    this.#held = "";
+    this.#speaking = false;
+    this.#flushed = false;
+    this.#closed = false;
+    this.#keepBuffered = false;
+  }
+
   /** Drop what is held and send nothing more. @throws {never} */
   cancel(): void {
     this.#stopTimer();

@@ -587,7 +587,6 @@ module pure {
   const unfinishedClock = new RegExp(String.raw`${clockStart}${clock}[ \t]*[ap](?:\.|\.?[ \t]*m\.(?:[ \t]+t(?:o)?)?)[ \t]*$`, "iu")
   const abbreviation = /\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|St|vs|e\.g|i\.e)\./gi
 
-  const FIRST_CLAUSE_MIN_CHARS = 20
   const phoneAppOrToolPattern = /\b(?:calendar|my\s+schedule|am\s+i\s+free|anything\s+(?:today|tomorrow|on\s+my|scheduled)|what(?:'s|\s+is)\s+on\s+my\s+(?:calendar|schedule|agenda|list)|meetings?|appointments?|reminders?|to-?do|alarms?|timers?|stopwatch|emails?|gmail|inbox|sms|text\s+message|voicemails?|dial(?:ing)?|missed\s+calls?|who\s+called|call\s+back|redial|make\s+a\s+call|phone\s+call|directions\s+to|navigate|navigation|nearby|nearest|near\s+me|where\s+am\s+i|take\s+me\s+(?:home|to\b)|how\s+far\s+(?:is|am\s+i)|(?:how(?:'s|\s+is)\s+(?:the\s+)?)?traffic(?:\s+(?:to|on|home|right\s+now))?|eta\s+to|downloads?|slack|telegram|signal|workflows?|brightness|wi-?fi|bluetooth|airplane\s+mode|do\s+not\s+disturb|flashlight|torch|screenshot|dark\s+mode|light\s+mode|text\s+size|font\s+size|ringer|silent\s+mode|hotspot|weather|forecast|temperature\s+outside|(?:rain|snow)(?:ing)?\s+(?:today|tomorrow|outside|here)|(?:latest|today(?:'s)?|breaking)\s+news|news\s+(?:today|about|on)|what(?:'s|\s+is)\s+in\s+the\s+news|(?:stock|share|crypto|bitcoin)\s+price|score\s+of|who\s+won\s+(?:the|last|today|tonight))\b/i
   const contextualDevicePattern = /\b(?:call(?:ing)?\s+(?:my\s+|the\s+)?(?!it\b|that\b|this\b|a\b|an\b|them\b|those\b)\w+|text(?:ing)?\s+(?:back\b|that\b|this\b|it\b|my\b|him\b|her\b|them\b|to\s+\w+)|text\s+(?!message|messages|size|me\s+back|back|it|this|that|to\b|the\b|a\b|an\b|is\b|was\b|are\b|of\b|in\b|on\b|for\b|with\b|from\b)[A-Za-z]+\s+\S+|(?:send|write)\s+(?:a\s+)?text\b|(?:take|make|add|create|write|open|read|find|check|show|save|delete|edit|update|my|the|this|that)\s+(?:a\s+|new\s+)?notes?\b|notes\s+app|(?:my|next|upcoming|today(?:'s)?|tomorrow(?:'s)?|calendar|create\s+an?|add\s+an?|schedule\s+an?|cancel\s+(?:the|my)|move\s+(?:the|my)|reschedule\s+(?:the|my))\s+events?\b|(?:browsing|browser|call|search|chat|message|watch)\s+history|(?:turn|set|raise|lower|mute|unmute|increase|decrease|adjust|change|check|my|the|phone|media|ring|alarm)\s+(?:the\s+)?volume|volume\s+(?:up|down|to\s+\d+|off|on|max|min)|(?:my|the|phone(?:'s)?|check)\s+battery|battery\s+(?:level|life|percent|percentage|status|saver|low)|(?:my|the|daily|morning|evening|news|email)\s+digest|transfer\s+(?:money|funds|crypto|eth|usdc|sol|btc|\$?\d|to\s+\w+|from\s+my)|(?:photo|my|create\s+an?|open\s+(?:my|the))\s+album|(?:my|this)\s+phone|phone\s+(?:number|settings|app|screen|battery|volume|storage|mode)|(?:software|system|app|os|phone|alpha)\s+updates?|(?:signed?|logged?)\s+in|(?:what|which|my)\s+account|alpha\s+(?:account|version|build|plan|subscription|billing|credits?)|notifications?|notices?|up[- ]to[- ]date|(?:open|close|switch\s+to|launch|install|uninstall|update|my|the)\s+apps?|(?:my|the|open|check|show|send|read|find|search|delete|take|saved|recent|new)\s+(?:files?|folders?|documents?|photos?|pictures?|camera|maps|wallet|bookmarks?|passwords?|mail|messages?|texts|contacts?|settings)|what\s+did\s+i\s+(?:tell|say|mention|ask)|do\s+you\s+remember|remember\s+what\s+i|my\s+(?:wife|husband|partner|mom|mother|dad|father|brother|sister|address|birthday|favorite|email\s+address|phone\s+number)|what\s+about\s+(?:tomorrow|next\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|move\s+(?:the|my|that|this)\s+\w+(?:\s+\w+)?\s+to\s+\d)\b/i
   const screenOrActionPattern = /\b(?:on\s+(?:my\s+|the\s+)?screen|this\s+(?:page|screen|tab|email|note|photo|contact|chat|thread|message|article|link|document|file)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|(?:summarize|read)\s+(?:this|that|it|the\s+(?:page|screen|email|message|article|note))\s*(?:aloud|out\s+loud|to\s+me)?|what\s+does\s+(?:this|that|it)\s+say|who\s+sent\s+(?:this|that|it)|(?:tap|click|press)\s+(?:on\s+)?(?:the|that|this|back|home|send|play|pause|stop|mute|button|link|icon|menu)|open(?:\s+up)?\s+(?:my\s+|the\s+|this\s+|that\s+)?(?:[a-z]+\s+)?(?:app|page|site|link|url|tab|browser|settings|calendar|mail|email|inbox|messages|notes|reminders|clock|alarm|timer|camera|photos|gallery|files|downloads|maps|contacts|phone|slack|telegram|signal|wallet|workflows|drive|passwords|updates|home|it|that|this)|open\s+[a-z0-9-]+\.[a-z]{2,}|close\s+(?:the\s+|this\s+|that\s+|my\s+)?(?:app|tab|window|browser|page|note|email|chat|drawer|sheet|settings|it)|go\s+(?:back|home)|switch\s+to|turn\s+(?:on|off|up|down)|louder|quieter|brighter|dimmer|send\s+(?:that|this|it|a|an|the|my|to\b)|reply\s+to\s+(?:that|this|it|the|my|him|her|them|\w+)|(?:draft|compose)\s+(?:a|an|the|my)\s+(?:email|message|text|reply|note|letter)|create\s+(?:a|an|new|my)\s+(?:note|reminder|event|meeting|alarm|timer|task|to-?do|folder|file|email|draft|contact|workflow|calendar|album)|add\s+(?:to\s+(?:my|the)\b|(?:a|an|new|this|that|it)\s+(?:event|meeting|reminder|task|to-?do|note|alarm|timer|contact|item|bookmark|folder|file)|(?:that|this|it)\s+to\b)|(?:delete|remove|archive|pin|snooze|dismiss|approve|decline|confirm|reschedule)\s+(?:that|this|it|the|my|all)\b|move\s+(?:this|that|it|the|my)\s+(?:file|folder|note|email|message|photo|event|meeting|appointment|reminder|item)|cancel\s+(?:that|it|my|the)|set\s+(?:a|an|my)\s+(?:alarm|timer|reminder|meeting|event|volume|brightness|limit|schedule|password)|remind\s+me|(?:save|remember|share|copy|email)\s+(?:that|this|it)|write\s+(?:that|this|it)\s+down|(?:book|reserve)\s+(?:a|an|me|us|the|my)\s+(?:table|flight|hotel|room|ride|cab|taxi|uber|lyft|trip|tickets?|appointment|meeting|slot|restaurant|dinner|lunch)|look\s+(?:that|this|it)?\s*up|google\s+\w+|search\s+(?:online|the\s+web|my|for|the))\b/i
@@ -640,8 +639,8 @@ module pure {
     return typeof made === "function" ? made.name : "object"
   }
 
-  /** Returns complete written sentences (or an opening clause of at least 20 characters when streaming the first phrase) and how much of the unchanged input they consumed. @throws {never} */
-  export function takeCompleteSentences(buffer: string, final: boolean, firstClause = false): { readonly ready: readonly string[]; readonly consumed: number } {
+  /** Returns complete written sentences (splitting only on sentence-ending punctuation or paragraph breaks) and how much of the unchanged input they consumed. @throws {never} */
+  export function takeCompleteSentences(buffer: string, final: boolean): { readonly ready: readonly string[]; readonly consumed: number } {
     const scan = (final ? buffer : buffer
       .replace(unfinishedWeekday, (tail, month?: string) =>
         month === undefined || months.some((name) => name.startsWith(month) || name.toUpperCase().startsWith(month)) ? hidePeriods(tail) : tail)
@@ -654,20 +653,13 @@ module pure {
       .replace(bareClockTime, hideClauseBreaks)
     const ready: string[] = []
     let consumed = 0
-    for (const boundary of scan.matchAll(/[.!?](?=\s|$)\s*/g)) {
+    for (const boundary of scan.matchAll(/(?:[.!?](?=\s|$)|\r?\n[ \t]*\r?\n)\s*/g)) {
       if (!final && boundary[0] === "." && boundary.index + 1 === scan.length && /\d/.test(scan.charAt(boundary.index - 1))) break
-      ready.push(buffer.slice(consumed, boundary.index + 1).trim())
+      const punctuation = boundary[0].charAt(0) === "." || boundary[0].charAt(0) === "!" || boundary[0].charAt(0) === "?"
+      const end = punctuation ? boundary.index + 1 : boundary.index
+      const piece = buffer.slice(consumed, end).trim()
+      if (piece !== "") ready.push(piece)
       consumed = boundary.index + boundary[0].length
-    }
-    if (firstClause && !final && ready.length === 0) {
-      for (const boundary of scan.matchAll(/(?:[,;:\u2014](?=\s)|\n)\s*/g)) {
-        const phrase = buffer.slice(0, boundary.index + 1).trim()
-        if (phrase.length >= FIRST_CLAUSE_MIN_CHARS) {
-          ready.push(phrase)
-          consumed = boundary.index + boundary[0].length
-          break
-        }
-      }
     }
     if (final) {
       const tail = buffer.slice(consumed).trim()
@@ -793,15 +785,13 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
   const literal = screenCurrent !== undefined
   let shown = ""
   let said = 0
-  let spokenAny = false
   const say = (sentence: string) => {
     if (turn <= memory.clearedThrough || turn < memory.playbackTurn) return
-    spokenAny = true
     memory.enqueueSentence(turn, spokenForm(literal ? sentence : replyWords(sentence, true)), screenCurrent)
     Queue.offerUnsafe(queue, { type: "sentence", session, turn })
   }
   const sayFrom = (written: string, final: boolean) => {
-    const split = takeCompleteSentences(written.slice(said), final, !spokenAny)
+    const split = takeCompleteSentences(written.slice(said), final)
     said += split.consumed
     for (const sentence of split.ready) say(sentence)
   }
@@ -857,7 +847,6 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     cued = true
     shown = ""
     said = 0
-    spokenAny = false
     announce(text, "acknowledgment")
   }
   const ran = (name: string) => {
@@ -906,7 +895,6 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
       awaitingFiles = false
       shown = ""
       said = 0
-      spokenAny = false
       toolRan = false
     },
     get usedDirect() { return usedDirect },
