@@ -4794,19 +4794,23 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
   }
 
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
-  it.each(["during", "after"] as const)("sends waveform-only audio once when the cloud final arrives %s microphone close", async (arrival) => {
+  it.each([
+    { arrival: "during", level: true },
+    { arrival: "after", level: true },
+    { arrival: "after", level: false },
+  ])("sends waveform-only audio once with level event $level and cloud final $arrival microphone close", async ({ arrival, level }) => {
     const { world, alpha, area } = await startUnifiedComposer();
     const { sessionId, armedTurnId: turnId } = await waitArmedTurn(world, area);
-    const mute = Promise.withResolvers<void>();
+    const mute = Promise.withResolvers<{ hasBufferedAudio?: boolean }>();
     world.voice.unifiedMuteGate = () => mute.promise;
     const transcript = "What is two plus two?";
     const text = "Four.";
     const final = () => world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId, text: transcript, endOfTurn: true, autoCommitted: true });
-    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    if (level) world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
     await press("Send voice message");
     await untilCondition(area, () => world.voice.unifiedMutes.some((entry) => entry.muted));
     if (arrival === "during") await drawn(final);
-    mute.resolve();
+    mute.resolve(level ? {} : { hasBufferedAudio: true });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 || s.phase === "Listening");
     expect((await getVoice(area)).sent).toBe(1);
     if (arrival === "after") {

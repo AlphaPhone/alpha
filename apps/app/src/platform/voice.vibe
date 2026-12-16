@@ -2074,7 +2074,8 @@ function handleUnifiedAndroidEvent(
     return
   }
   if (kind === "endpoint" || kind === "speechEndpoint") {
-    if (owner.hasAudio && owner.activeTurn === undefined && config.currentSession() === owner.session) {
+    if (owner.activeTurn === undefined && config.currentSession() === owner.session) {
+      owner.hasAudio = true
       config.publish({ kind: "audioEndpoint", session: owner.session })
     }
     return
@@ -2273,11 +2274,12 @@ effect function abortUnifiedOpen(owner: UnifiedAndroidSession, handle: ListenerH
   clearActive?.()
 }
 
-effect function setAndroidUnifiedMuted(owner: UnifiedAndroidSession, muted: boolean): void!VoiceBridgeFailed {
-  try tryPromise({
+effect function setAndroidUnifiedMuted(owner: UnifiedAndroidSession, muted: boolean): boolean!VoiceBridgeFailed {
+  const result = try tryPromise({
     try: () => owner.relay.setUnifiedVoiceMuted?.({ sessionId: owner.sessionId, muted }) ?? Promise.resolve(),
     catch: (cause) => new VoiceBridgeFailed({ method: "setUnifiedVoiceMuted", cause }),
   })
+  return asRecord(result)?.hasBufferedAudio === true
 }
 
 effect function commitUnifiedAndroidTurn(
@@ -2488,8 +2490,9 @@ function unifiedAndroidController(config: UnifiedAndroidConfig) {
     config.clearPreview(session)
     let drain: CloseMicDrain | undefined
     if (keep) {
+      const captured = try setAndroidUnifiedMuted(owner, true)
+      if (captured) owner.hasAudio = true
       const { flushed, pendingFinal } = closeGap(owner, keep, immediate, owner.hasAudio)
-      try setAndroidUnifiedMuted(owner, true)
       if (immediate) {
         drain = {
           ...(flushed === "" ? {} : { transcript: flushed }),

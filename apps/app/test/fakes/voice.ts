@@ -68,7 +68,7 @@ export interface VoiceScene {
   /** Opt-in to expose Android's unified streaming methods (`startUnifiedVoice`, `commitUnifiedVoice`, etc.) on `ElizaCloudSpeech`. */
   unifiedCloud?: boolean;
   unifiedStartGate?: () => Promise<void>;
-  unifiedMuteGate?: () => Promise<void>;
+  unifiedMuteGate?: () => Promise<{ readonly hasBufferedAudio?: boolean }>;
   readonly unifiedStarts: { readonly sessionId?: string; readonly environment?: string; readonly credentialId?: string }[];
   readonly unifiedContexts: Record<string, unknown>[];
   readonly unifiedCommits: { readonly sessionId?: string; readonly turnId?: string; readonly text?: string; readonly tts?: boolean }[];

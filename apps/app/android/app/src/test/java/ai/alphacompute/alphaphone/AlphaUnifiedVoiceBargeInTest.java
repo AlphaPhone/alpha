@@ -437,7 +437,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertEquals(16_000, started.sampleRate);
 
   assertTrue("Expected capture loop to ingest injected audio", speechCapturedLatch.await(5, TimeUnit.SECONDS));
-  bridge.setMuted("sess-1", true);
+  assertTrue(bridge.setMuted("sess-1", true));
 
   JSONArray messages = new JSONArray().put(new JSONObject().put("role", "user").put("content", "hi"));
   bridge.commit("sess-1", "turn-1", messages, null, "voice-a", true, 256);
@@ -500,6 +500,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   });
 
   CountDownLatch ready = new CountDownLatch(1);
+  CountDownLatch quiet = new CountDownLatch(2);
   CountDownLatch endpoint = new CountDownLatch(1);
   CountDownLatch spokenDone = new CountDownLatch(1);
   CountDownLatch typedDone = new CountDownLatch(1);
@@ -509,6 +510,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
     super.emit(eventName, payload);
     String type = payload.optString("type");
     if ("ready".equals(type)) ready.countDown();
+    if ("level".equals(type) && payload.optDouble("peak") == 0d) quiet.countDown();
     if ("endpoint".equals(type)) endpoint.countDown();
     if ("turnDone".equals(type) && "spoken".equals(payload.optString("turnId"))) spokenDone.countDown();
     if ("turnDone".equals(type) && "typed".equals(payload.optString("turnId"))) typedDone.countDown();
@@ -516,16 +518,21 @@ public final class AlphaUnifiedVoiceBargeInTest {
   });
   bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-legacy", "staging", "cred-1", "voice-a", false, true, false));
   assertTrue(ready.await(5, TimeUnit.SECONDS));
+  assertTrue(quiet.await(5, TimeUnit.SECONDS));
+  assertFalse("Silence must not send a turn", bridge.setMuted("sess-legacy", true));
+  bridge.setMuted("sess-legacy", false);
   JSONArray messages = new JSONArray();
   bridge.updateContext("sess-legacy", "spoken", messages, "voice-a", true, 128);
   byte[] speech = AlphaDebugAudioFeed.synthesizeSpeechBurst(240, 0.45f);
   AlphaDebugAudioFeed.shared().injectPcm16(speech, null);
   assertTrue("Local VAD should end the turn", endpoint.await(5, TimeUnit.SECONDS));
-  bridge.setMuted("sess-legacy", true);
+  assertFalse(bridge.setMuted("stale-session", true));
+  assertTrue("Send must find speech after silence", bridge.setMuted("sess-legacy", true));
   bridge.commit("sess-legacy", "spoken", messages, null, "voice-a", true, 128);
   bridge.commit("sess-legacy", "spoken", messages, null, "voice-a", true, 128);
   sendPressed.countDown();
   assertTrue(spokenDone.await(5, TimeUnit.SECONDS));
+  assertFalse("The next Send must not reuse the last turn", bridge.setMuted("sess-legacy", true));
   assertEquals("hello", events.get(firstEventIndex(events, "sttFinal")).getString("text"));
   bridge.commit("sess-legacy", "typed", messages, "next", "voice-a", true, 128);
   assertTrue(typedDone.await(5, TimeUnit.SECONDS));
@@ -1103,6 +1110,8 @@ public final class AlphaUnifiedVoiceBargeInTest {
   bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-burst", "staging", "cred-1", "voice-a", false, true, false));
   assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
   assertTrue("Expected coalesced pre-ready binary frame (>640 B)", burstFrameSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Speech already streamed is still buffered until commit", bridge.setMuted("sess-burst", true));
+  assertFalse(bridge.setMuted("sess-burst", true, true));
   assertTrue("Expected coalesced frame <= 8192 B, got " + maxBinaryFrameBytes.get(),
    maxBinaryFrameBytes.get() > AlphaUnifiedVoiceWire.PCM_FRAME_BYTES
     && maxBinaryFrameBytes.get() <= AlphaUnifiedVoiceWire.BURST_FLUSH_FRAME_BYTES);

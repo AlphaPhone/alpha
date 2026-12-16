@@ -39,6 +39,18 @@ final class AlphaVoiceRingBuffer {
   return droppedBytes;
  }
 
+ synchronized boolean hasPeakAbove(float floor) {
+  int threshold = (int) (floor * 32768f);
+  int position = head;
+  for (int remaining = size; remaining >= 2; remaining -= 2) {
+   int sample = (buffer[position] & 0xff) | (buffer[position + 1] << 8);
+   if (Math.abs(sample) > threshold) return true;
+   position += 2;
+   if (position == buffer.length) position = 0;
+  }
+  return false;
+ }
+
  synchronized void write(byte[] pcm, int offset, int length) {
   if (pcm == null || length <= 0 || offset < 0 || offset >= pcm.length) return;
   int usable = Math.min(length, pcm.length - offset) & ~1;
