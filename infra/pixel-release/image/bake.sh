@@ -165,16 +165,43 @@ finish() {
   done
   if [[ "$state" != ready ]]; then emit ready false; return 0; fi
   local -a extra_image_args=()
-  local db_cert=""
+  local uefi_dir=""
   if [[ "$(plan .role)" == build ]]; then
-    local cert_b64
-    cert_b64=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/casfs-db-cert --format='value(value)')
-    [[ -n "$cert_b64" ]] || { echo "Missing CASFS Secure Boot DB certificate from bake VM $name" >&2; exit 1; }
-    db_cert=$(mktemp)
-    trap 'rm -f "$db_cert"' RETURN
-    printf '%s' "$cert_b64" | base64 --decode > "$db_cert"
-    openssl x509 -inform DER -in "$db_cert" -noout >/dev/null
-    extra_image_args+=(--signature-database-file="$db_cert")
+    local certs_json ubuntu_dbxs db_files="" dbx_files="" cert_file subj ms_count=0 casfs_count=0 idx=0
+    certs_json=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/casfs-db-certs --format='value(value)')
+    [[ -n "$certs_json" ]] || { echo "Missing CASFS Secure Boot DB certificates from bake VM $name" >&2; exit 1; }
+    uefi_dir=$(mktemp -d)
+    trap 'rm -rf "$uefi_dir"' RETURN
+    while IFS= read -r cert_b64; do
+      cert_file="$uefi_dir/db-$idx.cer"
+      printf '%s' "$cert_b64" | base64 --decode > "$cert_file"
+      subj=$(openssl x509 -inform DER -in "$cert_file" -noout -subject)
+      if [[ "$subj" == *Microsoft* ]]; then (( ms_count += 1 )); fi
+      if [[ "$subj" == *"CN = Alpha Pixel Builder CASFS Module"* || "$subj" == *"CN=Alpha Pixel Builder CASFS Module"* ]]; then
+        (( casfs_count += 1 ))
+      fi
+      db_files+="${db_files:+,}$cert_file"
+      (( idx += 1 ))
+    done < <(jq -er '.[] | strings' <<< "$certs_json")
+    (( ms_count >= 2 && casfs_count == 1 )) || {
+      echo "Refusing image UEFI db without default Microsoft CAs (found $ms_count) and one CASFS cert (found $casfs_count)" >&2
+      exit 1
+    }
+    extra_image_args+=(--signature-database-file="$db_files")
+    ubuntu_dbxs=$(gcloud compute images describe "$(plan .ubuntu)" --project=ubuntu-os-cloud --format='json(shieldedInstanceInitialState.dbxs)')
+    idx=0
+    while IFS=$'\t' read -r file_type content_b64url; do
+      local ext=bin
+      if [[ "$file_type" == X509 ]]; then ext=cer; fi
+      local dbx_file="$uefi_dir/dbx-$idx.$ext"
+      python3 -c 'import base64, sys; pad = "=" * (-len(sys.argv[1]) % 4); open(sys.argv[2], "wb").write(base64.urlsafe_b64decode(sys.argv[1] + pad))' \
+        "$content_b64url" "$dbx_file"
+      dbx_files+="${dbx_files:+,}$dbx_file"
+      (( idx += 1 ))
+    done < <(jq -r '.shieldedInstanceInitialState.dbxs[]? | "\(.fileType // "BIN")\t\(.content)"' <<< "$ubuntu_dbxs")
+    if [[ -n "$dbx_files" ]]; then
+      extra_image_args+=(--forbidden-database-file="$dbx_files")
+    fi
   fi
   gcloud compute instances stop "$name" "${where[@]}" --quiet
   local family=$family
@@ -186,7 +213,6 @@ finish() {
     gcloud compute images create "$(plan .image)" --project="$project" --source-disk="$name" --source-disk-zone="$zone" \
       --family="$family" --description="$(plan .description)" "${extra_image_args[@]}"
   fi
-  if [[ -n "$db_cert" ]]; then rm -f "$db_cert"; fi
   found=""
   for _ in {1..80}; do
     if found=$(existing "$(plan .image)" "$(plan .key)"); then break; fi

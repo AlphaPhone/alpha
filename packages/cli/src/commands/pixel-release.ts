@@ -818,7 +818,7 @@ function abfsFlags(): readonly string[] {
     "--abfs-base-dir", path.join(abfsCacheRoot, "abfs"),
     "--local-only",
     "--cache-dir", path.join(abfsCacheRoot, "cache"),
-    "--log-dir", path.join(abfsCacheRoot, "logs"),
+    "--kv", `log-dir=${path.join(abfsCacheRoot, "logs")}`,
   ];
 }
 
@@ -832,7 +832,11 @@ function captureAbfs(args: readonly string[], cwd = "/"): string {
 
 async function abfsSourceKey(guest: Guest): Promise<string> {
   const hash = createHash("sha256");
-  hash.update(`alpha-pixel-abfs-source/v1\n${guest.sourceLockSha256}\n`);
+  hash.update(`alpha-pixel-abfs-source/v1\n${guest.sourceLockSha256}\n${guest.sdkCommit}\n`);
+  for (const sdkPatch of ["soong-app-native", "recovery-postinstall-snapshots"] as const) {
+    hash.update(await readFile(fileURLToPath(import.meta.resolve(`@elizaos/os/aosp/patches/${sdkPatch}/manifest.json`))));
+    hash.update(await readFile(fileURLToPath(import.meta.resolve(`@elizaos/os/aosp/patches/${sdkPatch}/${sdkPatch}.patch`))));
+  }
   const patchIndexFile = path.join(guest.app, "aosp/branding/pixel-image-patches.json");
   const patchIndexBytes = await readFile(patchIndexFile);
   hash.update(patchIndexBytes);
@@ -1023,7 +1027,7 @@ async function withAbfsWorkspace<T>(
     for (const sub of ["abfs", "cache", "logs", "state"]) {
       await mkdir(path.join(abfsCacheRoot, sub), { recursive: true, mode: 0o755 });
     }
-    runAbfs(["--ignore-soong-env-avail", "--write-to-config", "init"]);
+    runAbfs(["--kv", "ignore-soong-env-avail=true", "--write-to-config", "init"]);
     logFd = openSync(path.join(abfsCacheRoot, "logs/cacheman.log"), "a", 0o600);
     cacheman = spawn(abfsBinary, [...abfsFlags(), "cacheman", "run"], {
       cwd: "/",
@@ -1157,7 +1161,7 @@ async function build(
     );
     const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
     const sourceFile = "payload_consumer/postinstall_runner_action.cc";
-    const postinstallSource = path.join(aospRoot, "system/update_engine", sourceFile);
+    const postinstallSource = path.join(buildRoot, "system/update_engine", sourceFile);
     if (run.purpose === "qualification") {
       if (!symbols || !/\s\.symtab\s+SYMTAB\s/.test(capture("readelf", ["--wide", "--sections", symbols], work))) {
         throw new Error("Pixel qualification requires one unstripped update_engine_sideload recovery binary");

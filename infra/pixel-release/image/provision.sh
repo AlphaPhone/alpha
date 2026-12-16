@@ -264,24 +264,61 @@ else
 
   # Sign casfs.ko with an ephemeral RAM-only key so --shielded-secure-boot stays enforced
   # and no private module-signing key ever persists in the image or outside this bake VM.
+  # Ubuntu's linux-gcp-7.0 kernel verifies modules against VERIFY_USE_PLATFORM_KEYRING (UEFI:db)
+  # with CONFIG_MODULE_SIG_HASH="sha512". Preserve all existing UEFI:db X.509 CAs (Microsoft
+  # 2011/2023 UEFI CAs) alongside our ephemeral CASFS cert because GCE --signature-database-file
+  # replaces default UEFI db entries rather than merging them.
   mod_key_dir=$(mktemp -d /dev/shm/alpha-casfs-key-XXXXXXXX)
   chmod 700 "$mod_key_dir"
   (
     umask 077
-    openssl req -new -x509 -newkey rsa:4096 -nodes -sha256 -days 3650 \
+    openssl req -new -x509 -newkey rsa:4096 -nodes -sha512 -days 3650 \
       -subj "/CN=Alpha Pixel Builder CASFS Module/" \
       -keyout "$mod_key_dir/casfs.key" -outform DER -out "$mod_key_dir/casfs.der"
   )
-  "/lib/modules/$kernel_release/build/scripts/sign-file" sha256 \
+  "/lib/modules/$kernel_release/build/scripts/sign-file" sha512 \
     "$mod_key_dir/casfs.key" "$mod_key_dir/casfs.der" "$stage/abfs-casfs/casfs.ko"
   shred -u "$mod_key_dir/casfs.key"
   install -D -m 644 "$stage/abfs-casfs/casfs.ko" "/lib/modules/$kernel_release/extra/casfs.ko"
   depmod -a "$kernel_release"
   test "$(modinfo -k "$kernel_release" -F signer casfs)" = "Alpha Pixel Builder CASFS Module"
   cert_sha256=$(sha256sum "$mod_key_dir/casfs.der" | cut -d' ' -f1)
+  python3 - "$mod_key_dir/casfs.der" "$mod_key_dir/db-certs.json" <<'PY'
+import base64, json, struct, subprocess, sys, uuid
+from pathlib import Path
+
+casfs_der = Path(sys.argv[1]).read_bytes()
+out_path = Path(sys.argv[2])
+efivar = Path("/sys/firmware/efi/efivars/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f").read_bytes()
+if len(efivar) <= 4:
+    raise SystemExit("Live UEFI db variable is empty")
+data = efivar[4:]
+x509_guid = uuid.UUID("a5c059a1-94e4-4aa7-87b5-ab155c2bf072").bytes_le
+certs = []
+pos = 0
+while pos + 28 <= len(data):
+    sig_type = data[pos:pos + 16]
+    list_size, header_size, sig_size = struct.unpack_from("<III", data, pos + 16)
+    if list_size < 28 or pos + list_size > len(data) or sig_size <= 16:
+        raise SystemExit(f"Malformed EFI_SIGNATURE_LIST at offset {pos}")
+    entry_pos = pos + 28 + header_size
+    entry_end = pos + list_size
+    if sig_type == x509_guid:
+        while entry_pos + sig_size <= entry_end:
+            cert_der = data[entry_pos + 16:entry_pos + sig_size]
+            subprocess.run(["openssl", "x509", "-inform", "DER", "-noout"], input=cert_der, check=True)
+            certs.append(cert_der)
+            entry_pos += sig_size
+    pos += list_size
+if len(certs) < 2:
+    raise SystemExit(f"Expected default Microsoft UEFI db certificates, found only {len(certs)}")
+subprocess.run(["openssl", "x509", "-inform", "DER", "-noout"], input=casfs_der, check=True)
+certs.append(casfs_der)
+out_path.write_text(json.dumps([base64.b64encode(c).decode("ascii") for c in certs]) + "\n", encoding="utf-8")
+PY
   curl -fsS --noproxy '*' -X PUT -H 'Metadata-Flavor: Google' \
-    --data-binary "$(base64 -w 0 "$mod_key_dir/casfs.der")" \
-    "$metadata/guest-attributes/alpha-release/casfs-db-cert"
+    --data-binary @"$mod_key_dir/db-certs.json" \
+    "$metadata/guest-attributes/alpha-release/casfs-db-certs"
   rm -rf "$mod_key_dir"
   jq -n --arg abfsCommit "$abfs_commit" --arg casfsCommit "$casfs_commit" \
     --arg kernelRelease "$kernel_release" --arg certSha256 "$cert_sha256" \
