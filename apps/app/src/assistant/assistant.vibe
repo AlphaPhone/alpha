@@ -536,8 +536,9 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
   const wantsNotesFolders = seeSelection && (view === "notes" || ownerWords === undefined || noteFolderUtterance.test(ownerWords))
   const browserShareAllowed = Prefs.allows(prefState, "BrowserPage")
   const now = try (try Time).now()
-  const [nativeScreen, seen, selection, file, place, localFront, folders, status] = try Effect.all([
-    seeSelection && currentSurface().mode === "overlay" ? getNativeScreen() : succeed(undefined),
+  const isOverlay = currentSurface().mode === "overlay"
+  const [nativeScreen, seen, selection, file, place, localFront, folders, status, eagerLocation] = try Effect.all([
+    seeSelection && isOverlay ? getNativeScreen() : succeed(undefined),
     seeSelection && view === "notes"
       ? (transcript === undefined ? notesSelection() : Effect.map(transcriptCurrent(transcript), (ok) => (ok ? transcript.record : undefined)))
       : succeed(undefined),
@@ -548,9 +549,10 @@ effect function screenTold(told: boolean, context: Conversation.Context, reviewW
     seeSelection && view === "browser" ? pageInFront(true, browserShareAllowed, now) : succeed(undefined),
     wantsNotesFolders ? notesFolders() : succeed(undefined),
     told ? phoneStatus() : succeed(undefined),
+    !isOverlay ? whereabouts(screenSensitive(view, context.sensitive, undefined), told) : succeed(undefined),
   ], { concurrency: "unbounded" })
   const [location, attachment, safariFront] = try Effect.all([
-    whereabouts(screenSensitive(view, context.sensitive, nativeScreen), told),
+    isOverlay ? whereabouts(screenSensitive(view, context.sensitive, nativeScreen), told) : succeed(eagerLocation),
     file === undefined ? succeed(undefined) : effect { return try (try FileContext).read(file) },
     localFront === undefined && seeSelection && view === "browser" && browserShareAllowed ? safariFrontOf(context.revision, now) : succeed(undefined),
   ], { concurrency: "unbounded" })
