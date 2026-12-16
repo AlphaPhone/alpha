@@ -52,7 +52,7 @@ import { type Letter, Mail, revisionOf } from "./gmail.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
 import { MailSignIn } from "./mailbox.vibe";
 import { MailQuestions } from "./mail-context.vibe";
-import { connectMailFrame, frameDocument, prepareMessage } from "./mail-html.ts";
+import { connectMailFrame, decodeHtmlEntities, frameDocument, prepareMessage } from "./mail-html.ts";
 import { AttachmentPreviews, canPreviewAttachment, canSaveAttachment } from "./attachment.vibe";
 import { InboxAttachmentFiles } from "../platform/index.vibe";
 import type { Telephony } from "../platform/index.vibe";
@@ -575,7 +575,7 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
   const threadRows = threadPage?.messages.flatMap(({ message }, at) => {
     if (message.id === original?.id) return [];
     const position = threadPage.offset + at;
-    return [{ position, sender: senderName(message.from), date: arrived(message.receivedAt, today), snippet: message.snippet, onOpen: selectPosition(position, false) }];
+    return [{ position, sender: senderName(message.from), date: arrived(message.receivedAt, today), snippet: decodeHtmlEntities(message.snippet), onOpen: selectPosition(position, false) }];
   });
   const from = senderAddress(card?.from ?? "");
   const replyTo = original && "replyTo" in original && typeof original.replyTo === "string" ? original.replyTo : undefined;
@@ -1174,7 +1174,7 @@ function InboxReady({
       sender: draftsFolder ? (card.to.length ? `Draft to ${card.to.join(", ")}` : "Draft (no recipients)")
         : folder === "Sent" ? `To: ${card.to.length ? card.to.join(", ") : "(no recipients)"}` : senderName(card.from),
       initial: draftsFolder ? "D" : folder === "Sent" ? (card.to[0] ?? "?").slice(0, 1).toUpperCase() : undefined,
-      subject: card.subject || "(no subject)", snippet: card.snippet,
+      subject: card.subject || "(no subject)", snippet: decodeHtmlEntities(card.snippet),
       time: arrived(card.receivedAt, today), unread: card.isUnread, attachment: showsAttachment(card.hasAttachments === true), chosen, selecting, current: openMessage === number,
       onOpen: editable && draftId !== undefined ? actions.edit : opening ? actions.open : undefined,
       ...thin,

@@ -1235,4 +1235,46 @@ describe("Reminders full journeys", () => {
     await waitConfirmedAfter(prevItemWrite);
     expect(storeView().snapshot.items.filter((item) => item.title === "Buy milk")).toHaveLength(1);
   });
+
+  // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
+  it("docks overdue reminder alert banner above the bottom dock instead of overlapping top headers or Home row 1", async () => {
+    vi.stubGlobal("indexedDB", memoryIndexedDB());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+
+    const overdueMs = baseNow - 15 * 60_000;
+    const overdueAt = new Date(overdueMs);
+    const overdueDate = formatCivilDate(civilDateAt(overdueMs));
+    const overdueItem: ReminderItemRecord = {
+      id: "rem-overdue-birch",
+      listId: DEFAULT_LIST_ID,
+      title: "Alpha QA Birch",
+      notes: "",
+      dueDate: overdueDate,
+      dueMinute: overdueAt.getHours() * 60 + overdueAt.getMinutes(),
+      alertMinutes: 0,
+      recurrence: "none",
+      priority: "none",
+      flagged: false,
+      subtasks: [],
+      completed: false,
+      completedAtMs: null,
+      snoozedUntilMs: null,
+      notifiedAtMs: null,
+      agentTaskId: null,
+      revision: 1,
+      createdAtMs: baseNow - 60 * 60_000,
+      updatedAtMs: baseNow - 60 * 60_000,
+    };
+    const { alpha, runtime } = await launchReminders(baseNow, {
+      seed: (snap) => ({ ...snap, version: 2, items: [overdueItem] }),
+    });
+
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId > 0);
+    const banner = document.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Due reminder: Alpha QA Birch"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.className).toContain("bottom-[");
+    expect(banner?.className).not.toContain("top-[");
+    expect(banner?.className).toContain("z-alert");
+    expect(banner?.textContent).toContain("Alpha QA Birch");
+  });
 });

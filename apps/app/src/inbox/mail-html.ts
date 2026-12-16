@@ -66,6 +66,31 @@ function format(html: string, links: Link[]): Formatted | undefined {
   return { template, remoteImages, inline };
 }
 
+const namedEntities: ReadonlyMap<string, string> = new Map([
+  ["amp", "&"],
+  ["apos", "'"],
+  ["gt", ">"],
+  ["lt", "<"],
+  ["nbsp", "\u00a0"],
+  ["quot", '"'],
+]);
+
+/** Decode standard HTML entities in plain-text Gmail snippets in a single pass without parsing HTML. @throws {never} */
+export function decodeHtmlEntities(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/giu, (match, dec?: string, hex?: string, named?: string) => {
+    if (dec !== undefined) {
+      const code = Number.parseInt(dec, 10);
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : match;
+    }
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : match;
+    }
+    return named !== undefined ? (namedEntities.get(named.toLowerCase()) ?? match) : match;
+  });
+}
+
 /** The body and one link index shared by its screen, confirmation and open effect. @throws {never} */
 export function prepareMessage(message: MailMessage): Prepared {
   const cached = prepared.get(message);
