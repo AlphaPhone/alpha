@@ -99,11 +99,13 @@ against the views it offers and Home’s latest local list of unlocked installed
 app labels, using the resident’s app matcher. Home’s labels stay on the
 phone, and matching a label sends no launch instruction. Ask shows the
 receipt while its draft or new conversation is being saved. Talk queues
-the receipt before opening its conversation. A matching stream receipt
-leaves the same acknowledgment in place. Otherwise the agent
+the receipt before opening its conversation. For a direct built-in app
+command the phone keeps this receipt as the answer and opens the app
+afterward. For an agent turn a matching stream receipt leaves the same
+acknowledgment in place. Otherwise the agent
 can acknowledge the first admitted tool calls with its intended work.
 The acknowledgment fits in 120 units. It replaces any provisional words
-from the planner and leaves the full reply to follow. Each turn accepts
+from the planner and leaves the agent's full reply to follow. Each turn accepts
 one acknowledgment before the first tool. Later narrated steps come from progress snapshots and leave the acknowledgment count unchanged.
 
 ```quint
